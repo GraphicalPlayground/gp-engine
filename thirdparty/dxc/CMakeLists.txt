@@ -35,8 +35,8 @@ gpStartThirdparty("dxc" VERSION "1.9.2609")
   gpThirdpartyBinary(
     PLATFORMS Windows
     COMPILERS MSVC Clang Clang-CL
-    URL  "https://github.com/GraphicalPlayground/gp-thirdparties/releases/download/dxc-1.9.2609/dxc-1.9.2609-windows-x64.rar"
-    HASH "SHA256=48f055fcd731ffaf561cb52eca06302068bfb98ae2eb403df1e4edf24bbd9a33"
+    URL  "https://github.com/GraphicalPlayground/gp-thirdparties/releases/download/dxc-1.9.2609/dxc-1.9.2609-windows-x64.zip"
+    HASH "SHA256=a917f8efe688ec8ee74eb71f502a68ab84e3ab2c816922696a70a22f34285d1c"
   )
 
   # Binary fallback: macOS uses LunarG Vulkan SDK, but we can also provide a binary fallback for convenience.
@@ -44,6 +44,6 @@ gpStartThirdparty("dxc" VERSION "1.9.2609")
     PLATFORMS macOS
     COMPILERS Clang
     URL  "https://github.com/GraphicalPlayground/gp-thirdparties/releases/download/dxc-1.9.2609/dxc-1.9.2609-macos-arm64.tar.gz"
-    HASH "SHA256=c0b0a24d20e34a4bbdf0b8f4c6cf509f291b36dea5a7c2c72e58148dad80be2d"
+    HASH "SHA256=56141688d291f851713f9a9e64c8206cc864de851350236a37b5920d2211e9bb"
   )
 gpEndThirdparty()
