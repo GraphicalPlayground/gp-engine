@@ -4,6 +4,6 @@
 
 include(gp-build-tool)
 
-gpStartModule(parser/obj)
+gpStartModule(cooker/obj)
   gpAddDependency(PUBLIC core)
 gpEndModule()

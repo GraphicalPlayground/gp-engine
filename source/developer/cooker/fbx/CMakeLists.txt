@@ -4,6 +4,6 @@
 
 include(gp-build-tool)
 
-gpStartModule(parser/fbx)
+gpStartModule(cooker/fbx)
   gpAddDependency(PUBLIC core)
 gpEndModule()
