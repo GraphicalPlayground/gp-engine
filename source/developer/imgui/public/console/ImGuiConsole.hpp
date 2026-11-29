@@ -13,7 +13,7 @@
 #include "containers/strings/String.hpp"     // IWYU pragma: keep
 #include "containers/views/StringView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"                   // IWYU pragma: keep
-#include "ImGuiPlugin.hpp"
+#include "ImGui.hpp"
 
 struct ImGuiInputTextCallbackData;
 
@@ -34,7 +34,7 @@ namespace gp::imgui
 ///          whole completion/history model is unit-testable headlessly without a GPU or even an ImGui frame.
 /// @note Main thread only. The console manager must outlive the widget. Suggestion views point into the manager's
 ///       registry and are rebuilt on every query change.
-class GP_PLUGIN_IMGUI_API ImGuiConsole final
+class GP_IMGUI_API ImGuiConsole final
 {
 public:
     /// @brief Size of the inline UTF-8 input buffer, including the null terminator.

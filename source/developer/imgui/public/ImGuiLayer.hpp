@@ -9,9 +9,9 @@
 #include "core/ResourceForward.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
 #include "HALForward.hpp"
+#include "ImGui.hpp"
 #include "ImGuiForward.hpp"
 #include "ImGuiLayerDesc.hpp"
-#include "ImGuiPlugin.hpp"
 #include "memory/pointers/UniquePtr.hpp"
 #include "platform/ImGuiHALPlatform.hpp"
 #include "renderer/ImGuiRHIRenderer.hpp"
@@ -32,7 +32,7 @@ namespace gp::imgui
 ///          example rendering ImGui into an offscreen texture, or multiple contexts for in-world UI).
 /// @note The context created by the layer is made current during `initialize()` and stays current until
 ///       `shutdown()`. Code that juggles several contexts should call `makeCurrent()` before using ImGui.
-class GP_PLUGIN_IMGUI_API ImGuiLayer final
+class GP_IMGUI_API ImGuiLayer final
 {
 public:
     /// @brief Constructs an inactive layer.

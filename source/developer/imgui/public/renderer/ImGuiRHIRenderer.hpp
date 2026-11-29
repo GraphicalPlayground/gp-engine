@@ -8,8 +8,8 @@
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "core/ResourceForward.hpp"
 #include "CoreMinimal.hpp"                // IWYU pragma: keep
+#include "ImGui.hpp"
 #include "ImGuiForward.hpp"
-#include "ImGuiPlugin.hpp"
 #include "maths/color/PixelFormatEnums.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "pipeline/PipelineForward.hpp"
@@ -37,7 +37,7 @@ namespace gp::imgui
 ///          `toTextureId()` are borrowed and must stay alive (and in an SRV state) until the frame is submitted.
 /// @note Requires the Vulkan RHI: shaders are embedded as pre-compiled `'GPVS'` SPIR-V blobs. `initialize()` fails
 ///       gracefully on other backends. All methods must run on the thread recording the immediate command list.
-class GP_PLUGIN_IMGUI_API ImGuiRHIRenderer final
+class GP_IMGUI_API ImGuiRHIRenderer final
 {
 public:
     /// @brief Constructs an uninitialized renderer.

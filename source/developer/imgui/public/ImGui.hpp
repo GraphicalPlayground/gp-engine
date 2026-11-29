@@ -7,11 +7,11 @@
 #include "CoreMinimal.hpp"
 
 #if GP_IS_MONOLITHIC
-    #define GP_PLUGIN_IMGUI_API
+    #define GP_IMGUI_API
 #else
-    #if defined(GP_PLUGIN_IMGUI_EXPORTS)
-        #define GP_PLUGIN_IMGUI_API GP_DLLEXPORT
+    #if defined(GP_IMGUI_EXPORTS)
+        #define GP_IMGUI_API GP_DLLEXPORT
     #else
-        #define GP_PLUGIN_IMGUI_API GP_DLLIMPORT
+        #define GP_IMGUI_API GP_DLLIMPORT
     #endif
 #endif

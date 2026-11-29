@@ -7,8 +7,8 @@
 #include "containers/ContainerForward.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
 #include "HALForward.hpp"
+#include "ImGui.hpp"
 #include "ImGuiForward.hpp"
-#include "ImGuiPlugin.hpp"
 #include "platform/ImGuiPlatformDesc.hpp"
 #include "window/CursorEnums.hpp"
 
@@ -34,7 +34,7 @@ namespace gp::imgui
 ///          the same ordered input stream as the rest of the engine, with no second event pump.
 /// @note All methods must run on the thread that owns the ImGui context (the Game/Main thread in `gp-engine`).
 ///       The ImGui context targeted is the one current at `initialize()` time.
-class GP_PLUGIN_IMGUI_API ImGuiHALPlatform final
+class GP_IMGUI_API ImGuiHALPlatform final
 {
 public:
     /// @brief Constructs an uninitialized platform backend.
