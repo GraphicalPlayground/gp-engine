@@ -2,9 +2,9 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-#include "containers/arrays/Vector.hpp"
+#include "containers/arrays/Vector.hpp"    // IWYU pragma: keep
 #include "containers/maps/Map.hpp"
-#include "containers/strings/String.hpp"
+#include "containers/strings/String.hpp"   // IWYU pragma: keep
 #include "memory/allocators/LinearAllocator.hpp"
 #include "memory/allocators/ThreadScratchAllocator.hpp"
 #include <gtest/gtest.h>
