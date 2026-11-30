@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "containers/maps/CompactMap.hpp"
-#include "containers/arrays/Vector.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "containers/strings/String.hpp"
 #include "memory/allocators/LinearAllocator.hpp"
 #include "memory/allocators/ThreadScratchAllocator.hpp"
