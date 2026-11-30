@@ -5,7 +5,7 @@
 #pragma once
 
 #include "CoreMinimal.hpp"
-#include <compare>
+#include <compare>   // IWYU pragma: keep
 
 namespace gp
 {
