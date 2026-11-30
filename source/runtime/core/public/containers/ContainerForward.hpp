@@ -17,6 +17,10 @@ template <typename InT, bool InAllowDuplicateKeys = false>
 struct DefaultKeyFunctions;
 template <typename InKeyType, typename InValueType, bool InAllowDuplicateKeys>
 struct DefaultMapHashtableKeyFunctions;
+template <typename InKeyType>
+struct DefaultHash;
+template <typename InKeyType>
+struct DefaultEqual;
 template <typename InT = void>
 struct Less;
 
@@ -168,42 +172,383 @@ using ConstVectorView64 = container::VectorView<const InT>;
 
 /// @section Map related forward declarations
 
+struct MapSlotId;
+
 template <
     typename InKeyType,
     typename InValueType,
-    typename InSetAllocator = gp::memory::DefaultAllocator,
-    typename InKeyFunctions = container::DefaultMapHashtableKeyFunctions<InKeyType, InValueType, false>>
-class SparseMap;
-template <
-    typename InKeyType,
-    typename InValueType,
-    typename InSetAllocator = gp::memory::DefaultAllocator,
-    typename InKeyFunctions = container::DefaultMapHashtableKeyFunctions<InKeyType, InValueType, false>>
-class CompactMap;
-template <
-    typename InKeyType,
-    typename InValueType,
-    typename InSetAllocator = gp::memory::DefaultAllocator,
-    typename InKeyFunctions = container::DefaultMapHashtableKeyFunctions<InKeyType, InValueType, false>>
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InAllocator = gp::memory::DefaultAllocator>
 class Map;
+
 template <
     typename InKeyType,
     typename InValueType,
-    typename InSetAllocator = gp::memory::DefaultAllocator,
-    typename InKeyFunctions = container::DefaultMapHashtableKeyFunctions<InKeyType, InValueType, true>>
-class SparseMultiMap;
-template <
-    typename InKeyType,
-    typename InValueType,
-    typename InSetAllocator = gp::memory::DefaultAllocator,
-    typename InKeyFunctions = container::DefaultMapHashtableKeyFunctions<InKeyType, InValueType, true>>
-class CompactMultiMap;
-template <
-    typename InKeyType,
-    typename InValueType,
-    typename InSetAllocator = gp::memory::DefaultAllocator,
-    typename InKeyFunctions = container::DefaultMapHashtableKeyFunctions<InKeyType, InValueType, true>>
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InAllocator = gp::memory::DefaultAllocator>
 class MultiMap;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InAllocator = gp::memory::DefaultAllocator>
+class CompactMap;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InAllocator = gp::memory::DefaultAllocator>
+class CompactMultiMap;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InAllocator = gp::memory::DefaultAllocator>
+class SparseMap;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InAllocator = gp::memory::DefaultAllocator>
+class SparseMultiMap;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using ScratchMap = Map<InKeyType, InValueType, InHash, InEqual, gp::memory::ThreadScratchAllocator>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using PolymorphicMap = Map<InKeyType, InValueType, InHash, InEqual, gp::memory::PolymorphicAllocator>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InFallbackAllocator = gp::memory::DefaultAllocator>
+using InlineMap =
+    Map<InKeyType,
+        InValueType,
+        InHash,
+        InEqual,
+        gp::memory::InlineAllocator<
+            InCapacityBytes,
+            static_cast<gp::UInt32>(
+                (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType)) > 16u
+                    ? (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType))
+                    : 16u
+            ),
+            InFallbackAllocator>>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using FixedMap =
+    Map<InKeyType,
+        InValueType,
+        InHash,
+        InEqual,
+        gp::memory::FixedBufferAllocator<
+            InCapacityBytes,
+            static_cast<gp::UInt32>(
+                (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType)) > 16u
+                    ? (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType))
+                    : 16u
+            )>>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using ScratchMultiMap = MultiMap<InKeyType, InValueType, InHash, InEqual, gp::memory::ThreadScratchAllocator>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using PolymorphicMultiMap = MultiMap<InKeyType, InValueType, InHash, InEqual, gp::memory::PolymorphicAllocator>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InFallbackAllocator = gp::memory::DefaultAllocator>
+using InlineMultiMap = MultiMap<
+    InKeyType,
+    InValueType,
+    InHash,
+    InEqual,
+    gp::memory::InlineAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(
+            (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType)) > 16u
+                ? (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType))
+                : 16u
+        ),
+        InFallbackAllocator>>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using FixedMultiMap = MultiMap<
+    InKeyType,
+    InValueType,
+    InHash,
+    InEqual,
+    gp::memory::FixedBufferAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(
+            (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType)) > 16u
+                ? (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType))
+                : 16u
+        )>>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using ScratchCompactMap = CompactMap<InKeyType, InValueType, InHash, InEqual, gp::memory::ThreadScratchAllocator>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using PolymorphicCompactMap = CompactMap<InKeyType, InValueType, InHash, InEqual, gp::memory::PolymorphicAllocator>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InFallbackAllocator = gp::memory::DefaultAllocator>
+using InlineCompactMap = CompactMap<
+    InKeyType,
+    InValueType,
+    InHash,
+    InEqual,
+    gp::memory::InlineAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(
+            (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType)) > 16u
+                ? (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType))
+                : 16u
+        ),
+        InFallbackAllocator>>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using FixedCompactMap = CompactMap<
+    InKeyType,
+    InValueType,
+    InHash,
+    InEqual,
+    gp::memory::FixedBufferAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(
+            (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType)) > 16u
+                ? (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType))
+                : 16u
+        )>>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using ScratchCompactMultiMap =
+    CompactMultiMap<InKeyType, InValueType, InHash, InEqual, gp::memory::ThreadScratchAllocator>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using PolymorphicCompactMultiMap =
+    CompactMultiMap<InKeyType, InValueType, InHash, InEqual, gp::memory::PolymorphicAllocator>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InFallbackAllocator = gp::memory::DefaultAllocator>
+using InlineCompactMultiMap = CompactMultiMap<
+    InKeyType,
+    InValueType,
+    InHash,
+    InEqual,
+    gp::memory::InlineAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(
+            (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType)) > 16u
+                ? (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType))
+                : 16u
+        ),
+        InFallbackAllocator>>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using FixedCompactMultiMap = CompactMultiMap<
+    InKeyType,
+    InValueType,
+    InHash,
+    InEqual,
+    gp::memory::FixedBufferAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(
+            (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType)) > 16u
+                ? (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType))
+                : 16u
+        )>>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using ScratchSparseMap = SparseMap<InKeyType, InValueType, InHash, InEqual, gp::memory::ThreadScratchAllocator>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using PolymorphicSparseMap = SparseMap<InKeyType, InValueType, InHash, InEqual, gp::memory::PolymorphicAllocator>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InFallbackAllocator = gp::memory::DefaultAllocator>
+using InlineSparseMap = SparseMap<
+    InKeyType,
+    InValueType,
+    InHash,
+    InEqual,
+    gp::memory::InlineAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(
+            (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType)) > 16u
+                ? (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType))
+                : 16u
+        ),
+        InFallbackAllocator>>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using FixedSparseMap = SparseMap<
+    InKeyType,
+    InValueType,
+    InHash,
+    InEqual,
+    gp::memory::FixedBufferAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(
+            (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType)) > 16u
+                ? (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType))
+                : 16u
+        )>>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using ScratchSparseMultiMap =
+    SparseMultiMap<InKeyType, InValueType, InHash, InEqual, gp::memory::ThreadScratchAllocator>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using PolymorphicSparseMultiMap =
+    SparseMultiMap<InKeyType, InValueType, InHash, InEqual, gp::memory::PolymorphicAllocator>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InFallbackAllocator = gp::memory::DefaultAllocator>
+using InlineSparseMultiMap = SparseMultiMap<
+    InKeyType,
+    InValueType,
+    InHash,
+    InEqual,
+    gp::memory::InlineAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(
+            (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType)) > 16u
+                ? (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType))
+                : 16u
+        ),
+        InFallbackAllocator>>;
+
+template <
+    typename InKeyType,
+    typename InValueType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using FixedSparseMultiMap = SparseMultiMap<
+    InKeyType,
+    InValueType,
+    InHash,
+    InEqual,
+    gp::memory::FixedBufferAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(
+            (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType)) > 16u
+                ? (alignof(InKeyType) > alignof(InValueType) ? alignof(InKeyType) : alignof(InValueType))
+                : 16u
+        )>>;
 
 template <
     typename InKeyType,
