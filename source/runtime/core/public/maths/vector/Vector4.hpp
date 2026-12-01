@@ -9,7 +9,7 @@
 #include "CoreMinimal.hpp"
 #include "maths/base/Constants.hpp"
 #include "maths/base/Scalar.hpp"
-#include "maths/base/Tresholds.hpp"
+#include "maths/base/Thresholds.hpp"
 #include "maths/MathForward.hpp"
 
 namespace gp::math
@@ -546,7 +546,7 @@ public:
     /// @brief Checks if the vector is normalized within a given tolerance.
     /// @param[in] tolerance The tolerance for the comparison.
     /// @return True if the vector is normalized within the tolerance, false otherwise.
-    [[nodiscard]] constexpr bool isNormalized(const T tolerance = Tresholds<T>::vectorNormalized) const noexcept
+    [[nodiscard]] constexpr bool isNormalized(const T tolerance = Thresholds<T>::vectorNormalized) const noexcept
     {
         return isUnit(tolerance);
     }
