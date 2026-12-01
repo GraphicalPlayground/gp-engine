@@ -1,0 +1,144 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground.com/legal
+// mailto:support AT graphical-playground DOT com
+
+#pragma once
+
+#include "CoreMinimal.hpp"
+#include "maths/simd/matrix/MatrixCommon.hpp"   // IWYU pragma: keep
+#include "maths/simd/SimdArg.hpp"
+#include "maths/simd/SimdConfig.hpp"
+#include "maths/simd/SimdTypes.hpp"
+#include "maths/simd/vector/Vector4D.hpp"
+#include <limits>
+
+namespace gp::simd
+{
+
+/// @brief Returns the double-precision 2x2 identity matrix `[1, 0, 0, 1]`.
+[[nodiscard]] GP_FORCEINLINE Matrix2x2D GP_SIMD_CALL matrix2x2IdentityD() noexcept
+{
+    return Matrix2x2D{ vectorSet(1.0, 0.0, 0.0, 1.0) };
+}
+
+/// @brief Constructs a `Matrix2x2D` from scalar row-major entries `[m00, m01; m10, m11]`.
+[[nodiscard]] GP_FORCEINLINE Matrix2x2D GP_SIMD_CALL
+    matrix2x2Set(const gp::Float64 m00, const gp::Float64 m01, const gp::Float64 m10, const gp::Float64 m11) noexcept
+{
+    return Matrix2x2D{ vectorSet(m00, m01, m10, m11) };
+}
+
+/// @brief Constructs a `Matrix2x2D` directly from a packed `Vector4D` `[m00, m01, m10, m11]`.
+[[nodiscard]] GP_FORCEINLINE constexpr Matrix2x2D GP_SIMD_CALL matrix2x2Set(Vector4DArg xy) noexcept
+{
+    return Matrix2x2D{ xy };
+}
+
+/// @brief Loads a `Matrix2x2D` from 4 unaligned `Float64` values `[m00, m01, m10, m11]`.
+[[nodiscard]] GP_FORCEINLINE Matrix2x2D GP_SIMD_CALL matrix2x2Load(const gp::Float64* const input) noexcept
+{
+    return Matrix2x2D{ vectorLoad(input) };
+}
+
+/// @brief Loads a `Matrix2x2D` from a packed `Float4D`.
+[[nodiscard]] GP_FORCEINLINE Matrix2x2D GP_SIMD_CALL matrix2x2Load(const Float4D* const input) noexcept
+{
+    return Matrix2x2D{ vectorLoad(input) };
+}
+
+/// @brief Stores a `Matrix2x2D` to 4 unaligned `Float64` values `[m00, m01, m10, m11]`.
+GP_FORCEINLINE void GP_SIMD_CALL matrix2x2Store(Matrix2x2DArg input, gp::Float64* const output) noexcept
+{
+    vectorStore(input.xy, output);
+}
+
+/// @brief Stores a `Matrix2x2D` into a packed `Float4D`.
+GP_FORCEINLINE void GP_SIMD_CALL matrix2x2Store(Matrix2x2DArg input, Float4D* const output) noexcept
+{
+    vectorStore(input.xy, output);
+}
+
+/// @brief Widening cast from `Matrix2x2F` to `Matrix2x2D`.
+[[nodiscard]] GP_FORCEINLINE Matrix2x2D GP_SIMD_CALL matrix2x2Cast(Matrix2x2FArg input) noexcept
+{
+    return Matrix2x2D{ vectorCast(input.xy) };
+}
+
+/// @brief Multiplies two 2x2 matrices: `result = lhs * rhs` (row-major).
+[[nodiscard]] GP_FORCEINLINE Matrix2x2D GP_SIMD_CALL matrix2x2Mul(Matrix2x2DArg lhs, Matrix2x2DArg rhs) noexcept
+{
+    const Vector4D a00a10 = vectorMix<Mix4::X, Mix4::X, Mix4::Z, Mix4::Z>(lhs.xy, lhs.xy);
+    const Vector4D b00b01 = vectorMix<Mix4::X, Mix4::Y, Mix4::X, Mix4::Y>(rhs.xy, rhs.xy);
+    const Vector4D a01a11 = vectorMix<Mix4::Y, Mix4::Y, Mix4::W, Mix4::W>(lhs.xy, lhs.xy);
+    const Vector4D b10b11 = vectorMix<Mix4::Z, Mix4::W, Mix4::Z, Mix4::W>(rhs.xy, rhs.xy);
+    return Matrix2x2D{ vectorMulAdd(a01a11, b10b11, vectorMul(a00a10, b00b01)) };
+}
+
+/// @brief Multiplies a 2D row vector `[vx, vy]` by a 2x2 matrix: `[vx*m00 + vy*m10, vx*m01 + vy*m11, 0, 0]`.
+[[nodiscard]] GP_FORCEINLINE Vector4D GP_SIMD_CALL matrix2x2MulVector2(Vector4DArg vec2, Matrix2x2DArg mtx) noexcept
+{
+    const Vector4D vx = vectorDupX(vec2);
+    const Vector4D vy = vectorDupY(vec2);
+    const Vector4D row0 = mtx.xy;
+    const Vector4D row1 = vectorMix<Mix4::Z, Mix4::W, Mix4::Z, Mix4::W>(mtx.xy, mtx.xy);
+    const Vector4D res = vectorMulAdd(vy, row1, vectorMul(vx, row0));
+    return vectorMix<Mix4::X, Mix4::Y, Mix4::C, Mix4::D>(res, vectorZeroD());
+}
+
+/// @brief Transposes a 2x2 matrix: `[m00, m10, m01, m11]`.
+[[nodiscard]] GP_FORCEINLINE Matrix2x2D GP_SIMD_CALL matrix2x2Transpose(Matrix2x2DArg input) noexcept
+{
+    return Matrix2x2D{ vectorMix<Mix4::X, Mix4::Z, Mix4::Y, Mix4::W>(input.xy, input.xy) };
+}
+
+/// @brief Computes the determinant `m00 * m11 - m01 * m10`.
+[[nodiscard]] GP_FORCEINLINE ScalarD GP_SIMD_CALL matrix2x2Determinant(Matrix2x2DArg input) noexcept
+{
+    const Vector4D swapped = vectorMix<Mix4::W, Mix4::Z, Mix4::Y, Mix4::X>(input.xy, input.xy);
+    const Vector4D prod = vectorMul(input.xy, swapped);
+    return scalarSub(vectorGetXAsScalar(prod), vectorGetYAsScalar(prod));
+}
+
+/// @brief Computes the adjugate matrix `[m11, -m01, -m10, m00]`.
+[[nodiscard]] GP_FORCEINLINE Matrix2x2D GP_SIMD_CALL matrix2x2Adjugate(Matrix2x2DArg input) noexcept
+{
+    const Vector4D swapped = vectorMix<Mix4::W, Mix4::Y, Mix4::Z, Mix4::X>(input.xy, input.xy);
+    return Matrix2x2D{ vectorMul(swapped, vectorSet(1.0, -1.0, -1.0, 1.0)) };
+}
+
+/// @brief Inverts a 2x2 matrix (undefined if singular).
+[[nodiscard]] GP_FORCEINLINE Matrix2x2D GP_SIMD_CALL matrix2x2Inverse(Matrix2x2DArg input) noexcept
+{
+    const Matrix2x2D adj = matrix2x2Adjugate(input);
+    const ScalarD invDet = scalarReciprocal(matrix2x2Determinant(input));
+    return Matrix2x2D{ vectorMul(adj.xy, vectorSet(invDet)) };
+}
+
+/// @brief Safely inverts a 2x2 matrix, returning `fallback` if `|det(input)| <= threshold`.
+[[nodiscard]] GP_FORCEINLINE Matrix2x2D GP_SIMD_CALL matrix2x2Inverse(
+    Matrix2x2DArg input, Matrix2x2DArg fallback, const gp::Float64 threshold = (std::numeric_limits<gp::Float64>::min)()
+) noexcept
+{
+    const ScalarD det = matrix2x2Determinant(input);
+    if (scalarCast(scalarAbs(det)) <= threshold)
+    {
+        return fallback;
+    }
+    const Matrix2x2D adj = matrix2x2Adjugate(input);
+    return Matrix2x2D{ vectorMul(adj.xy, vectorSet(scalarReciprocal(det))) };
+}
+
+/// @brief Returns `true` if all four entries of `lhs` and `rhs` are within `threshold`.
+[[nodiscard]] GP_FORCEINLINE bool GP_SIMD_CALL
+    matrix2x2NearEqual(Matrix2x2DArg lhs, Matrix2x2DArg rhs, const gp::Float64 threshold = 1.0e-5) noexcept
+{
+    return vectorAllNearEqual(lhs.xy, rhs.xy, threshold);
+}
+
+/// @brief Returns `true` if all four entries of `input` are finite.
+[[nodiscard]] GP_FORCEINLINE bool GP_SIMD_CALL matrix2x2IsFinite(Matrix2x2DArg input) noexcept
+{
+    return vectorIsFinite(input.xy);
+}
+
+}   // namespace gp::simd
