@@ -10,7 +10,7 @@
 #include "memory/allocators/LinearAllocator.hpp"
 #include "memory/allocators/ThreadScratchAllocator.hpp"
 #include "memory/pointers/UniquePtr.hpp"
-#include <cstdint>
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::tests
@@ -907,13 +907,13 @@ TEST(MapAlignmentAndEngineTypesTest, OverAlignedValuesAndNameKeys)
 
     const CacheLineAlignedValue* const heroPtr = map.findPtr(heroName);
     ASSERT_NE(heroPtr, nullptr);
-    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(heroPtr) % 64u, 0u);
+    EXPECT_EQ(reinterpret_cast<gp::UIntPtr>(heroPtr) % 64u, 0u);
     EXPECT_EQ(heroPtr->a, 1u);
     EXPECT_EQ(heroPtr->b, 2u);
 
     const CacheLineAlignedValue* const bossPtr = map.findPtr(bossName);
     ASSERT_NE(bossPtr, nullptr);
-    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(bossPtr) % 64u, 0u);
+    EXPECT_EQ(reinterpret_cast<gp::UIntPtr>(bossPtr) % 64u, 0u);
     EXPECT_EQ(bossPtr->a, 3u);
     EXPECT_EQ(bossPtr->b, 4u);
 }
@@ -981,7 +981,7 @@ TEST(MapSelfCritiqueTest, RehashOverflowFailsGracefullyAndPreservesData)
           { 2, 20 }
     }
     );
-    EXPECT_FALSE(map.rehash(std::numeric_limits<gp::USize>::max()));
+    EXPECT_FALSE(map.rehash(gp::NumericLimits<gp::USize>::max()));
     EXPECT_EQ(map.size(), 2u);
     EXPECT_EQ(map.at(1), 10);
     EXPECT_EQ(map.at(2), 20);
@@ -1077,6 +1077,38 @@ TEST(MapSelfCritiqueTest, RelocatabilityTraitsMatchAllocatorStorageSemantics)
     {
         EXPECT_EQ(buckets[static_cast<gp::USize>(i)].at(i), i * 10);
     }
+}
+
+TEST(MapSelfCritiqueTest, ReserveOverflowFixedCopyPeakMemoryAndCStringHeterogeneous)
+{
+    gp::Map<gp::String, gp::Int32> map;
+    map["hero"] = 10;
+    EXPECT_FALSE(map.reserve(gp::NumericLimits<gp::USize>::max()));
+    EXPECT_EQ(map.size(), 1u);
+    EXPECT_EQ(map.at("hero"), 10);
+
+    EXPECT_TRUE(map.tryEmplace("npc", 20).second);
+    EXPECT_FALSE(map.insertOrAssign("npc", 25).second);
+    EXPECT_EQ(map.findOrAdd("boss", 99), 99);
+    EXPECT_EQ(map.at("npc"), 25);
+
+    // FixedMap copy-assignment resets old buffer before reserving larger target so peak memory stays within budget!
+    // 15-slot table = 152 B; 31-slot table = 296 B; 152 + 296 = 448 B > 384 B, so dst=src only fits by resetting first!
+    gp::FixedMap<gp::Int32, gp::Int32, 384u> dst;
+    (void)dst.insert(1, 100);
+
+    gp::FixedMap<gp::Int32, gp::Int32, 384u> src;
+    ASSERT_TRUE(src.reserve(20u));
+    for (gp::Int32 i = 0; i < 20; ++i)
+    {
+        (void)src.insert(i, i * 10);
+    }
+    const gp::USize srcSize = src.size();
+    ASSERT_EQ(srcSize, 20u);
+
+    dst = src;
+    EXPECT_EQ(dst.size(), srcSize);
+    EXPECT_EQ(dst, src);
 }
 
 }   // namespace gp::tests
