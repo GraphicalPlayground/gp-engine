@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "Concepts/Concepts.hpp"   // IWYU pragma: keep
+#include "concepts/Concepts.hpp"   // IWYU pragma: keep
 #include "SimdTypes.hpp"
 
 namespace gp::concepts
@@ -35,11 +35,12 @@ concept IsSimdTransform = IsSameAs<T, gp::simd::VQF> || IsSameAs<T, gp::simd::VQ
                           IsSameAs<T, gp::simd::VQSD> || IsSameAs<T, gp::simd::VQVF> || IsSameAs<T, gp::simd::VQVD> ||
                           IsSameAs<T, gp::simd::VQMF> || IsSameAs<T, gp::simd::VQMD>;
 
-/// @brief Matches any SIMD matrix type (`Matrix3x3*`, `Matrix3x4*`, `Matrix4x4*`).
+/// @brief Matches any SIMD matrix type (`Matrix2x2*`, `Matrix3x3*`, `Matrix3x4*`, `Matrix4x4*`).
 template <typename T>
 concept IsSimdMatrix =
-    IsSameAs<T, gp::simd::Matrix3x3F> || IsSameAs<T, gp::simd::Matrix3x3D> || IsSameAs<T, gp::simd::Matrix3x4F> ||
-    IsSameAs<T, gp::simd::Matrix3x4D> || IsSameAs<T, gp::simd::Matrix4x4F> || IsSameAs<T, gp::simd::Matrix4x4D>;
+    IsSameAs<T, gp::simd::Matrix2x2F> || IsSameAs<T, gp::simd::Matrix2x2D> || IsSameAs<T, gp::simd::Matrix3x3F> ||
+    IsSameAs<T, gp::simd::Matrix3x3D> || IsSameAs<T, gp::simd::Matrix3x4F> || IsSameAs<T, gp::simd::Matrix3x4D> ||
+    IsSameAs<T, gp::simd::Matrix4x4F> || IsSameAs<T, gp::simd::Matrix4x4D>;
 
 /// @brief Matches any unaligned packed floating-point storage type (`Float2*` through `Float4*`).
 template <typename T>
