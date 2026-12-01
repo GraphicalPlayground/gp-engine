@@ -10,6 +10,7 @@
 #include "hashing/HashingConcepts.hpp"
 #include "hashing/HashOf.hpp"
 #include <type_traits>
+#include <utility>
 
 namespace gp::container
 {
@@ -31,7 +32,7 @@ concept IsCompatibleStringQuery =
      gp::concepts::IsSameAs<typename std::remove_cvref_t<InQueryType>::ValueType, InCharT>) ||
     (gp::concepts::IsRawPointer<std::remove_cvref_t<InQueryType>> &&
      gp::concepts::IsSameAs<std::remove_cv_t<std::remove_pointer_t<std::remove_cvref_t<InQueryType>>>, InCharT>) ||
-    (std::is_array_v<std::remove_cvref_t<InQueryType>> &&
+    (gp::concepts::IsArray<std::remove_cvref_t<InQueryType>> &&
      gp::concepts::IsSameAs<std::remove_cv_t<std::remove_extent_t<std::remove_cvref_t<InQueryType>>>, InCharT>);
 
 /// @brief Converts a compatible string query (`BasicString`, `BasicStringView`, `BasicFixedString`, or `const CharT*`)
@@ -61,6 +62,29 @@ template <gp::concepts::IsCharacter InCharT, typename InQueryType>
 template <typename InFunctor>
 concept IsTransparentFunctor = requires { typename std::remove_cvref_t<InFunctor>::IsTransparent; } ||
                                requires { typename std::remove_cvref_t<InFunctor>::is_transparent; };
+
+/// @brief Concept satisfied by types that can be exchanged via move construction and move assignment.
+/// @tparam InT Candidate type.
+template <typename InT>
+concept IsMoveSwappable = gp::concepts::IsMoveConstructible<InT> && gp::concepts::IsMoveAssignable<InT>;
+
+/// @brief Exchanges two values using move semantics without pulling in `<algorithm>` or `std::swap`.
+/// @tparam InT Movable value type.
+/// @param[in,out] lhs First value.
+/// @param[in,out] rhs Second value.
+template <IsMoveSwappable InT>
+GP_FORCEINLINE_HINT constexpr void swapValues(InT& lhs, InT& rhs) noexcept
+{
+    InT temp(std::move(lhs));
+    lhs = std::move(rhs);
+    rhs = std::move(temp);
+}
+
+/// @brief Concept verifying that `InTarget&` can be assigned from `InSource`.
+/// @tparam InTarget Destination value type.
+/// @tparam InSource Source expression type.
+template <typename InTarget, typename InSource>
+concept IsAssignableValue = requires(InTarget& dst, InSource&& src) { dst = std::forward<InSource>(src); };
 
 }   // namespace detail
 
