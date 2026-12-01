@@ -177,6 +177,14 @@ public:
     /// @return Sum of diagonal elements.
     [[nodiscard]] constexpr T trace() const noexcept;
 
+    /// @brief Extracts the per-axis scale magnitudes (Euclidean lengths of columns 0, 1, 2).
+    /// @return 3D scale vector `(||col0||, ||col1||, ||col2||)`.
+    [[nodiscard]] Vector3<T> getScale() const noexcept;
+
+    /// @brief Returns a copy with column scale removed (columns normalized to unit length).
+    /// @return Scale-free 3x3 basis matrix.
+    [[nodiscard]] Matrix3x3<T> removeScale() const noexcept;
+
     /// @brief Returns the transpose of this matrix.
     /// @return Transposed `Matrix3x3<T>`.
     [[nodiscard]] constexpr Matrix3x3<T> transposed() const noexcept;
