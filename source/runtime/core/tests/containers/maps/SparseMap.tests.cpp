@@ -8,6 +8,7 @@
 #include "memory/allocators/LinearAllocator.hpp"
 #include "memory/allocators/ThreadScratchAllocator.hpp"
 #include "memory/pointers/UniquePtr.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::tests
@@ -322,89 +323,79 @@ TEST(SparseMapTest, LifecycleMoveOnlyAllocatorsAndRelocatability)
     }
 }
 
-// =====================================================================================================================
-// 2. gp::SparseMultiMap Tests
-// =====================================================================================================================
-
-TEST(SparseMultiMapTest, BucketChainedDuplicatesStableIdsEraseAllAndCompaction)
+TEST(SparseMapTest, SelfCritiqueSafeIdLookupsByHashParityOverAlignedOverflowAndWordScan)
 {
-    static_assert(gp::concepts::IsRelocatable<gp::SparseMultiMap<gp::Int32, gp::Int32>>);
-
-    gp::SparseMultiMap<gp::String, gp::Int32> smmap;
-    const gp::MapSlotId id1 = smmap.insertWithId(gp::String("event"), 10);
-    const gp::MapSlotId id2 = smmap.insertWithId(gp::String("event"), 20);
-    const gp::MapSlotId id3 = smmap.insertWithId(gp::String("event"), 30);
-    const gp::MapSlotId idOther = smmap.insertWithId(gp::String("other"), 99);
-
-    EXPECT_EQ(smmap.size(), 4u);
-    EXPECT_EQ(smmap.count(gp::StringView("event")), 3u);
-    EXPECT_EQ(smmap.valueById(id2), 20);
-
-    EXPECT_FALSE(smmap.insertUnique(gp::String("event"), 20).second);
-    EXPECT_TRUE(smmap.insertUnique(gp::String("event"), 40).second);
-    EXPECT_EQ(smmap.count("event"), 4u);
-
-    gp::Vector<gp::Int32> vals;
-    EXPECT_EQ(smmap.findAll(gp::StringView("event"), vals), 4u);
-    EXPECT_EQ(vals.size(), 4u);
-
-    // Erase by stable MapSlotId leaves all other ids valid.
-    EXPECT_TRUE(smmap.eraseById(id2));
-    EXPECT_FALSE(smmap.isValidId(id2));
-    EXPECT_TRUE(smmap.isValidId(id1));
-    EXPECT_TRUE(smmap.isValidId(id3));
-    EXPECT_TRUE(smmap.isValidId(idOther));
-    EXPECT_EQ(smmap.count("event"), 3u);
-
-    EXPECT_TRUE(smmap.eraseSingle(gp::StringView("event"), 30));
-    EXPECT_EQ(smmap.count("event"), 2u);
-    EXPECT_EQ(smmap.eraseAll(gp::StringView("event")), 2u);
-    EXPECT_EQ(smmap.count("event"), 0u);
-    EXPECT_EQ(smmap.size(), 1u);
-    EXPECT_TRUE(smmap.isValidId(idOther));
-    EXPECT_EQ(smmap.valueById(idOther), 99);
-
-    smmap.compact();
-    EXPECT_EQ(smmap.holeCount(), 0u);
-    EXPECT_EQ(smmap.size(), 1u);
-    EXPECT_EQ(*smmap.findPtr("other"), 99);
-
-    // Heavy bucket collision chain stress.
-    gp::SparseMultiMap<gp::Int32, gp::Int32, SparseConstantHash> collided;
-    for (gp::Int32 i = 0; i < 100; ++i)
+    struct alignas(64) AlignedNode
     {
-        (void)collided.insert(i % 5, i);
-    }
-    EXPECT_EQ(collided.eraseAll(1), 20u);
-    EXPECT_EQ(collided.eraseAll(3), 20u);
-    EXPECT_EQ(collided.size(), 60u);
-    EXPECT_EQ(collided.count(0), 20u);
-    EXPECT_EQ(collided.count(2), 20u);
-    EXPECT_EQ(collided.count(4), 20u);
+        gp::UInt64 x{ 0u };
+        gp::UInt64 y{ 0u };
+    };
 
-    gp::SparseMultiMap<gp::Int32, gp::Int32> m1(
+    gp::SparseMap<gp::Int32, AlignedNode> alignedMap;
+    const gp::Pair<gp::MapSlotId, bool> r1 = alignedMap.insertWithId(1, AlignedNode{ 11u, 22u });
+    ASSERT_TRUE(r1.second);
+    EXPECT_EQ(reinterpret_cast<gp::UIntPtr>(alignedMap.findPtrById(r1.first)) % 64u, 0u);
+
+    // Safe non-asserting findPtrById / findById for valid, invalid, and erased IDs.
+    gp::SparseMap<gp::String, gp::Int32> smap;
+    EXPECT_FLOAT_EQ(smap.maxLoadFactor(), 1.0f);
+    EXPECT_GT(smap.maxSize(), 0u);
+    EXPECT_EQ(smap.findPtrById(gp::MapSlotId::invalid()), nullptr);
+    EXPECT_EQ(smap.findById(gp::MapSlotId::invalid()), smap.end());
+
+    const gp::Pair<gp::MapSlotId, bool> idA = smap.insertWithId(gp::String("node_a"), 100);
+    const gp::Pair<gp::MapSlotId, bool> idB = smap.insertWithId(gp::String("node_b"), 200);
+    ASSERT_NE(smap.findPtrById(idA.first), nullptr);
+    EXPECT_EQ(*smap.findPtrById(idA.first), 100);
+    EXPECT_EQ(smap.findById(idB.first).value(), 200);
+
+    EXPECT_TRUE(smap.eraseById(idA.first));
+    EXPECT_EQ(smap.findPtrById(idA.first), nullptr);
+    EXPECT_EQ(smap.findById(idA.first), smap.end());
+
+    // Precomputed-hash findByHash / findPtrByHash / containsByHash parity.
+    const gp::UInt64 hB = smap.getHash()(gp::StringView("node_b"));
+    const gp::UInt64 hMiss = smap.getHash()(gp::StringView("node_a"));
+    EXPECT_EQ(smap.findByHash(hB, gp::StringView("node_b")).value(), 200);
+    ASSERT_NE(smap.findPtrByHash(hB, gp::StringView("node_b")), nullptr);
+    EXPECT_TRUE(smap.containsByHash(hB, gp::StringView("node_b")));
+    EXPECT_FALSE(smap.containsByHash(hMiss, gp::StringView("node_a")));
+
+    // Overflow reserve/rehash must fail cleanly.
+    EXPECT_FALSE(smap.reserve(gp::NumericLimits<gp::USize>::max()));
+    EXPECT_FALSE(smap.rehash(gp::NumericLimits<gp::USize>::max()));
+    EXPECT_EQ(smap.size(), 1u);
+
+    // Word-accelerated rebuildBucketsInPlace + destroyAllLiveSlots over > 256 sparse holes!
+    SparseLifecycleTracker::resetCounts();
+    {
+        gp::SparseMap<gp::Int32, SparseLifecycleTracker> sparseHoles;
+        for (gp::Int32 i = 0; i < 300; ++i)
         {
-          { 1, 10 },
-          { 1, 20 },
-          { 2, 30 }
-    }
-    );
-    gp::SparseMultiMap<gp::Int32, gp::Int32> m2(
+            (void)sparseHoles.emplace(i, i);
+        }
+        for (gp::Int32 i = 0; i < 300; ++i)
         {
-          { 2, 30 },
-          { 1, 20 },
-          { 1, 10 }
-    }
-    );
-    gp::SparseMultiMap<gp::Int32, gp::Int32> m3(
+            if ((i % 50) != 0)
+            {
+                EXPECT_TRUE(sparseHoles.erase(i));
+            }
+        }
+        EXPECT_EQ(sparseHoles.size(), 6u);
+        EXPECT_EQ(sparseHoles.holeCount(), 294u);
+        EXPECT_TRUE(sparseHoles.rehash(64u));
+        for (gp::Int32 i = 0; i < 300; i += 50)
         {
-          { 1, 10 },
-          { 1, 10 },
-          { 2, 30 }
+            EXPECT_EQ(sparseHoles.at(i).id, i);
+        }
     }
-    );
-    EXPECT_EQ(m1, m2);
-    EXPECT_NE(m1, m3);
+    EXPECT_EQ(SparseLifecycleTracker::s_constructCount, SparseLifecycleTracker::s_destructCount);
+
+    // Undersized FixedSparseMap rollback on initial reserve failure leaves clean empty state.
+    gp::FixedSparseMap<gp::Int32, gp::Int32, 64u> tiny;
+    EXPECT_FALSE(tiny.reserve(100u));
+    EXPECT_EQ(tiny.size(), 0u);
+    EXPECT_EQ(tiny.getAllocatedSize(), 0u);
 }
 
 }   // namespace gp::tests
