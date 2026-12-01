@@ -233,6 +233,38 @@ public:
     /// @return Right-handed perspective projection matrix.
     [[nodiscard]] static Matrix4x4<T> perspectiveRH(T fovYRadians, T aspectRatio, T nearZ, T farZ) noexcept;
 
+    /// @brief Builds a left-handed Reversed-Z perspective projection matrix (`nearZ -> 1`, `farZ -> 0`).
+    /// @param[in] fovYRadians Vertical field of view in radians.
+    /// @param[in] aspectRatio Viewport width divided by height.
+    /// @param[in] nearZ Positive distance to the near clip plane.
+    /// @param[in] farZ Positive distance to the far clip plane.
+    /// @return Left-handed Reversed-Z perspective projection matrix.
+    [[nodiscard]] static Matrix4x4<T> perspectiveReverseZLH(T fovYRadians, T aspectRatio, T nearZ, T farZ) noexcept;
+
+    /// @brief Builds a right-handed Reversed-Z perspective projection matrix (`-nearZ -> 1`, `-farZ -> 0`).
+    /// @param[in] fovYRadians Vertical field of view in radians.
+    /// @param[in] aspectRatio Viewport width divided by height.
+    /// @param[in] nearZ Positive distance to the near clip plane.
+    /// @param[in] farZ Positive distance to the far clip plane.
+    /// @return Right-handed Reversed-Z perspective projection matrix.
+    [[nodiscard]] static Matrix4x4<T> perspectiveReverseZRH(T fovYRadians, T aspectRatio, T nearZ, T farZ) noexcept;
+
+    /// @brief Builds a left-handed infinite far-plane Reversed-Z perspective projection matrix (`nearZ -> 1`, `inf ->
+    /// 0`).
+    /// @param[in] fovYRadians Vertical field of view in radians.
+    /// @param[in] aspectRatio Viewport width divided by height.
+    /// @param[in] nearZ Positive distance to the near clip plane.
+    /// @return Left-handed infinite Reversed-Z perspective projection matrix.
+    [[nodiscard]] static Matrix4x4<T> perspectiveInfiniteReverseZLH(T fovYRadians, T aspectRatio, T nearZ) noexcept;
+
+    /// @brief Builds a right-handed infinite far-plane Reversed-Z perspective projection matrix (`-nearZ -> 1`, `-inf
+    /// -> 0`).
+    /// @param[in] fovYRadians Vertical field of view in radians.
+    /// @param[in] aspectRatio Viewport width divided by height.
+    /// @param[in] nearZ Positive distance to the near clip plane.
+    /// @return Right-handed infinite Reversed-Z perspective projection matrix.
+    [[nodiscard]] static Matrix4x4<T> perspectiveInfiniteReverseZRH(T fovYRadians, T aspectRatio, T nearZ) noexcept;
+
     /// @brief Builds a left-handed orthographic projection matrix (clip Z in `[0, 1]`).
     /// @param[in] width View volume width.
     /// @param[in] height View volume height.
@@ -312,6 +344,22 @@ public:
     /// @brief Sets the translation column `[m03, m13, m23]`.
     /// @param[in] t New translation vector.
     constexpr void setTranslation(const Vector3<T>& t) noexcept;
+
+    /// @brief Extracts the per-axis scale magnitudes of the upper-left 3x3 block.
+    /// @return 3D scale vector `(||col0||, ||col1||, ||col2||)`.
+    [[nodiscard]] Vector3<T> getScale() const noexcept;
+
+    /// @brief Fast inverse assuming an affine transform (bottom row `[0, 0, 0, 1]`).
+    /// @param[in] fallback Matrix returned if the upper-left 3x3 block is singular.
+    /// @param[in] epsilon Minimum absolute 3x3 determinant considered invertible.
+    /// @return Affine inverse matrix, or `fallback` if singular.
+    [[nodiscard]] constexpr Matrix4x4<T> inversedAffine(
+        const Matrix4x4<T>& fallback = identity(), T epsilon = (std::numeric_limits<T>::min)()
+    ) const noexcept;
+
+    /// @brief Fast inverse assuming a rigid transform (orthonormal 3x3 rotation + translation, zero divisions).
+    /// @return Rigid inverse `[R^T | -R^T * t; 0 0 0 1]`.
+    [[nodiscard]] constexpr Matrix4x4<T> inversedRigid() const noexcept;
 
     /// @brief Returns the transpose of this matrix.
     /// @return Transposed 4x4 matrix.

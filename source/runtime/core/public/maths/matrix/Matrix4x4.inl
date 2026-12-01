@@ -271,6 +271,52 @@ Matrix4x4<T> Matrix4x4<T>::perspectiveRH(const T fovYRadians, const T aspectRati
 }
 
 template <concepts::IsFloatingPoint T>
+Matrix4x4<T>
+    Matrix4x4<T>::perspectiveReverseZLH(const T fovYRadians, const T aspectRatio, const T nearZ, const T farZ) noexcept
+{
+    const T yScale = T{ 1 } / std::tan(fovYRadians * T{ 0.5 });
+    const T xScale = yScale / aspectRatio;
+    const T zScale = nearZ / (nearZ - farZ);
+
+    return Matrix4x4<T>{ xScale, T{ 0 }, T{ 0 }, T{ 0 },         T{ 0 }, yScale, T{ 0 }, T{ 0 },
+                         T{ 0 }, T{ 0 }, zScale, -zScale * farZ, T{ 0 }, T{ 0 }, T{ 1 }, T{ 0 } };
+}
+
+template <concepts::IsFloatingPoint T>
+Matrix4x4<T>
+    Matrix4x4<T>::perspectiveReverseZRH(const T fovYRadians, const T aspectRatio, const T nearZ, const T farZ) noexcept
+{
+    const T yScale = T{ 1 } / std::tan(fovYRadians * T{ 0.5 });
+    const T xScale = yScale / aspectRatio;
+    const T zScale = nearZ / (farZ - nearZ);
+
+    return Matrix4x4<T>{ xScale, T{ 0 }, T{ 0 }, T{ 0 },        T{ 0 }, yScale, T{ 0 },  T{ 0 },
+                         T{ 0 }, T{ 0 }, zScale, zScale * farZ, T{ 0 }, T{ 0 }, T{ -1 }, T{ 0 } };
+}
+
+template <concepts::IsFloatingPoint T>
+Matrix4x4<T>
+    Matrix4x4<T>::perspectiveInfiniteReverseZLH(const T fovYRadians, const T aspectRatio, const T nearZ) noexcept
+{
+    const T yScale = T{ 1 } / std::tan(fovYRadians * T{ 0.5 });
+    const T xScale = yScale / aspectRatio;
+
+    return Matrix4x4<T>{ xScale, T{ 0 }, T{ 0 }, T{ 0 }, T{ 0 }, yScale, T{ 0 }, T{ 0 },
+                         T{ 0 }, T{ 0 }, T{ 0 }, nearZ,  T{ 0 }, T{ 0 }, T{ 1 }, T{ 0 } };
+}
+
+template <concepts::IsFloatingPoint T>
+Matrix4x4<T>
+    Matrix4x4<T>::perspectiveInfiniteReverseZRH(const T fovYRadians, const T aspectRatio, const T nearZ) noexcept
+{
+    const T yScale = T{ 1 } / std::tan(fovYRadians * T{ 0.5 });
+    const T xScale = yScale / aspectRatio;
+
+    return Matrix4x4<T>{ xScale, T{ 0 }, T{ 0 }, T{ 0 }, T{ 0 }, yScale, T{ 0 },  T{ 0 },
+                         T{ 0 }, T{ 0 }, T{ 0 }, nearZ,  T{ 0 }, T{ 0 }, T{ -1 }, T{ 0 } };
+}
+
+template <concepts::IsFloatingPoint T>
 constexpr Matrix4x4<T> Matrix4x4<T>::orthographicLH(const T width, const T height, const T nearZ, const T farZ) noexcept
 {
     const T invRange = T{ 1 } / (farZ - nearZ);
@@ -458,6 +504,29 @@ constexpr void Matrix4x4<T>::setTranslation(const Vector3<T>& t) noexcept
 }
 
 template <concepts::IsFloatingPoint T>
+Vector3<T> Matrix4x4<T>::getScale() const noexcept
+{
+    return toMatrix3x3().getScale();
+}
+
+template <concepts::IsFloatingPoint T>
+constexpr Matrix4x4<T> Matrix4x4<T>::inversedAffine(const Matrix4x4<T>& fallback, const T epsilon) const noexcept
+{
+    Matrix3x4<T> inv34{};
+    if (!toMatrix3x4().tryInverse(inv34, epsilon))
+    {
+        return fallback;
+    }
+    return Matrix4x4<T>{ inv34 };
+}
+
+template <concepts::IsFloatingPoint T>
+constexpr Matrix4x4<T> Matrix4x4<T>::inversedRigid() const noexcept
+{
+    return Matrix4x4<T>{ toMatrix3x4().inversedRigid() };
+}
+
+template <concepts::IsFloatingPoint T>
 constexpr Matrix4x4<T> Matrix4x4<T>::transposed() const noexcept
 {
     if !consteval
@@ -565,23 +634,45 @@ constexpr Matrix4x4<T> Matrix4x4<T>::inversed(const Matrix4x4<T>& fallback, cons
 template <concepts::IsFloatingPoint T>
 constexpr bool Matrix4x4<T>::tryInverse(Matrix4x4<T>& outInverse, const T epsilon) const noexcept
 {
-    const T det = determinant();
+    if !consteval
+    {
+        if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+        {
+            const typename simd::SimdTraits<T>::Matrix4x4 s = toSimd();
+            const typename simd::SimdTraits<T>::Matrix4x4 adj = simd::matrixAdjugate(s);
+            const typename simd::SimdTraits<T>::Vector4 adjCol0 = simd::vectorSet(
+                simd::vectorGetX(adj.xAxis),
+                simd::vectorGetX(adj.yAxis),
+                simd::vectorGetX(adj.zAxis),
+                simd::vectorGetX(adj.wAxis)
+            );
+            const T det = simd::vectorDot(s.xAxis, adjCol0);
+            if (simd::scalarAbs(det) <= epsilon)
+            {
+                return false;
+            }
+            const typename simd::SimdTraits<T>::Vector4 invDet = simd::vectorSet(T{ 1 } / det);
+            outInverse = fromSimd(
+                simd::matrixSet(
+                    simd::vectorMul(adj.xAxis, invDet),
+                    simd::vectorMul(adj.yAxis, invDet),
+                    simd::vectorMul(adj.zAxis, invDet),
+                    simd::vectorMul(adj.wAxis, invDet)
+                )
+            );
+            return true;
+        }
+    }
+
+    const Matrix4x4<T> adj = adjugate();
+    const T det = (m00 * adj.m00) + (m01 * adj.m10) + (m02 * adj.m20) + (m03 * adj.m30);
     const T absDet = det < T{ 0 } ? -det : det;
     if (absDet <= epsilon)
     {
         return false;
     }
 
-    if !consteval
-    {
-        if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
-        {
-            outInverse = fromSimd(simd::matrixInverse(toSimd()));
-            return true;
-        }
-    }
-
-    outInverse = adjugate() * (T{ 1 } / det);
+    outInverse = adj * (T{ 1 } / det);
     return true;
 }
 
@@ -629,6 +720,25 @@ constexpr Vector3<T> Matrix4x4<T>::transformPoint(const Vector3<T>& point) const
 template <concepts::IsFloatingPoint T>
 constexpr Vector3<T> Matrix4x4<T>::projectPoint(const Vector3<T>& point) const noexcept
 {
+    if !consteval
+    {
+        if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+        {
+            const typename simd::SimdTraits<T>::Vector4 p = simd::vectorSet(point.x, point.y, point.z, T{ 1 });
+            const typename simd::SimdTraits<T>::Matrix4x4 s = toSimd();
+            const typename simd::SimdTraits<T>::Vector4 clip = simd::vectorSet(
+                simd::vectorDot(s.xAxis, p),
+                simd::vectorDot(s.yAxis, p),
+                simd::vectorDot(s.zAxis, p),
+                simd::vectorDot(s.wAxis, p)
+            );
+            const typename simd::SimdTraits<T>::Vector4 invW = simd::vectorSet(T{ 1 } / simd::vectorGetW(clip));
+            const typename simd::SimdTraits<T>::Vector4 ndc = simd::vectorMul(clip, invW);
+            Vector3<T> out{};
+            simd::vectorStore3(ndc, &out.x);
+            return out;
+        }
+    }
     const Vector4<T> clip = transformVector(Vector4<T>{ point.x, point.y, point.z, T{ 1 } });
     const T invW = T{ 1 } / clip.w;
     return Vector3<T>{ clip.x * invW, clip.y * invW, clip.z * invW };
