@@ -36,9 +36,10 @@ struct ArgSelector
 
 /// @brief Single-register 128-bit SIMD types: pass by value when hardware SIMD is active, else by const ref.
 template <typename T>
-requires(!kIsScalarFallback) && (concepts::IsSameAs<T, Vector4F> || concepts::IsSameAs<T, QuatF> ||
-                                 concepts::IsSameAs<T, Mask4F> || concepts::IsSameAs<T, Mask4I> ||
-                                 concepts::IsSameAs<T, ScalarF> || concepts::IsSameAs<T, ScalarD>)struct ArgSelector<T>
+requires(!kIsScalarFallback) &&
+        (concepts::IsSameAs<T, Vector4F> || concepts::IsSameAs<T, QuatF> || concepts::IsSameAs<T, Mask4F> ||
+         concepts::IsSameAs<T, Mask4I> || concepts::IsSameAs<T, ScalarF> || concepts::IsSameAs<T, ScalarD> ||
+         concepts::IsSameAs<T, Matrix2x2F>)struct ArgSelector<T>
 {
     using Type = T;
 };
@@ -47,7 +48,7 @@ requires(!kIsScalarFallback) && (concepts::IsSameAs<T, Vector4F> || concepts::Is
 template <typename T>
 requires kPassTwoRegisterSimdByValue &&
          (concepts::IsSameAs<T, Vector4D> || concepts::IsSameAs<T, QuatD> || concepts::IsSameAs<T, Mask4D> ||
-          concepts::IsSameAs<T, Mask4Q>)struct ArgSelector<T>
+          concepts::IsSameAs<T, Mask4Q> || concepts::IsSameAs<T, Matrix2x2D>)struct ArgSelector<T>
 {
     using Type = T;
 };
@@ -79,6 +80,8 @@ using VQVFArg = Arg<VQVF>;
 using VQVDArg = Arg<VQVD>;
 using VQMFArg = Arg<VQMF>;
 using VQMDArg = Arg<VQMD>;
+using Matrix2x2FArg = Arg<Matrix2x2F>;
+using Matrix2x2DArg = Arg<Matrix2x2D>;
 using Matrix3x3FArg = Arg<Matrix3x3F>;
 using Matrix3x3DArg = Arg<Matrix3x3D>;
 using Matrix3x4FArg = Arg<Matrix3x4F>;
