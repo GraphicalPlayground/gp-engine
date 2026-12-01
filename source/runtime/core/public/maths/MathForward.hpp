@@ -19,6 +19,10 @@ template <concepts::IsFloatingPoint T> struct Vector2;
 template <concepts::IsFloatingPoint T> struct Vector3;
 template <concepts::IsFloatingPoint T> struct Vector4;
 
+template <concepts::IsFloatingPoint T> struct Vector2Simd;
+template <concepts::IsFloatingPoint T> struct Vector3Simd;
+template <concepts::IsFloatingPoint T> struct Vector4Simd;
+
 template <concepts::IsFloatingPoint T> struct Matrix2x2;
 template <concepts::IsFloatingPoint T> struct Matrix3x3;
 template <concepts::IsFloatingPoint T> struct Matrix3x4;
