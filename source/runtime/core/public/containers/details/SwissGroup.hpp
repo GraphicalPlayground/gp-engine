@@ -5,12 +5,11 @@
 #pragma once
 
 #include "CoreMinimal.hpp"
+#include "maths/base/Bitwise.hpp"
+#include "memory/Memory.hpp"
 #include "platforms/base/Platform.hpp"
-#include <bit>
-#include <cstring>
 
-#if (GP_ARCHITECTURE_X64 || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)) && \
-    !defined(GP_SWISS_FORCE_PORTABLE)
+#if (GP_ARCHITECTURE_X64 || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)) && !defined(GP_SWISS_FORCE_PORTABLE)
     #define GP_SWISS_USE_SSE2 GP_TRUE
     #include <emmintrin.h>
 #else
@@ -95,7 +94,7 @@ inline constexpr SwissCtrl kSwissCtrlSentinel = static_cast<SwissCtrl>(-1);
 
 /// @brief Compact iterable bitmask over matched lanes inside a single `SwissGroup`.
 /// @details Each set lane occupies `1 << InShift` bit positions (1 bit/lane for SSE2, 8 bits/lane for NEON/SWAR).
-///          Iterating yields zero-based slot offsets within the group via hardware `tzcnt`/`ctz`.
+///          Iterating yields zero-based slot offsets within the group via `gp::math::countTrailingZeros`.
 /// @tparam InMaskType Backing unsigned integer (`gp::UInt32` for SSE2, `gp::UInt64` for NEON/SWAR).
 /// @tparam InWidth Number of lanes in one control group (`16` for SSE2, `8` for NEON/SWAR).
 /// @tparam InShift Log2 bit stride per lane (`0` for SSE2, `3` for NEON/SWAR).
@@ -127,7 +126,7 @@ public:
     /// @return Lane index in `[0, InWidth - 1]`.
     [[nodiscard]] GP_FORCEINLINE_HINT constexpr gp::UInt32 lowestBitSet() const noexcept
     {
-        return static_cast<gp::UInt32>(std::countr_zero(m_mask)) >> InShift;
+        return static_cast<gp::UInt32>(gp::math::countTrailingZeros(m_mask)) >> InShift;
     }
 
     /// @brief Counts trailing zero lanes from lane 0 upward until the first set lane.
@@ -146,7 +145,7 @@ public:
         constexpr gp::UInt32 kTotalBits = static_cast<gp::UInt32>(sizeof(InMaskType) * 8u);
         constexpr gp::UInt32 kActiveBits = InWidth << InShift;
         constexpr gp::UInt32 kUnusedHighBits = kTotalBits - kActiveBits;
-        return static_cast<gp::UInt32>(std::countl_zero(m_mask) - kUnusedHighBits) >> InShift;
+        return static_cast<gp::UInt32>(gp::math::countLeadingZeros(m_mask) - kUnusedHighBits) >> InShift;
     }
 
     /// @brief Clears the lowest set bit and returns the lane index it represented.
@@ -180,10 +179,7 @@ class SwissGroupSse2
 public:
     using BitMaskType = SwissBitMask<gp::UInt32, 16u, 0u>;
 
-    /// @brief Number of control bytes inspected simultaneously per probe step.
     static constexpr gp::USize kWidth = 16u;
-
-    /// @brief Number of bytes converted per batch by `convertSpecialToEmptyAndFullToDeleted`.
     static constexpr gp::USize kConvertWidth = 16u;
 
 public:
@@ -233,11 +229,10 @@ public:
     {
         const gp::UInt32 emptyOrDeletedMask = matchEmptyOrDeleted().raw();
         const gp::UInt32 stopMask = ((~emptyOrDeletedMask) & 0xFFFFu) | 0x10000u;
-        return static_cast<gp::UInt32>(std::countr_zero(stopMask));
+        return static_cast<gp::UInt32>(gp::math::countTrailingZeros(stopMask));
     }
 
     /// @brief Converts all special bytes (`Empty`/`Deleted`/`Sentinel`) to `Empty` and all full bytes to `Deleted`.
-    /// @details Uses pure baseline SSE2 (no SSSE3 required) for zero-allocation in-place tombstone reclamation.
     /// @param[out] dst Destination pointer to 16 control bytes (may alias the source).
     GP_FORCEINLINE_HINT void convertSpecialToEmptyAndFullToDeleted(SwissCtrl* const dst) const noexcept
     {
@@ -257,8 +252,6 @@ using SwissGroup = SwissGroupSse2;
 #elif GP_SWISS_USE_NEON
 
 /// @brief 8-byte ARM NEON SwissTable control group kernel (ARM64).
-/// @details Uses 8-byte `int8x8_t` loads so lane comparisons map directly into a 64-bit register without expensive
-///          16-byte `movemask` emulation.
 class SwissGroupNeon
 {
 public:
@@ -274,35 +267,30 @@ public:
     /// @brief Loads 8 consecutive control bytes starting at @p pos.
     /// @param[in] pos Pointer to at least 8 valid control bytes.
     [[nodiscard]] GP_FORCEINLINE_HINT explicit SwissGroupNeon(const SwissCtrl* const pos) noexcept
-        : m_ctrl(vld1_s8(reinterpret_cast<const int8_t*>(pos)))
+        : m_ctrl(vld1_s8(reinterpret_cast<const gp::Int8*>(pos)))
     {}
 
     /// @brief Returns a bitmask of every lane whose control byte equals @p tag.
-    /// @param[in] tag 7-bit H2 tag or special control byte.
-    /// @return 64-bit lane mask (bit `8*i + 7` set for each matching lane `i`).
     [[nodiscard]] GP_FORCEINLINE_HINT BitMaskType match(const SwissCtrl tag) const noexcept
     {
-        const uint8x8_t cmp = vceq_s8(m_ctrl, vdup_n_s8(static_cast<int8_t>(tag)));
+        const uint8x8_t cmp = vceq_s8(m_ctrl, vdup_n_s8(tag));
         return BitMaskType(vget_lane_u64(vreinterpret_u64_u8(cmp), 0) & kMsbs);
     }
 
     /// @brief Returns a bitmask of every lane containing `kSwissCtrlEmpty`.
-    /// @return 64-bit lane mask of empty slots.
     [[nodiscard]] GP_FORCEINLINE_HINT BitMaskType matchEmpty() const noexcept
     {
         return match(kSwissCtrlEmpty);
     }
 
     /// @brief Returns a bitmask of every lane containing `kSwissCtrlEmpty` or `kSwissCtrlDeleted`.
-    /// @return 64-bit lane mask of available slots.
     [[nodiscard]] GP_FORCEINLINE_HINT BitMaskType matchEmptyOrDeleted() const noexcept
     {
-        const uint8x8_t cmp = vclt_s8(m_ctrl, vdup_n_s8(static_cast<int8_t>(kSwissCtrlSentinel)));
+        const uint8x8_t cmp = vclt_s8(m_ctrl, vdup_n_s8(kSwissCtrlSentinel));
         return BitMaskType(vget_lane_u64(vreinterpret_u64_u8(cmp), 0) & kMsbs);
     }
 
     /// @brief Returns a bitmask of every lane containing an occupied H2 tag (`0x00 .. 0x7F`).
-    /// @return 64-bit lane mask of full slots.
     [[nodiscard]] GP_FORCEINLINE_HINT BitMaskType matchFull() const noexcept
     {
         const uint8x8_t cmp = vcge_s8(m_ctrl, vdup_n_s8(0));
@@ -310,7 +298,6 @@ public:
     }
 
     /// @brief Counts leading consecutive `Empty` or `Deleted` lanes starting from lane 0.
-    /// @return Count in `[0, 8]`; stops at the first `Full` or `Sentinel` lane.
     [[nodiscard]] GP_FORCEINLINE_HINT gp::UInt32 countLeadingEmptyOrDeleted() const noexcept
     {
         const gp::UInt64 stopMask = (~matchEmptyOrDeleted().raw()) & kMsbs;
@@ -318,18 +305,15 @@ public:
         {
             return 8u;
         }
-        return static_cast<gp::UInt32>(std::countr_zero(stopMask)) >> 3u;
+        return static_cast<gp::UInt32>(gp::math::countTrailingZeros(stopMask)) >> 3u;
     }
 
     /// @brief Converts all special bytes to `Empty` and all full bytes to `Deleted`.
-    /// @param[out] dst Destination pointer to 8 control bytes.
     GP_FORCEINLINE_HINT void convertSpecialToEmptyAndFullToDeleted(SwissCtrl* const dst) const noexcept
     {
         const uint8x8_t isFull = vcge_s8(m_ctrl, vdup_n_s8(0));
-        const int8x8_t result = vbsl_s8(
-            isFull, vdup_n_s8(static_cast<int8_t>(kSwissCtrlDeleted)), vdup_n_s8(static_cast<int8_t>(kSwissCtrlEmpty))
-        );
-        vst1_s8(reinterpret_cast<int8_t*>(dst), result);
+        const int8x8_t result = vbsl_s8(isFull, vdup_n_s8(kSwissCtrlDeleted), vdup_n_s8(kSwissCtrlEmpty));
+        vst1_s8(reinterpret_cast<gp::Int8*>(dst), result);
     }
 
 private:
@@ -342,8 +326,6 @@ using SwissGroup = SwissGroupNeon;
 
 /// @brief Portable 8-byte SWAR (SIMD Within A Register) SwissTable control group kernel.
 /// @details Evaluates exact, zero-false-positive byte-parallel comparisons inside a single `gp::UInt64` word.
-///          Used automatically as the fallback when neither SSE2 nor NEON is available, and testable directly on
-///          every platform.
 class SwissGroupPortable
 {
 public:
@@ -363,14 +345,11 @@ public:
     [[nodiscard]] GP_FORCEINLINE_HINT explicit SwissGroupPortable(const SwissCtrl* const pos) noexcept
     {
         gp::UInt64 word = 0ULL;
-        std::memcpy(&word, pos, sizeof(word));
+        gp::memory::copyMemory(&word, pos, sizeof(word));
         m_ctrl = word;
     }
 
     /// @brief Returns an exact, zero-false-positive bitmask of lanes matching @p tag.
-    /// @details Masks bit 7 before adding `0x7F` per byte so carries never cross byte boundaries.
-    /// @param[in] tag 7-bit H2 tag or special control byte.
-    /// @return 64-bit lane mask (bit `8*i + 7` set for each matching lane `i`).
     [[nodiscard]] GP_FORCEINLINE_HINT BitMaskType match(const SwissCtrl tag) const noexcept
     {
         const gp::UInt64 broadcast = kLsbs * static_cast<gp::UInt8>(tag);
@@ -381,28 +360,24 @@ public:
     }
 
     /// @brief Returns a bitmask of every lane containing `kSwissCtrlEmpty` (`0x80`).
-    /// @return 64-bit lane mask of empty slots.
     [[nodiscard]] GP_FORCEINLINE_HINT BitMaskType matchEmpty() const noexcept
     {
         return BitMaskType((m_ctrl & (~m_ctrl << 6u)) & kMsbs);
     }
 
     /// @brief Returns a bitmask of every lane containing `kSwissCtrlEmpty` (`0x80`) or `kSwissCtrlDeleted` (`0xFE`).
-    /// @return 64-bit lane mask of available slots.
     [[nodiscard]] GP_FORCEINLINE_HINT BitMaskType matchEmptyOrDeleted() const noexcept
     {
         return BitMaskType((m_ctrl & (~m_ctrl << 7u)) & kMsbs);
     }
 
     /// @brief Returns a bitmask of every lane containing an occupied H2 tag (`0x00 .. 0x7F`).
-    /// @return 64-bit lane mask of full slots.
     [[nodiscard]] GP_FORCEINLINE_HINT BitMaskType matchFull() const noexcept
     {
         return BitMaskType((~m_ctrl) & kMsbs);
     }
 
     /// @brief Counts leading consecutive `Empty` or `Deleted` lanes starting from lane 0.
-    /// @return Count in `[0, 8]`; stops at the first `Full` or `Sentinel` lane.
     [[nodiscard]] GP_FORCEINLINE_HINT gp::UInt32 countLeadingEmptyOrDeleted() const noexcept
     {
         const gp::UInt64 stopMask = (~matchEmptyOrDeleted().raw()) & kMsbs;
@@ -410,17 +385,16 @@ public:
         {
             return 8u;
         }
-        return static_cast<gp::UInt32>(std::countr_zero(stopMask)) >> 3u;
+        return static_cast<gp::UInt32>(gp::math::countTrailingZeros(stopMask)) >> 3u;
     }
 
     /// @brief Converts all special bytes (`Empty`/`Deleted`/`Sentinel`) to `Empty` and all full bytes to `Deleted`.
-    /// @param[out] dst Destination pointer to 8 control bytes.
     GP_FORCEINLINE_HINT void convertSpecialToEmptyAndFullToDeleted(SwissCtrl* const dst) const noexcept
     {
         const gp::UInt64 fullMsbs = (~m_ctrl) & kMsbs;
         const gp::UInt64 deletedFill = (fullMsbs >> 7u) * 0x7EULL;
         const gp::UInt64 result = kMsbs | deletedFill;
-        std::memcpy(dst, &result, sizeof(result));
+        gp::memory::copyMemory(dst, &result, sizeof(result));
     }
 
 private:
@@ -432,32 +406,36 @@ using SwissGroup = SwissGroupPortable;
 #endif
 
 /// @brief Shared static sentinel control group pointed to by all default-constructed (empty) SwissTables.
-/// @details Eliminates heap allocations for empty maps while letting `find()` and `begin()` read a valid
-///          `kSwissCtrlSentinel` / `kSwissCtrlEmpty` group without branching on `m_ctrl == nullptr`.
 alignas(SwissGroup::kWidth) inline constexpr SwissCtrl kSwissEmptyGroup[SwissGroup::kWidth + 1u] = {
-    kSwissCtrlSentinel, kSwissCtrlEmpty, kSwissCtrlEmpty, kSwissCtrlEmpty,
-    kSwissCtrlEmpty,    kSwissCtrlEmpty, kSwissCtrlEmpty, kSwissCtrlEmpty,
+    kSwissCtrlSentinel,
+    kSwissCtrlEmpty,
+    kSwissCtrlEmpty,
+    kSwissCtrlEmpty,
+    kSwissCtrlEmpty,
+    kSwissCtrlEmpty,
+    kSwissCtrlEmpty,
+    kSwissCtrlEmpty,
 #if GP_SWISS_USE_SSE2
-    kSwissCtrlEmpty,    kSwissCtrlEmpty, kSwissCtrlEmpty, kSwissCtrlEmpty,
-    kSwissCtrlEmpty,    kSwissCtrlEmpty, kSwissCtrlEmpty, kSwissCtrlEmpty,
+    kSwissCtrlEmpty,
+    kSwissCtrlEmpty,
+    kSwissCtrlEmpty,
+    kSwissCtrlEmpty,
+    kSwissCtrlEmpty,
+    kSwissCtrlEmpty,
+    kSwissCtrlEmpty,
+    kSwissCtrlEmpty,
 #endif
     kSwissCtrlEmpty
 };
 
 /// @brief Returns a mutable pointer view to the read-only empty sentinel control array.
 /// @note Callers MUST NEVER write through this pointer; capacity `0` guards all mutating paths.
-/// @return Pointer to the sentinel byte at the head of `kSwissEmptyGroup`.
 [[nodiscard]] GP_FORCEINLINE_HINT SwissCtrl* swissEmptyGroupCtrl() noexcept
 {
     return const_cast<SwissCtrl*>(kSwissEmptyGroup);
 }
 
 /// @brief Computes the maximum live + tombstone insertions (`7/8` load factor) allowed for SwissTable @p capacity.
-/// @details For `capacity == 7` (minimum 8-wide SWAR/NEON table), reserves 1 empty slot (`growth = 6`).
-///          For all `capacity = 2^k - 1 >= 15`, returns `capacity - capacity / 8`, guaranteeing at least one
-///          `kSwissCtrlEmpty` slot at all times so open-addressed probes always terminate.
-/// @param[in] capacity Power-of-two minus one slot count (`2^k - 1`, or `0` for an empty table).
-/// @return Maximum growth threshold before rehash or tombstone reclamation.
 [[nodiscard]] GP_FORCEINLINE_HINT constexpr gp::USize swissCapacityToGrowth(const gp::USize capacity) noexcept
 {
     if (capacity == 0u)
@@ -472,8 +450,7 @@ alignas(SwissGroup::kWidth) inline constexpr SwissCtrl kSwissEmptyGroup[SwissGro
 }
 
 /// @brief Computes the smallest valid SwissTable capacity (`2^k - 1 >= SwissGroup::kWidth - 1`) holding @p minGrowth.
-/// @param[in] minGrowth Minimum number of live entries to accommodate without rehashing.
-/// @return Power-of-two minus one capacity, or `0` when `minGrowth == 0`.
+/// @return Valid capacity `2^k - 1`, or `0` if @p minGrowth is zero or overflows `gp::USize`.
 [[nodiscard]] GP_FORCEINLINE_HINT constexpr gp::USize swissNormalizeCapacity(const gp::USize minGrowth) noexcept
 {
     if (minGrowth == 0u)
@@ -481,14 +458,15 @@ alignas(SwissGroup::kWidth) inline constexpr SwissCtrl kSwissEmptyGroup[SwissGro
         return 0u;
     }
 
-    gp::USize capacity = SwissGroup::kWidth - 1u;
     constexpr gp::USize kMaxCapacity = (static_cast<gp::USize>(1u) << (sizeof(gp::USize) * 8u - 1u)) - 1u;
+    if (minGrowth > swissCapacityToGrowth(kMaxCapacity)) [[unlikely]]
+    {
+        return 0u;
+    }
+
+    gp::USize capacity = SwissGroup::kWidth - 1u;
     while (swissCapacityToGrowth(capacity) < minGrowth)
     {
-        if (capacity >= kMaxCapacity) [[unlikely]]
-        {
-            return kMaxCapacity;
-        }
         capacity = (capacity * 2u) + 1u;
     }
     return capacity;
