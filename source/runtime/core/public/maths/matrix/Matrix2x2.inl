@@ -248,7 +248,9 @@ constexpr bool Matrix2x2<T>::tryInverse(Matrix2x2<T>& outInverse, const T epsilo
             {
                 return false;
             }
-            outInverse = fromSimd(simd::matrix2x2Inverse(s));
+            const typename simd::SimdTraits<T>::Matrix2x2 adj = simd::matrix2x2Adjugate(s);
+            const typename simd::SimdTraits<T>::Vector4 invDet = simd::vectorSet(T{ 1 } / det);
+            outInverse = fromSimd(typename simd::SimdTraits<T>::Matrix2x2{ simd::vectorMul(adj.xy, invDet) });
             return true;
         }
     }
