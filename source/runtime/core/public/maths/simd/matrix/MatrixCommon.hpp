@@ -22,6 +22,12 @@ namespace detail
 {
 
 /// @brief Transposes a 3x3 block of `Vector4F` axes (`[w]` lanes are undefined).
+/// @param[in] in0 Input parameter `in0`.
+/// @param[in] in1 Input parameter `in1`.
+/// @param[in] in2 Input parameter `in2`.
+/// @param[out] out0 Output parameter `out0`.
+/// @param[out] out1 Output parameter `out1`.
+/// @param[out] out2 Output parameter `out2`.
 GP_FORCEINLINE void GP_SIMD_CALL matrixTranspose3x3(
     Vector4FArg in0, Vector4FArg in1, Vector4FArg in2, Vector4F& out0, Vector4F& out1, Vector4F& out2
 ) noexcept
@@ -31,6 +37,12 @@ GP_FORCEINLINE void GP_SIMD_CALL matrixTranspose3x3(
 }
 
 /// @brief Transposes a 3x3 block of `Vector4D` axes (`[w]` lanes are undefined).
+/// @param[in] in0 Input parameter `in0`.
+/// @param[in] in1 Input parameter `in1`.
+/// @param[in] in2 Input parameter `in2`.
+/// @param[out] out0 Output parameter `out0`.
+/// @param[out] out1 Output parameter `out1`.
+/// @param[out] out2 Output parameter `out2`.
 GP_FORCEINLINE void GP_SIMD_CALL matrixTranspose3x3(
     Vector4DArg in0, Vector4DArg in1, Vector4DArg in2, Vector4D& out0, Vector4D& out1, Vector4D& out2
 ) noexcept
@@ -40,6 +52,11 @@ GP_FORCEINLINE void GP_SIMD_CALL matrixTranspose3x3(
 }
 
 /// @brief Returns the `axis` row of three `Vector4F` basis axes.
+/// @param[in] xAxis First row / X-axis SIMD vector.
+/// @param[in] yAxis Second row / Y-axis SIMD vector.
+/// @param[in] zAxis Third row / Z-axis SIMD vector.
+/// @param[in] axis Target matrix row/axis selector.
+/// @return Resulting SIMD vector.
 [[nodiscard]] GP_FORCEINLINE constexpr Vector4F GP_SIMD_CALL
     matrixSelectAxis3(Vector4FArg xAxis, Vector4FArg yAxis, Vector4FArg zAxis, const Axis3 axis) noexcept
 {
@@ -47,6 +64,11 @@ GP_FORCEINLINE void GP_SIMD_CALL matrixTranspose3x3(
 }
 
 /// @brief Returns the `axis` row of three `Vector4D` basis axes.
+/// @param[in] xAxis First row / X-axis SIMD vector.
+/// @param[in] yAxis Second row / Y-axis SIMD vector.
+/// @param[in] zAxis Third row / Z-axis SIMD vector.
+/// @param[in] axis Target matrix row/axis selector.
+/// @return Resulting SIMD vector.
 [[nodiscard]] GP_FORCEINLINE constexpr Vector4D GP_SIMD_CALL
     matrixSelectAxis3(Vector4DArg xAxis, Vector4DArg yAxis, Vector4DArg zAxis, const Axis3 axis) noexcept
 {
@@ -54,6 +76,9 @@ GP_FORCEINLINE void GP_SIMD_CALL matrixTranspose3x3(
 }
 
 /// @brief Extracts a runtime component `[0..2]` from a `Vector4F`.
+/// @param[in] input Input SIMD matrix.
+/// @param[in] index Input parameter `index`.
+/// @return Computed scalar result.
 [[nodiscard]] GP_FORCEINLINE gp::Float32 GP_SIMD_CALL
     vectorGetComponent3Runtime(Vector4FArg input, const gp::Int32 index) noexcept
 {
@@ -69,6 +94,9 @@ GP_FORCEINLINE void GP_SIMD_CALL matrixTranspose3x3(
 }
 
 /// @brief Extracts a runtime component `[0..2]` from a `Vector4D`.
+/// @param[in] input Input SIMD matrix.
+/// @param[in] index Input parameter `index`.
+/// @return Computed scalar result.
 [[nodiscard]] GP_FORCEINLINE gp::Float64 GP_SIMD_CALL
     vectorGetComponent3Runtime(Vector4DArg input, const gp::Int32 index) noexcept
 {
@@ -84,6 +112,10 @@ GP_FORCEINLINE void GP_SIMD_CALL matrixTranspose3x3(
 }
 
 /// @brief Converts three orthonormal 3D basis axes into a unit `QuatF`.
+/// @param[in] xAxis First row / X-axis SIMD vector.
+/// @param[in] yAxis Second row / Y-axis SIMD vector.
+/// @param[in] zAxis Third row / Z-axis SIMD vector.
+/// @return Resulting SIMD quaternion.
 [[nodiscard]] inline QuatF GP_SIMD_CALL
     quatFromMatrixAxes(Vector4FArg xAxis, Vector4FArg yAxis, Vector4FArg zAxis) noexcept
 {
@@ -143,6 +175,10 @@ GP_FORCEINLINE void GP_SIMD_CALL matrixTranspose3x3(
 }
 
 /// @brief Converts three orthonormal 3D basis axes into a unit `QuatD`.
+/// @param[in] xAxis First row / X-axis SIMD vector.
+/// @param[in] yAxis Second row / Y-axis SIMD vector.
+/// @param[in] zAxis Third row / Z-axis SIMD vector.
+/// @return Resulting SIMD quaternion.
 [[nodiscard]] inline QuatD GP_SIMD_CALL
     quatFromMatrixAxes(Vector4DArg xAxis, Vector4DArg yAxis, Vector4DArg zAxis) noexcept
 {
@@ -202,6 +238,7 @@ GP_FORCEINLINE void GP_SIMD_CALL matrixTranspose3x3(
 }
 
 /// @brief Implicitly convertible identity matrix proxy for all `gp::simd::Matrix*` types.
+/// @return Resulting SIMD matrix.
 struct MatrixIdentityProxy
 {
     [[nodiscard]] GP_FORCEINLINE GP_SIMD_CALL operator Matrix2x2F() const noexcept
@@ -262,6 +299,7 @@ struct MatrixIdentityProxy
 };
 
 /// @brief Helper proxy to construct either `Matrix3x4` or `Matrix4x4` from four basis axes.
+/// @return Resulting SIMD vector.
 template <typename InFloatType>
 struct MatrixSetter4x4
 {
@@ -286,6 +324,7 @@ struct MatrixSetter4x4
 };
 
 /// @brief Helper proxy converting a unit quaternion to `Matrix3x3`, `Matrix3x4`, or `Matrix4x4`.
+/// @return Resulting SIMD vector.
 template <typename InFloatType>
 struct MatrixFromQuatProxy
 {
@@ -345,6 +384,7 @@ struct MatrixFromQuatProxy
 };
 
 /// @brief Helper proxy converting a 3D scale vector to `Matrix3x3`, `Matrix3x4`, or `Matrix4x4`.
+/// @return Resulting SIMD vector.
 template <typename InFloatType>
 struct MatrixFromScaleProxy
 {
@@ -381,6 +421,7 @@ struct MatrixFromScaleProxy
 };
 
 /// @brief Helper proxy converting a 3D translation vector to `Matrix3x4` or `Matrix4x4`.
+/// @return Resulting SIMD vector.
 template <typename InFloatType>
 struct MatrixFromTranslationProxy
 {
@@ -408,6 +449,7 @@ struct MatrixFromTranslationProxy
 };
 
 /// @brief Cross-dimension and cross-precision matrix cast proxy.
+/// @return Resulting SIMD matrix.
 template <typename InSrcMatrixType>
 struct MatrixCaster;
 
@@ -654,12 +696,17 @@ struct MatrixCaster<Matrix4x4D>
 }   // namespace detail
 
 /// @brief Returns an identity matrix proxy convertible to `Matrix2x2/3x3/3x4/4x4` (`F` or `D`).
+/// @return Resulting SIMD matrix.
 [[nodiscard]] GP_FORCEINLINE constexpr detail::MatrixIdentityProxy GP_SIMD_CALL matrixIdentity() noexcept
 {
     return detail::MatrixIdentityProxy{};
 }
 
 /// @brief Constructs a `Matrix3x3F` from three basis axes.
+/// @param[in] xAxis First row / X-axis SIMD vector.
+/// @param[in] yAxis Second row / Y-axis SIMD vector.
+/// @param[in] zAxis Third row / Z-axis SIMD vector.
+/// @return Resulting SIMD matrix.
 [[nodiscard]] GP_FORCEINLINE constexpr Matrix3x3F GP_SIMD_CALL
     matrixSet(Vector4FArg xAxis, Vector4FArg yAxis, Vector4FArg zAxis) noexcept
 {
@@ -667,6 +714,10 @@ struct MatrixCaster<Matrix4x4D>
 }
 
 /// @brief Constructs a `Matrix3x3D` from three basis axes.
+/// @param[in] xAxis First row / X-axis SIMD vector.
+/// @param[in] yAxis Second row / Y-axis SIMD vector.
+/// @param[in] zAxis Third row / Z-axis SIMD vector.
+/// @return Resulting SIMD matrix.
 [[nodiscard]] GP_FORCEINLINE constexpr Matrix3x3D GP_SIMD_CALL
     matrixSet(Vector4DArg xAxis, Vector4DArg yAxis, Vector4DArg zAxis) noexcept
 {
@@ -674,6 +725,11 @@ struct MatrixCaster<Matrix4x4D>
 }
 
 /// @brief Constructs a `Matrix3x4F` or `Matrix4x4F` from four basis axes.
+/// @param[in] xAxis First row / X-axis SIMD vector.
+/// @param[in] yAxis Second row / Y-axis SIMD vector.
+/// @param[in] zAxis Third row / Z-axis SIMD vector.
+/// @param[in] wAxis Fourth row / W-axis (translation) SIMD vector.
+/// @return Computed scalar result.
 [[nodiscard]] GP_FORCEINLINE constexpr detail::MatrixSetter4x4<gp::Float32>
     GP_SIMD_CALL matrixSet(Vector4FArg xAxis, Vector4FArg yAxis, Vector4FArg zAxis, Vector4FArg wAxis) noexcept
 {
@@ -681,6 +737,11 @@ struct MatrixCaster<Matrix4x4D>
 }
 
 /// @brief Constructs a `Matrix3x4D` or `Matrix4x4D` from four basis axes.
+/// @param[in] xAxis First row / X-axis SIMD vector.
+/// @param[in] yAxis Second row / Y-axis SIMD vector.
+/// @param[in] zAxis Third row / Z-axis SIMD vector.
+/// @param[in] wAxis Fourth row / W-axis (translation) SIMD vector.
+/// @return Computed scalar result.
 [[nodiscard]] GP_FORCEINLINE constexpr detail::MatrixSetter4x4<gp::Float64>
     GP_SIMD_CALL matrixSet(Vector4DArg xAxis, Vector4DArg yAxis, Vector4DArg zAxis, Vector4DArg wAxis) noexcept
 {
@@ -688,6 +749,8 @@ struct MatrixCaster<Matrix4x4D>
 }
 
 /// @brief Casts a SIMD matrix across precision (`F` <-> `D`) and dimensions (`3x3` / `3x4` / `4x4`).
+/// @param[in] input Input SIMD matrix.
+/// @return Resulting SIMD matrix.
 template <typename InMatrixType>
 [[nodiscard]] GP_FORCEINLINE constexpr detail::MatrixCaster<InMatrixType>
     GP_SIMD_CALL matrixCast(const InMatrixType& input) noexcept
@@ -696,6 +759,8 @@ template <typename InMatrixType>
 }
 
 /// @brief Converts a single-precision unit quaternion to a `Matrix3x3F`, `Matrix3x4F`, or `Matrix4x4F`.
+/// @param[in] quat Unit rotation quaternion.
+/// @return Computed scalar result.
 [[nodiscard]] GP_FORCEINLINE constexpr detail::MatrixFromQuatProxy<gp::Float32>
     GP_SIMD_CALL matrixFromQuat(QuatFArg quat) noexcept
 {
@@ -703,6 +768,8 @@ template <typename InMatrixType>
 }
 
 /// @brief Converts a double-precision unit quaternion to a `Matrix3x3D`, `Matrix3x4D`, or `Matrix4x4D`.
+/// @param[in] quat Unit rotation quaternion.
+/// @return Computed scalar result.
 [[nodiscard]] GP_FORCEINLINE constexpr detail::MatrixFromQuatProxy<gp::Float64>
     GP_SIMD_CALL matrixFromQuat(QuatDArg quat) noexcept
 {
@@ -710,6 +777,8 @@ template <typename InMatrixType>
 }
 
 /// @brief Alias for `matrixFromQuat(QuatFArg)`.
+/// @param[in] quat Unit rotation quaternion.
+/// @return Computed scalar result.
 [[nodiscard]] GP_FORCEINLINE constexpr detail::MatrixFromQuatProxy<gp::Float32>
     GP_SIMD_CALL matrixFromRotation(QuatFArg quat) noexcept
 {
@@ -717,6 +786,8 @@ template <typename InMatrixType>
 }
 
 /// @brief Alias for `matrixFromQuat(QuatDArg)`.
+/// @param[in] quat Unit rotation quaternion.
+/// @return Computed scalar result.
 [[nodiscard]] GP_FORCEINLINE constexpr detail::MatrixFromQuatProxy<gp::Float64>
     GP_SIMD_CALL matrixFromRotation(QuatDArg quat) noexcept
 {
@@ -724,6 +795,8 @@ template <typename InMatrixType>
 }
 
 /// @brief Converts a 3D single-precision scale vector into a `Matrix3x3F`, `Matrix3x4F`, or `Matrix4x4F`.
+/// @param[in] scale 3D scale SIMD vector.
+/// @return Computed scalar result.
 [[nodiscard]] GP_FORCEINLINE constexpr detail::MatrixFromScaleProxy<gp::Float32>
     GP_SIMD_CALL matrixFromScale(Vector4FArg scale) noexcept
 {
@@ -731,6 +804,8 @@ template <typename InMatrixType>
 }
 
 /// @brief Converts a 3D double-precision scale vector into a `Matrix3x3D`, `Matrix3x4D`, or `Matrix4x4D`.
+/// @param[in] scale 3D scale SIMD vector.
+/// @return Computed scalar result.
 [[nodiscard]] GP_FORCEINLINE constexpr detail::MatrixFromScaleProxy<gp::Float64>
     GP_SIMD_CALL matrixFromScale(Vector4DArg scale) noexcept
 {
@@ -738,6 +813,8 @@ template <typename InMatrixType>
 }
 
 /// @brief Converts a 3D single-precision translation vector into a `Matrix3x4F` or `Matrix4x4F`.
+/// @param[in] translation 3D translation SIMD vector.
+/// @return Computed scalar result.
 [[nodiscard]] GP_FORCEINLINE constexpr detail::MatrixFromTranslationProxy<gp::Float32>
     GP_SIMD_CALL matrixFromTranslation(Vector4FArg translation) noexcept
 {
@@ -745,6 +822,8 @@ template <typename InMatrixType>
 }
 
 /// @brief Converts a 3D double-precision translation vector into a `Matrix3x4D` or `Matrix4x4D`.
+/// @param[in] translation 3D translation SIMD vector.
+/// @return Computed scalar result.
 [[nodiscard]] GP_FORCEINLINE constexpr detail::MatrixFromTranslationProxy<gp::Float64>
     GP_SIMD_CALL matrixFromTranslation(Vector4DArg translation) noexcept
 {
@@ -752,6 +831,9 @@ template <typename InMatrixType>
 }
 
 /// @brief Builds a rotation matrix (`Matrix3x3F`/`3x4F`/`4x4F`) from a unit axis and angle (radians).
+/// @param[in] axis Target matrix row/axis selector.
+/// @param[in] angle Rotation angle in radians.
+/// @return Computed scalar result.
 [[nodiscard]] inline detail::MatrixFromQuatProxy<gp::Float32>
     GP_SIMD_CALL matrixFromAxisAngle(Vector4FArg axis, const gp::Float32 angle) noexcept
 {
@@ -759,6 +841,9 @@ template <typename InMatrixType>
 }
 
 /// @brief Builds a rotation matrix (`Matrix3x3D`/`3x4D`/`4x4D`) from a unit axis and angle (radians).
+/// @param[in] axis Target matrix row/axis selector.
+/// @param[in] angle Rotation angle in radians.
+/// @return Computed scalar result.
 [[nodiscard]] inline detail::MatrixFromQuatProxy<gp::Float64>
     GP_SIMD_CALL matrixFromAxisAngle(Vector4DArg axis, const gp::Float64 angle) noexcept
 {
@@ -766,6 +851,10 @@ template <typename InMatrixType>
 }
 
 /// @brief Builds a rotation matrix (`Matrix3x3F`/`3x4F`/`4x4F`) from Euler Pitch/Yaw/Roll angles (radians).
+/// @param[in] pitch Pitch rotation angle in radians.
+/// @param[in] yaw Yaw rotation angle in radians.
+/// @param[in] roll Roll rotation angle in radians.
+/// @return Computed scalar result.
 [[nodiscard]] inline detail::MatrixFromQuatProxy<gp::Float32>
     GP_SIMD_CALL matrixFromEuler(const gp::Float32 pitch, const gp::Float32 yaw, const gp::Float32 roll) noexcept
 {
@@ -773,6 +862,10 @@ template <typename InMatrixType>
 }
 
 /// @brief Builds a rotation matrix (`Matrix3x3D`/`3x4D`/`4x4D`) from Euler Pitch/Yaw/Roll angles (radians).
+/// @param[in] pitch Pitch rotation angle in radians.
+/// @param[in] yaw Yaw rotation angle in radians.
+/// @param[in] roll Roll rotation angle in radians.
+/// @return Computed scalar result.
 [[nodiscard]] inline detail::MatrixFromQuatProxy<gp::Float64>
     GP_SIMD_CALL matrixFromEuler(const gp::Float64 pitch, const gp::Float64 yaw, const gp::Float64 roll) noexcept
 {
