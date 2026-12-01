@@ -251,6 +251,11 @@
       "renderpass": "environment",
       "states": "atom",
       "fetchcontent": "packages",
+      "mask": "bloc",
+      "quat": "generator",
+      "scalar": "functions",
+      "packing": "archive",
+      "camera": "review",
       "clangd": "assembly"
     },
     /* File Associations */
