@@ -14,6 +14,9 @@
 #include "maths/simd/SimdTraits.hpp"      // IWYU pragma: export
 #include "maths/simd/SimdTypes.hpp"       // IWYU pragma: export
 
+// Byte Groups
+#include "maths/simd/byte/ByteGroup.hpp"   // IWYU pragma: export
+
 // Masks
 #include "maths/simd/mask/Mask4D.hpp"       // IWYU pragma: export
 #include "maths/simd/mask/Mask4F.hpp"       // IWYU pragma: export
