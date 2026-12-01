@@ -457,12 +457,12 @@ template <Component4 InComponent>
 template <Mix4 InComp0, Mix4 InComp1, Mix4 InComp2, Mix4 InComp3>
 [[nodiscard]] GP_FORCEINLINE Vector4F GP_SIMD_CALL vectorMix(Vector4FArg lhs, Vector4FArg rhs) noexcept
 {
+#if GP_SSE2_INTRINSICS
     constexpr gp::UInt32 i0 = detail::mixToLaneIndex(InComp0);
     constexpr gp::UInt32 i1 = detail::mixToLaneIndex(InComp1);
     constexpr gp::UInt32 i2 = detail::mixToLaneIndex(InComp2);
     constexpr gp::UInt32 i3 = detail::mixToLaneIndex(InComp3);
 
-#if GP_SSE2_INTRINSICS
     if constexpr (
         detail::isMixXYZW(InComp0) && detail::isMixXYZW(InComp1) && detail::isMixXYZW(InComp2) &&
         detail::isMixXYZW(InComp3)
