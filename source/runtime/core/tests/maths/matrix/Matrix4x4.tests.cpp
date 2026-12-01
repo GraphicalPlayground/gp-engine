@@ -259,6 +259,44 @@ TYPED_TEST(Matrix4x4TypedTest, PerspectiveRH)
     EXPECT_NEAR(p.projectPoint(Vector3<T>{ T(0.0), T(0.0), -farZ }).z, T(1.0), this->kEps);
 }
 
+TYPED_TEST(Matrix4x4TypedTest, PerspectiveReverseZLH)
+{
+    using T = TypeParam;
+    const T nearZ = T(0.5);
+    const T farZ = T(100.0);
+    const Matrix4x4<T> p = Matrix4x4<T>::perspectiveReverseZLH(Constants<T>::halfPi, T(16.0 / 9.0), nearZ, farZ);
+    EXPECT_NEAR(p.projectPoint(Vector3<T>{ T(0.0), T(0.0), nearZ }).z, T(1.0), this->kEps);
+    EXPECT_NEAR(p.projectPoint(Vector3<T>{ T(0.0), T(0.0), farZ }).z, T(0.0), this->kEps);
+}
+
+TYPED_TEST(Matrix4x4TypedTest, PerspectiveReverseZRH)
+{
+    using T = TypeParam;
+    const T nearZ = T(0.5);
+    const T farZ = T(100.0);
+    const Matrix4x4<T> p = Matrix4x4<T>::perspectiveReverseZRH(Constants<T>::halfPi, T(16.0 / 9.0), nearZ, farZ);
+    EXPECT_NEAR(p.projectPoint(Vector3<T>{ T(0.0), T(0.0), -nearZ }).z, T(1.0), this->kEps);
+    EXPECT_NEAR(p.projectPoint(Vector3<T>{ T(0.0), T(0.0), -farZ }).z, T(0.0), this->kEps);
+}
+
+TYPED_TEST(Matrix4x4TypedTest, PerspectiveInfiniteReverseZLH)
+{
+    using T = TypeParam;
+    const T nearZ = T(0.5);
+    const Matrix4x4<T> p = Matrix4x4<T>::perspectiveInfiniteReverseZLH(Constants<T>::halfPi, T(16.0 / 9.0), nearZ);
+    EXPECT_NEAR(p.projectPoint(Vector3<T>{ T(0.0), T(0.0), nearZ }).z, T(1.0), this->kEps);
+    EXPECT_NEAR(p.projectPoint(Vector3<T>{ T(0.0), T(0.0), T(100000.0) }).z, nearZ / T(100000.0), this->kEps);
+}
+
+TYPED_TEST(Matrix4x4TypedTest, PerspectiveInfiniteReverseZRH)
+{
+    using T = TypeParam;
+    const T nearZ = T(0.5);
+    const Matrix4x4<T> p = Matrix4x4<T>::perspectiveInfiniteReverseZRH(Constants<T>::halfPi, T(16.0 / 9.0), nearZ);
+    EXPECT_NEAR(p.projectPoint(Vector3<T>{ T(0.0), T(0.0), -nearZ }).z, T(1.0), this->kEps);
+    EXPECT_NEAR(p.projectPoint(Vector3<T>{ T(0.0), T(0.0), T(-100000.0) }).z, nearZ / T(100000.0), this->kEps);
+}
+
 TYPED_TEST(Matrix4x4TypedTest, OrthographicLH)
 {
     using T = TypeParam;
@@ -589,6 +627,52 @@ TYPED_TEST(Matrix4x4TypedTest, EqualityAndInequalityOperators)
     EXPECT_TRUE(a == a);
     EXPECT_FALSE(a == b);
     EXPECT_TRUE(a != b);
+}
+
+TYPED_TEST(Matrix4x4TypedTest, GetScale)
+{
+    using T = TypeParam;
+    const Matrix4x4<T> m = Matrix4x4<T>::trs(
+        Vector3<T>{ T(1.0), T(2.0), T(3.0) },
+        Vector3<T>{ T(1.0), T(0.0), T(1.0) }.getSafeNormal(),
+        T(0.6),
+        Vector3<T>{ T(2.0), T(3.0), T(4.0) }
+    );
+    const Vector3<T> s = m.getScale();
+    EXPECT_NEAR(s.x, T(2.0), this->kEps);
+    EXPECT_NEAR(s.y, T(3.0), this->kEps);
+    EXPECT_NEAR(s.z, T(4.0), this->kEps);
+}
+
+TYPED_TEST(Matrix4x4TypedTest, InversedAffine)
+{
+    using T = TypeParam;
+    const Matrix4x4<T> m = Matrix4x4<T>::trs(
+        Vector3<T>{ T(10.0), T(-4.0), T(7.5) },
+        Vector3<T>{ T(0.0), T(1.0), T(1.0) }.getSafeNormal(),
+        T(0.9),
+        Vector3<T>{ T(2.0), T(0.5), T(3.0) }
+    );
+    const Matrix4x4<T> inv = m.inversedAffine();
+    EXPECT_TRUE((m * inv).isIdentity(this->kEps));
+    EXPECT_TRUE((inv * m).isIdentity(this->kEps));
+
+    const Matrix4x4<T> singular = Matrix4x4<T>::scale(T(0.0), T(1.0), T(1.0));
+    const Matrix4x4<T> fallback = Matrix4x4<T>::translation(T(5.0), T(6.0), T(7.0));
+    EXPECT_EQ(singular.inversedAffine(fallback), fallback);
+}
+
+TYPED_TEST(Matrix4x4TypedTest, InversedRigid)
+{
+    using T = TypeParam;
+    const Matrix4x4<T> view = Matrix4x4<T>::lookAtLH(
+        Vector3<T>{ T(3.0), T(4.0), T(-5.0) },
+        Vector3<T>{ T(0.0), T(1.0), T(2.0) },
+        Vector3<T>{ T(0.0), T(1.0), T(0.0) }
+    );
+    const Matrix4x4<T> inv = view.inversedRigid();
+    EXPECT_TRUE((view * inv).isIdentity(this->kEps));
+    EXPECT_TRUE((inv * view).isIdentity(this->kEps));
 }
 
 }   // namespace gp::math::tests
