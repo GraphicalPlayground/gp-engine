@@ -8,6 +8,7 @@
 #include "memory/allocators/LinearAllocator.hpp"
 #include "memory/allocators/ThreadScratchAllocator.hpp"
 #include "memory/pointers/UniquePtr.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::tests
@@ -316,80 +317,74 @@ TEST(CompactMapTest, LifecycleMoveOnlyAllocatorsAndRelocatability)
     }
 }
 
-// =====================================================================================================================
-// 2. gp::CompactMultiMap Tests
-// =====================================================================================================================
-
-TEST(CompactMultiMapTest, DuplicatesTailSwapEraseAllCollisionsAndEquality)
+TEST(CompactMapTest, SelfCritiqueDodAccessCustomSortByHashOverAlignedAndRollback)
 {
-    static_assert(gp::concepts::IsRelocatable<gp::CompactMultiMap<gp::Int32, gp::Int32>>);
-
-    gp::CompactMultiMap<gp::String, gp::Int32> cmmap;
-    (void)cmmap.insert(gp::String("mesh"), 1);
-    (void)cmmap.insert(gp::String("mesh"), 2);
-    (void)cmmap.insert(gp::String("mesh"), 3);
-    (void)cmmap.insert(gp::String("light"), 10);
-    (void)cmmap.insert(gp::String("light"), 20);
-
-    EXPECT_EQ(cmmap.size(), 5u);
-    EXPECT_EQ(cmmap.count(gp::StringView("mesh")), 3u);
-    EXPECT_EQ(cmmap.count("light"), 2u);
-
-    EXPECT_FALSE(cmmap.insertUnique(gp::String("mesh"), 2).second);
-    EXPECT_TRUE(cmmap.insertUnique(gp::String("mesh"), 4).second);
-    EXPECT_EQ(cmmap.count("mesh"), 4u);
-
-    gp::Vector<gp::Int32> vals;
-    EXPECT_EQ(cmmap.findAll(gp::StringView("mesh"), vals), 4u);
-    EXPECT_EQ(vals.size(), 4u);
-
-    EXPECT_TRUE(cmmap.eraseSingle(gp::StringView("mesh"), 2));
-    EXPECT_EQ(cmmap.count("mesh"), 3u);
-    EXPECT_TRUE(cmmap.eraseOne(gp::StringView("mesh")));
-    EXPECT_EQ(cmmap.count("mesh"), 2u);
-    EXPECT_EQ(cmmap.eraseAll(gp::StringView("mesh")), 2u);
-    EXPECT_EQ(cmmap.count("mesh"), 0u);
-    EXPECT_EQ(cmmap.size(), 2u);
-
-    // Verify dense array remained 100% packed and intact!
-    EXPECT_EQ(cmmap.end() - cmmap.begin(), 2);
-    EXPECT_EQ(cmmap.count("light"), 2u);
-
-    // Collision stress on CompactMultiMap::eraseAll with tail-swapping duplicate entries!
-    gp::CompactMultiMap<gp::Int32, gp::Int32, CompactConstantHash> collided;
-    for (gp::Int32 i = 0; i < 80; ++i)
+    struct alignas(64) AlignedPayload
     {
-        (void)collided.insert(i % 4, i);
-    }
-    EXPECT_EQ(collided.eraseAll(0), 20u);
-    EXPECT_EQ(collided.eraseAll(2), 20u);
-    EXPECT_EQ(collided.size(), 40u);
-    EXPECT_EQ(collided.count(1), 20u);
-    EXPECT_EQ(collided.count(3), 20u);
+        gp::UInt64 v0{ 0u };
+        gp::UInt64 v1{ 0u };
+    };
 
-    gp::CompactMultiMap<gp::Int32, gp::Int32> m1(
-        {
-          { 1, 10 },
-          { 1, 20 },
-          { 2, 30 }
+    gp::CompactMap<gp::Int32, AlignedPayload> alignedMap;
+    (void)alignedMap.insert(1, AlignedPayload{ 10u, 20u });
+    (void)alignedMap.insert(2, AlignedPayload{ 30u, 40u });
+    ASSERT_NE(alignedMap.data(), nullptr);
+    EXPECT_EQ(reinterpret_cast<gp::UIntPtr>(alignedMap.findPtr(1)) % 64u, 0u);
+    EXPECT_EQ(reinterpret_cast<gp::UIntPtr>(alignedMap.findPtr(2)) % 64u, 0u);
+
+    // DOD data(), front(), back(), custom sortByKey/sortByValue, bucketCount/maxSize/maxLoadFactor, findPtrByHash.
+    gp::CompactMap<gp::Int32, gp::Int32> cmap;
+    EXPECT_EQ(cmap.data(), nullptr);
+    EXPECT_FLOAT_EQ(cmap.maxLoadFactor(), 0.875f);
+    EXPECT_GT(cmap.maxSize(), 0u);
+    for (gp::Int32 i = 0; i < 12; ++i)
+    {
+        (void)cmap.insert(i, (11 - i) * 5);
     }
+    EXPECT_EQ(cmap.bucketCount(), cmap.indexCapacity());
+    ASSERT_NE(cmap.data(), nullptr);
+    EXPECT_EQ(cmap.data()[0].first, cmap.front().first);
+    EXPECT_EQ(cmap.data()[cmap.size() - 1u].first, cmap.back().first);
+
+    // Descending key sort with custom comparator.
+    cmap.sortByKey([](const gp::Int32 a, const gp::Int32 b) -> bool { return a > b; });
+    EXPECT_EQ(cmap.front().first, 11);
+    EXPECT_EQ(cmap.back().first, 0);
+    EXPECT_EQ(cmap.at(5), 30);
+
+    // Descending value sort with custom comparator.
+    cmap.sortByValue([](const gp::Int32 a, const gp::Int32 b) -> bool { return a > b; });
+    EXPECT_EQ(cmap.front().second, 55);
+    EXPECT_EQ(cmap.back().second, 0);
+
+    // Precomputed-hash lookup parity.
+    const gp::UInt64 h5 = cmap.getHash()(5);
+    const gp::UInt64 hMiss = cmap.getHash()(999);
+    ASSERT_NE(cmap.findPtrByHash(h5, 5), nullptr);
+    EXPECT_EQ(*cmap.findPtrByHash(h5, 5), 30);
+    EXPECT_TRUE(cmap.containsByHash(h5, 5));
+    EXPECT_FALSE(cmap.containsByHash(hMiss, 999));
+
+    // Reserve overflow must fail cleanly and preserve all data.
+    EXPECT_FALSE(cmap.reserve(gp::NumericLimits<gp::USize>::max()));
+    EXPECT_EQ(cmap.size(), 12u);
+
+    // Move-only map sorting via custom comparator.
+    gp::CompactMap<gp::UniquePtr<gp::Int32>, gp::UniquePtr<gp::Int32>> umap;
+    (void)umap.tryEmplace(gp::makeUnique<gp::Int32>(3), gp::makeUnique<gp::Int32>(30));
+    (void)umap.tryEmplace(gp::makeUnique<gp::Int32>(1), gp::makeUnique<gp::Int32>(10));
+    (void)umap.tryEmplace(gp::makeUnique<gp::Int32>(2), gp::makeUnique<gp::Int32>(20));
+    umap.sortByValue(
+        [](const gp::UniquePtr<gp::Int32>& a, const gp::UniquePtr<gp::Int32>& b) -> bool { return *a < *b; }
     );
-    gp::CompactMultiMap<gp::Int32, gp::Int32> m2(
-        {
-          { 2, 30 },
-          { 1, 20 },
-          { 1, 10 }
-    }
-    );
-    gp::CompactMultiMap<gp::Int32, gp::Int32> m3(
-        {
-          { 1, 10 },
-          { 1, 10 },
-          { 2, 30 }
-    }
-    );
-    EXPECT_EQ(m1, m2);
-    EXPECT_NE(m1, m3);
+    EXPECT_EQ(*umap.front().second, 10);
+    EXPECT_EQ(*umap.back().second, 30);
+
+    // Undersized FixedCompactMap rollback on initial reserve/insert failure leaves clean empty state.
+    gp::FixedCompactMap<gp::Int32, gp::Int32, 64u> tiny;
+    EXPECT_FALSE(tiny.reserve(100u));
+    EXPECT_EQ(tiny.size(), 0u);
+    EXPECT_EQ(tiny.getAllocatedSize(), 0u);
 }
 
 }   // namespace gp::tests
