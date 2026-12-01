@@ -3,10 +3,12 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "containers/arrays/Vector.hpp"    // IWYU pragma: keep
-#include "containers/maps/Map.hpp"
+#include "containers/maps/MultiMap.hpp"
 #include "containers/strings/String.hpp"   // IWYU pragma: keep
 #include "memory/allocators/LinearAllocator.hpp"
 #include "memory/allocators/ThreadScratchAllocator.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::tests
@@ -296,6 +298,52 @@ TEST(MultiMapTest, LifecycleAllocatorsAndRelocatability)
         EXPECT_GT(count, 0u);
         EXPECT_EQ(fm.count(1), count);
     }
+}
+
+TEST(MultiMapTest, PrecomputedHashParityOverflowReserveMoveOnlyAndSsoAliasing)
+{
+    gp::MultiMap<gp::String, gp::Int32> mmap;
+    (void)mmap.insert(gp::String("alpha"), 1);
+    (void)mmap.insert(gp::String("alpha"), 2);
+
+    const gp::UInt64 alphaHash = mmap.getHash()(gp::StringView("alpha"));
+    const gp::UInt64 missHash = mmap.getHash()(gp::StringView("missing"));
+    ASSERT_NE(mmap.findPtrByHash(alphaHash, gp::StringView("alpha")), nullptr);
+    EXPECT_TRUE(mmap.containsByHash(alphaHash, gp::StringView("alpha")));
+    EXPECT_FALSE(mmap.containsByHash(missHash, gp::StringView("missing")));
+    EXPECT_EQ(mmap.findPtrByHash(missHash, gp::StringView("missing")), nullptr);
+
+    const gp::MultiMap<gp::String, gp::Int32>& cMmap = mmap;
+    ASSERT_NE(cMmap.findPtrByHash(alphaHash, gp::StringView("alpha")), nullptr);
+    EXPECT_NE(cMmap.findByHash(alphaHash, gp::StringView("alpha")), cMmap.end());
+
+    // Overflow reserve fails cleanly while preserving existing entries.
+    EXPECT_FALSE(mmap.reserve(gp::NumericLimits<gp::USize>::max()));
+    EXPECT_EQ(mmap.count("alpha"), 2u);
+
+    // Move-only values in MultiMap.
+    gp::MultiMap<gp::Int32, gp::UniquePtr<gp::Int32>> umap;
+    (void)umap.emplace(7, gp::makeUnique<gp::Int32>(11));
+    (void)umap.emplace(7, gp::makeUnique<gp::Int32>(22));
+    EXPECT_EQ(umap.count(7), 2u);
+    gp::Int32 total = 0;
+    EXPECT_EQ(umap.forEachKey(7, [&total](const gp::UniquePtr<gp::Int32>& p) -> void { total += *p; }), 2u);
+    EXPECT_EQ(total, 33);
+
+    // SSO self-aliasing during rehash.
+    gp::MultiMap<gp::String, gp::Int32> aliasMap;
+    (void)aliasMap.reserve(14u);
+    for (gp::Int32 i = 0; i < 14; ++i)
+    {
+        gp::String k("tag_");
+        k.append(1u, static_cast<char>('a' + i));
+        (void)aliasMap.insert(std::move(k), i);
+    }
+    const gp::StringView aliasedPrefix = aliasMap.find("tag_a").key().view().substr(0u, 3u);
+    const gp::MultiMap<gp::String, gp::Int32>::Iterator inserted = aliasMap.emplace(aliasedPrefix, 555);
+    EXPECT_NE(inserted, aliasMap.end());
+    EXPECT_EQ(inserted.key(), gp::StringView("tag"));
+    EXPECT_EQ(inserted.value(), 555);
 }
 
 }   // namespace gp::tests
