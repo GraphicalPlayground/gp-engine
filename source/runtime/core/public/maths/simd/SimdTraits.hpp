@@ -19,8 +19,8 @@ struct SimdTraits;
 template <>
 struct SimdTraits<float>
 {
-    using Real = float;
-    using IntMaskLane = std::uint32_t;
+    using Real = gp::Float32;
+    using IntMaskLane = gp::UInt32;
     using Scalar = ScalarF;
     using Vector4 = Vector4F;
     using Quat = QuatF;
@@ -30,6 +30,7 @@ struct SimdTraits<float>
     using VQS = VQSF;
     using VQV = VQVF;
     using VQM = VQMF;
+    using Matrix2x2 = Matrix2x2F;
     using Matrix3x3 = Matrix3x3F;
     using Matrix3x4 = Matrix3x4F;
     using Matrix4x4 = Matrix4x4F;
@@ -42,8 +43,8 @@ struct SimdTraits<float>
 template <>
 struct SimdTraits<double>
 {
-    using Real = double;
-    using IntMaskLane = std::uint64_t;
+    using Real = gp::Float64;
+    using IntMaskLane = gp::UInt64;
     using Scalar = ScalarD;
     using Vector4 = Vector4D;
     using Quat = QuatD;
@@ -53,6 +54,7 @@ struct SimdTraits<double>
     using VQS = VQSD;
     using VQV = VQVD;
     using VQM = VQMD;
+    using Matrix2x2 = Matrix2x2D;
     using Matrix3x3 = Matrix3x3D;
     using Matrix3x4 = Matrix3x4D;
     using Matrix4x4 = Matrix4x4D;
