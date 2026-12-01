@@ -347,13 +347,23 @@ TEST(CompactMapTest, SelfCritiqueDodAccessCustomSortByHashOverAlignedAndRollback
     EXPECT_EQ(cmap.data()[cmap.size() - 1u].first, cmap.back().first);
 
     // Descending key sort with custom comparator.
-    cmap.sortByKey([](const gp::Int32 a, const gp::Int32 b) -> bool { return a > b; });
+    cmap.sortByKey(
+        [](const gp::Int32 a, const gp::Int32 b) -> bool
+    {
+        return a > b;
+    }
+    );
     EXPECT_EQ(cmap.front().first, 11);
     EXPECT_EQ(cmap.back().first, 0);
     EXPECT_EQ(cmap.at(5), 30);
 
     // Descending value sort with custom comparator.
-    cmap.sortByValue([](const gp::Int32 a, const gp::Int32 b) -> bool { return a > b; });
+    cmap.sortByValue(
+        [](const gp::Int32 a, const gp::Int32 b) -> bool
+    {
+        return a > b;
+    }
+    );
     EXPECT_EQ(cmap.front().second, 55);
     EXPECT_EQ(cmap.back().second, 0);
 
@@ -375,7 +385,10 @@ TEST(CompactMapTest, SelfCritiqueDodAccessCustomSortByHashOverAlignedAndRollback
     (void)umap.tryEmplace(gp::makeUnique<gp::Int32>(1), gp::makeUnique<gp::Int32>(10));
     (void)umap.tryEmplace(gp::makeUnique<gp::Int32>(2), gp::makeUnique<gp::Int32>(20));
     umap.sortByValue(
-        [](const gp::UniquePtr<gp::Int32>& a, const gp::UniquePtr<gp::Int32>& b) -> bool { return *a < *b; }
+        [](const gp::UniquePtr<gp::Int32>& a, const gp::UniquePtr<gp::Int32>& b) -> bool
+    {
+        return *a < *b;
+    }
     );
     EXPECT_EQ(*umap.front().second, 10);
     EXPECT_EQ(*umap.back().second, 30);

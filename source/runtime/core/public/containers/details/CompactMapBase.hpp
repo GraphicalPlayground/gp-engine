@@ -48,10 +48,8 @@ class CompactMapIterator
 
 public:
     using SlotType = SwissMapSlot<InKeyType, InValueType>;
-    using EntryType = std::conditional_t<
-        InIsConst,
-        const Pair<const InKeyType, InValueType>,
-        Pair<const InKeyType, InValueType>>;
+    using EntryType =
+        std::conditional_t<InIsConst, const Pair<const InKeyType, InValueType>, Pair<const InKeyType, InValueType>>;
     using ValueRefType = std::conditional_t<InIsConst, const InValueType&, InValueType&>;
 
     using iterator_category = std::random_access_iterator_tag;
@@ -67,8 +65,7 @@ public:
 
     /// @brief Implicit conversion from mutable iterator to const iterator.
     template <bool InOtherConst>
-    requires(InIsConst && !InOtherConst)
-    [[nodiscard]] constexpr CompactMapIterator(
+    requires(InIsConst && !InOtherConst) [[nodiscard]] constexpr CompactMapIterator(
         const CompactMapIterator<InKeyType, InValueType, InOtherConst>& other
     ) noexcept
         : m_slot(other.m_slot)
@@ -196,10 +193,8 @@ private:
 
 /// @brief Commutative `delta + it` addition for `CompactMapIterator`.
 template <typename InKeyType, typename InValueType, bool InIsConst>
-[[nodiscard]] GP_FORCEINLINE_HINT constexpr CompactMapIterator<InKeyType, InValueType, InIsConst> operator+(
-    const gp::ISize delta,
-    const CompactMapIterator<InKeyType, InValueType, InIsConst>& it
-) noexcept
+[[nodiscard]] GP_FORCEINLINE_HINT constexpr CompactMapIterator<InKeyType, InValueType, InIsConst>
+    operator+(const gp::ISize delta, const CompactMapIterator<InKeyType, InValueType, InIsConst>& it) noexcept
 {
     return it + delta;
 }
@@ -280,9 +275,7 @@ public:
 
     /// @brief Constructs an empty compact map pre-reserved for @p initialCount entries.
     [[nodiscard]] explicit CompactMapBase(
-        const SizeType initialCount,
-        const InHash& hash = InHash(),
-        const InEqual& equal = InEqual()
+        const SizeType initialCount, const InHash& hash = InHash(), const InEqual& equal = InEqual()
     ) noexcept
         : m_hash(hash)
         , m_equal(equal)
@@ -759,7 +752,12 @@ public:
     /// @brief Sorts the dense entry array in ascending key order (`operator<`) and rebuilds the index.
     void sortByKey() noexcept
     {
-        sortEntries([](const ValueType& lhs, const ValueType& rhs) -> bool { return lhs.first < rhs.first; });
+        sortEntries(
+            [](const ValueType& lhs, const ValueType& rhs) -> bool
+        {
+            return lhs.first < rhs.first;
+        }
+        );
     }
 
     /// @brief Sorts the dense entry array using a custom key comparator @p keyComp and rebuilds the index.
@@ -767,14 +765,22 @@ public:
     void sortByKey(InKeyComparator&& keyComp) noexcept
     {
         sortEntries(
-            [&keyComp](const ValueType& lhs, const ValueType& rhs) -> bool { return keyComp(lhs.first, rhs.first); }
+            [&keyComp](const ValueType& lhs, const ValueType& rhs) -> bool
+        {
+            return keyComp(lhs.first, rhs.first);
+        }
         );
     }
 
     /// @brief Sorts the dense entry array in ascending value order (`operator<`) and rebuilds the index.
     void sortByValue() noexcept
     {
-        sortEntries([](const ValueType& lhs, const ValueType& rhs) -> bool { return lhs.second < rhs.second; });
+        sortEntries(
+            [](const ValueType& lhs, const ValueType& rhs) -> bool
+        {
+            return lhs.second < rhs.second;
+        }
+        );
     }
 
     /// @brief Sorts the dense entry array using a custom value comparator @p valComp and rebuilds the index.
@@ -782,7 +788,10 @@ public:
     void sortByValue(InValueComparator&& valComp) noexcept
     {
         sortEntries(
-            [&valComp](const ValueType& lhs, const ValueType& rhs) -> bool { return valComp(lhs.second, rhs.second); }
+            [&valComp](const ValueType& lhs, const ValueType& rhs) -> bool
+        {
+            return valComp(lhs.second, rhs.second);
+        }
         );
     }
 
@@ -924,8 +933,9 @@ protected:
 
     void destroyAllEntries() noexcept
     {
-        if constexpr (!gp::concepts::IsTriviallyDestructible<InKeyType> ||
-                      !gp::concepts::IsTriviallyDestructible<InValueType>)
+        if constexpr (
+            !gp::concepts::IsTriviallyDestructible<InKeyType> || !gp::concepts::IsTriviallyDestructible<InValueType>
+        )
         {
             for (SizeType i = 0u; i < m_size; ++i)
             {
@@ -1016,11 +1026,8 @@ protected:
     }
 
     template <typename InKeyArg, typename... InValArgs>
-    static GP_FORCEINLINE_HINT void constructEntry(
-        SlotType* const slot,
-        InKeyArg&& key,
-        InValArgs&&... valueArgs
-    ) noexcept
+    static GP_FORCEINLINE_HINT void
+        constructEntry(SlotType* const slot, InKeyArg&& key, InValArgs&&... valueArgs) noexcept
     {
         if constexpr (sizeof...(InValArgs) == 1u)
         {
@@ -1160,7 +1167,8 @@ protected:
         }
     }
 
-    [[nodiscard]] SizeType findIndexSlotByDenseIdx(const gp::UInt64 hash, const gp::UInt32 targetDenseIdx) const noexcept
+    [[nodiscard]] SizeType
+        findIndexSlotByDenseIdx(const gp::UInt64 hash, const gp::UInt32 targetDenseIdx) const noexcept
     {
         const CtrlType h2 = swissH2(hash);
         SizeType offset = saltedH1(hash) & m_indexCapacity;
@@ -1312,10 +1320,9 @@ protected:
         const SizeType indexBefore = (indexSlot - kGroupWidth) & m_indexCapacity;
         const typename GroupType::BitMaskType emptyBefore = GroupType(m_ctrl + indexBefore).matchEmpty();
         const typename GroupType::BitMaskType emptyAfter = GroupType(m_ctrl + indexSlot).matchEmpty();
-        const bool wasNeverFull =
-            emptyBefore && emptyAfter &&
-            ((static_cast<SizeType>(emptyBefore.leadingZeros()) +
-              static_cast<SizeType>(emptyAfter.trailingZeros())) < kGroupWidth);
+        const bool wasNeverFull = emptyBefore && emptyAfter &&
+                                  ((static_cast<SizeType>(emptyBefore.leadingZeros()) +
+                                    static_cast<SizeType>(emptyAfter.trailingZeros())) < kGroupWidth);
 
         if (wasNeverFull)
         {

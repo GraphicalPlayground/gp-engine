@@ -79,10 +79,8 @@ public:
 
     /// @brief Constructs a compact multi-map from an initializer list using an explicit allocator.
     [[nodiscard]] CompactMultiMap(
-        const std::initializer_list<MutableValueType> init,
-        const InAllocator& allocator
-    ) noexcept
-        requires gp::concepts::IsCopyConstructible<InAllocator>
+        const std::initializer_list<MutableValueType> init, const InAllocator& allocator
+    ) noexcept requires gp::concepts::IsCopyConstructible<InAllocator>
         : Base(allocator)
     {
         if (init.size() > 0u)
@@ -94,12 +92,8 @@ public:
 
     /// @brief Constructs a compact multi-map from `[first, last)`.
     template <typename InInputIt>
-    requires(!gp::concepts::IsIntegral<InInputIt>)
-    [[nodiscard]] CompactMultiMap(
-        InInputIt first,
-        InInputIt last,
-        const InHash& hash = InHash(),
-        const InEqual& equal = InEqual()
+    requires(!gp::concepts::IsIntegral<InInputIt>) [[nodiscard]] CompactMultiMap(
+        InInputIt first, InInputIt last, const InHash& hash = InHash(), const InEqual& equal = InEqual()
     ) noexcept
         : Base(0u, hash, equal)
     {
@@ -152,8 +146,7 @@ public:
     requires(
         gp::concepts::IsSameAs<std::remove_cvref_t<InQueryKey>, InKeyType> ||
         container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InQueryKey>
-    )
-    [[nodiscard]] GP_FORCEINLINE_HINT Iterator
+    ) [[nodiscard]] GP_FORCEINLINE_HINT Iterator
         findByHash(const gp::UInt64 precomputedHash, const InQueryKey& key) noexcept
     {
         GP_ASSERT(precomputedHash == this->hashKey(key), "gp::CompactMultiMap::findByHash() hash mismatch.");
@@ -166,8 +159,7 @@ public:
     requires(
         gp::concepts::IsSameAs<std::remove_cvref_t<InQueryKey>, InKeyType> ||
         container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InQueryKey>
-    )
-    [[nodiscard]] GP_FORCEINLINE_HINT ConstIterator
+    ) [[nodiscard]] GP_FORCEINLINE_HINT ConstIterator
         findByHash(const gp::UInt64 precomputedHash, const InQueryKey& key) const noexcept
     {
         GP_ASSERT(precomputedHash == this->hashKey(key), "gp::CompactMultiMap::findByHash() const hash mismatch.");
@@ -180,8 +172,7 @@ public:
     requires(
         gp::concepts::IsSameAs<std::remove_cvref_t<InQueryKey>, InKeyType> ||
         container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InQueryKey>
-    )
-    [[nodiscard]] GP_FORCEINLINE_HINT MappedType*
+    ) [[nodiscard]] GP_FORCEINLINE_HINT MappedType*
         findPtrByHash(const gp::UInt64 precomputedHash, const InQueryKey& key) noexcept
     {
         GP_ASSERT(precomputedHash == this->hashKey(key), "gp::CompactMultiMap::findPtrByHash() hash mismatch.");
@@ -194,8 +185,7 @@ public:
     requires(
         gp::concepts::IsSameAs<std::remove_cvref_t<InQueryKey>, InKeyType> ||
         container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InQueryKey>
-    )
-    [[nodiscard]] GP_FORCEINLINE_HINT const MappedType*
+    ) [[nodiscard]] GP_FORCEINLINE_HINT const MappedType*
         findPtrByHash(const gp::UInt64 precomputedHash, const InQueryKey& key) const noexcept
     {
         GP_ASSERT(precomputedHash == this->hashKey(key), "gp::CompactMultiMap::findPtrByHash() const hash mismatch.");
@@ -208,8 +198,7 @@ public:
     requires(
         gp::concepts::IsSameAs<std::remove_cvref_t<InQueryKey>, InKeyType> ||
         container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InQueryKey>
-    )
-    [[nodiscard]] GP_FORCEINLINE_HINT bool
+    ) [[nodiscard]] GP_FORCEINLINE_HINT bool
         containsByHash(const gp::UInt64 precomputedHash, const InQueryKey& key) const noexcept
     {
         return findPtrByHash(precomputedHash, key) != nullptr;
@@ -302,7 +291,13 @@ public:
     )
     SizeType findAll(const InQueryKey& key, InOutContainer& outValues) const noexcept
     {
-        return forEachKeyImpl(key, [&outValues](const MappedType& val) -> void { outValues.pushBack(val); });
+        return forEachKeyImpl(
+            key,
+            [&outValues](const MappedType& val) -> void
+        {
+            outValues.pushBack(val);
+        }
+        );
     }
 
 public:
@@ -321,8 +316,8 @@ public:
     /// @brief Inserts a key and mapped value (duplicates allowed).
     template <typename InKeyArg, typename InValArg>
     requires(
-        gp::concepts::IsConstructibleWith<InKeyType, InKeyArg&&> &&
-        gp::concepts::IsConstructibleWith<InValueType, InValArg&&>
+        gp::concepts::IsConstructibleWith<InKeyType, InKeyArg &&> &&
+        gp::concepts::IsConstructibleWith<InValueType, InValArg &&>
     )
     Iterator insert(InKeyArg&& key, InValArg&& value) noexcept
     {
@@ -332,7 +327,7 @@ public:
     /// @brief Inserts all pairs from @p init.
     void insert(const std::initializer_list<MutableValueType> init) noexcept
     {
-        for (const MutableValueType& entry : init)
+        for (const MutableValueType& entry: init)
         {
             (void)insert(entry);
         }
@@ -351,14 +346,15 @@ public:
     /// @brief Inserts `(key, value)` only if the exact pair does not already exist.
     template <typename InKeyArg, typename InValArg>
     requires(
-        gp::concepts::IsConstructibleWith<InKeyType, InKeyArg&&> &&
-        gp::concepts::IsConstructibleWith<InValueType, InValArg&&> &&
-        gp::concepts::IsEqualityComparable<InValueType>
+        gp::concepts::IsConstructibleWith<InKeyType, InKeyArg &&> &&
+        gp::concepts::IsConstructibleWith<InValueType, InValArg &&> && gp::concepts::IsEqualityComparable<InValueType>
     )
     InsertUniqueResult insertUnique(InKeyArg&& key, InValArg&& value) noexcept
     {
-        if constexpr (gp::concepts::IsSameAs<std::remove_cvref_t<InKeyArg>, InKeyType> ||
-                      container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InKeyArg>)
+        if constexpr (
+            gp::concepts::IsSameAs<std::remove_cvref_t<InKeyArg>, InKeyType> ||
+            container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InKeyArg>
+        )
         {
             const gp::UInt64 hash = this->hashKey(key);
             const SizeType existing = findExactPairIndexSlot(key, value, hash);
@@ -380,13 +376,15 @@ public:
     /// @brief Constructs a new entry in-place at the back of the dense array.
     template <typename InKeyArg, typename... InValArgs>
     requires(
-        gp::concepts::IsConstructibleWith<InKeyType, InKeyArg&&> &&
-        gp::concepts::IsConstructibleWith<InValueType, InValArgs&&...>
+        gp::concepts::IsConstructibleWith<InKeyType, InKeyArg &&> &&
+        gp::concepts::IsConstructibleWith<InValueType, InValArgs && ...>
     )
     Iterator emplace(InKeyArg&& key, InValArgs&&... valueArgs) noexcept
     {
-        if constexpr (gp::concepts::IsSameAs<std::remove_cvref_t<InKeyArg>, InKeyType> ||
-                      container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InKeyArg>)
+        if constexpr (
+            gp::concepts::IsSameAs<std::remove_cvref_t<InKeyArg>, InKeyType> ||
+            container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InKeyArg>
+        )
         {
             const gp::UInt64 hash = this->hashKey(key);
             return this->appendNewEntryWithAliasingGuard(
@@ -829,8 +827,7 @@ namespace concepts
 /// @brief Opts `gp::CompactMultiMap` into bitwise relocation for stateless allocators and relocatable functors.
 template <typename InKeyType, typename InValueType, typename InHash, typename InEqual, typename InAllocator>
 struct IsRelocatableTrait<gp::CompactMultiMap<InKeyType, InValueType, InHash, InEqual, InAllocator>>
-    : std::bool_constant<
-          IsStatelessAllocator<InAllocator> && IsRelocatable<InHash> && IsRelocatable<InEqual>>
+    : std::bool_constant<IsStatelessAllocator<InAllocator> && IsRelocatable<InHash> && IsRelocatable<InEqual>>
 {};
 
 }   // namespace concepts

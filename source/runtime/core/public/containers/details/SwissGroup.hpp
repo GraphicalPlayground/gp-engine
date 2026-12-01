@@ -9,7 +9,8 @@
 #include "memory/Memory.hpp"
 #include "platforms/base/Platform.hpp"
 
-#if (GP_ARCHITECTURE_X64 || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)) && !defined(GP_SWISS_FORCE_PORTABLE)
+#if (GP_ARCHITECTURE_X64 || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)) && \
+    !defined(GP_SWISS_FORCE_PORTABLE)
     #define GP_SWISS_USE_SSE2 GP_TRUE
     #include <emmintrin.h>
 #else
@@ -407,23 +408,11 @@ using SwissGroup = SwissGroupPortable;
 
 /// @brief Shared static sentinel control group pointed to by all default-constructed (empty) SwissTables.
 alignas(SwissGroup::kWidth) inline constexpr SwissCtrl kSwissEmptyGroup[SwissGroup::kWidth + 1u] = {
-    kSwissCtrlSentinel,
-    kSwissCtrlEmpty,
-    kSwissCtrlEmpty,
-    kSwissCtrlEmpty,
-    kSwissCtrlEmpty,
-    kSwissCtrlEmpty,
-    kSwissCtrlEmpty,
-    kSwissCtrlEmpty,
+    kSwissCtrlSentinel, kSwissCtrlEmpty, kSwissCtrlEmpty, kSwissCtrlEmpty,
+    kSwissCtrlEmpty,    kSwissCtrlEmpty, kSwissCtrlEmpty, kSwissCtrlEmpty,
 #if GP_SWISS_USE_SSE2
-    kSwissCtrlEmpty,
-    kSwissCtrlEmpty,
-    kSwissCtrlEmpty,
-    kSwissCtrlEmpty,
-    kSwissCtrlEmpty,
-    kSwissCtrlEmpty,
-    kSwissCtrlEmpty,
-    kSwissCtrlEmpty,
+    kSwissCtrlEmpty,    kSwissCtrlEmpty, kSwissCtrlEmpty, kSwissCtrlEmpty,
+    kSwissCtrlEmpty,    kSwissCtrlEmpty, kSwissCtrlEmpty, kSwissCtrlEmpty,
 #endif
     kSwissCtrlEmpty
 };

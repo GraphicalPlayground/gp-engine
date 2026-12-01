@@ -2,8 +2,8 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-#include "containers/arrays/Vector.hpp"    // IWYU pragma: keep
 #include "containers/maps/MultiMap.hpp"
+#include "containers/arrays/Vector.hpp"    // IWYU pragma: keep
 #include "containers/strings/String.hpp"   // IWYU pragma: keep
 #include "memory/allocators/LinearAllocator.hpp"
 #include "memory/allocators/ThreadScratchAllocator.hpp"
@@ -327,7 +327,16 @@ TEST(MultiMapTest, PrecomputedHashParityOverflowReserveMoveOnlyAndSsoAliasing)
     (void)umap.emplace(7, gp::makeUnique<gp::Int32>(22));
     EXPECT_EQ(umap.count(7), 2u);
     gp::Int32 total = 0;
-    EXPECT_EQ(umap.forEachKey(7, [&total](const gp::UniquePtr<gp::Int32>& p) -> void { total += *p; }), 2u);
+    EXPECT_EQ(
+        umap.forEachKey(
+            7,
+            [&total](const gp::UniquePtr<gp::Int32>& p) -> void
+    {
+        total += *p;
+    }
+        ),
+        2u
+    );
     EXPECT_EQ(total, 33);
 
     // SSO self-aliasing during rehash.

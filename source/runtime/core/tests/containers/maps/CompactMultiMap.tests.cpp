@@ -117,7 +117,12 @@ TEST(CompactMultiMapTest, ByHashParityDodAccessCustomSortMergeAndAllocators)
     EXPECT_NE(cRef.findByHash(meshHash, gp::StringView("mesh")), cRef.end());
     ASSERT_NE(cRef.findPtrByHash(meshHash, gp::StringView("mesh")), nullptr);
 
-    cmmap.sortByValue([](const gp::Int32 a, const gp::Int32 b) -> bool { return a < b; });
+    cmmap.sortByValue(
+        [](const gp::Int32 a, const gp::Int32 b) -> bool
+    {
+        return a < b;
+    }
+    );
     ASSERT_NE(cmmap.data(), nullptr);
     EXPECT_EQ(cmmap.front().second, 10);
     EXPECT_EQ(cmmap.back().second, 30);

@@ -65,10 +65,8 @@ class SparseMapIterator
 
 public:
     using SlotType = SparseMapSlot<InKeyType, InValueType>;
-    using EntryType = std::conditional_t<
-        InIsConst,
-        const Pair<const InKeyType, InValueType>,
-        Pair<const InKeyType, InValueType>>;
+    using EntryType =
+        std::conditional_t<InIsConst, const Pair<const InKeyType, InValueType>, Pair<const InKeyType, InValueType>>;
     using ValueRefType = std::conditional_t<InIsConst, const InValueType&, InValueType&>;
 
     using iterator_category = std::forward_iterator_tag;
@@ -84,8 +82,7 @@ public:
 
     /// @brief Implicit conversion from mutable iterator to const iterator.
     template <bool InOtherConst>
-    requires(InIsConst && !InOtherConst)
-    [[nodiscard]] constexpr SparseMapIterator(
+    requires(InIsConst && !InOtherConst) [[nodiscard]] constexpr SparseMapIterator(
         const SparseMapIterator<InKeyType, InValueType, InOtherConst>& other
     ) noexcept
         : m_slots(other.m_slots)
@@ -176,10 +173,7 @@ public:
 
 private:
     [[nodiscard]] constexpr SparseMapIterator(
-        SlotType* const slots,
-        const BitWord* const occupancy,
-        const gp::UInt32 highWaterMark,
-        const gp::UInt32 index
+        SlotType* const slots, const BitWord* const occupancy, const gp::UInt32 highWaterMark, const gp::UInt32 index
     ) noexcept
         : m_slots(slots)
         , m_occupancy(occupancy)
@@ -211,8 +205,7 @@ private:
             word = m_occupancy[wordIdx];
         }
 
-        const gp::USize found =
-            (wordIdx * kBitsPerWord) + static_cast<gp::USize>(gp::math::countTrailingZeros(word));
+        const gp::USize found = (wordIdx * kBitsPerWord) + static_cast<gp::USize>(gp::math::countTrailingZeros(word));
         m_index = found < static_cast<gp::USize>(m_highWaterMark) ? static_cast<gp::UInt32>(found) : m_highWaterMark;
     }
 
@@ -291,9 +284,7 @@ public:
 
     /// @brief Constructs an empty sparse map pre-reserved for @p initialCount entries.
     [[nodiscard]] explicit SparseMapBase(
-        const SizeType initialCount,
-        const InHash& hash = InHash(),
-        const InEqual& equal = InEqual()
+        const SizeType initialCount, const InHash& hash = InHash(), const InEqual& equal = InEqual()
     ) noexcept
         : m_hash(hash)
         , m_equal(equal)
@@ -992,11 +983,8 @@ protected:
     }
 
     template <typename InKeyArg, typename... InValArgs>
-    static GP_FORCEINLINE_HINT void constructSlotPayload(
-        SlotType* const slot,
-        InKeyArg&& key,
-        InValArgs&&... valueArgs
-    ) noexcept
+    static GP_FORCEINLINE_HINT void
+        constructSlotPayload(SlotType* const slot, InKeyArg&& key, InValArgs&&... valueArgs) noexcept
     {
         if constexpr (sizeof...(InValArgs) == 1u)
         {
@@ -1012,8 +1000,9 @@ protected:
 
     void destroyAllLiveSlots() noexcept
     {
-        if constexpr (!gp::concepts::IsTriviallyDestructible<InKeyType> ||
-                      !gp::concepts::IsTriviallyDestructible<InValueType>)
+        if constexpr (
+            !gp::concepts::IsTriviallyDestructible<InKeyType> || !gp::concepts::IsTriviallyDestructible<InValueType>
+        )
         {
             if (m_size == 0u || m_slots == nullptr || m_occupancy == nullptr)
             {

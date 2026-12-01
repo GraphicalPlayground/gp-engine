@@ -87,12 +87,8 @@ public:
 
     /// @brief Constructs a map from an iterator range `[first, last)` yielding pair-like elements.
     template <typename InInputIt>
-    requires(!gp::concepts::IsIntegral<InInputIt>)
-    [[nodiscard]] Map(
-        InInputIt first,
-        InInputIt last,
-        const InHash& hash = InHash(),
-        const InEqual& equal = InEqual()
+    requires(!gp::concepts::IsIntegral<InInputIt>) [[nodiscard]] Map(
+        InInputIt first, InInputIt last, const InHash& hash = InHash(), const InEqual& equal = InEqual()
     ) noexcept
         : Base(0u, hash, equal)
     {
@@ -218,8 +214,7 @@ public:
     requires(
         container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InQueryKey> &&
         gp::concepts::IsCopyConstructible<MappedType>
-    )
-    [[nodiscard]] GP_FORCEINLINE_HINT MappedType
+    ) [[nodiscard]] GP_FORCEINLINE_HINT MappedType
         findOrDefault(const InQueryKey& key, const MappedType& fallback = MappedType()) const noexcept
     {
         const MappedType* const valuePtr = findPtrImpl(key);
@@ -259,8 +254,7 @@ public:
     requires(
         gp::concepts::IsSameAs<std::remove_cvref_t<InQueryKey>, InKeyType> ||
         container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InQueryKey>
-    )
-    [[nodiscard]] GP_FORCEINLINE_HINT Iterator
+    ) [[nodiscard]] GP_FORCEINLINE_HINT Iterator
         findByHash(const gp::UInt64 precomputedHash, const InQueryKey& key) noexcept
     {
         GP_ASSERT(
@@ -280,8 +274,7 @@ public:
     requires(
         gp::concepts::IsSameAs<std::remove_cvref_t<InQueryKey>, InKeyType> ||
         container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InQueryKey>
-    )
-    [[nodiscard]] GP_FORCEINLINE_HINT ConstIterator
+    ) [[nodiscard]] GP_FORCEINLINE_HINT ConstIterator
         findByHash(const gp::UInt64 precomputedHash, const InQueryKey& key) const noexcept
     {
         GP_ASSERT(
@@ -301,8 +294,7 @@ public:
     requires(
         gp::concepts::IsSameAs<std::remove_cvref_t<InQueryKey>, InKeyType> ||
         container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InQueryKey>
-    )
-    [[nodiscard]] GP_FORCEINLINE_HINT MappedType*
+    ) [[nodiscard]] GP_FORCEINLINE_HINT MappedType*
         findPtrByHash(const gp::UInt64 precomputedHash, const InQueryKey& key) noexcept
     {
         GP_ASSERT(
@@ -322,8 +314,7 @@ public:
     requires(
         gp::concepts::IsSameAs<std::remove_cvref_t<InQueryKey>, InKeyType> ||
         container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InQueryKey>
-    )
-    [[nodiscard]] GP_FORCEINLINE_HINT const MappedType*
+    ) [[nodiscard]] GP_FORCEINLINE_HINT const MappedType*
         findPtrByHash(const gp::UInt64 precomputedHash, const InQueryKey& key) const noexcept
     {
         GP_ASSERT(
@@ -343,8 +334,7 @@ public:
     requires(
         gp::concepts::IsSameAs<std::remove_cvref_t<InQueryKey>, InKeyType> ||
         container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InQueryKey>
-    )
-    [[nodiscard]] GP_FORCEINLINE_HINT bool
+    ) [[nodiscard]] GP_FORCEINLINE_HINT bool
         containsByHash(const gp::UInt64 precomputedHash, const InQueryKey& key) const noexcept
     {
         return findPtrByHash(precomputedHash, key) != nullptr;
@@ -417,7 +407,7 @@ public:
     requires(
         container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InQueryKey> &&
         gp::concepts::IsConstructibleWith<InKeyType, const InQueryKey&> &&
-        gp::concepts::IsConstructibleWith<InValueType, InValArg&&>
+        gp::concepts::IsConstructibleWith<InValueType, InValArg &&>
     )
     [[nodiscard]] MappedType& findOrAdd(const InQueryKey& key, InValArg&& defaultValue) noexcept
     {
@@ -441,8 +431,8 @@ public:
     /// @brief Inserts a key and mapped value if the key is not already present.
     template <typename InKeyArg, typename InValArg>
     requires(
-        gp::concepts::IsConstructibleWith<InKeyType, InKeyArg&&> &&
-        gp::concepts::IsConstructibleWith<InValueType, InValArg&&>
+        gp::concepts::IsConstructibleWith<InKeyType, InKeyArg &&> &&
+        gp::concepts::IsConstructibleWith<InValueType, InValArg &&>
     )
     InsertResult insert(InKeyArg&& key, InValArg&& value) noexcept
     {
@@ -452,7 +442,7 @@ public:
     /// @brief Inserts all entries from an initializer list.
     void insert(const std::initializer_list<MutableValueType> init) noexcept
     {
-        for (const MutableValueType& entry : init)
+        for (const MutableValueType& entry: init)
         {
             (void)insert(entry);
         }
@@ -471,8 +461,8 @@ public:
     /// @brief Inserts a new entry if @p key is absent, or assigns @p value to the existing entry.
     template <typename InValArg>
     requires(
-        gp::concepts::IsConstructibleWith<InValueType, InValArg&&> &&
-        container::detail::IsAssignableValue<InValueType, InValArg&&>
+        gp::concepts::IsConstructibleWith<InValueType, InValArg &&> &&
+        container::detail::IsAssignableValue<InValueType, InValArg &&>
     )
     InsertResult insertOrAssign(const InKeyType& key, InValArg&& value) noexcept
     {
@@ -490,8 +480,8 @@ public:
     /// @brief Move-key overload of `insertOrAssign`.
     template <typename InValArg>
     requires(
-        gp::concepts::IsConstructibleWith<InValueType, InValArg&&> &&
-        container::detail::IsAssignableValue<InValueType, InValArg&&>
+        gp::concepts::IsConstructibleWith<InValueType, InValArg &&> &&
+        container::detail::IsAssignableValue<InValueType, InValArg &&>
     )
     InsertResult insertOrAssign(InKeyType&& key, InValArg&& value) noexcept
     {
@@ -512,8 +502,8 @@ public:
     requires(
         container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InQueryKey> &&
         gp::concepts::IsConstructibleWith<InKeyType, const InQueryKey&> &&
-        gp::concepts::IsConstructibleWith<InValueType, InValArg&&> &&
-        container::detail::IsAssignableValue<InValueType, InValArg&&>
+        gp::concepts::IsConstructibleWith<InValueType, InValArg &&> &&
+        container::detail::IsAssignableValue<InValueType, InValArg &&>
     )
     InsertResult insertOrAssign(const InQueryKey& key, InValArg&& value) noexcept
     {
@@ -531,8 +521,8 @@ public:
     /// @brief Emplaces a key-value pair if @p key does not already exist.
     template <typename InKeyArg, typename... InValArgs>
     requires(
-        gp::concepts::IsConstructibleWith<InKeyType, InKeyArg&&> &&
-        gp::concepts::IsConstructibleWith<InValueType, InValArgs&&...>
+        gp::concepts::IsConstructibleWith<InKeyType, InKeyArg &&> &&
+        gp::concepts::IsConstructibleWith<InValueType, InValArgs && ...>
     )
     InsertResult emplace(InKeyArg&& key, InValArgs&&... valueArgs) noexcept
     {
@@ -575,7 +565,7 @@ public:
     requires(
         container::IsHeterogeneousMapLookup<InHash, InEqual, InKeyType, InQueryKey> &&
         gp::concepts::IsConstructibleWith<InKeyType, const InQueryKey&> &&
-        gp::concepts::IsConstructibleWith<InValueType, InValArgs&&...>
+        gp::concepts::IsConstructibleWith<InValueType, InValArgs && ...>
     )
     InsertResult tryEmplace(const InQueryKey& key, InValArgs&&... valueArgs) noexcept
     {
@@ -792,8 +782,7 @@ namespace concepts
 /// @brief Opts `gp::Map` into bitwise relocation when its allocator is stateless and functors are relocatable.
 template <typename InKeyType, typename InValueType, typename InHash, typename InEqual, typename InAllocator>
 struct IsRelocatableTrait<gp::Map<InKeyType, InValueType, InHash, InEqual, InAllocator>>
-    : std::bool_constant<
-          IsStatelessAllocator<InAllocator> && IsRelocatable<InHash> && IsRelocatable<InEqual>>
+    : std::bool_constant<IsStatelessAllocator<InAllocator> && IsRelocatable<InHash> && IsRelocatable<InEqual>>
 {};
 
 }   // namespace concepts

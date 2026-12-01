@@ -64,10 +64,8 @@ class SwissMapIterator
 
 public:
     using SlotType = SwissMapSlot<InKeyType, InValueType>;
-    using EntryType = std::conditional_t<
-        InIsConst,
-        const Pair<const InKeyType, InValueType>,
-        Pair<const InKeyType, InValueType>>;
+    using EntryType =
+        std::conditional_t<InIsConst, const Pair<const InKeyType, InValueType>, Pair<const InKeyType, InValueType>>;
     using ValueRefType = std::conditional_t<InIsConst, const InValueType&, InValueType&>;
 
     using iterator_category = std::forward_iterator_tag;
@@ -83,8 +81,7 @@ public:
 
     /// @brief Implicit conversion from mutable iterator to const iterator.
     template <bool InOtherConst>
-    requires(InIsConst && !InOtherConst)
-    [[nodiscard]] constexpr SwissMapIterator(
+    requires(InIsConst && !InOtherConst) [[nodiscard]] constexpr SwissMapIterator(
         const SwissMapIterator<InKeyType, InValueType, InOtherConst>& other
     ) noexcept
         : m_ctrl(other.m_ctrl)
@@ -96,8 +93,7 @@ public:
     [[nodiscard]] GP_FORCEINLINE_HINT reference operator*() const noexcept
     {
         GP_ASSERT(
-            m_ctrl != nullptr && isSwissCtrlFull(*m_ctrl),
-            "Cannot dereference end or invalid SwissTable map iterator."
+            m_ctrl != nullptr && isSwissCtrlFull(*m_ctrl), "Cannot dereference end or invalid SwissTable map iterator."
         );
         return m_slot->value;
     }
@@ -106,8 +102,7 @@ public:
     [[nodiscard]] GP_FORCEINLINE_HINT pointer operator->() const noexcept
     {
         GP_ASSERT(
-            m_ctrl != nullptr && isSwissCtrlFull(*m_ctrl),
-            "Cannot dereference end or invalid SwissTable map iterator."
+            m_ctrl != nullptr && isSwissCtrlFull(*m_ctrl), "Cannot dereference end or invalid SwissTable map iterator."
         );
         return &m_slot->value;
     }
@@ -136,8 +131,7 @@ public:
     GP_FORCEINLINE_HINT SwissMapIterator& operator++() noexcept
     {
         GP_ASSERT(
-            m_ctrl != nullptr && isSwissCtrlFull(*m_ctrl),
-            "Cannot increment end or invalid SwissTable map iterator."
+            m_ctrl != nullptr && isSwissCtrlFull(*m_ctrl), "Cannot increment end or invalid SwissTable map iterator."
         );
         ++m_ctrl;
         ++m_slot;
@@ -209,7 +203,9 @@ class SwissMapBase
     static_assert(!gp::concepts::IsConst<InKeyType>, "SwissTable map key type InKeyType cannot be const.");
     static_assert(!gp::concepts::IsReference<InKeyType>, "SwissTable map key type InKeyType cannot be a reference.");
     static_assert(!gp::concepts::IsConst<InValueType>, "SwissTable map value type InValueType cannot be const.");
-    static_assert(!gp::concepts::IsReference<InValueType>, "SwissTable map value type InValueType cannot be a reference.");
+    static_assert(
+        !gp::concepts::IsReference<InValueType>, "SwissTable map value type InValueType cannot be a reference."
+    );
     static_assert(
         gp::container::IsMapHasher<InHash, InKeyType>,
         "SwissTable map requires InHash(const InKeyType&) to return an integral digest."
@@ -289,9 +285,7 @@ public:
     /// @param[in] hash Hasher functor instance.
     /// @param[in] equal Equality comparator instance.
     [[nodiscard]] explicit SwissMapBase(
-        const SizeType initialElementCount,
-        const InHash& hash = InHash(),
-        const InEqual& equal = InEqual()
+        const SizeType initialElementCount, const InHash& hash = InHash(), const InEqual& equal = InEqual()
     ) noexcept
         : m_hash(hash)
         , m_equal(equal)
@@ -304,12 +298,8 @@ public:
 
     /// @brief Constructs an empty table with reserved capacity and an explicit allocator.
     [[nodiscard]] SwissMapBase(
-        const SizeType initialElementCount,
-        const InHash& hash,
-        const InEqual& equal,
-        const InAllocator& allocator
-    ) noexcept
-        requires gp::concepts::IsCopyConstructible<InAllocator>
+        const SizeType initialElementCount, const InHash& hash, const InEqual& equal, const InAllocator& allocator
+    ) noexcept requires gp::concepts::IsCopyConstructible<InAllocator>
         : m_hash(hash)
         , m_equal(equal)
         , m_allocator(allocator)
@@ -332,10 +322,8 @@ public:
 
     /// @brief Allocator-extended copy constructor.
     [[nodiscard]] SwissMapBase(const SwissMapBase& other, const InAllocator& allocator) noexcept
-        requires(
-            gp::concepts::IsCopyConstructible<InKeyType> && gp::concepts::IsCopyConstructible<InValueType> &&
-            gp::concepts::IsCopyConstructible<InAllocator>
-        )
+        requires(gp::concepts::IsCopyConstructible<InKeyType> && gp::concepts::IsCopyConstructible<InValueType> &&
+                 gp::concepts::IsCopyConstructible<InAllocator>)
         : m_hash(other.m_hash)
         , m_equal(other.m_equal)
         , m_allocator(allocator)
@@ -785,9 +773,8 @@ protected:
     [[nodiscard]] static constexpr SizeType computeSlotsOffset(const SizeType capacity) noexcept
     {
         const SizeType ctrlBytes = capacity + kGroupWidth;
-        const gp::UInt64 aligned = gp::memory::align(
-            static_cast<gp::UInt64>(ctrlBytes), static_cast<gp::UInt64>(alignof(SlotType))
-        );
+        const gp::UInt64 aligned =
+            gp::memory::align(static_cast<gp::UInt64>(ctrlBytes), static_cast<gp::UInt64>(alignof(SlotType)));
         return static_cast<SizeType>(aligned);
     }
 
@@ -861,8 +848,9 @@ protected:
 
     void destroyAllSlots() noexcept
     {
-        if constexpr (!gp::concepts::IsTriviallyDestructible<InKeyType> ||
-                      !gp::concepts::IsTriviallyDestructible<InValueType>)
+        if constexpr (
+            !gp::concepts::IsTriviallyDestructible<InKeyType> || !gp::concepts::IsTriviallyDestructible<InValueType>
+        )
         {
             if (m_size == 0u)
             {
@@ -913,11 +901,8 @@ protected:
     }
 
     template <typename InKeyArg, typename... InValArgs>
-    static GP_FORCEINLINE_HINT void constructSlotEntry(
-        SlotType* const slot,
-        InKeyArg&& key,
-        InValArgs&&... valueArgs
-    ) noexcept
+    static GP_FORCEINLINE_HINT void
+        constructSlotEntry(SlotType* const slot, InKeyArg&& key, InValArgs&&... valueArgs) noexcept
     {
         if constexpr (sizeof...(InValArgs) == 1u)
         {
@@ -1166,10 +1151,9 @@ protected:
         const typename GroupType::BitMaskType emptyBefore = GroupType(m_ctrl + indexBefore).matchEmpty();
         const typename GroupType::BitMaskType emptyAfter = GroupType(m_ctrl + index).matchEmpty();
 
-        const bool wasNeverFull =
-            emptyBefore && emptyAfter &&
-            ((static_cast<SizeType>(emptyBefore.leadingZeros()) +
-              static_cast<SizeType>(emptyAfter.trailingZeros())) < kGroupWidth);
+        const bool wasNeverFull = emptyBefore && emptyAfter &&
+                                  ((static_cast<SizeType>(emptyBefore.leadingZeros()) +
+                                    static_cast<SizeType>(emptyAfter.trailingZeros())) < kGroupWidth);
 
         if (wasNeverFull)
         {
