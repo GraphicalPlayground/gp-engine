@@ -918,10 +918,6 @@ TEST(MapAlignmentAndEngineTypesTest, OverAlignedValuesAndNameKeys)
     EXPECT_EQ(bossPtr->b, 4u);
 }
 
-// =====================================================================================================================
-// 9. Self-Critique Regression Tests (SSO Aliasing, Overflow Rehash, Stateful Swap, ByHash, Multi-Arg, Relocatability)
-// =====================================================================================================================
-
 namespace
 {
 
