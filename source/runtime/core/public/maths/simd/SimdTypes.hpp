@@ -470,6 +470,21 @@ struct VQMD
     Vector4D yAxisM21;         // Scale/shear Y axis in [x, y, z] and entry `m21` in [w].
 };
 
+/// @brief A generic 2x2 single-precision matrix packed into a single 4D SIMD register.
+/// @details Stores `[m00, m01, m10, m11]` in `[x, y, z, w]` so 2x2 multiplication, transpose,
+///          determinant, and inversion execute in a single 128-bit register.
+struct Matrix2x2F
+{
+    Vector4F xy;   // Row 0 `[m00, m01]` in [x, y] and Row 1 `[m10, m11]` in [z, w].
+};
+
+/// @brief A generic 2x2 double-precision matrix packed into a 4D double-precision SIMD vector.
+/// @details Stores row 0 `[m00, m01]` in `xy.xy` and row 1 `[m10, m11]` in `xy.zw`.
+struct Matrix2x2D
+{
+    Vector4D xy;   // Row 0 `[m00, m01]` in [x, y] and Row 1 `[m10, m11]` in [z, w].
+};
+
 /// @brief A generic 3x3 single-precision matrix stored as three 4D basis vectors.
 /// @note The [w] component of each axis vector is undefined.
 struct Matrix3x3F
@@ -688,9 +703,16 @@ static_assert(
     "Packed double storage types must contain no padding."
 );
 
+static_assert(sizeof(Matrix2x2F) == 16 && alignof(Matrix2x2F) == 16, "Matrix2x2F must be 16-byte sized and aligned.");
+static_assert(
+    sizeof(Matrix2x2D) == 32 && alignof(Matrix2x2D) >= 16,
+    "Matrix2x2D must be 32-byte sized and at least 16-byte aligned."
+);
+
 static_assert(concepts::IsTriviallyCopyable<Vector4F> && concepts::IsTriviallyCopyable<Vector4D>);
 static_assert(concepts::IsTriviallyCopyable<QuatF> && concepts::IsTriviallyCopyable<QuatD>);
 static_assert(concepts::IsTriviallyCopyable<Mask4I> && concepts::IsTriviallyCopyable<ScalarF>);
+static_assert(concepts::IsTriviallyCopyable<Matrix2x2F> && concepts::IsTriviallyCopyable<Matrix2x2D>);
 static_assert(concepts::IsTriviallyCopyable<VQMF> && concepts::IsTriviallyCopyable<Matrix4x4F>);
 static_assert(
     concepts::IsStandardLayout<Float2F> && concepts::IsStandardLayout<Float3F> && concepts::IsStandardLayout<Float4F>
