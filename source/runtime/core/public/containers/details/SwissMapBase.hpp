@@ -5,10 +5,10 @@
 #pragma once
 
 #include "concepts/Concepts.hpp"
-#include "containers/ContainerForward.hpp"
+#include "containers/ContainerForward.hpp"   // IWYU pragma: keep
 #include "containers/details/MapTraits.hpp"
 #include "containers/details/SwissGroup.hpp"
-#include "containers/maps/MapTypes.hpp"
+#include "containers/maps/MapTypes.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "diagnostics/AssertionMacros.hpp"
 #include "memory/allocators/AllocatorConcepts.hpp"
@@ -18,7 +18,7 @@
 #include "templates/NumericLimits.hpp"
 #include "templates/Pair.hpp"
 #include <iterator>
-#include <new>
+#include <new>   // IWYU pragma: keep
 #include <type_traits>
 #include <utility>
 

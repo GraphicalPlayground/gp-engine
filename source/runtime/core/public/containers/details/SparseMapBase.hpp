@@ -19,7 +19,7 @@
 #include "templates/NumericLimits.hpp"
 #include "templates/Pair.hpp"
 #include <iterator>
-#include <new>
+#include <new>   // IWYU pragma: keep
 #include <type_traits>
 #include <utility>
 

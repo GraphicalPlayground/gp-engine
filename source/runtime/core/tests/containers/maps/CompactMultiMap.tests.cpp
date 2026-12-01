@@ -3,11 +3,11 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "containers/maps/CompactMultiMap.hpp"
-#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
-#include "containers/strings/String.hpp"
+#include "containers/arrays/Vector.hpp"    // IWYU pragma: keep
+#include "containers/strings/String.hpp"   // IWYU pragma: keep
 #include "memory/allocators/LinearAllocator.hpp"
 #include "memory/allocators/ThreadScratchAllocator.hpp"
-#include "memory/pointers/UniquePtr.hpp"
+#include "memory/pointers/UniquePtr.hpp"   // IWYU pragma: keep
 #include <gtest/gtest.h>
 
 namespace gp::tests

@@ -9,7 +9,7 @@
 #include "containers/details/MapTraits.hpp"
 #include "containers/details/SwissGroup.hpp"
 #include "containers/details/SwissMapBase.hpp"
-#include "containers/maps/MapTypes.hpp"
+#include "containers/maps/MapTypes.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "diagnostics/AssertionMacros.hpp"
 #include "memory/allocators/FixedBufferAllocator.hpp"     // IWYU pragma: keep
@@ -19,7 +19,7 @@
 #include "memory/allocators/ThreadScratchAllocator.hpp"   // IWYU pragma: keep
 #include "templates/Pair.hpp"
 #include <initializer_list>
-#include <new>
+#include <new>   // IWYU pragma: keep
 #include <type_traits>
 #include <utility>
 

@@ -8,7 +8,7 @@
 #include "containers/ContainerForward.hpp"
 #include "containers/details/CompactMapBase.hpp"
 #include "containers/details/MapTraits.hpp"
-#include "containers/maps/MapTypes.hpp"
+#include "containers/maps/MapTypes.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "diagnostics/AssertionMacros.hpp"
 #include "memory/allocators/FixedBufferAllocator.hpp"     // IWYU pragma: keep
