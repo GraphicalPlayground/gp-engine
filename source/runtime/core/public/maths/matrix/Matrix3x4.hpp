@@ -189,6 +189,14 @@ public:
     /// @param[in] t New translation vector.
     constexpr void setTranslation(const Vector3<T>& t) noexcept;
 
+    /// @brief Extracts the per-axis scale magnitudes (Euclidean lengths of columns 0, 1, 2).
+    /// @return 3D scale vector `(||col0||, ||col1||, ||col2||)`.
+    [[nodiscard]] Vector3<T> getScale() const noexcept;
+
+    /// @brief Fast inverse assuming an orthonormal upper-left 3x3 rotation block (rigid transform, zero divisions).
+    /// @return Rigid inverse `[R^T | -R^T * t]`.
+    [[nodiscard]] constexpr Matrix3x4<T> inversedRigid() const noexcept;
+
     /// @brief Computes the determinant of the upper-left 3x3 linear block.
     /// @return Scalar determinant of the linear block.
     [[nodiscard]] constexpr T determinant() const noexcept;

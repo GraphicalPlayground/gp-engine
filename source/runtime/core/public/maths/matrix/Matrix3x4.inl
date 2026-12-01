@@ -279,6 +279,36 @@ constexpr void Matrix3x4<T>::setTranslation(const Vector3<T>& t) noexcept
 }
 
 template <concepts::IsFloatingPoint T>
+Vector3<T> Matrix3x4<T>::getScale() const noexcept
+{
+    return toMatrix3x3().getScale();
+}
+
+template <concepts::IsFloatingPoint T>
+constexpr Matrix3x4<T> Matrix3x4<T>::inversedRigid() const noexcept
+{
+    if !consteval
+    {
+        if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+        {
+            using Vec = typename simd::SimdTraits<T>::Vector4;
+            const Vec t = simd::vectorSet(m03, m13, m23, T{ 0 });
+            const Vec c0 = simd::vectorSet(m00, m10, m20, T{ 0 });
+            const Vec c1 = simd::vectorSet(m01, m11, m21, T{ 0 });
+            const Vec c2 = simd::vectorSet(m02, m12, m22, T{ 0 });
+            const T tx = -simd::vectorDot3(c0, t);
+            const T ty = -simd::vectorDot3(c1, t);
+            const T tz = -simd::vectorDot3(c2, t);
+            return Matrix3x4<T>{ m00, m10, m20, tx, m01, m11, m21, ty, m02, m12, m22, tz };
+        }
+    }
+
+    const Matrix3x3<T> rT = toMatrix3x3().transposed();
+    const Vector3<T> invT = -(rT.transformVector(getTranslation()));
+    return Matrix3x4<T>{ rT, invT };
+}
+
+template <concepts::IsFloatingPoint T>
 constexpr T Matrix3x4<T>::determinant() const noexcept
 {
     return toMatrix3x3().determinant();
@@ -312,12 +342,20 @@ constexpr bool Matrix3x4<T>::tryInverse(Matrix3x4<T>& outInverse, const T epsilo
         {
             const typename simd::SimdTraits<T>::Matrix3x4 s = toSimd();
             const typename simd::SimdTraits<T>::Matrix3x3 lin{ s.xAxis, s.yAxis, s.zAxis };
-            const T det = simd::scalarCast(simd::matrixDeterminant(lin));
+            const typename simd::SimdTraits<T>::Matrix3x3 cof = simd::matrixCofactor(lin);
+            const T det = simd::vectorDot3(lin.xAxis, cof.xAxis);
             if (simd::scalarAbs(det) <= epsilon)
             {
                 return false;
             }
-            outInverse = fromSimd(simd::matrixInverseAffine(s));
+            const typename simd::SimdTraits<T>::Matrix3x3 adj = simd::matrixTranspose(cof);
+            const typename simd::SimdTraits<T>::Vector4 invDet = simd::vectorSet(T{ 1 } / det);
+            const typename simd::SimdTraits<T>::Matrix3x3 invLin{ simd::vectorMul(adj.xAxis, invDet),
+                                                                  simd::vectorMul(adj.yAxis, invDet),
+                                                                  simd::vectorMul(adj.zAxis, invDet) };
+            const typename simd::SimdTraits<T>::Vector4 invTrans =
+                simd::vectorNeg(simd::matrixMulVector3(s.wAxis, invLin));
+            outInverse = fromSimd(simd::matrixSet(invLin.xAxis, invLin.yAxis, invLin.zAxis, invTrans));
             return true;
         }
     }
@@ -624,7 +662,45 @@ constexpr Matrix3x4<T> operator*(const Matrix3x4<T>& lhs, const Matrix3x4<T>& rh
     {
         if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
         {
-            return Matrix3x4<T>::fromSimd(simd::matrixMulAffine(rhs.toSimd(), lhs.toSimd()));
+            using Vec = typename simd::SimdTraits<T>::Vector4;
+            const Vec r0 = simd::vectorLoad(&rhs.m00);
+            const Vec r1 = simd::vectorLoad(&rhs.m10);
+            const Vec r2 = simd::vectorLoad(&rhs.m20);
+
+            const Vec l0 = simd::vectorLoad(&lhs.m00);
+            const Vec l1 = simd::vectorLoad(&lhs.m10);
+            const Vec l2 = simd::vectorLoad(&lhs.m20);
+
+            const Vec out0 = simd::vectorAdd(
+                simd::vectorMulAdd(
+                    simd::vectorDupX(l0),
+                    r0,
+                    simd::vectorMulAdd(simd::vectorDupY(l0), r1, simd::vectorMul(simd::vectorDupZ(l0), r2))
+                ),
+                simd::vectorSet(T{ 0 }, T{ 0 }, T{ 0 }, lhs.m03)
+            );
+            const Vec out1 = simd::vectorAdd(
+                simd::vectorMulAdd(
+                    simd::vectorDupX(l1),
+                    r0,
+                    simd::vectorMulAdd(simd::vectorDupY(l1), r1, simd::vectorMul(simd::vectorDupZ(l1), r2))
+                ),
+                simd::vectorSet(T{ 0 }, T{ 0 }, T{ 0 }, lhs.m13)
+            );
+            const Vec out2 = simd::vectorAdd(
+                simd::vectorMulAdd(
+                    simd::vectorDupX(l2),
+                    r0,
+                    simd::vectorMulAdd(simd::vectorDupY(l2), r1, simd::vectorMul(simd::vectorDupZ(l2), r2))
+                ),
+                simd::vectorSet(T{ 0 }, T{ 0 }, T{ 0 }, lhs.m23)
+            );
+
+            Matrix3x4<T> out{};
+            simd::vectorStore(out0, &out.m00);
+            simd::vectorStore(out1, &out.m10);
+            simd::vectorStore(out2, &out.m20);
+            return out;
         }
     }
 
