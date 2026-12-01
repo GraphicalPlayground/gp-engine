@@ -248,6 +248,26 @@ TYPED_TEST(Matrix3x3TypedTest, Trace)
     EXPECT_NEAR(m.trace(), T(9.0), this->kEps);
 }
 
+TYPED_TEST(Matrix3x3TypedTest, GetScale)
+{
+    using T = TypeParam;
+    const Matrix3x3<T> m = Matrix3x3<T>::rotationAxis(Vector3<T>{ T(1.0), T(2.0), T(3.0) }.getSafeNormal(), T(0.8)) *
+                           Matrix3x3<T>::scale(T(2.0), T(3.0), T(4.0));
+    const Vector3<T> s = m.getScale();
+    EXPECT_NEAR(s.x, T(2.0), this->kEps);
+    EXPECT_NEAR(s.y, T(3.0), this->kEps);
+    EXPECT_NEAR(s.z, T(4.0), this->kEps);
+}
+
+TYPED_TEST(Matrix3x3TypedTest, RemoveScale)
+{
+    using T = TypeParam;
+    const Matrix3x3<T> rot = Matrix3x3<T>::rotationAxis(Vector3<T>{ T(1.0), T(2.0), T(3.0) }.getSafeNormal(), T(0.8));
+    const Matrix3x3<T> scaled = rot * Matrix3x3<T>::scale(T(2.0), T(3.0), T(4.0));
+    const Matrix3x3<T> unscaled = scaled.removeScale();
+    EXPECT_TRUE(unscaled.isNearlyEqual(rot, this->kEps));
+}
+
 TYPED_TEST(Matrix3x3TypedTest, Transposed)
 {
     using T = TypeParam;
