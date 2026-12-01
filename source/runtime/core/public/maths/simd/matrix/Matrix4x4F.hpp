@@ -17,30 +17,41 @@ namespace gp::simd
 {
 
 /// @brief Returns the forward basis axis (`zAxis`, default Z+).
+/// @param[in] input Input SIMD matrix.
+/// @return Resulting SIMD vector.
 [[nodiscard]] GP_FORCEINLINE constexpr Vector4F GP_SIMD_CALL matrixGetCoordForward(Matrix4x4FArg input) noexcept
 {
     return input.zAxis;
 }
 
 /// @brief Returns the up basis axis (`yAxis`, default Y+).
+/// @param[in] input Input SIMD matrix.
+/// @return Resulting SIMD vector.
 [[nodiscard]] GP_FORCEINLINE constexpr Vector4F GP_SIMD_CALL matrixGetCoordUp(Matrix4x4FArg input) noexcept
 {
     return input.yAxis;
 }
 
 /// @brief Returns the cross/right basis axis (`xAxis`, default X+).
+/// @param[in] input Input SIMD matrix.
+/// @return Resulting SIMD vector.
 [[nodiscard]] GP_FORCEINLINE constexpr Vector4F GP_SIMD_CALL matrixGetCoordCross(Matrix4x4FArg input) noexcept
 {
     return input.xAxis;
 }
 
 /// @brief Returns the translation/position axis (`wAxis`).
+/// @param[in] input Input SIMD matrix.
+/// @return Resulting SIMD vector.
 [[nodiscard]] GP_FORCEINLINE constexpr Vector4F GP_SIMD_CALL matrixGetCoordPosition(Matrix4x4FArg input) noexcept
 {
     return input.wAxis;
 }
 
 /// @brief Returns the requested axis of a `Matrix4x4F`.
+/// @param[in] input Input SIMD matrix.
+/// @param[in] axis Target matrix row/axis selector.
+/// @return Resulting SIMD vector.
 [[nodiscard]] GP_FORCEINLINE constexpr Vector4F GP_SIMD_CALL
     matrixGetAxis(Matrix4x4FArg input, const Axis4 axis) noexcept
 {
@@ -49,6 +60,10 @@ namespace gp::simd
 }
 
 /// @brief Returns a copy of `input` with the specified axis replaced.
+/// @param[in] input Input SIMD matrix.
+/// @param[in] axisValue Replacement axis SIMD vector.
+/// @param[in] axis Target matrix row/axis selector.
+/// @return Resulting SIMD matrix.
 [[nodiscard]] inline Matrix4x4F GP_SIMD_CALL
     matrixSetAxis(Matrix4x4FArg input, Vector4FArg axisValue, const Axis4 axis) noexcept
 {
@@ -68,6 +83,9 @@ namespace gp::simd
 
 /// @brief Multiplies two 4x4 matrices in RTM row-vector order: `localToWorld = matrixMul(localToObject,
 /// objectToWorld)`.
+/// @param[in] lhs Left-hand SIMD operand.
+/// @param[in] rhs Right-hand SIMD operand.
+/// @return Resulting SIMD matrix.
 [[nodiscard]] inline Matrix4x4F GP_SIMD_CALL matrixMul(Matrix4x4FArg lhs, Matrix4x4FArg rhs) noexcept
 {
     Vector4F xAxis = vectorMul(vectorDupX(lhs.xAxis), rhs.xAxis);
@@ -94,6 +112,9 @@ namespace gp::simd
 }
 
 /// @brief Multiplies a 4D row vector by a 4x4 matrix: `out = vec4 * mtx`.
+/// @param[in] vec4 Input parameter `vec4`.
+/// @param[in] mtx Input parameter `mtx`.
+/// @return Resulting SIMD vector.
 [[nodiscard]] GP_FORCEINLINE Vector4F GP_SIMD_CALL matrixMulVector(Vector4FArg vec4, Matrix4x4FArg mtx) noexcept
 {
     Vector4F tmp = vectorMul(vectorDupX(vec4), mtx.xAxis);
@@ -104,12 +125,18 @@ namespace gp::simd
 }
 
 /// @brief Alias for `matrixMulVector(Vector4FArg, Matrix4x4FArg)`.
+/// @param[in] vec4 Input parameter `vec4`.
+/// @param[in] mtx Input parameter `mtx`.
+/// @return Resulting SIMD vector.
 [[nodiscard]] GP_FORCEINLINE Vector4F GP_SIMD_CALL matrixMulVector4(Vector4FArg vec4, Matrix4x4FArg mtx) noexcept
 {
     return matrixMulVector(vec4, mtx);
 }
 
 /// @brief Transforms a 3D point (implicit `w = 1`) by a 4x4 matrix.
+/// @param[in] point Input 3D point in SIMD register.
+/// @param[in] mtx Input parameter `mtx`.
+/// @return Resulting SIMD vector.
 [[nodiscard]] GP_FORCEINLINE Vector4F GP_SIMD_CALL matrixMulPoint3(Vector4FArg point, Matrix4x4FArg mtx) noexcept
 {
     Vector4F tmp0 = vectorMul(vectorDupX(point), mtx.xAxis);
@@ -119,6 +146,9 @@ namespace gp::simd
 }
 
 /// @brief Transforms a 3D direction vector (implicit `w = 0`) by a 4x4 matrix.
+/// @param[in] vec3 Input parameter `vec3`.
+/// @param[in] mtx Input parameter `mtx`.
+/// @return Resulting SIMD vector.
 [[nodiscard]] GP_FORCEINLINE Vector4F GP_SIMD_CALL matrixMulVector3(Vector4FArg vec3, Matrix4x4FArg mtx) noexcept
 {
     Vector4F tmp = vectorMul(vectorDupX(vec3), mtx.xAxis);
@@ -128,6 +158,8 @@ namespace gp::simd
 }
 
 /// @brief Transposes a 4x4 matrix.
+/// @param[in] input Input SIMD matrix.
+/// @return Resulting SIMD matrix.
 [[nodiscard]] GP_FORCEINLINE Matrix4x4F GP_SIMD_CALL matrixTranspose(Matrix4x4FArg input) noexcept
 {
     Vector4F xAxis;
@@ -139,6 +171,8 @@ namespace gp::simd
 }
 
 /// @brief Inverts a general 4x4 matrix (undefined if singular).
+/// @param[in] input Input SIMD matrix.
+/// @return Resulting SIMD matrix.
 [[nodiscard]] inline Matrix4x4F GP_SIMD_CALL matrixInverse(Matrix4x4FArg input) noexcept
 {
     const Matrix4x4F inputT = matrixTranspose(input);
@@ -225,6 +259,10 @@ namespace gp::simd
 }
 
 /// @brief Safely inverts a general 4x4 matrix, returning `fallback` if `|det(input)| <= threshold`.
+/// @param[in] input Input SIMD matrix.
+/// @param[in] fallback Fallback matrix returned if the input is singular.
+/// @param[in] threshold Minimum absolute determinant or comparison tolerance.
+/// @return Resulting SIMD matrix.
 [[nodiscard]] inline Matrix4x4F GP_SIMD_CALL matrixInverse(
     Matrix4x4FArg input, Matrix4x4FArg fallback, const gp::Float32 threshold = (std::numeric_limits<gp::Float32>::min)()
 ) noexcept
@@ -317,6 +355,8 @@ namespace gp::simd
 }
 
 /// @brief Computes the determinant of a general 4x4 matrix.
+/// @param[in] input Input SIMD matrix.
+/// @return Computed scalar result.
 [[nodiscard]] inline ScalarF GP_SIMD_CALL matrixDeterminant(Matrix4x4FArg input) noexcept
 {
     const Matrix4x4F inputT = matrixTranspose(input);
@@ -355,6 +395,10 @@ namespace gp::simd
 }
 
 /// @brief Computes the 3x3 minor determinant obtained by deleting `row` and `column` from a 4x4 matrix.
+/// @param[in] input Input SIMD matrix.
+/// @param[in] row Zero-based row index.
+/// @param[in] column Input parameter `column`.
+/// @return Computed scalar result.
 [[nodiscard]] inline ScalarF GP_SIMD_CALL matrixMinor(Matrix4x4FArg input, const Axis4 row, const Axis4 column) noexcept
 {
     Vector4F row0;
@@ -409,6 +453,8 @@ namespace gp::simd
 }
 
 /// @brief Computes the cofactor matrix of a 4x4 matrix.
+/// @param[in] input Input SIMD matrix.
+/// @return Resulting SIMD matrix.
 [[nodiscard]] inline Matrix4x4F GP_SIMD_CALL matrixCofactor(Matrix4x4FArg input) noexcept
 {
     const Vector4F xzSigns = vectorSet(1.0f, -1.0f, 1.0f, -1.0f);
@@ -454,12 +500,18 @@ namespace gp::simd
 }
 
 /// @brief Computes the adjugate (transpose of cofactor) of a 4x4 matrix.
+/// @param[in] input Input SIMD matrix.
+/// @return Resulting SIMD matrix.
 [[nodiscard]] inline Matrix4x4F GP_SIMD_CALL matrixAdjugate(Matrix4x4FArg input) noexcept
 {
     return matrixTranspose(matrixCofactor(input));
 }
 
 /// @brief Returns `true` if all 16 entries of `lhs` and `rhs` are within `threshold`.
+/// @param[in] lhs Left-hand SIMD operand.
+/// @param[in] rhs Right-hand SIMD operand.
+/// @param[in] threshold Minimum absolute determinant or comparison tolerance.
+/// @return `true` if the predicate holds, `false` otherwise.
 [[nodiscard]] GP_FORCEINLINE bool GP_SIMD_CALL
     matrixNearEqual(Matrix4x4FArg lhs, Matrix4x4FArg rhs, const gp::Float32 threshold = 1.0e-5f) noexcept
 {
@@ -468,6 +520,8 @@ namespace gp::simd
 }
 
 /// @brief Returns `true` if all 16 entries of `input` are finite.
+/// @param[in] input Input SIMD matrix.
+/// @return `true` if the predicate holds, `false` otherwise.
 [[nodiscard]] GP_FORCEINLINE bool GP_SIMD_CALL matrixIsFinite(Matrix4x4FArg input) noexcept
 {
     return vectorIsFinite(input.xAxis) && vectorIsFinite(input.yAxis) && vectorIsFinite(input.zAxis) &&
