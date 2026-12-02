@@ -663,4 +663,18 @@ template <
 using InlineLinkedList =
     LinkedList<InT, gp::memory::InlineAllocator<InCapacityBytes, InAlignment, InFallbackAllocator>>;
 
+/// @section Handle & SlotMap related forward declarations
+
+template <typename InTag>
+struct Handle;
+
+template <typename InValueType, typename InTag = InValueType, typename InAllocator = gp::memory::DefaultAllocator>
+class SlotMap;
+
+template <typename InValueType, typename InTag = InValueType>
+using ScratchSlotMap = SlotMap<InValueType, InTag, gp::memory::ThreadScratchAllocator>;
+
+template <typename InValueType, typename InTag = InValueType>
+using PolymorphicSlotMap = SlotMap<InValueType, InTag, gp::memory::PolymorphicAllocator>;
+
 }   // namespace gp
