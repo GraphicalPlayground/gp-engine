@@ -10,14 +10,12 @@
 #include "RDGBase.hpp"
 #include "RDGEnums.hpp"
 #include "RDGForward.hpp"   // IWYU pragma: export
+#include "RDGTypes.hpp"
 #include "sync/SyncEnums.hpp"
 #include "sync/TransitionDesc.hpp"
 
 namespace gp::rdg
 {
-
-/// @brief Sentinel pass order indicating no prior pass has touched or written a subresource in this graph.
-inline constexpr gp::UInt32 kInvalidPassOrder = 0xFFFFFFFFu;
 
 /// @brief Subresource grid dimensions (`mipCount x arraySize x planeCount`) for a tracked RDG resource.
 struct SubresourceLayout
