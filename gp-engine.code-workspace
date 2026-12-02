@@ -251,6 +251,8 @@
       "manifest": "meta",
       "actions": "tasks",
       "renderpass": "environment",
+      "scenes": "environment",
+      "scene": "environment",
       "states": "atom",
       "fetchcontent": "packages",
       "mask": "bloc",

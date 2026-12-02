@@ -1,0 +1,263 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#pragma once
+
+#include "console/ConsoleForward.hpp"
+#include "console/ImGuiConsole.hpp"
+#include "CoreMinimal.hpp"   // IWYU pragma: keep
+#include "HALForward.hpp"
+#include "ImGuiLayer.hpp"
+#include "maths/color/Color.hpp"
+#include "maths/color/LinearColor.hpp"
+#include "maths/vector/Vector2.hpp"
+#include "maths/vector/Vector3.hpp"
+#include "maths/vector/Vector4.hpp"
+#include "time/TimeTypes.hpp"
+
+namespace gp::rhi::resource
+{
+
+class Texture;
+
+}   // namespace gp::rhi::resource
+
+namespace gp::editor
+{
+
+struct SandboxScene;
+
+/// @brief Per-frame inputs the editor UI reads (and, for `scene`, edits).
+struct EditorUIFrame
+{
+    /// @brief Frame timing metrics.
+    const gp::time::FrameTimeStats* timeStats{ nullptr };
+
+    /// @brief Scene state edited by the Scene panel.
+    SandboxScene* scene{ nullptr };
+
+    /// @brief Main window (VSync and window-mode readouts); may be `nullptr`.
+    gp::hal::IWindow* mainWindow{ nullptr };
+
+    /// @brief Display name of the active RHI backend.
+    gp::StringView rhiName{};
+
+    /// @brief Swapchain width in pixels.
+    gp::UInt32 viewportWidth{ 0u };
+
+    /// @brief Swapchain height in pixels.
+    gp::UInt32 viewportHeight{ 0u };
+
+    /// @brief Offscreen scene color target shown by the Viewport panel (SRV state), or `nullptr` before the first
+    ///        offscreen frame.
+    gp::rhi::resource::Texture* sceneTexture{ nullptr };
+};
+
+/// @brief Editor shell UI: Dear ImGui layer, drop-down console, menu bar, status bar, Scene and Statistics panels.
+/// @note Main thread only. Every call is a no-op until `initialize()` succeeds, so the editor runs headless-safe.
+class EditorUI
+{
+public:
+    /// @brief Creates the ImGui layer (engine `Modern` theme, docking) and binds the console.
+    /// @param[in] window Window hosting the UI.
+    /// @param[in] consoleManager Console manager backing the drop-down console.
+    /// @return True if the UI is available; false (non-fatal) when the RHI cannot host the ImGui renderer.
+    [[nodiscard]] bool initialize(gp::hal::IWindow* window, gp::console::IConsoleManager& consoleManager) noexcept;
+
+    /// @brief Releases the console and the ImGui layer (and its RHI resources).
+    void shutdown() noexcept;
+
+    /// @brief Builds this frame's UI. Call once per frame before polling capture state.
+    /// @param[in] frame Frame inputs.
+    void update(const EditorUIFrame& frame) noexcept;
+
+    /// @brief Returns and clears the quit request raised by `File > Quit`.
+    /// @return True if the user asked to quit since the last call.
+    [[nodiscard]] bool consumeQuitRequest() noexcept;
+
+    /// @brief Checks whether the UI is available.
+    /// @return True after a successful `initialize()`.
+    [[nodiscard]] bool isInitialized() const noexcept
+    {
+        return m_layer.isInitialized();
+    }
+
+    /// @brief Returns the ImGui layer (event forwarding and render-pass integration).
+    /// @return Mutable layer reference.
+    [[nodiscard]] gp::imgui::ImGuiLayer& getLayer() noexcept
+    {
+        return m_layer;
+    }
+
+    /// @brief Returns the ImGui layer.
+    /// @return Const layer reference.
+    [[nodiscard]] const gp::imgui::ImGuiLayer& getLayer() const noexcept
+    {
+        return m_layer;
+    }
+
+    /// @brief Returns the Viewport panel's image width in framebuffer pixels, for sizing the scene target.
+    /// @return Width, or `0` while the panel is hidden or the UI is unavailable.
+    [[nodiscard]] gp::UInt32 getViewportPixelWidth() const noexcept
+    {
+        return m_viewportPixelWidth;
+    }
+
+    /// @brief Returns the Viewport panel's image height in framebuffer pixels, for sizing the scene target.
+    /// @return Height, or `0` while the panel is hidden or the UI is unavailable.
+    [[nodiscard]] gp::UInt32 getViewportPixelHeight() const noexcept
+    {
+        return m_viewportPixelHeight;
+    }
+
+    /// @brief Checks whether the Viewport panel owns the mouse this frame: hovered, or dragged from inside it.
+    /// @return True when camera mouse input should reach the scene even though ImGui wants the mouse.
+    [[nodiscard]] bool isViewportMouseOwner() const noexcept
+    {
+        return m_isViewportMouseOwner;
+    }
+
+    /// @brief Checks whether the Viewport panel has keyboard focus (the last panel clicked).
+    /// @return True when camera and shortcut keys should reach the scene even though ImGui navigation is active.
+    [[nodiscard]] bool isViewportFocused() const noexcept
+    {
+        return m_isViewportFocused;
+    }
+
+private:
+    /// @brief Draws the Viewport panel: the offscreen scene image filling the panel, with a resolution readout.
+    /// @details The image sits under a full-size invisible button, so a drag that starts in the viewport orbits the
+    ///          camera and never moves or undocks the panel.
+    /// @param[in] frame Frame inputs (scene texture, scene mode).
+    void drawViewportPanel(const EditorUIFrame& frame) noexcept;
+
+    /// @brief Draws the main menu bar (file actions, panel toggles, right-aligned frame readout).
+    /// @param[in] frame Frame inputs.
+    void drawMainMenuBar(const EditorUIFrame& frame) noexcept;
+
+    /// @brief Draws the bottom status bar (RHI, resolution, frame time).
+    /// @param[in] frame Frame inputs.
+    void drawStatusBar(const EditorUIFrame& frame) noexcept;
+
+    /// @brief Draws the toolbar strip under the menu bar: animation transport (play, pause, step, stop), view mode and
+    ///        camera reset, as in the play-in-editor bars of UE5 and REDengine.
+    /// @param[in,out] scene Scene state driven by the toolbar.
+    void drawToolbar(SandboxScene& scene) noexcept;
+
+    /// @brief Docks every panel into the default editor layout (Scene / Statistics left, Outliner / Details right, the
+    ///        Viewport panel in the central node).
+    /// @note Runs once, on the first frame; afterwards the user owns the layout.
+    /// @param[in] dockspaceId ID of the viewport dockspace.
+    void buildDefaultDockLayout(gp::UInt32 dockspaceId) noexcept;
+
+    /// @brief Draws the Outliner panel: searchable scene hierarchy with a type column.
+    void drawOutlinerPanel() noexcept;
+
+    /// @brief Draws the Scene details panel (camera, rendering, theme accent).
+    /// @param[in,out] scene Scene state edited in place.
+    void drawScenePanel(SandboxScene& scene) noexcept;
+
+    /// @brief Draws the Details showcase panel: engine math types edited with the `gp::imgui` property widgets.
+    void drawDetailsPanel() noexcept;
+
+    /// @brief Draws frame timing, presentation controls and ImGui renderer statistics.
+    /// @param[in] frame Frame inputs.
+    void drawStatsPanel(const EditorUIFrame& frame) noexcept;
+
+    /// @brief Draws live VSync and `app.TargetFps` controls.
+    /// @param[in] mainWindow Main window, may be `nullptr`.
+    void drawPresentationControls(gp::hal::IWindow* mainWindow) noexcept;
+
+    /// @brief Number of frame-time samples kept for the statistics plot.
+    static constexpr gp::USize kFrameTimeHistorySize = 120u;
+
+    /// @brief Dear ImGui integration (context + HAL platform + DynamicRHI renderer).
+    gp::imgui::ImGuiLayer m_layer{};
+
+    /// @brief Drop-down CVar/command console (drawn last, above every panel).
+    gp::imgui::ImGuiConsole m_console{};
+
+    /// @brief Ring buffer of recent frame times in milliseconds.
+    gp::Float32 m_frameTimeHistory[kFrameTimeHistorySize]{};
+
+    /// @brief Next write index into `m_frameTimeHistory`.
+    gp::USize m_frameTimeHistoryOffset{ 0u };
+
+    /// @brief Accent color edited in the Scene panel; seeded from the theme at initialization.
+    gp::Float32 m_accentColor[3]{};
+
+    /// @brief Scratch UTF-8 buffer for the Scene panel text field.
+    char m_noteBuffer[128]{};
+
+    /// @brief Outliner search query (UTF-8).
+    char m_outlinerQuery[64]{};
+
+    /// @brief Index of the selected Outliner row.
+    gp::Int32 m_outlinerSelection{ 2 };
+
+    /// @brief Animation speed restored by the toolbar's Play button after a pause.
+    gp::Float32 m_resumeAnimationSpeed{ 1.0f };
+
+    /// @brief Viewport image width in framebuffer pixels (`0` while hidden).
+    gp::UInt32 m_viewportPixelWidth{ 0u };
+
+    /// @brief Viewport image height in framebuffer pixels (`0` while hidden).
+    gp::UInt32 m_viewportPixelHeight{ 0u };
+
+    /// @brief True while the Viewport panel is hovered or being dragged.
+    bool m_isViewportMouseOwner{ false };
+
+    /// @brief True while the Viewport panel has keyboard focus.
+    bool m_isViewportFocused{ false };
+
+    /// @brief Details panel sample: location.
+    gp::math::Vector3<gp::Float32> m_detailsLocation{ 0.0f, 0.0f, 0.0f };
+
+    /// @brief Details panel sample: rotation in degrees.
+    gp::math::Vector3<gp::Float32> m_detailsRotation{ 0.0f, 0.0f, 0.0f };
+
+    /// @brief Details panel sample: scale.
+    gp::math::Vector3<gp::Float32> m_detailsScale{ 1.0f, 1.0f, 1.0f };
+
+    /// @brief Details panel sample: UV tiling.
+    gp::math::Vector2<gp::Float32> m_detailsTiling{ 1.0f, 1.0f };
+
+    /// @brief Details panel sample: clip plane `(normal, distance)`.
+    gp::math::Vector4<gp::Float32> m_detailsPlane{ 0.0f, 1.0f, 0.0f, 0.0f };
+
+    /// @brief Details panel sample: 8-bit sRGB tint.
+    gp::math::Color m_detailsTint{ 255u, 255u, 255u, 255u };
+
+    /// @brief Details panel sample: linear HDR emissive color.
+    gp::math::LinearColor m_detailsEmissive{ 0.0f, 0.0f, 0.0f, 1.0f };
+
+    /// @brief Scene panel visibility.
+    bool m_showScenePanel{ true };
+
+    /// @brief Statistics panel visibility.
+    bool m_showStatsPanel{ true };
+
+    /// @brief Details showcase panel visibility.
+    bool m_showDetailsPanel{ true };
+
+    /// @brief Outliner panel visibility.
+    bool m_showOutlinerPanel{ true };
+
+    /// @brief True once the default dock layout has been applied.
+    bool m_isDockLayoutBuilt{ false };
+
+    /// @brief Dear ImGui demo window visibility.
+    bool m_showImGuiDemo{ false };
+
+    /// @brief Dear ImGui style editor visibility.
+    bool m_showStyleEditor{ false };
+
+    /// @brief Dear ImGui metrics/debugger window visibility.
+    bool m_showImGuiMetrics{ false };
+
+    /// @brief Latched `File > Quit` request.
+    bool m_isQuitRequested{ false };
+};
+
+}   // namespace gp::editor

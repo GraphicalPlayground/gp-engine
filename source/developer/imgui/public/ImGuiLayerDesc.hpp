@@ -7,17 +7,10 @@
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
 #include "platform/ImGuiPlatformDesc.hpp"
 #include "renderer/ImGuiRendererDesc.hpp"
+#include "style/ImGuiTheme.hpp"
 
 namespace gp::imgui
 {
-
-/// @brief Visual theme applied by `ImGuiLayer::initialize()`.
-enum class ImGuiTheme : gp::UInt8
-{
-    Dark = 0,
-    Light,
-    Classic
-};
 
 /// @brief Plain-old-data configuration for `ImGuiLayer::initialize()`.
 struct ImGuiLayerDesc
@@ -38,8 +31,8 @@ struct ImGuiLayerDesc
     /// @brief Extra user multiplier applied on top of the DPI scale (an accessibility "UI size" setting).
     gp::Float32 uiScaleMultiplier{ 1.0f };
 
-    /// @brief Initial color theme.
-    ImGuiTheme theme{ ImGuiTheme::Dark };
+    /// @brief Initial theme (see `applyTheme()`).
+    ImGuiTheme theme{ ImGuiTheme::Modern };
 
     /// @brief True to enable docking (`ImGuiConfigFlags_DockingEnable`).
     bool enableDocking{ true };
