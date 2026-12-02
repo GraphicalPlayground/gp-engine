@@ -7,6 +7,7 @@
 #include "Application.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
 #include "scene/CubeRenderer.hpp"
+#include "scene/RenderScene.hpp"
 #include "scene/SandboxScene.hpp"
 #include "ui/EditorUI.hpp"
 
@@ -17,6 +18,7 @@ namespace gp::editor
 /// @details Owns no logic of its own beyond orchestration and input routing:
 ///          - `EditorUI` builds the ImGui frame and decides which input it captures;
 ///          - `OrbitCamera` / `SandboxScene` hold the simulated state;
+///          - `RenderScene` holds the glTF scene loaded at startup (`-scene=<vfs uri>`, DamagedHelmet by default);
 ///          - `CubeRenderer` records and presents the frame (ImGui composited in the same pass);
 ///          - `SandboxDemos` hosts the temporary HAL smoke tests (dialogs, clipboard, gamepad, stdin shell).
 class EditorApplication final : public gp::Application
@@ -62,6 +64,9 @@ private:
 
     /// @brief Sandbox scene state (camera, animation clock, wireframe).
     SandboxScene m_scene{};
+
+    /// @brief Flat GPU scene loaded from glTF at startup (empty: the renderer falls back to the cube demo).
+    RenderScene m_renderScene{};
 
     /// @brief Temporary Vulkan cube renderer.
     CubeRenderer m_renderer{};

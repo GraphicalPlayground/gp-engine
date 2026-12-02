@@ -12,11 +12,20 @@
 #include "profiling/Profiler.hpp"
 #include "profiling/ProfilingControl.hpp"
 #include "sandbox/SandboxDemos.hpp"
+#include "scene/GltfSceneLoader.hpp"
 #include "vfs/VirtualFileSystem.hpp"
 #include "window/IWindow.hpp"
 
 namespace gp::editor
 {
+
+namespace
+{
+
+/// @brief Scene loaded when no `-scene=<vfs uri>` argument is given (the first milestone asset).
+constexpr gp::StringView kDefaultSceneUri = "game://models/DamagedHelmet/glTF/DamagedHelmet.gltf";
+
+}   // namespace
 
 bool EditorApplication::onInitialize() noexcept
 {
@@ -38,6 +47,13 @@ bool EditorApplication::onInitialize() noexcept
 
     if (m_renderer.isReady())
     {
+        // Non-fatal: a missing or broken asset leaves the scene empty and the cube demo on screen.
+        const gp::StringView sceneUri = CommandLine::getValue("scene", kDefaultSceneUri);
+        if (!loadGltfScene(sceneUri, m_renderScene))
+        {
+            GP_LOG_WARNING(LogEditor, "glTF scene '{}' not loaded; showing the cube demo.", sceneUri);
+        }
+
         (void)m_ui.initialize(getMainWindow(), getConsoleManager());
     }
     else
@@ -118,7 +134,7 @@ void EditorApplication::onRender([[maybe_unused]] const gp::time::FrameTimeStats
     m_renderer.updateHotReload();
     if (gp::hal::IWindow* const window = getMainWindow())
     {
-        m_renderer.render(m_scene, *window, m_ui.getLayer());
+        m_renderer.render(m_scene, m_renderScene, *window, m_ui.getLayer());
     }
 }
 
@@ -128,8 +144,9 @@ void EditorApplication::onShutdown() noexcept
         "EditorApplication::OnShutdown", GP_U32_COLOR_RED, profiling::ProfilingControl::isZonesEnabled()
     );
 
-    // ImGui owns RHI textures and buffers: release them before the renderer flushes the deletion queues.
+    // ImGui and the glTF scene own RHI textures and buffers: release them before the renderer flushes the queues.
     m_ui.shutdown();
+    m_renderScene.reset();
     m_renderer.shutdown();
     GP_LOG_INFO(LogEditor, "Application shut down cleanly.");
 }
