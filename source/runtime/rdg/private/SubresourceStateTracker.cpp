@@ -101,6 +101,7 @@ constexpr gp::UInt32 kSubresourceStateAlignment = static_cast<gp::UInt32>(
     outDiff.pipelineBefore = prevPipeline;
     outDiff.pipelineAfter = requiredPipeline;
     outDiff.producerPass = producerPass;
+    outDiff.lastAccessPass = state.lastAccessPass;
     outDiff.isUAVBarrier = samePipeline && prevIsUAV && reqIsUAV && (prevAccess == requiredAccess) && !effectiveDiscard;
     outDiff.isDiscardBefore = effectiveDiscard || prevIsDiscard;
 

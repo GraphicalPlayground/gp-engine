@@ -139,6 +139,10 @@ struct SubresourceTransitionDiff
     /// @brief Compiled pass order of the producer that established `accessBefore` (`kInvalidPassOrder` if initial).
     gp::UInt32 producerPass{ kInvalidPassOrder };
 
+    /// @brief Compiled pass order of the last pass that used the subresource in `accessBefore` (`kInvalidPassOrder` if
+    ///        initial); the earliest point a split barrier may begin.
+    gp::UInt32 lastAccessPass{ kInvalidPassOrder };
+
     /// @brief True when this diff represents a same-state UAV-to-UAV execution/memory barrier.
     bool isUAVBarrier{ false };
 
