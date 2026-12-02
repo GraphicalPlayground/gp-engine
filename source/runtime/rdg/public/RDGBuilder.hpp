@@ -1,0 +1,287 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#pragma once
+
+#include "containers/strings/Name.hpp"
+#include "core/ResourceForward.hpp"
+#include "CoreMinimal.hpp"
+#include "memory/allocators/IAllocator.hpp"
+#include "RDGBase.hpp"
+#include "RDGBlackboard.hpp"
+#include "RDGForward.hpp"   // IWYU pragma: export
+#include "RDGHandle.hpp"
+#include "RDGResources.hpp"
+#include "resources/BufferDesc.hpp"
+#include "resources/TextureDesc.hpp"
+#include "sync/SyncEnums.hpp"
+#include "views/ViewDesc.hpp"
+
+namespace gp::rdg
+{
+
+/// @brief Per-frame Render Dependency Graph builder (Phase 1: setup-phase resource registration).
+/// @details Every node table and the blackboard live exclusively in the caller-provided frame arena, so registration
+///          performs zero heap allocations. `endGraph()` runs the few non-trivial node destructors; the arena itself is
+///          reclaimed by the caller with a single reset. Each `beginGraph()` advances a 12-bit graph epoch embedded in every returned handle, so a
+///          handle carried over from a previous frame is rejected in O(1) by `GP_CHECKF` instead of silently aliasing a
+///          different node.
+/// @note Not thread-safe. Populated on the render thread during the single-threaded setup phase.
+class GP_RDG_API RDGBuilder final
+{
+public:
+    /// @brief Constructs an inactive builder; `beginGraph()` must be called before registering resources.
+    RDGBuilder() noexcept = default;
+
+    /// @brief Ends any active graph (destroying its nodes) before the builder is released.
+    ~RDGBuilder() noexcept;
+
+    RDGBuilder(const RDGBuilder&) = delete;
+    RDGBuilder& operator=(const RDGBuilder&) = delete;
+    RDGBuilder(RDGBuilder&&) = delete;
+    RDGBuilder& operator=(RDGBuilder&&) = delete;
+
+public:
+    /// @brief Starts a new frame graph bound to `frameArena`, invalidating every handle from the previous graph.
+    /// @note Asserts if the previous graph was not ended; it is then ended here, which touches its (still live) arena.
+    /// @param[in,out] frameArena Per-frame linear or paged-linear arena backing all node tables and the blackboard.
+    /// @param[in] frameIndex Monotonically increasing frame counter (forwarded to pooling in later phases).
+    void beginGraph(gp::memory::IAllocator& frameArena, gp::UInt64 frameIndex) noexcept;
+
+    /// @brief Destroys every node of the active graph and unbinds the frame arena.
+    /// @note Must run before the caller resets or destroys the frame arena. No-op when no graph is active.
+    void endGraph() noexcept;
+
+    /// @section Resource Registration
+
+    /// @brief Declares a transient texture whose physical memory is leased at compile time.
+    /// @param[in] name Interned diagnostic name.
+    /// @param[in] desc Texture layout descriptor.
+    /// @return Valid handle, or invalid if no graph is active or the frame arena is exhausted.
+    [[nodiscard]] RDGTextureHandle createTexture(gp::Name name, const rhi::resource::TextureDesc& desc) noexcept;
+
+    /// @brief Declares a transient buffer whose physical memory is leased at compile time.
+    /// @param[in] name Interned diagnostic name.
+    /// @param[in] desc Buffer layout descriptor.
+    /// @return Valid handle, or invalid if no graph is active or the frame arena is exhausted.
+    [[nodiscard]] RDGBufferHandle createBuffer(gp::Name name, const rhi::resource::BufferDesc& desc) noexcept;
+
+    /// @brief Imports an already-resident RHI texture (swapchain backbuffer, history target, asset texture).
+    /// @param[in] name Interned diagnostic name.
+    /// @param[in] texture Non-null physical texture; must outlive graph execution.
+    /// @param[in] initialAccess GPU access state the texture is in before the graph runs.
+    /// @param[in] finalAccess GPU access state to leave the texture in (`Unknown` keeps the last used state).
+    /// @return Valid handle, or invalid if `texture` is null, no graph is active, or the arena is exhausted.
+    [[nodiscard]] RDGTextureHandle importExternalTexture(
+        gp::Name name,
+        rhi::resource::Texture* texture,
+        rhi::sync::ResourceAccess initialAccess,
+        rhi::sync::ResourceAccess finalAccess = rhi::sync::ResourceAccess::Unknown
+    ) noexcept;
+
+    /// @brief Imports an already-resident RHI buffer.
+    /// @param[in] name Interned diagnostic name.
+    /// @param[in] buffer Non-null physical buffer; must outlive graph execution.
+    /// @param[in] initialAccess GPU access state the buffer is in before the graph runs.
+    /// @param[in] finalAccess GPU access state to leave the buffer in (`Unknown` keeps the last used state).
+    /// @return Valid handle, or invalid if `buffer` is null, no graph is active, or the arena is exhausted.
+    [[nodiscard]] RDGBufferHandle importExternalBuffer(
+        gp::Name name,
+        rhi::resource::Buffer* buffer,
+        rhi::sync::ResourceAccess initialAccess,
+        rhi::sync::ResourceAccess finalAccess = rhi::sync::ResourceAccess::Unknown
+    ) noexcept;
+
+    /// @brief Imports an already-built ray-tracing acceleration structure (BLAS or TLAS).
+    /// @param[in] name Interned diagnostic name.
+    /// @param[in] accelStruct Non-null physical acceleration structure; must outlive graph execution.
+    /// @param[in] initialAccess GPU access state the structure is in before the graph runs.
+    /// @param[in] finalAccess GPU access state to leave the structure in (`Unknown` keeps the last used state).
+    /// @return Valid handle, or invalid if `accelStruct` is null, no graph is active, or the arena is exhausted.
+    [[nodiscard]] RDGAccelStructHandle importExternalAccelStruct(
+        gp::Name name,
+        rhi::resource::RayTracingAccelerationStructure* accelStruct,
+        rhi::sync::ResourceAccess initialAccess,
+        rhi::sync::ResourceAccess finalAccess = rhi::sync::ResourceAccess::Unknown
+    ) noexcept;
+
+    /// @brief Promotes a transient texture to `Extracted` so it survives the frame as a pooled resource.
+    /// @details `*outPooledHandle` is written during execution once the physical texture is known. Re-queuing the
+    ///          same texture overwrites the previous target and final access.
+    /// @note Rejected (with `GP_CHECKF`) for external textures, which are already persistent.
+    /// @param[in] texture Transient texture handle from the active graph.
+    /// @param[out] outPooledHandle Caller-owned destination; must remain valid until graph execution finishes.
+    /// @param[in] finalAccess GPU access state the extracted texture is left in.
+    void queueTextureExtraction(
+        RDGTextureHandle texture,
+        RDGPooledTextureHandle* outPooledHandle,
+        rhi::sync::ResourceAccess finalAccess = rhi::sync::ResourceAccess::SRVGraphics
+    ) noexcept;
+
+    /// @brief Promotes a transient buffer to `Extracted` so it survives the frame as a pooled resource.
+    /// @note Rejected (with `GP_CHECKF`) for external buffers, which are already persistent.
+    /// @param[in] buffer Transient buffer handle from the active graph.
+    /// @param[out] outPooledHandle Caller-owned destination; must remain valid until graph execution finishes.
+    /// @param[in] finalAccess GPU access state the extracted buffer is left in.
+    void queueBufferExtraction(
+        RDGBufferHandle buffer,
+        RDGPooledBufferHandle* outPooledHandle,
+        rhi::sync::ResourceAccess finalAccess = rhi::sync::ResourceAccess::SRVGraphics
+    ) noexcept;
+
+    /// @section Deferred View Registration
+
+    /// @brief Declares a texture SRV created lazily once the texture is physically resolved.
+    /// @param[in] texture Texture handle from the active graph.
+    /// @param[in] desc View descriptor; must satisfy `isTexture() && isSRV()`.
+    /// @return Valid SRV handle, or invalid on stale handle, mismatched descriptor, or arena exhaustion.
+    [[nodiscard]] RDGSRVHandle createSRV(RDGTextureHandle texture, const rhi::view::ViewDesc& desc) noexcept;
+
+    /// @brief Declares a buffer SRV created lazily once the buffer is physically resolved.
+    /// @param[in] buffer Buffer handle from the active graph.
+    /// @param[in] desc View descriptor; must satisfy `isBuffer() && isSRV()`.
+    /// @return Valid SRV handle, or invalid on stale handle, mismatched descriptor, or arena exhaustion.
+    [[nodiscard]] RDGSRVHandle createSRV(RDGBufferHandle buffer, const rhi::view::ViewDesc& desc) noexcept;
+
+    /// @brief Declares a texture UAV created lazily once the texture is physically resolved.
+    /// @param[in] texture Texture handle from the active graph.
+    /// @param[in] desc View descriptor; must satisfy `isTexture() && isUAV()`.
+    /// @return Valid UAV handle, or invalid on stale handle, mismatched descriptor, or arena exhaustion.
+    [[nodiscard]] RDGUAVHandle createUAV(RDGTextureHandle texture, const rhi::view::ViewDesc& desc) noexcept;
+
+    /// @brief Declares a buffer UAV created lazily once the buffer is physically resolved.
+    /// @param[in] buffer Buffer handle from the active graph.
+    /// @param[in] desc View descriptor; must satisfy `isBuffer() && isUAV()`.
+    /// @return Valid UAV handle, or invalid on stale handle, mismatched descriptor, or arena exhaustion.
+    [[nodiscard]] RDGUAVHandle createUAV(RDGBufferHandle buffer, const rhi::view::ViewDesc& desc) noexcept;
+
+    /// @section Node Lookup
+
+    /// @brief Resolves a texture handle of the active graph to its node.
+    /// @param[in] texture Handle to resolve.
+    /// @return Node pointer, or `nullptr` (with `GP_CHECKF` under validation) if stale or out of range.
+    [[nodiscard]] const RDGTextureNode* getTextureNode(RDGTextureHandle texture) const noexcept;
+
+    /// @brief Resolves a buffer handle of the active graph to its node.
+    /// @param[in] buffer Handle to resolve.
+    /// @return Node pointer, or `nullptr` (with `GP_CHECKF` under validation) if stale or out of range.
+    [[nodiscard]] const RDGBufferNode* getBufferNode(RDGBufferHandle buffer) const noexcept;
+
+    /// @brief Resolves an acceleration structure handle of the active graph to its node.
+    /// @param[in] accelStruct Handle to resolve.
+    /// @return Node pointer, or `nullptr` (with `GP_CHECKF` under validation) if stale or out of range.
+    [[nodiscard]] const RDGAccelStructNode* getAccelStructNode(RDGAccelStructHandle accelStruct) const noexcept;
+
+    /// @brief Resolves an SRV handle of the active graph to its view node.
+    /// @param[in] srv Handle to resolve.
+    /// @return View node pointer, or `nullptr` if stale, out of range, or not an SRV.
+    [[nodiscard]] const RDGViewNode* getViewNode(RDGSRVHandle srv) const noexcept;
+
+    /// @brief Resolves a UAV handle of the active graph to its view node.
+    /// @param[in] uav Handle to resolve.
+    /// @return View node pointer, or `nullptr` if stale, out of range, or not a UAV.
+    [[nodiscard]] const RDGViewNode* getViewNode(RDGUAVHandle uav) const noexcept;
+
+    /// @section Graph State
+
+    /// @brief Returns the RTTI-free POD blackboard bound to the active frame arena.
+    /// @return Mutable blackboard reference (unbound before the first `beginGraph()`).
+    [[nodiscard]] RDGBlackboard& getBlackboard() noexcept
+    {
+        return m_blackboard;
+    }
+
+    /// @brief Checks whether `beginGraph()` has bound a frame arena.
+    /// @return True while a graph is active.
+    [[nodiscard]] bool isGraphActive() const noexcept
+    {
+        return m_frameArena != nullptr;
+    }
+
+    /// @brief Returns the epoch embedded in every handle issued by the active graph (`0` before the first graph).
+    /// @return Active graph epoch.
+    [[nodiscard]] gp::UInt16 getGraphEpoch() const noexcept
+    {
+        return m_graphEpoch;
+    }
+
+    /// @brief Returns the frame index passed to the most recent `beginGraph()`.
+    /// @return Active frame index.
+    [[nodiscard]] gp::UInt64 getFrameIndex() const noexcept
+    {
+        return m_frameIndex;
+    }
+
+    /// @brief Returns the number of registered texture nodes.
+    /// @return Texture node count.
+    [[nodiscard]] gp::UInt32 getTextureCount() const noexcept
+    {
+        return m_textures.count;
+    }
+
+    /// @brief Returns the number of registered buffer nodes.
+    /// @return Buffer node count.
+    [[nodiscard]] gp::UInt32 getBufferCount() const noexcept
+    {
+        return m_buffers.count;
+    }
+
+    /// @brief Returns the number of registered acceleration structure nodes.
+    /// @return Acceleration structure node count.
+    [[nodiscard]] gp::UInt32 getAccelStructCount() const noexcept
+    {
+        return m_accelStructs.count;
+    }
+
+    /// @brief Returns the number of registered SRV and UAV nodes.
+    /// @return View node count.
+    [[nodiscard]] gp::UInt32 getViewCount() const noexcept
+    {
+        return m_views.count;
+    }
+
+private:
+    /// @brief Geometrically growing node array whose storage is carved from the frame arena.
+    /// @details Growth move-constructs into a fresh arena block, destroys the old elements, and abandons the old block
+    ///          to be reclaimed on arena reset.
+    template <typename InNodeType>
+    struct NodeTable
+    {
+        InNodeType* data{ nullptr };
+        gp::UInt32 count{ 0u };
+        gp::UInt32 capacity{ 0u };
+    };
+
+    /// @brief Destroys every live node in `table` (no-op for trivially destructible nodes) and empties it.
+    template <typename InNodeType>
+    static void destroyNodes(NodeTable<InNodeType>& table) noexcept;
+
+    /// @brief Appends a default-constructed node to `table`, growing it from the frame arena when full.
+    template <typename InNodeType>
+    [[nodiscard]] InNodeType* appendNode(NodeTable<InNodeType>& table) noexcept;
+
+    /// @brief Validates `handle` against the active epoch and `count`, asserting under RDG validation.
+    template <typename InTag>
+    [[nodiscard]] bool isLiveHandle(RDGHandle<InTag> handle, gp::UInt32 count) const noexcept;
+
+    /// @brief Shared implementation behind the four `createSRV` / `createUAV` overloads.
+    [[nodiscard]] gp::UInt32 addView(
+        RDGResourceKind parentKind, gp::UInt32 parentIndex, const rhi::view::ViewDesc& desc, bool expectUAV
+    ) noexcept;
+
+    /// @brief Shared implementation behind both `getViewNode` overloads.
+    [[nodiscard]] const RDGViewNode* findViewNode(gp::UInt32 index, bool expectUAV) const noexcept;
+
+private:
+    gp::memory::IAllocator* m_frameArena{ nullptr };
+    gp::UInt64 m_frameIndex{ 0ULL };
+    gp::UInt16 m_graphEpoch{ 0u };
+    NodeTable<RDGTextureNode> m_textures{};
+    NodeTable<RDGBufferNode> m_buffers{};
+    NodeTable<RDGAccelStructNode> m_accelStructs{};
+    NodeTable<RDGViewNode> m_views{};
+    RDGBlackboard m_blackboard{};
+};
+
+}   // namespace gp::rdg
