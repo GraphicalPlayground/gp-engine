@@ -39,4 +39,18 @@ gpStartThirdparty("fastgltf" VERSION "1.0.2")
     FASTGLTF_ENABLE_GLTF_RS=OFF
     FASTGLTF_ENABLE_ASSIMP=OFF
   )
+
+  # clang-cl lowers fastgltf's `_Float16` accessor conversions to compiler-rt helpers (`__extendhfsf2`), but lld-link
+  # only pulls the MSVC runtime: hand consumers the clang builtins archive explicitly.
+  if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    execute_process(
+      COMMAND "${CMAKE_CXX_COMPILER}" /clang:-print-libgcc-file-name /clang:--rtlib=compiler-rt
+      OUTPUT_VARIABLE _gpFastgltfClangBuiltins
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    file(TO_CMAKE_PATH "${_gpFastgltfClangBuiltins}" _gpFastgltfClangBuiltins)
+    if(EXISTS "${_gpFastgltfClangBuiltins}")
+      gpThirdpartySetLinkLibraries(INTERFACE "${_gpFastgltfClangBuiltins}")
+    endif()
+  endif()
 gpEndThirdparty()
