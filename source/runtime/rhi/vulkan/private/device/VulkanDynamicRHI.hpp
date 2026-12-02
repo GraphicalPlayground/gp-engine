@@ -518,13 +518,13 @@ public:
     [[nodiscard]] virtual command::ICommandContext* getDefaultContext() noexcept override;
 
     /// @copydoc DynamicRHI::getDefaultAsyncComputeContext()
-    /// @note Async compute work is recorded on the graphics context: contexts always report the graphics pipeline, so
-    ///       a separate compute-queue context would produce barriers for the wrong queue.
+    /// @note Returns a context recording on the hardware compute queue (reporting `PipelineStage::AsyncCompute`) when
+    ///       the device exposes one; otherwise async compute work falls back to the graphics context.
     [[nodiscard]] virtual command::IComputeContext* getDefaultAsyncComputeContext() noexcept override;
 
     /// @copydoc DynamicRHI::getCommandContext()
-    /// @note Hands out pooled graphics contexts for parallel recording; returns `nullptr` for async compute so it falls
-    ///       back to `getDefaultAsyncComputeContext()`.
+    /// @note Hands out pooled contexts for parallel recording on the requested pipeline; returns `nullptr` for async
+    ///       compute without a compute queue so it falls back to `getDefaultAsyncComputeContext()`.
     [[nodiscard]] virtual command::IComputeContext* getCommandContext(sync::PipelineStage pipeline) noexcept override;
 
     /// @copydoc DynamicRHI::acquireUploadContext()
@@ -772,6 +772,9 @@ private:
     /// @brief Immediate graphics context.
     gp::UniquePtr<VulkanCommandListContext> m_defaultContext{};
 
+    /// @brief Immediate async compute context on `m_computeQueue` (empty without a compute queue).
+    gp::UniquePtr<VulkanCommandListContext> m_defaultAsyncComputeContext{};
+
     /// @brief Guards the parallel context pool and the deletion listener against concurrent use.
     mutable gp::thread::Mutex m_contextMutex{};
 
@@ -792,6 +795,9 @@ private:
 
     /// @brief Services handed to graphics contexts and upload contexts.
     VulkanContextServices m_contextServices{};
+
+    /// @brief `m_contextServices` retargeted at `m_computeQueue` for async compute contexts.
+    VulkanContextServices m_computeContextServices{};
 
     /// @brief Defaults bound where a shader declares a resource nobody set.
     VulkanDescriptorDefaults m_descriptorDefaults{};
