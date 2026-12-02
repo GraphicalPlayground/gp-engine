@@ -561,21 +561,292 @@ template <
     typename InArrayAllocator = gp::memory::DefaultAllocator,
     typename InSortPredicate = container::Less<InT>>
 class SortedSet;
+
+/// @section Set related forward declarations
+
+struct SetSlotId;
+
 template <
-    typename InT,
-    typename InKeyFunctions = container::DefaultKeyFunctions<InT>,
-    typename InAllocator = gp::memory::DefaultAllocator>
-class SparseSet;
-template <
-    typename InT,
-    typename InKeyFunctions = container::DefaultKeyFunctions<InT>,
-    typename InAllocator = gp::memory::DefaultAllocator>
-class CompactSet;
-template <
-    typename InT,
-    typename InKeyFunctions = container::DefaultKeyFunctions<InT>,
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
     typename InAllocator = gp::memory::DefaultAllocator>
 class Set;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InAllocator = gp::memory::DefaultAllocator>
+class MultiSet;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InAllocator = gp::memory::DefaultAllocator>
+class CompactSet;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InAllocator = gp::memory::DefaultAllocator>
+class CompactMultiSet;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InAllocator = gp::memory::DefaultAllocator>
+class SparseSet;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InAllocator = gp::memory::DefaultAllocator>
+class SparseMultiSet;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using ScratchSet = Set<InKeyType, InHash, InEqual, gp::memory::ThreadScratchAllocator>;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using PolymorphicSet = Set<InKeyType, InHash, InEqual, gp::memory::PolymorphicAllocator>;
+
+template <
+    typename InKeyType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InFallbackAllocator = gp::memory::DefaultAllocator>
+using InlineSet =
+    Set<InKeyType,
+        InHash,
+        InEqual,
+        gp::memory::InlineAllocator<
+            InCapacityBytes,
+            static_cast<gp::UInt32>(alignof(InKeyType) > 16u ? alignof(InKeyType) : 16u),
+            InFallbackAllocator>>;
+
+template <
+    typename InKeyType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using FixedSet =
+    Set<InKeyType,
+        InHash,
+        InEqual,
+        gp::memory::FixedBufferAllocator<
+            InCapacityBytes,
+            static_cast<gp::UInt32>(alignof(InKeyType) > 16u ? alignof(InKeyType) : 16u)>>;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using ScratchMultiSet = MultiSet<InKeyType, InHash, InEqual, gp::memory::ThreadScratchAllocator>;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using PolymorphicMultiSet = MultiSet<InKeyType, InHash, InEqual, gp::memory::PolymorphicAllocator>;
+
+template <
+    typename InKeyType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InFallbackAllocator = gp::memory::DefaultAllocator>
+using InlineMultiSet = MultiSet<
+    InKeyType,
+    InHash,
+    InEqual,
+    gp::memory::InlineAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(alignof(InKeyType) > 16u ? alignof(InKeyType) : 16u),
+        InFallbackAllocator>>;
+
+template <
+    typename InKeyType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using FixedMultiSet = MultiSet<
+    InKeyType,
+    InHash,
+    InEqual,
+    gp::memory::FixedBufferAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(alignof(InKeyType) > 16u ? alignof(InKeyType) : 16u)>>;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using ScratchCompactSet = CompactSet<InKeyType, InHash, InEqual, gp::memory::ThreadScratchAllocator>;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using PolymorphicCompactSet = CompactSet<InKeyType, InHash, InEqual, gp::memory::PolymorphicAllocator>;
+
+template <
+    typename InKeyType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InFallbackAllocator = gp::memory::DefaultAllocator>
+using InlineCompactSet = CompactSet<
+    InKeyType,
+    InHash,
+    InEqual,
+    gp::memory::InlineAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(alignof(InKeyType) > 16u ? alignof(InKeyType) : 16u),
+        InFallbackAllocator>>;
+
+template <
+    typename InKeyType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using FixedCompactSet = CompactSet<
+    InKeyType,
+    InHash,
+    InEqual,
+    gp::memory::FixedBufferAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(alignof(InKeyType) > 16u ? alignof(InKeyType) : 16u)>>;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using ScratchCompactMultiSet = CompactMultiSet<InKeyType, InHash, InEqual, gp::memory::ThreadScratchAllocator>;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using PolymorphicCompactMultiSet = CompactMultiSet<InKeyType, InHash, InEqual, gp::memory::PolymorphicAllocator>;
+
+template <
+    typename InKeyType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InFallbackAllocator = gp::memory::DefaultAllocator>
+using InlineCompactMultiSet = CompactMultiSet<
+    InKeyType,
+    InHash,
+    InEqual,
+    gp::memory::InlineAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(alignof(InKeyType) > 16u ? alignof(InKeyType) : 16u),
+        InFallbackAllocator>>;
+
+template <
+    typename InKeyType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using FixedCompactMultiSet = CompactMultiSet<
+    InKeyType,
+    InHash,
+    InEqual,
+    gp::memory::FixedBufferAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(alignof(InKeyType) > 16u ? alignof(InKeyType) : 16u)>>;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using ScratchSparseSet = SparseSet<InKeyType, InHash, InEqual, gp::memory::ThreadScratchAllocator>;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using PolymorphicSparseSet = SparseSet<InKeyType, InHash, InEqual, gp::memory::PolymorphicAllocator>;
+
+template <
+    typename InKeyType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InFallbackAllocator = gp::memory::DefaultAllocator>
+using InlineSparseSet = SparseSet<
+    InKeyType,
+    InHash,
+    InEqual,
+    gp::memory::InlineAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(alignof(InKeyType) > 16u ? alignof(InKeyType) : 16u),
+        InFallbackAllocator>>;
+
+template <
+    typename InKeyType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using FixedSparseSet = SparseSet<
+    InKeyType,
+    InHash,
+    InEqual,
+    gp::memory::FixedBufferAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(alignof(InKeyType) > 16u ? alignof(InKeyType) : 16u)>>;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using ScratchSparseMultiSet = SparseMultiSet<InKeyType, InHash, InEqual, gp::memory::ThreadScratchAllocator>;
+
+template <
+    typename InKeyType,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using PolymorphicSparseMultiSet = SparseMultiSet<InKeyType, InHash, InEqual, gp::memory::PolymorphicAllocator>;
+
+template <
+    typename InKeyType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>,
+    typename InFallbackAllocator = gp::memory::DefaultAllocator>
+using InlineSparseMultiSet = SparseMultiSet<
+    InKeyType,
+    InHash,
+    InEqual,
+    gp::memory::InlineAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(alignof(InKeyType) > 16u ? alignof(InKeyType) : 16u),
+        InFallbackAllocator>>;
+
+template <
+    typename InKeyType,
+    gp::USize InCapacityBytes,
+    typename InHash = container::DefaultHash<InKeyType>,
+    typename InEqual = container::DefaultEqual<InKeyType>>
+using FixedSparseMultiSet = SparseMultiSet<
+    InKeyType,
+    InHash,
+    InEqual,
+    gp::memory::FixedBufferAllocator<
+        InCapacityBytes,
+        static_cast<gp::UInt32>(alignof(InKeyType) > 16u ? alignof(InKeyType) : 16u)>>;
 
 using container::StridedView;
 
