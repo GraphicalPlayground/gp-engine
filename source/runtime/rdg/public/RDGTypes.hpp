@@ -19,6 +19,9 @@ namespace gp::rdg
 /// @brief Sentinel `RDGViewId` denoting frame-global (non-view-scoped) blackboard entries and passes.
 inline constexpr RDGViewId kGlobalViewId = 0xFFFFFFFFu;
 
+/// @brief Sentinel pass order marking a culled or not-yet-compiled pass, or a subresource no pass has touched yet.
+inline constexpr gp::UInt32 kInvalidPassOrder = 0xFFFFFFFFu;
+
 /// @brief Declarative edge binding one RDG pass to a resource subresource range and required GPU access state.
 struct RDGResourceAccessEdge
 {
@@ -52,6 +55,28 @@ struct RDGPassExecutionContext
 
     /// @brief Active view index for multi-view graphs (`0` for single-view passes).
     gp::UInt32 viewIndex{ 0u };
+};
+
+/// @brief Frame-arena tables produced by compile Stage A (dependency synthesis, culling, scheduling).
+/// @details `passOrder[i]` is the declaration index of the `i`-th live pass in execution order. `dependents` is the
+///          CSR dependent array: live pass `p` owns `dependents[p.csrEdgeOffset .. p.csrEdgeOffset + p.csrEdgeCount)`,
+///          each entry being the declaration index of a live pass that must run after `p`.
+struct RDGCompiledGraph
+{
+    /// @brief Live pass declaration indices in deterministic topological order (`livePassCount` entries).
+    const gp::UInt32* passOrder{ nullptr };
+
+    /// @brief CSR dependent pass indices between live passes (`edgeCount` entries).
+    const gp::UInt32* dependents{ nullptr };
+
+    /// @brief Number of passes that survived dead-pass culling.
+    gp::UInt32 livePassCount{ 0u };
+
+    /// @brief Number of deduplicated dependency edges between live passes.
+    gp::UInt32 edgeCount{ 0u };
+
+    /// @brief Number of distinct wave levels (`max(waveLevel) + 1`, or `0` for an empty graph).
+    gp::UInt32 waveCount{ 0u };
 };
 
 /// @brief Diagnostic summary and status returned by `RDGBuilder::compile()`.
