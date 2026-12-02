@@ -303,7 +303,10 @@ TEST(VulkanDeviceCapabilitiesTest, PopulateRHIGlobalsFromDeviceSetsLimitsWaveOps
     EXPECT_TRUE(globals.supportsAtomicUInt64);
     EXPECT_TRUE(globals.supportsMeshShadersTier0);
     EXPECT_TRUE(globals.supportsMeshShadersTier1);
-    EXPECT_TRUE(globals.supportsBindlessResources);
+    // Hardware reports bindless, but the backend does not consume bindless parameters yet: active flags stay off.
+    EXPECT_TRUE(globals.supportsBindless);
+    EXPECT_FALSE(globals.supportsBindlessResources);
+    EXPECT_FALSE(globals.supportsBindlessSamplers);
     EXPECT_TRUE(globals.rayTracing.supported);
     EXPECT_TRUE(globals.rayTracing.supportsInlineRayTracing);
     EXPECT_EQ(globals.rayTracing.scratchBufferAlignment, 512u);
@@ -349,6 +352,8 @@ TEST(VulkanDeviceCapabilitiesTest, PopulateRHIGlobalsFromDeviceSetsLimitsWaveOps
     EXPECT_FALSE(fallbackGlobals.supportsAtomicUInt64);
     EXPECT_FALSE(fallbackGlobals.reservedResources.supported);
     EXPECT_FALSE(fallbackGlobals.supportsTimestampQueries);
+    EXPECT_FALSE(fallbackGlobals.supportsBindless);
+    EXPECT_FALSE(fallbackGlobals.supportsBindlessResources);
 }
 
 TEST(VulkanDeviceTest, NullHandleDeviceSafelyFailsInitializeAndDestroysCleanly)
