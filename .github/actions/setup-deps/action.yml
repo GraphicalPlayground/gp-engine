@@ -9,6 +9,10 @@ inputs:
     description: 'The CMake build directory'
     required: false
     default: 'build'
+  install-build-tools:
+    description: 'Install compiler and build tools (set false for test-only jobs)'
+    required: false
+    default: 'true'
 
 runs:
   using: "composite"
@@ -21,7 +25,7 @@ runs:
         bash ./toolchain/dependencies/ubuntu-debian.sh
 
     - name: Install macOS Dependencies
-      if: runner.os == 'macOS'
+      if: runner.os == 'macOS' && inputs.install-build-tools == 'true'
       shell: bash
       run: |
         # Apple Clang, Metal, and OpenGL are pre-installed via Xcode CLI tools.
@@ -29,7 +33,7 @@ runs:
         brew install ninja
 
     - name: Install Windows Dependencies
-      if: runner.os == 'Windows'
+      if: runner.os == 'Windows' && inputs.install-build-tools == 'true'
       shell: pwsh
       run: |
         # Windows SDK (D3D11/D3D12) is pre-installed on GitHub runners.

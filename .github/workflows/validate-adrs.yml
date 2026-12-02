@@ -2,8 +2,7 @@ name: Validate ADRs
 
 on:
   pull_request:
-    paths:
-      - 'docs/adr/**'
+    branches: [ main ]
   push:
     paths:
       - 'docs/adr/**'
