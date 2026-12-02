@@ -152,16 +152,26 @@ jobs:
         with:
           key: ${{ matrix.os }}-${{ matrix.build-type }}
 
+      - name: Setup Sccache (Windows)
+        if: runner.os == 'Windows'
+        uses: hendrikmuhs/ccache-action@v1.2.23
+        with:
+          variant: sccache
+          key: ${{ matrix.os }}-${{ matrix.build-type }}-sccache
+          max-size: 2G
+
       - name: Cache CMake FetchContent
         uses: actions/cache@v5
         with:
-          path: ~/.cache/cmake_deps
-          key: ${{ runner.os }}-cmake-deps-v2-${{ hashFiles('**/CMakeLists.txt', '**/*.cmake', '**/*.patch') }}
+          path: ${{ runner.temp }}/cmake_deps
+          key: ${{ runner.os }}-cmake-deps-v3-${{ hashFiles('**/CMakeLists.txt', '**/*.cmake', '**/*.patch') }}
           restore-keys: |
-            ${{ runner.os }}-cmake-deps-v2-
+            ${{ runner.os }}-cmake-deps-v3-
 
       - name: Configure CMake
         shell: bash
+        env:
+          CMAKE_DEPS_DIR: ${{ runner.temp }}/cmake_deps
         run: |
           EXTRA_ARGS=()
           if [ "${{ runner.os }}" != "Windows" ]; then
@@ -175,9 +185,12 @@ jobs:
               "-DCCACHE_FOUND=OFF"
               "-DCCACHE=OFF"
               "-DSDL_CCACHE=OFF"
-              "-DCMAKE_C_COMPILER_LAUNCHER="
-              "-DCMAKE_CXX_COMPILER_LAUNCHER="
+              "-DCMAKE_C_COMPILER_LAUNCHER=sccache"
+              "-DCMAKE_CXX_COMPILER_LAUNCHER=sccache"
               "-DCMAKE_RC_COMPILER_LAUNCHER="
+              "-DCMAKE_POLICY_DEFAULT_CMP0141=NEW"
+              "-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded"
+              "-DCMAKE_LINKER=lld-link"
             )
           fi
 
@@ -186,7 +199,8 @@ jobs:
             "${EXTRA_ARGS[@]}" \
             -DCMAKE_BUILD_TYPE=${{ matrix.build-type }} \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-            -DFETCHCONTENT_BASE_DIR="$HOME/.cache/cmake_deps" \
+            -DFETCHCONTENT_BASE_DIR="$CMAKE_DEPS_DIR" \
+            -DGP_SKIP_SUBMODULE_UPDATE=ON \
             -DGPBT_RUNNING_IN_CI=TRUE \
             -DGPBT_TESTS_ENABLED=FALSE \
             -DGPBT_LOG_PREFIX_ENABLED=FALSE \
@@ -238,6 +252,7 @@ jobs:
         with:
           os: ${{ matrix.os }}
           build-dir: build
+          install-build-tools: 'false'
 
       - name: Download Build Tree
         uses: actions/download-artifact@v4
