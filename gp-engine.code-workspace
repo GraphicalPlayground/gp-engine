@@ -241,6 +241,7 @@
       "threading": "app",
       "roles": "admin",
       "random": "cluster",
+      "stb": "utils",
       "atomics": "atom",
       "time": "temp",
       "pendingstate": "temp",
