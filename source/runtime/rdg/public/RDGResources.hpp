@@ -15,6 +15,7 @@
 #include "resources/TextureDesc.hpp"
 #include "sync/SyncEnums.hpp"
 #include "views/ViewDesc.hpp"
+#include "views/ViewForward.hpp"
 
 namespace gp::rdg
 {
@@ -51,6 +52,9 @@ struct RDGTextureNode
 
     /// @brief Caller-owned destination receiving the persistent pooled handle when `lifetime == Extracted`.
     RDGPooledTextureHandle* extractionTarget{ nullptr };
+
+    /// @brief Pool lease backing `physicalTexture` for transient/extracted nodes (invalid for external nodes).
+    RDGPooledTextureHandle pooledHandle{};
 };
 
 /// @brief Frame-arena-allocated virtual buffer node registered during the RDG setup phase.
@@ -80,6 +84,9 @@ struct RDGBufferNode
 
     /// @brief Caller-owned destination receiving the persistent pooled handle when `lifetime == Extracted`.
     RDGPooledBufferHandle* extractionTarget{ nullptr };
+
+    /// @brief Pool lease backing `physicalBuffer` for transient/extracted nodes (invalid for external nodes).
+    RDGPooledBufferHandle pooledHandle{};
 };
 
 /// @brief Frame-arena-allocated node wrapping an imported ray-tracing acceleration structure (BLAS or TLAS).
@@ -118,6 +125,13 @@ struct RDGViewNode
 
     /// @brief Frame-local index of the parent resource node inside its kind's node table.
     gp::UInt32 parentIndex{ 0u };
+
+    /// @brief Physical SRV created at compile time; holds one reference released by `RDGBuilder::endGraph()`.
+    /// @note A raw owning pointer (not a `RefCountedPtr`) keeps the node trivially destructible for arena reset.
+    rhi::view::ShaderResourceView* physicalSRV{ nullptr };
+
+    /// @brief Physical UAV created at compile time; holds one reference released by `RDGBuilder::endGraph()`.
+    rhi::view::UnorderedAccessView* physicalUAV{ nullptr };
 };
 
 // Arena reset reclaims these tables without running destructors. `RDGTextureNode` is the exception: `TextureDesc`
