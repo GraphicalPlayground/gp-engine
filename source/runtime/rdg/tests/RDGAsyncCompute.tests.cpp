@@ -6,7 +6,7 @@
 #include "commands/CommandListImmediate.hpp"
 #include "console/IConsoleManager.hpp"
 #include "console/IConsoleVariable.hpp"
-#include "containers/arrays/Vector.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "core/ClearValueBinding.hpp"
 #include "core/ResourceDeletionQueue.hpp"
 #include "device/DynamicRHI.hpp"
