@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "RDGCompiler.hpp"
-#include "memory/MemoryBase.hpp"
+#include "memory/MemoryBase.hpp"   // IWYU pragma: keep
 #include "RDGPass.hpp"
 #include "RDGResources.hpp"
 #include "resources/TextureEnums.hpp"
