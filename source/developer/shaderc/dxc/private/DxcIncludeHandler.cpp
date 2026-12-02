@@ -6,6 +6,15 @@
 #include "IShaderIncludeResolver.hpp"
 #include <utility>
 
+#if defined(__clang__)
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored "-Wlanguage-extension-token"
+    #pragma clang diagnostic ignored "-Wold-style-cast"
+#elif defined(__GNUC__)
+    #pragma GCC diagnostic push
+    #pragma GCC diagnostic ignored "-Wold-style-cast"
+#endif
+
 namespace gp::shaderc::dxc
 {
 
@@ -86,14 +95,7 @@ HRESULT STDMETHODCALLTYPE DxcIncludeHandler::QueryInterface(REFIID riid, void** 
         return E_POINTER;
     }
 
-#if defined(__clang__)
-    #pragma clang diagnostic push
-    #pragma clang diagnostic ignored "-Wlanguage-extension-token"
-#endif
     if ((riid == __uuidof(IUnknown)) || (riid == __uuidof(IDxcIncludeHandler)))
-#if defined(__clang__)
-    #pragma clang diagnostic pop
-#endif
     {
         *ppvObject = static_cast<IDxcIncludeHandler*>(this);
         return S_OK;
@@ -157,3 +159,9 @@ HRESULT STDMETHODCALLTYPE DxcIncludeHandler::LoadSource(LPCWSTR pFilename, IDxcB
 }
 
 }   // namespace gp::shaderc::dxc
+
+#if defined(__clang__)
+    #pragma clang diagnostic pop
+#elif defined(__GNUC__)
+    #pragma GCC diagnostic pop
+#endif
