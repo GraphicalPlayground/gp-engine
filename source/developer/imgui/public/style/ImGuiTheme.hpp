@@ -5,6 +5,7 @@
 #pragma once
 
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
+#include "ImGui.hpp"
 #include "ImGuiForward.hpp"
 
 namespace gp::imgui
@@ -30,7 +31,7 @@ enum class ImGuiTheme : gp::UInt8
 /// @note Needs no ImGui context: it operates on @p style only.
 /// @param[in] theme Theme to apply.
 /// @param[in,out] style Style to modify (usually `ImGui::GetStyle()`).
-void applyTheme(const ImGuiTheme theme, ImGuiStyle& style) noexcept;
+GP_IMGUI_API void applyTheme(const ImGuiTheme theme, ImGuiStyle& style) noexcept;
 
 /// @brief Re-tints every accent-driven color slot of @p style (check marks, slider grabs, active buttons and headers,
 ///        selected-tab overline, text selection, navigation cursor, docking preview, plots, links).
@@ -39,6 +40,6 @@ void applyTheme(const ImGuiTheme theme, ImGuiStyle& style) noexcept;
 ///          holds the current accent after this call.
 /// @param[in] accent Opaque accent color (`w` is ignored).
 /// @param[in,out] style Style to modify.
-void applyAccentColor(const ImVec4& accent, ImGuiStyle& style) noexcept;
+GP_IMGUI_API void applyAccentColor(const ImVec4& accent, ImGuiStyle& style) noexcept;
 
 }   // namespace gp::imgui
