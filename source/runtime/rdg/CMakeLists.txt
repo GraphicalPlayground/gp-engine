@@ -5,7 +5,7 @@
 include(gp-build-tool)
 
 gpStartModule(rdg)
-  gpEnableTests()
+  gpEnableTests(WHITEBOX)
 
   gpAddDependency(PUBLIC core)
   gpAddDependency(PUBLIC rhi/base)
