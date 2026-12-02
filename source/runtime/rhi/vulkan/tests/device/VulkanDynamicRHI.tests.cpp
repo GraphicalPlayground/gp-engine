@@ -8,6 +8,7 @@
 #include "commands/IComputeContext.hpp"     // IWYU pragma: keep
 #include "commands/VulkanQueue.hpp"
 #include "containers/arrays/Vector.hpp"     // IWYU pragma: keep
+#include "contexts/VulkanCommandListContext.hpp"
 #include "contexts/VulkanContextDesc.hpp"   // IWYU pragma: keep
 #include "contexts/VulkanUploadContext.hpp"
 #include "CoreMinimal.hpp"                  // IWYU pragma: keep
@@ -18,6 +19,8 @@
 #include "device/VulkanDevice.hpp"
 #include "device/VulkanDynamicRHIModule.hpp"
 #include "IVulkanDynamicRHI.hpp"
+#include "maths/color/Color.hpp"
+#include "maths/vector/Vector4.hpp"
 #include "pipeline/BlendState.hpp"          // IWYU pragma: keep
 #include "pipeline/BlendStateDesc.hpp"
 #include "pipeline/DepthStencilState.hpp"   // IWYU pragma: keep
@@ -338,11 +341,46 @@ TEST_F(VulkanDynamicRHILiveTest, RegistersAsThePipelineDeletionListener)
 TEST_F(VulkanDynamicRHILiveTest, ContextAccessorsFollowTheContract)
 {
     command::ICommandContext* const defaultContext = m_rhi->getDefaultContext();
-
     ASSERT_NE(defaultContext, nullptr);
-    EXPECT_EQ(m_rhi->getDefaultAsyncComputeContext(), static_cast<command::IComputeContext*>(defaultContext));
-    EXPECT_EQ(m_rhi->getCommandContext(sync::PipelineStage::AsyncCompute), nullptr);
+    EXPECT_EQ(defaultContext->getPipeline(), sync::PipelineStage::Graphics);
     EXPECT_EQ(m_rhi->getNumParallelContexts(), 0u);
+
+    command::IComputeContext* const asyncContext = m_rhi->getDefaultAsyncComputeContext();
+    ASSERT_NE(asyncContext, nullptr);
+    if (m_rhi->getAsyncComputeQueue() == nullptr)
+    {
+        // Without a compute queue async work folds onto the graphics context.
+        EXPECT_EQ(asyncContext, static_cast<command::IComputeContext*>(defaultContext));
+        EXPECT_EQ(m_rhi->getCommandContext(sync::PipelineStage::AsyncCompute), nullptr);
+        return;
+    }
+
+    EXPECT_NE(asyncContext, static_cast<command::IComputeContext*>(defaultContext));
+    EXPECT_EQ(asyncContext->getPipeline(), sync::PipelineStage::AsyncCompute);
+    EXPECT_EQ(&static_cast<VulkanCommandListContext&>(*asyncContext).getQueue(), m_rhi->getAsyncComputeQueue());
+
+    command::IComputeContext* const parallel = m_rhi->getCommandContext(sync::PipelineStage::AsyncCompute);
+    ASSERT_NE(parallel, nullptr);
+    EXPECT_NE(parallel, asyncContext);
+    EXPECT_EQ(parallel->getPipeline(), sync::PipelineStage::AsyncCompute);
+    EXPECT_EQ(m_rhi->getNumParallelContexts(), 1u);
+
+    gp::Vector<command::IComputeContext*> contexts{};
+    contexts.pushBack(parallel);
+    EXPECT_EQ(finalizeAndSubmit(contexts), 1u);
+
+    // A free async compute context is never handed out for graphics, and vice versa.
+    command::IComputeContext* const graphics = m_rhi->getCommandContext(sync::PipelineStage::Graphics);
+    ASSERT_NE(graphics, nullptr);
+    EXPECT_NE(graphics, parallel);
+    EXPECT_EQ(graphics->getPipeline(), sync::PipelineStage::Graphics);
+    EXPECT_EQ(m_rhi->getCommandContext(sync::PipelineStage::AsyncCompute), parallel);
+
+    contexts.clear();
+    contexts.pushBack(graphics);
+    contexts.pushBack(parallel);
+    EXPECT_EQ(finalizeAndSubmit(contexts), 2u);
+    m_rhi->blockUntilGPUIdle();
 }
 
 TEST_F(VulkanDynamicRHILiveTest, ParallelContextsAreRecycledAfterFinalize)
@@ -454,6 +492,68 @@ TEST_F(VulkanDynamicRHILiveTest, SubmittedWorkCompletesAfterBlockingOnTheGPU)
 
     m_rhi->blockUntilGPUIdle();
     EXPECT_TRUE(syncPoint->isComplete());
+}
+
+TEST_F(VulkanDynamicRHILiveTest, AsyncComputeWorkRunsOnTheComputeQueueAndSyncsWithGraphics)
+{
+    VulkanQueue* const computeQueue = m_rhi->getAsyncComputeQueue();
+    if (computeQueue == nullptr)
+    {
+        GTEST_SKIP() << "Device exposes no dedicated compute queue.";
+    }
+
+    command::CommandListImmediate& cmdList = command::getImmediateCommandList();
+    resource::TextureCreateDesc desc =
+        resource::TextureCreateDesc::create2D("AsyncComputeTarget", 16, 16, PixelFormat::R8G8B8A8_UNorm);
+    desc.setFlags(resource::TextureCreateFlags::UAV | resource::TextureCreateFlags::ShaderResource);
+    desc.initialState = sync::ResourceAccess::UAVCompute;
+    const resource::TextureRef texture = cmdList.createTexture(desc);
+    ASSERT_TRUE(texture.isValid());
+    const view::UnorderedAccessViewRef uav = cmdList.createUnorderedAccessView(
+        texture.get(), view::ViewDesc::createTextureUAV().setDimensionFromTexture(texture.get()).asViewDesc()
+    );
+    ASSERT_TRUE(uav.isValid());
+    cmdList.immediateFlush(command::ImmediateFlushType::FlushRHIThread);
+    m_rhi->blockUntilGPUIdle();
+    const gp::UInt64 computeSubmittedBefore = computeQueue->getSubmittedTimelineValue();
+
+    // Fork: graphics hands the texture to the compute queue, which clears it; join: graphics takes it back for a copy.
+    const sync::TransitionInfo toCompute(
+        texture.get(), sync::ResourceAccess::UAVCompute, sync::ResourceAccess::UAVCompute
+    );
+    cmdList.transition(
+        gp::ConstVectorView<sync::TransitionInfo>(&toCompute, 1u),
+        sync::PipelineStage::Graphics,
+        sync::PipelineStage::AsyncCompute
+    );
+    {
+        command::CommandListScopedPipeline scope(cmdList, sync::PipelineStage::AsyncCompute);
+        cmdList.clearUAVFloat(uav.get(), math::Vector4<gp::Float32>(0.0f, 1.0f, 0.0f, 1.0f));
+    }
+    const sync::TransitionInfo toGraphics(
+        texture.get(), sync::ResourceAccess::UAVCompute, sync::ResourceAccess::CopySrc
+    );
+    cmdList.transition(
+        gp::ConstVectorView<sync::TransitionInfo>(&toGraphics, 1u),
+        sync::PipelineStage::AsyncCompute,
+        sync::PipelineStage::Graphics
+    );
+    cmdList.immediateFlush(command::ImmediateFlushType::FlushRHIThread);
+
+    gp::Vector<math::Color> pixels{};
+    cmdList.readSurfaceData(texture.get(), resource::IntRect({ 0, 0 }, { 16, 16 }), pixels);
+    ASSERT_EQ(pixels.size(), 256u);
+    for (const math::Color& pixel: pixels)
+    {
+        EXPECT_EQ(pixel, math::Color(0u, 255u, 0u, 255u));
+    }
+
+    m_rhi->blockUntilGPUIdle();
+    if (computeQueue->usesTimelineSemaphore())
+    {
+        EXPECT_GT(computeQueue->getSubmittedTimelineValue(), computeSubmittedBefore);
+        EXPECT_EQ(computeQueue->getCompletedTimelineValue(), computeQueue->getSubmittedTimelineValue());
+    }
 }
 
 TEST_F(VulkanDynamicRHILiveTest, FactoriesCreateLiveObjects)
