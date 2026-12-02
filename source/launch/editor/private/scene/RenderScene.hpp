@@ -1,0 +1,100 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#pragma once
+
+#include "core/ResourceTypes.hpp"              // IWYU pragma: keep
+#include "CoreMinimal.hpp"                     // IWYU pragma: keep
+#include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
+#include "resources/Buffer.hpp"                // IWYU pragma: keep
+#include "resources/Texture.hpp"               // IWYU pragma: keep
+#include "SandboxScene.hpp"
+
+namespace gp::editor
+{
+
+/// @brief Interleaved vertex record consumed by `Mesh.hlsl` (`0`: position, `1`: normal, `2`: texcoord).
+struct MeshVertex
+{
+    gp::Float32 position[3];
+    gp::Float32 normal[3];
+    gp::Float32 uv[2];
+};
+
+/// @brief One GPU-resident draw-ready mesh (a single glTF primitive): its own vertex and `UInt32` index buffers.
+struct RenderMesh
+{
+    /// @brief Vertex buffer of `MeshVertex` records.
+    gp::rhi::resource::BufferRef vertexBuffer{};
+
+    /// @brief Triangle-list index buffer (`UInt32`).
+    gp::rhi::resource::BufferRef indexBuffer{};
+
+    /// @brief Number of vertices in `vertexBuffer`.
+    gp::UInt32 vertexCount{ 0u };
+
+    /// @brief Number of indices in `indexBuffer` (multiple of 3).
+    gp::UInt32 indexCount{ 0u };
+
+    /// @brief Index into `RenderScene::materials`.
+    gp::UInt32 materialIndex{ 0u };
+};
+
+/// @brief Minimal metallic-roughness material subset: base color only, plus the alpha-mask cutoff.
+struct RenderMaterial
+{
+    /// @brief Linear RGBA multiplier applied to the base color texture.
+    gp::Float32 baseColorFactor[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
+
+    /// @brief Index into `RenderScene::textures` (`RenderScene::kWhiteTextureIndex` when untextured).
+    gp::UInt32 baseColorTextureIndex{ 0u };
+
+    /// @brief Alpha below which fragments are discarded (`0` = opaque / blend materials, nothing is clipped).
+    gp::Float32 alphaCutoff{ 0.0f };
+};
+
+/// @brief Flat, renderer-facing scene: contiguous arrays of GPU meshes, materials, textures and instances.
+/// @details Deliberately "dumb": no hierarchy, no ownership graph, no streaming. The node tree of the source asset is
+///          flattened at load time into parallel instance arrays (`instanceMeshIndices[i]` drawn with
+///          `worldTransforms[i]`), so the draw loop is a single linear walk with no pointer chasing.
+/// @note Holds RHI references: release it (`reset()`) before the renderer drains the deletion queues on shutdown.
+struct RenderScene
+{
+    /// @brief Slot of the 1x1 white texture every loader inserts first, used by untextured materials.
+    static constexpr gp::UInt32 kWhiteTextureIndex = 0u;
+
+    /// @brief Releases every GPU resource and empties all arrays.
+    void reset() noexcept
+    {
+        meshes.clear();
+        materials.clear();
+        textures.clear();
+        worldTransforms.clear();
+        instanceMeshIndices.clear();
+    }
+
+    /// @brief Checks whether there is anything to draw.
+    /// @return True when at least one instance exists.
+    [[nodiscard]] bool isEmpty() const noexcept
+    {
+        return instanceMeshIndices.isEmpty();
+    }
+
+    /// @brief GPU meshes, one per source primitive.
+    gp::Vector<RenderMesh> meshes{};
+
+    /// @brief Materials referenced by `RenderMesh::materialIndex`.
+    gp::Vector<RenderMaterial> materials{};
+
+    /// @brief Shader-readable textures referenced by `RenderMaterial::baseColorTextureIndex`.
+    gp::Vector<gp::rhi::resource::TextureRef> textures{};
+
+    /// @brief Column-major world matrix of each instance.
+    gp::Vector<OrbitMat4> worldTransforms{};
+
+    /// @brief Mesh drawn by each instance, parallel to `worldTransforms`.
+    gp::Vector<gp::UInt32> instanceMeshIndices{};
+};
+
+}   // namespace gp::editor

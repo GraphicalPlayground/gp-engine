@@ -18,11 +18,13 @@
 #include "pipeline/DepthStencilState.hpp"       // IWYU pragma: keep
 #include "pipeline/GraphicsPipelineState.hpp"   // IWYU pragma: keep
 #include "pipeline/RasterizerState.hpp"         // IWYU pragma: keep
+#include "pipeline/SamplerState.hpp"            // IWYU pragma: keep
 #include "pipeline/VertexDeclaration.hpp"       // IWYU pragma: keep
 #include "presentation/Viewport.hpp"            // IWYU pragma: keep
 #include "resources/Buffer.hpp"                 // IWYU pragma: keep
 #include "resources/Texture.hpp"                // IWYU pragma: keep
 #include "RHIPixelFormat.hpp"
+#include "SandboxScene.hpp"
 #include "ShaderCache.hpp"
 #include "ShaderCompilerManager.hpp"
 #include "ShaderDependencyGraph.hpp"
@@ -34,13 +36,14 @@
 namespace gp::editor
 {
 
-struct SandboxScene;
+struct RenderScene;
 
 /// @brief [TEMP] Vulkan orbit-cube renderer: swapchain, depth buffer, `gp::shaderc` compilation with hot-reload, and
 ///        the single render pass the Dear ImGui overlay composites into.
-/// @details Stands in for the real scene renderer until the render graph lands. Compiles `Cube.hlsl` (`mainVS` /
-///          `mainPS`) through `shaderc/dxc` + `shaderc/vulkan`, builds the vertex declaration from SPIR-V reflection,
-///          and swaps shaders + PSOs atomically when `source/shaders` changes on disk.
+/// @details Stands in for the real scene renderer until the render graph lands. Compiles `Cube.hlsl` and `Mesh.hlsl`
+///          (`mainVS` / `mainPS`) through `shaderc/dxc` + `shaderc/vulkan`, builds each vertex declaration from SPIR-V
+///          reflection, and swaps shaders + PSOs atomically when `source/shaders` changes on disk. A non-empty
+///          `RenderScene` (glTF) replaces the cube demo, drawn as one linear loop over its flat instance arrays.
 /// @note Main / render thread only.
 class CubeRenderer
 {
@@ -67,9 +70,15 @@ public:
     ///          which samples that target through the editor's Viewport panel. Without one, the scene and the overlay
     ///          share a single swapchain pass, as a game view would.
     /// @param[in] scene Camera, animation clock and rasterization mode.
+    /// @param[in] renderScene Loaded glTF scene drawn instead of the cube demo when not empty.
     /// @param[in] window Window owning the swapchain (resize and VSync source).
     /// @param[in,out] overlay Dear ImGui layer whose pending draw data is composited last.
-    void render(const SandboxScene& scene, gp::hal::IWindow& window, gp::imgui::ImGuiLayer& overlay) noexcept;
+    void render(
+        const SandboxScene& scene,
+        const RenderScene& renderScene,
+        gp::hal::IWindow& window,
+        gp::imgui::ImGuiLayer& overlay
+    ) noexcept;
 
     /// @brief Sets the size of the offscreen scene target, applied on the next `render()`.
     /// @param[in] width Target width in pixels (`0` renders the scene straight into the swapchain).
@@ -109,8 +118,69 @@ public:
     }
 
 private:
+    /// @brief One hot-reloadable vertex + pixel shader pair with its reflected input layout and cached PSOs.
+    struct ShaderProgram
+    {
+        /// @brief Human-readable source label (e.g. `"Cube.hlsl"`) used in logs and hot-reload keys.
+        gp::StringView label{};
+
+        /// @brief CPU vertex stride the reflected input layout must match (rejects mismatched hot-reloads).
+        gp::UInt16 expectedVertexStride{ 0u };
+
+        /// @brief Vertex input declaration reflected from `mainVS`.
+        gp::rhi::pipeline::VertexDeclarationRef vertexDeclaration{};
+
+        /// @brief Compiled `mainVS`.
+        gp::rhi::shader::VertexShaderRef vertexShader{};
+
+        /// @brief Compiled `mainPS`.
+        gp::rhi::shader::PixelShaderRef pixelShader{};
+
+        /// @brief Tracked hot-reload handle for `mainVS`.
+        gp::shaderc::ShaderHandleId vertexShaderHandle{ gp::shaderc::kInvalidShaderHandleId };
+
+        /// @brief Tracked hot-reload handle for `mainPS`.
+        gp::shaderc::ShaderHandleId pixelShaderHandle{ gp::shaderc::kInvalidShaderHandleId };
+
+        /// @brief Cached solid PSO matching `m_cachedBackBufferFormat`.
+        gp::rhi::pipeline::GraphicsPipelineStateRef pipelineStateSolid{};
+
+        /// @brief Cached wireframe PSO matching `m_cachedBackBufferFormat`.
+        gp::rhi::pipeline::GraphicsPipelineStateRef pipelineStateWireframe{};
+
+        /// @brief Checks whether both stages and the input layout exist.
+        /// @return True when the program can build PSOs.
+        [[nodiscard]] bool isValid() const noexcept
+        {
+            return vertexDeclaration.isValid() && vertexShader.isValid() && pixelShader.isValid();
+        }
+    };
+
+    /// @brief Compiles `mainVS` / `mainPS` of one shader file, registers both for hot-reload and builds the reflected
+    ///        vertex declaration.
+    /// @param[in] activeRHI Active Vulkan DynamicRHI.
+    /// @param[in] virtualPath Virtual path of the `.hlsl` file under `/Engine/Shaders`.
+    /// @param[in] targetFormat Shader bytecode format of the active RHI.
+    /// @param[in,out] program Program to fill; `label` and `expectedVertexStride` must be set.
+    /// @return True on success.
+    [[nodiscard]] bool compileProgram(
+        gp::rhi::DynamicRHI& activeRHI,
+        const gp::StringView virtualPath,
+        const gp::shaderc::ShaderTargetFormat targetFormat,
+        ShaderProgram& program
+    ) noexcept;
+
+    /// @brief Unregisters a program's hot-reload handles and releases its RHI objects.
+    /// @param[in,out] program Program to release.
+    void releaseProgram(ShaderProgram& program) noexcept;
+
+    /// @brief (Re)creates a program's solid and wireframe PSOs against the currently cached render targets.
+    /// @param[in] activeRHI Active DynamicRHI.
+    /// @param[in,out] program Program whose PSOs are rebuilt.
+    void createPipelineStates(gp::rhi::DynamicRHI& activeRHI, ShaderProgram& program) noexcept;
+
     /// @brief Sets up the include resolver, DDC, compiler manager, file watcher and hot-reload manager, then compiles
-    ///        and uploads both cube shader stages and the reflected vertex declaration.
+    ///        the cube and glTF mesh programs.
     /// @param[in] activeRHI Active Vulkan DynamicRHI.
     /// @param[in,out] moduleManager Loads the shader-format module.
     /// @param[in] jobSystem Optional compilation job system.
@@ -131,12 +201,26 @@ private:
     /// @return True if `m_sceneColorTexture` is valid after the call.
     [[nodiscard]] bool createOrResizeSceneColorTexture(const gp::UInt32 width, const gp::UInt32 height) noexcept;
 
-    /// @brief Records the floor, spinning cube and light-gizmo draws into the open render pass.
+    /// @brief Records the scene draws into the open render pass: every glTF instance when @p renderScene is not empty,
+    ///        otherwise the floor, spinning cube and light gizmo.
     /// @param[in] scene Scene state.
+    /// @param[in] renderScene Loaded glTF scene.
     /// @param[in] activeRHI Active DynamicRHI (PSO creation).
     /// @param[in] renderTarget Color target of the open pass (sets the PSO format and the aspect ratio).
     void drawScene(
-        const SandboxScene& scene, gp::rhi::DynamicRHI& activeRHI, gp::rhi::resource::Texture& renderTarget
+        const SandboxScene& scene,
+        const RenderScene& renderScene,
+        gp::rhi::DynamicRHI& activeRHI,
+        gp::rhi::resource::Texture& renderTarget
+    ) noexcept;
+
+    /// @brief Records one indexed draw per `RenderScene` instance with the mesh program bound.
+    /// @param[in] renderScene Loaded glTF scene (not empty).
+    /// @param[in] viewProj Camera view-projection matrix.
+    /// @param[in] eye World-space camera position.
+    /// @param[in] isWireframe Selects the wireframe PSO.
+    void drawRenderScene(
+        const RenderScene& renderScene, const OrbitMat4& viewProj, const gp::Float32 (&eye)[3], const bool isWireframe
     ) noexcept;
 
     /// @brief Cached native OS window handle passed to `DynamicRHI::createViewport()`.
@@ -144,9 +228,6 @@ private:
 
     /// @brief Swapchain presentation viewport bound to the window.
     gp::rhi::presentation::ViewportRef m_viewport{};
-
-    /// @brief Vertex input declaration reflected from `mainVS`.
-    gp::rhi::pipeline::VertexDeclarationRef m_vertexDeclaration{};
 
     /// @brief Vertex buffer holding the 24 cube vertices.
     gp::rhi::resource::BufferRef m_vertexBuffer{};
@@ -159,12 +240,6 @@ private:
 
     /// @brief Offscreen scene color target (`R8G8B8A8_UNorm`) shown by the editor Viewport panel.
     gp::rhi::resource::TextureRef m_sceneColorTexture{};
-
-    /// @brief Compiled vertex stage of `Cube.hlsl`.
-    gp::rhi::shader::VertexShaderRef m_vertexShader{};
-
-    /// @brief Compiled pixel stage of `Cube.hlsl`.
-    gp::rhi::shader::PixelShaderRef m_pixelShader{};
 
     /// @brief Virtual-to-physical `#include` resolver mounted onto `source/shaders`.
     gp::shaderc::FileSystemIncludeResolver m_shaderIncludeResolver{};
@@ -184,12 +259,6 @@ private:
     /// @brief Debounced, generation-tracked shader hot-reload coordinator.
     gp::shaderc::ShaderHotReloadManager m_shaderHotReload{};
 
-    /// @brief Tracked hot-reload handle for `Cube.hlsl:mainVS`.
-    gp::shaderc::ShaderHandleId m_vertexShaderHandle{ gp::shaderc::kInvalidShaderHandleId };
-
-    /// @brief Tracked hot-reload handle for `Cube.hlsl:mainPS`.
-    gp::shaderc::ShaderHandleId m_pixelShaderHandle{ gp::shaderc::kInvalidShaderHandleId };
-
     /// @brief Opaque color blend state.
     gp::rhi::pipeline::BlendStateRef m_blendState{};
 
@@ -202,11 +271,14 @@ private:
     /// @brief Depth-testing (`LessEqual`) depth-stencil state.
     gp::rhi::pipeline::DepthStencilStateRef m_depthStencilState{};
 
-    /// @brief Cached solid PSO matching `m_cachedBackBufferFormat`.
-    gp::rhi::pipeline::GraphicsPipelineStateRef m_pipelineStateSolid{};
+    /// @brief `Cube.hlsl` program (`CubeVertex` layout).
+    ShaderProgram m_cubeProgram{};
 
-    /// @brief Cached wireframe PSO matching `m_cachedBackBufferFormat`.
-    gp::rhi::pipeline::GraphicsPipelineStateRef m_pipelineStateWireframe{};
+    /// @brief `Mesh.hlsl` program (`MeshVertex` layout) drawing the loaded glTF scene.
+    ShaderProgram m_meshProgram{};
+
+    /// @brief Bilinear wrap sampler for glTF base color textures.
+    gp::rhi::pipeline::SamplerStateRef m_samplerState{};
 
     /// @brief Backbuffer pixel format compiled into the cached PSOs.
     gp::rhi::PixelFormat m_cachedBackBufferFormat{ gp::rhi::PixelFormat::Unknown };

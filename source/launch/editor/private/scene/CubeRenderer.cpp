@@ -22,11 +22,13 @@
 #include "pipeline/GraphicsPipelineStateDesc.hpp"
 #include "pipeline/PipelineEnums.hpp"
 #include "pipeline/RasterizerStateDesc.hpp"
+#include "pipeline/SamplerStateDesc.hpp"
 #include "pipeline/VertexDeclarationDesc.hpp"
 #include "platforms/base/system/FileSystem.hpp"
 #include "platforms/base/system/Paths.hpp"
 #include "platforms/base/system/Time.hpp"
 #include "reflection/ShaderReflectionBridge.hpp"
+#include "RenderScene.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "resources/TextureEnums.hpp"
@@ -114,6 +116,21 @@ struct OrbitGlobals
     gp::Float32 cameraPosAndMode[4]{};
 };
 
+/// @brief Packed uniform buffer matching `$Globals` in `Mesh.hlsl` (column-major `-Zpc`).
+struct MeshGlobals
+{
+    OrbitMat4 mvp{};
+    OrbitMat4 model{};
+    gp::Float32 baseColorFactor[4]{};
+    gp::Float32 cameraPosAndAlphaCutoff[4]{};
+};
+
+/// @brief `Mesh.hlsl` pixel-stage slot of `gBaseColorTexture` (`[[vk::binding(0)]]`).
+constexpr gp::UInt32 kMeshTextureSlot = 0u;
+
+/// @brief `Mesh.hlsl` pixel-stage slot of `gBaseColorSampler` (`[[vk::binding(1)]]`).
+constexpr gp::UInt32 kMeshSamplerSlot = 1u;
+
 /// @brief Mirrors `Application::isRHIInitialized()` without depending on the application layer.
 /// @return True when a DynamicRHI exists and finished initialization.
 [[nodiscard]] bool isRHIActive() noexcept
@@ -198,13 +215,15 @@ void logShaderDiagnostics(const gp::StringView stageLabel, const gp::shaderc::Sh
     return false;
 }
 
-/// @brief Builds the vertex declaration reflected from a vertex-stage compile and checks it matches `CubeVertex`.
+/// @brief Builds the vertex declaration reflected from a vertex-stage compile and checks its stride.
 /// @param[in] result Vertex-stage compilation result.
+/// @param[in] expectedStride CPU-side vertex record size the layout must match.
 /// @param[out] outElements Receives the reflected elements.
 /// @param[out] outStride Receives the reflected stride.
-/// @return True when reflection succeeded and the stride equals `sizeof(CubeVertex)`.
-[[nodiscard]] bool reflectCubeVertexLayout(
+/// @return True when reflection succeeded and the stride equals @p expectedStride.
+[[nodiscard]] bool reflectVertexLayout(
     const gp::shaderc::ShaderCompileResult& result,
+    const gp::UInt16 expectedStride,
     gp::rhi::pipeline::VertexDeclarationElementList& outElements,
     gp::UInt16& outStride
 ) noexcept
@@ -213,7 +232,7 @@ void logShaderDiagnostics(const gp::StringView stageLabel, const gp::shaderc::Sh
     return gp::shaderc::ShaderReflectionBridge::buildVertexDeclarationElements(
                result.reflection, 0u, outElements, outStride
            ) &&
-           outStride == static_cast<gp::UInt16>(sizeof(CubeVertex));
+           outStride == expectedStride;
 }
 
 }   // namespace
@@ -302,11 +321,19 @@ bool CubeRenderer::initialize(
     m_depthStencilState = activeRHI->createDepthStencilState(
         gp::rhi::pipeline::DepthStencilStateDesc(true, gp::rhi::pipeline::CompareFunction::LessEqual)
     );
+    m_samplerState = activeRHI->createSamplerState(
+        gp::rhi::pipeline::SamplerStateDesc(
+            gp::rhi::pipeline::SamplerFilter::Bilinear,
+            gp::rhi::pipeline::SamplerAddressMode::Wrap,
+            gp::rhi::pipeline::SamplerAddressMode::Wrap,
+            gp::rhi::pipeline::SamplerAddressMode::Wrap
+        )
+    );
 
-    if (!createOrResizeDepthTexture(initialWidth, initialHeight) || !m_vertexDeclaration.isValid() ||
-        !m_vertexShader.isValid() || !m_pixelShader.isValid() || !m_vertexBuffer.isValid() ||
-        !m_indexBuffer.isValid() || !m_blendState.isValid() || !m_rasterizerStateSolid.isValid() ||
-        !m_rasterizerStateWireframe.isValid() || !m_depthStencilState.isValid())
+    if (!createOrResizeDepthTexture(initialWidth, initialHeight) || !m_cubeProgram.isValid() ||
+        !m_meshProgram.isValid() || !m_vertexBuffer.isValid() || !m_indexBuffer.isValid() || !m_blendState.isValid() ||
+        !m_rasterizerStateSolid.isValid() || !m_rasterizerStateWireframe.isValid() || !m_depthStencilState.isValid() ||
+        !m_samplerState.isValid())
     {
         GP_LOG_ERROR(LogEditor, "Failed to create Vulkan Cube pipeline or geometry resources.");
         shutdown();
@@ -388,8 +415,30 @@ bool CubeRenderer::initializeShaders(
         hotReloadConfig
     );
 
+    // `Mesh.hlsl` sits next to `Cube.hlsl` in both the source-tree and the packaged layout.
+    gp::String meshVirtualPath = cubeVirtualPath;
+    meshVirtualPath.resize(meshVirtualPath.findLastOf("/") + 1u);
+    meshVirtualPath.append("Mesh.hlsl");
+
+    m_cubeProgram.label = "Cube.hlsl";
+    m_cubeProgram.expectedVertexStride = static_cast<gp::UInt16>(sizeof(CubeVertex));
+    m_meshProgram.label = "Mesh.hlsl";
+    m_meshProgram.expectedVertexStride = static_cast<gp::UInt16>(sizeof(MeshVertex));
+
+    GP_LOG_INFO(LogEditor, "Compiling shaders from '{}' (hot-reload active).", shadersPhysicalRoot);
+    return compileProgram(activeRHI, cubeVirtualPath.view(), targetFormat, m_cubeProgram) &&
+           compileProgram(activeRHI, meshVirtualPath.view(), targetFormat, m_meshProgram);
+}
+
+bool CubeRenderer::compileProgram(
+    gp::rhi::DynamicRHI& activeRHI,
+    const gp::StringView virtualPath,
+    const gp::shaderc::ShaderTargetFormat targetFormat,
+    ShaderProgram& program
+) noexcept
+{
     gp::shaderc::ShaderCompileRequest vertexRequest{};
-    vertexRequest.virtualPath = cubeVirtualPath;
+    vertexRequest.virtualPath = gp::String(virtualPath);
     vertexRequest.entryPoint = gp::String("mainVS");
     vertexRequest.frequency = gp::rhi::shader::ShaderFrequency::Vertex;
     vertexRequest.targetFormat = targetFormat;
@@ -401,62 +450,106 @@ bool CubeRenderer::initializeShaders(
     pixelRequest.entryPoint = gp::String("mainPS");
     pixelRequest.frequency = gp::rhi::shader::ShaderFrequency::Pixel;
 
+    gp::String vertexKey(program.label);
+    vertexKey.append(":mainVS");
+    gp::String pixelKey(program.label);
+    pixelKey.append(":mainPS");
+
     gp::shaderc::ShaderCompileResult vertexResult{};
     gp::shaderc::ShaderCompileResult pixelResult{};
     const bool vsOk = m_shaderCompilerManager.compileSync(vertexRequest, vertexResult);
-    logShaderDiagnostics("Cube.hlsl:mainVS", vertexResult);
+    logShaderDiagnostics(vertexKey.view(), vertexResult);
     const bool psOk = m_shaderCompilerManager.compileSync(pixelRequest, pixelResult);
-    logShaderDiagnostics("Cube.hlsl:mainPS", pixelResult);
+    logShaderDiagnostics(pixelKey.view(), pixelResult);
     if (!vsOk || !vertexResult.isValid() || !psOk || !pixelResult.isValid())
     {
-        GP_LOG_ERROR(LogEditor, "Failed to compile Cube shaders from '{}'.", cubeVirtualPath);
+        GP_LOG_ERROR(LogEditor, "Failed to compile shaders from '{}'.", virtualPath);
         return false;
     }
 
-    m_vertexShaderHandle = m_shaderHotReload.registerTrackedShader(vertexRequest, vertexResult, "Cube.hlsl:mainVS");
-    m_pixelShaderHandle = m_shaderHotReload.registerTrackedShader(pixelRequest, pixelResult, "Cube.hlsl:mainPS");
+    program.vertexShaderHandle = m_shaderHotReload.registerTrackedShader(vertexRequest, vertexResult, vertexKey.view());
+    program.pixelShaderHandle = m_shaderHotReload.registerTrackedShader(pixelRequest, pixelResult, pixelKey.view());
 
     GP_LOG_INFO(
         LogEditor,
-        "Compiled '{}' from '{}' (VS={} bytes [{}], PS={} bytes [{}]) — hot-reload active.",
-        cubeVirtualPath,
-        shadersPhysicalRoot,
+        "Compiled '{}' (VS={} bytes [{}], PS={} bytes [{}]).",
+        virtualPath,
         vertexResult.bytecode.size(),
         vertexResult.stats.wasCacheHit ? "DDC hit" : "DXC+Vulkan",
         pixelResult.bytecode.size(),
         pixelResult.stats.wasCacheHit ? "DDC hit" : "DXC+Vulkan"
     );
 
-    m_vertexShader = activeRHI.createVertexShader(
+    program.vertexShader = activeRHI.createVertexShader(
         gp::ConstVectorView<gp::UInt8>(vertexResult.bytecode.data(), vertexResult.bytecode.size()),
         vertexResult.codeHash
     );
-    m_pixelShader = activeRHI.createPixelShader(
+    program.pixelShader = activeRHI.createPixelShader(
         gp::ConstVectorView<gp::UInt8>(pixelResult.bytecode.data(), pixelResult.bytecode.size()), pixelResult.codeHash
     );
-    if (m_vertexShader.isValid())
+    if (program.vertexShader.isValid())
     {
-        gp::shaderc::ShaderReflectionBridge::populateShaderValidationData(vertexResult.reflection, *m_vertexShader);
+        gp::shaderc::ShaderReflectionBridge::populateShaderValidationData(
+            vertexResult.reflection, *program.vertexShader
+        );
     }
-    if (m_pixelShader.isValid())
+    if (program.pixelShader.isValid())
     {
-        gp::shaderc::ShaderReflectionBridge::populateShaderValidationData(pixelResult.reflection, *m_pixelShader);
+        gp::shaderc::ShaderReflectionBridge::populateShaderValidationData(pixelResult.reflection, *program.pixelShader);
     }
 
     gp::rhi::pipeline::VertexDeclarationElementList vertexElements{};
     gp::UInt16 reflectedVertexStride = 0u;
-    if (!reflectCubeVertexLayout(vertexResult, vertexElements, reflectedVertexStride))
+    if (!reflectVertexLayout(vertexResult, program.expectedVertexStride, vertexElements, reflectedVertexStride))
     {
         GP_LOG_ERROR(
             LogEditor,
-            "Reflected vertex declaration mismatch for Cube.hlsl (reflectedStride={}, expected={}).",
+            "Reflected vertex declaration mismatch for '{}' (reflectedStride={}, expected={}).",
+            virtualPath,
             reflectedVertexStride,
-            sizeof(CubeVertex)
+            program.expectedVertexStride
         );
         return false;
     }
-    m_vertexDeclaration = activeRHI.createVertexDeclaration(vertexElements);
+    program.vertexDeclaration = activeRHI.createVertexDeclaration(vertexElements);
     return true;
+}
+
+void CubeRenderer::releaseProgram(ShaderProgram& program) noexcept
+{
+    if (program.vertexShaderHandle != gp::shaderc::kInvalidShaderHandleId)
+    {
+        static_cast<void>(m_shaderHotReload.unregisterTrackedShader(program.vertexShaderHandle));
+        program.vertexShaderHandle = gp::shaderc::kInvalidShaderHandleId;
+    }
+    if (program.pixelShaderHandle != gp::shaderc::kInvalidShaderHandleId)
+    {
+        static_cast<void>(m_shaderHotReload.unregisterTrackedShader(program.pixelShaderHandle));
+        program.pixelShaderHandle = gp::shaderc::kInvalidShaderHandleId;
+    }
+    program.pipelineStateSolid.reset();
+    program.pipelineStateWireframe.reset();
+    program.vertexDeclaration.reset();
+    program.vertexShader.reset();
+    program.pixelShader.reset();
+}
+
+void CubeRenderer::createPipelineStates(gp::rhi::DynamicRHI& activeRHI, ShaderProgram& program) noexcept
+{
+    gp::rhi::pipeline::GraphicsPipelineStateInitializer psoInit{};
+    psoInit.boundShaderState = gp::rhi::pipeline::BoundShaderStateInput(
+        program.vertexDeclaration.get(), program.vertexShader.get(), program.pixelShader.get()
+    );
+    psoInit.blendState = m_blendState.get();
+    psoInit.depthStencilState = m_depthStencilState.get();
+    psoInit.primitiveType = gp::rhi::pipeline::PrimitiveType::TriangleList;
+    gp::rhi::command::getImmediateCommandList().applyCachedRenderTargets(psoInit);
+
+    psoInit.rasterizerState = m_rasterizerStateSolid.get();
+    program.pipelineStateSolid = activeRHI.createGraphicsPipelineState(psoInit);
+
+    psoInit.rasterizerState = m_rasterizerStateWireframe.get();
+    program.pipelineStateWireframe = activeRHI.createGraphicsPipelineState(psoInit);
 }
 
 bool CubeRenderer::createOrResizeDepthTexture(const gp::UInt32 width, const gp::UInt32 height) noexcept
@@ -557,6 +650,7 @@ void CubeRenderer::updateHotReload() noexcept
     gp::rhi::command::getImmediateCommandList().blockUntilGPUIdle(true);
 
     bool arePipelinesInvalidated = false;
+    ShaderProgram* const programs[2u] = { &m_cubeProgram, &m_meshProgram };
     for (gp::USize i = 0u; i < reloads.size(); ++i)
     {
         const gp::shaderc::ShaderHotReloadEvent& ev = reloads[i];
@@ -565,71 +659,81 @@ void CubeRenderer::updateHotReload() noexcept
             continue;
         }
 
-        if (ev.handleId == m_vertexShaderHandle)
+        for (ShaderProgram* const program: programs)
         {
-            gp::rhi::pipeline::VertexDeclarationElementList vertexElements{};
-            gp::UInt16 reflectedStride = 0u;
-            if (!reflectCubeVertexLayout(ev.result, vertexElements, reflectedStride))
+            if (ev.handleId == program->vertexShaderHandle)
             {
-                GP_LOG_ERROR(
-                    LogEditor,
-                    "Hot-reload rejected for '{}': vertex stride {} != sizeof(CubeVertex) ({}).",
-                    ev.shaderKey,
-                    reflectedStride,
-                    sizeof(CubeVertex)
-                );
-                continue;
-            }
+                gp::rhi::pipeline::VertexDeclarationElementList vertexElements{};
+                gp::UInt16 reflectedStride = 0u;
+                if (!reflectVertexLayout(ev.result, program->expectedVertexStride, vertexElements, reflectedStride))
+                {
+                    GP_LOG_ERROR(
+                        LogEditor,
+                        "Hot-reload rejected for '{}': vertex stride {} != expected ({}).",
+                        ev.shaderKey,
+                        reflectedStride,
+                        program->expectedVertexStride
+                    );
+                    continue;
+                }
 
-            gp::rhi::shader::VertexShaderRef newVS = activeRHI->createVertexShader(
-                gp::ConstVectorView<gp::UInt8>(ev.result.bytecode.data(), ev.result.bytecode.size()), ev.result.codeHash
-            );
-            gp::rhi::pipeline::VertexDeclarationRef newDecl = activeRHI->createVertexDeclaration(vertexElements);
-            if (newVS.isValid() && newDecl.isValid())
-            {
-                gp::shaderc::ShaderReflectionBridge::populateShaderValidationData(ev.result.reflection, *newVS);
-                m_vertexShader = std::move(newVS);
-                m_vertexDeclaration = std::move(newDecl);
-                arePipelinesInvalidated = true;
-                GP_LOG_INFO(
-                    LogEditor,
-                    "Hot-reloaded vertex shader '{}' (gen={}, {} bytes).",
-                    ev.shaderKey,
-                    ev.generation,
-                    ev.result.bytecode.size()
+                gp::rhi::shader::VertexShaderRef newVS = activeRHI->createVertexShader(
+                    gp::ConstVectorView<gp::UInt8>(ev.result.bytecode.data(), ev.result.bytecode.size()),
+                    ev.result.codeHash
                 );
+                gp::rhi::pipeline::VertexDeclarationRef newDecl = activeRHI->createVertexDeclaration(vertexElements);
+                if (newVS.isValid() && newDecl.isValid())
+                {
+                    gp::shaderc::ShaderReflectionBridge::populateShaderValidationData(ev.result.reflection, *newVS);
+                    program->vertexShader = std::move(newVS);
+                    program->vertexDeclaration = std::move(newDecl);
+                    arePipelinesInvalidated = true;
+                    GP_LOG_INFO(
+                        LogEditor,
+                        "Hot-reloaded vertex shader '{}' (gen={}, {} bytes).",
+                        ev.shaderKey,
+                        ev.generation,
+                        ev.result.bytecode.size()
+                    );
+                }
             }
-        }
-        else if (ev.handleId == m_pixelShaderHandle)
-        {
-            gp::rhi::shader::PixelShaderRef newPS = activeRHI->createPixelShader(
-                gp::ConstVectorView<gp::UInt8>(ev.result.bytecode.data(), ev.result.bytecode.size()), ev.result.codeHash
-            );
-            if (newPS.isValid())
+            else if (ev.handleId == program->pixelShaderHandle)
             {
-                gp::shaderc::ShaderReflectionBridge::populateShaderValidationData(ev.result.reflection, *newPS);
-                m_pixelShader = std::move(newPS);
-                arePipelinesInvalidated = true;
-                GP_LOG_INFO(
-                    LogEditor,
-                    "Hot-reloaded pixel shader '{}' (gen={}, {} bytes).",
-                    ev.shaderKey,
-                    ev.generation,
-                    ev.result.bytecode.size()
+                gp::rhi::shader::PixelShaderRef newPS = activeRHI->createPixelShader(
+                    gp::ConstVectorView<gp::UInt8>(ev.result.bytecode.data(), ev.result.bytecode.size()),
+                    ev.result.codeHash
                 );
+                if (newPS.isValid())
+                {
+                    gp::shaderc::ShaderReflectionBridge::populateShaderValidationData(ev.result.reflection, *newPS);
+                    program->pixelShader = std::move(newPS);
+                    arePipelinesInvalidated = true;
+                    GP_LOG_INFO(
+                        LogEditor,
+                        "Hot-reloaded pixel shader '{}' (gen={}, {} bytes).",
+                        ev.shaderKey,
+                        ev.generation,
+                        ev.result.bytecode.size()
+                    );
+                }
             }
         }
     }
 
     if (arePipelinesInvalidated)
     {
-        m_pipelineStateSolid.reset();
-        m_pipelineStateWireframe.reset();
+        for (ShaderProgram* const program: programs)
+        {
+            program->pipelineStateSolid.reset();
+            program->pipelineStateWireframe.reset();
+        }
         gp::rhi::resource::ResourceDeletionQueue::flushPendingDeletes(true);
     }
 }
 
-void CubeRenderer::render(const SandboxScene& scene, gp::hal::IWindow& window, gp::imgui::ImGuiLayer& overlay) noexcept
+void CubeRenderer::render(
+    const SandboxScene& scene, const RenderScene& renderScene, gp::hal::IWindow& window, gp::imgui::ImGuiLayer& overlay
+) noexcept
 {
     if (!m_isReady || !m_viewport.isValid() || !isRHIActive() || window.isMinimized())
     {
@@ -711,7 +815,7 @@ void CubeRenderer::render(const SandboxScene& scene, gp::hal::IWindow& window, g
                 gp::rhi::command::DepthStencilTargetActions::ClearDepthNotStencilDontStore
             );
             cmdList.beginRenderPass(scenePassInfo, "SceneViewport");
-            drawScene(scene, *activeRHI, *sceneColor);
+            drawScene(scene, renderScene, *activeRHI, *sceneColor);
             cmdList.endRenderPass();
 
             // The Viewport panel samples the target in the overlay pass below.
@@ -744,7 +848,7 @@ void CubeRenderer::render(const SandboxScene& scene, gp::hal::IWindow& window, g
                 gp::rhi::command::DepthStencilTargetActions::ClearDepthNotStencilDontStore
             );
             cmdList.beginRenderPass(renderPassInfo, "OrbitCube");
-            drawScene(scene, *activeRHI, *backBuffer);
+            drawScene(scene, renderScene, *activeRHI, *backBuffer);
         }
 
         // Overlay: ImGui draws last, compositing over the scene (or the Viewport panel's image of it).
@@ -764,38 +868,21 @@ void CubeRenderer::render(const SandboxScene& scene, gp::hal::IWindow& window, g
 }
 
 void CubeRenderer::drawScene(
-    const SandboxScene& scene, gp::rhi::DynamicRHI& activeRHI, gp::rhi::resource::Texture& renderTarget
+    const SandboxScene& scene,
+    const RenderScene& renderScene,
+    gp::rhi::DynamicRHI& activeRHI,
+    gp::rhi::resource::Texture& renderTarget
 ) noexcept
 {
     gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
 
     const gp::rhi::PixelFormat backBufferFormat = renderTarget.getFormat();
-    if (!m_pipelineStateSolid.isValid() || !m_pipelineStateWireframe.isValid() ||
+    if (!m_cubeProgram.pipelineStateSolid.isValid() || !m_meshProgram.pipelineStateSolid.isValid() ||
         m_cachedBackBufferFormat != backBufferFormat)
     {
-        gp::rhi::pipeline::GraphicsPipelineStateInitializer psoInit{};
-        psoInit.boundShaderState = gp::rhi::pipeline::BoundShaderStateInput(
-            m_vertexDeclaration.get(), m_vertexShader.get(), m_pixelShader.get()
-        );
-        psoInit.blendState = m_blendState.get();
-        psoInit.depthStencilState = m_depthStencilState.get();
-        psoInit.primitiveType = gp::rhi::pipeline::PrimitiveType::TriangleList;
-        cmdList.applyCachedRenderTargets(psoInit);
-
-        psoInit.rasterizerState = m_rasterizerStateSolid.get();
-        m_pipelineStateSolid = activeRHI.createGraphicsPipelineState(psoInit);
-
-        psoInit.rasterizerState = m_rasterizerStateWireframe.get();
-        m_pipelineStateWireframe = activeRHI.createGraphicsPipelineState(psoInit);
-
+        createPipelineStates(activeRHI, m_cubeProgram);
+        createPipelineStates(activeRHI, m_meshProgram);
         m_cachedBackBufferFormat = backBufferFormat;
-    }
-
-    gp::rhi::pipeline::GraphicsPipelineState* const activePso =
-        scene.isWireframe ? m_pipelineStateWireframe.get() : m_pipelineStateSolid.get();
-    if (activePso == nullptr)
-    {
-        return;
     }
 
     const gp::UInt32 rtWidth = (renderTarget.getSizeX() > 0u) ? renderTarget.getSizeX() : m_viewportWidth;
@@ -806,6 +893,20 @@ void CubeRenderer::drawScene(
     gp::Float32 eye[3]{};
     const OrbitMat4 viewProj = scene.camera.buildViewProjection(aspectRatio, eye);
 
+    cmdList.setViewport(0.0f, 0.0f, 0.0f, static_cast<gp::Float32>(rtWidth), static_cast<gp::Float32>(rtHeight), 1.0f);
+    if (!renderScene.isEmpty())
+    {
+        drawRenderScene(renderScene, viewProj, eye, scene.isWireframe);
+        return;
+    }
+
+    gp::rhi::pipeline::GraphicsPipelineState* const activePso =
+        scene.isWireframe ? m_cubeProgram.pipelineStateWireframe.get() : m_cubeProgram.pipelineStateSolid.get();
+    if (activePso == nullptr)
+    {
+        return;
+    }
+
     const gp::Float32 time = scene.elapsedTime;
     const gp::Float32 lightAngle = time * 0.9f;
     const gp::Float32 lightX = 2.1f * std::cos(lightAngle);
@@ -813,7 +914,6 @@ void CubeRenderer::drawScene(
     const gp::Float32 lightZ = 2.1f * std::sin(lightAngle);
 
     cmdList.setGraphicsPipelineState(activePso, 0u, true);
-    cmdList.setViewport(0.0f, 0.0f, 0.0f, static_cast<gp::Float32>(rtWidth), static_cast<gp::Float32>(rtHeight), 1.0f);
     cmdList.setStreamSource(0u, m_vertexBuffer.get(), 0u);
 
     const gp::Float32 modeFlag = scene.isWireframe ? 1.0f : 0.0f;
@@ -847,23 +947,62 @@ void CubeRenderer::drawScene(
 
         gp::rhi::shader::BatchedShaderParameters& shaderParams = cmdList.getScratchShaderParameters();
         shaderParams.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(OrbitGlobals)), &globals);
-        cmdList.setBatchedShaderParameters(m_vertexShader.get(), shaderParams);
+        cmdList.setBatchedShaderParameters(m_cubeProgram.vertexShader.get(), shaderParams);
         cmdList.drawIndexedPrimitive(m_indexBuffer.get(), 0, 0u, 24u, 0u, 12u, 1u);
+    }
+}
+
+void CubeRenderer::drawRenderScene(
+    const RenderScene& renderScene, const OrbitMat4& viewProj, const gp::Float32 (&eye)[3], const bool isWireframe
+) noexcept
+{
+    gp::rhi::pipeline::GraphicsPipelineState* const activePso =
+        isWireframe ? m_meshProgram.pipelineStateWireframe.get() : m_meshProgram.pipelineStateSolid.get();
+    if (activePso == nullptr)
+    {
+        return;
+    }
+
+    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
+    cmdList.setGraphicsPipelineState(activePso, 0u, true);
+
+    // Linear walk over the parallel instance arrays; every lookup is an index into a contiguous array.
+    for (gp::USize instance = 0u; instance < renderScene.instanceMeshIndices.size(); ++instance)
+    {
+        const RenderMesh& mesh = renderScene.meshes[renderScene.instanceMeshIndices[instance]];
+        const RenderMaterial& material = renderScene.materials[mesh.materialIndex];
+        const OrbitMat4& world = renderScene.worldTransforms[instance];
+
+        MeshGlobals globals{};
+        globals.mvp = multiplyMat4(viewProj, world);
+        globals.model = world;
+        for (gp::UInt32 channel = 0u; channel < 4u; ++channel)
+        {
+            globals.baseColorFactor[channel] = material.baseColorFactor[channel];
+        }
+        globals.cameraPosAndAlphaCutoff[0] = eye[0];
+        globals.cameraPosAndAlphaCutoff[1] = eye[1];
+        globals.cameraPosAndAlphaCutoff[2] = eye[2];
+        globals.cameraPosAndAlphaCutoff[3] = material.alphaCutoff;
+
+        gp::rhi::shader::BatchedShaderParameters& vertexParams = cmdList.getScratchShaderParameters();
+        vertexParams.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(MeshGlobals)), &globals);
+        cmdList.setBatchedShaderParameters(m_meshProgram.vertexShader.get(), vertexParams);
+
+        gp::rhi::shader::BatchedShaderParameters& pixelParams = cmdList.getScratchShaderParameters();
+        pixelParams.setShaderTexture(kMeshTextureSlot, renderScene.textures[material.baseColorTextureIndex].get());
+        pixelParams.setShaderSampler(kMeshSamplerSlot, m_samplerState.get());
+        cmdList.setBatchedShaderParameters(m_meshProgram.pixelShader.get(), pixelParams);
+
+        cmdList.setStreamSource(0u, mesh.vertexBuffer.get(), 0u);
+        cmdList.drawIndexedPrimitive(mesh.indexBuffer.get(), 0, 0u, mesh.vertexCount, 0u, mesh.indexCount / 3u, 1u);
     }
 }
 
 void CubeRenderer::shutdown() noexcept
 {
-    if (m_vertexShaderHandle != gp::shaderc::kInvalidShaderHandleId)
-    {
-        static_cast<void>(m_shaderHotReload.unregisterTrackedShader(m_vertexShaderHandle));
-        m_vertexShaderHandle = gp::shaderc::kInvalidShaderHandleId;
-    }
-    if (m_pixelShaderHandle != gp::shaderc::kInvalidShaderHandleId)
-    {
-        static_cast<void>(m_shaderHotReload.unregisterTrackedShader(m_pixelShaderHandle));
-        m_pixelShaderHandle = gp::shaderc::kInvalidShaderHandleId;
-    }
+    releaseProgram(m_cubeProgram);
+    releaseProgram(m_meshProgram);
     static_cast<void>(m_shaderFileWatcher.removeWatchRoot("/Engine/Shaders"));
     m_shaderIncludeResolver.clearAll();
 
@@ -873,17 +1012,13 @@ void CubeRenderer::shutdown() noexcept
         gp::rhi::command::getImmediateCommandList().blockUntilGPUIdle(true);
     }
 
-    m_pipelineStateSolid.reset();
-    m_pipelineStateWireframe.reset();
     m_vertexBuffer.reset();
     m_indexBuffer.reset();
     m_depthTexture.reset();
     m_sceneColorTexture.reset();
     m_depthWidth = 0u;
     m_depthHeight = 0u;
-    m_vertexDeclaration.reset();
-    m_vertexShader.reset();
-    m_pixelShader.reset();
+    m_samplerState.reset();
     m_blendState.reset();
     m_rasterizerStateSolid.reset();
     m_rasterizerStateWireframe.reset();
