@@ -30,6 +30,9 @@
 #include "event/input/KeyboardEvent.hpp"   // IWYU pragma: keep
 #include "event/input/MouseEvent.hpp"      // IWYU pragma: keep
 #include "event/system/WindowEvent.hpp"    // IWYU pragma: keep
+#include "FileSystemIncludeResolver.hpp"
+#include "hotreload/PollingShaderFileWatcher.hpp"
+#include "hotreload/ShaderHotReloadManager.hpp"
 #include "imgui.h"
 #include "ImGuiLayer.hpp"
 #include "ImGuiLayerDesc.hpp"
@@ -50,10 +53,14 @@
 #include "pipeline/RasterizerStateDesc.hpp"
 #include "pipeline/VertexDeclaration.hpp"   // IWYU pragma: keep
 #include "pipeline/VertexDeclarationDesc.hpp"
+#include "platforms/base/system/FileSystem.hpp"
+#include "platforms/base/system/Paths.hpp"
+#include "platforms/base/system/Time.hpp"
 #include "presentation/PresentationForward.hpp"
 #include "presentation/Viewport.hpp"   // IWYU pragma: keep
 #include "profiling/Profiler.hpp"
 #include "profiling/ProfilingControl.hpp"
+#include "reflection/ShaderReflectionBridge.hpp"
 #include "renderer/ImGuiRendererDesc.hpp"
 #include "resources/Buffer.hpp"   // IWYU pragma: keep
 #include "resources/BufferCreateDesc.hpp"
@@ -61,6 +68,12 @@
 #include "resources/TextureCreateDesc.hpp"
 #include "resources/TextureEnums.hpp"
 #include "RHIPixelFormat.hpp"
+#include "ShaderCache.hpp"
+#include "ShaderCEnums.hpp"
+#include "ShaderCompileDesc.hpp"
+#include "ShaderCompilerManager.hpp"
+#include "ShaderDependencyGraph.hpp"
+#include "ShaderFormatRegistry.hpp"
 #include "shaders/PixelShader.hpp"   // IWYU pragma: keep
 #include "shaders/ShaderForward.hpp"
 #include "shaders/ShaderParameters.hpp"
@@ -68,6 +81,7 @@
 #include "sync/SyncEnums.hpp"
 #include "sync/TransitionDesc.hpp"
 #include "vfs/VirtualFileSystem.hpp"
+#include "VulkanShaderFormat.hpp"
 #include "window/NativeWindow.hpp"
 #include <cmath>
 #include <cstdio>
@@ -254,7 +268,7 @@ struct OrbitMat4
     return out;
 }
 
-/// @brief Packed `std140` uniform buffer matching `Globals` in `Cube.vert`.
+/// @brief Packed uniform buffer matching `$Globals` in `Cube.hlsl` (column-major `-Zpc`).
 struct OrbitGlobals
 {
     OrbitMat4 mvp{};
@@ -337,49 +351,82 @@ struct OrbitGlobals
     return multiplyMat4(proj, view);
 }
 
-/// @brief Computes a deterministic 128-bit FNV-1a content hash over a `'GPVS'` shader payload.
-/// @param[in] bytes Loaded bytecode buffer.
-/// @return 128-bit `ShaderHash` key for RHI shader creation.
-[[nodiscard]] gp::rhi::shader::ShaderHash computeShaderHash(const gp::ConstVectorView<gp::UInt8> bytes) noexcept
+/// @brief Logs every diagnostic emitted by a `gp::shaderc` compilation pass.
+/// @param[in] stageLabel Human-readable stage label (e.g. `"mainVS"`).
+/// @param[in] result Completed compilation result containing diagnostics.
+void logShaderDiagnostics(const gp::StringView stageLabel, const gp::shaderc::ShaderCompileResult& result) noexcept
 {
-    gp::UInt64 low = 14695981039346656037ull;
-    gp::UInt64 high = 1099511628211ull;
-    for (gp::USize i = 0u; i < bytes.size(); ++i)
+    const gp::ConstVectorView<gp::shaderc::ShaderDiagnostic> entries = result.diagnostics.getDiagnostics();
+    for (gp::USize i = 0u; i < entries.size(); ++i)
     {
-        const gp::UInt64 b = bytes[i];
-        low ^= b;
-        low *= 1099511628211ull;
-        high ^= (b + static_cast<gp::UInt64>(i));
-        high *= 14695981039346656037ull;
+        const gp::shaderc::ShaderDiagnostic& diag = entries[i];
+        if (diag.isError())
+        {
+            GP_LOG_ERROR(
+                LogEditor, "Shader '{}' ({}:{}:{}): {}", stageLabel, diag.filePath, diag.line, diag.column, diag.message
+            );
+        }
+        else if (diag.isWarning())
+        {
+            GP_LOG_WARNING(
+                LogEditor, "Shader '{}' ({}:{}:{}): {}", stageLabel, diag.filePath, diag.line, diag.column, diag.message
+            );
+        }
     }
-    return gp::rhi::shader::ShaderHash(low, high);
 }
 
-/// @brief Loads a pre-compiled `'GPVS'` shader file via VFS and computes its 128-bit hash.
-/// @param[in] virtualUri Virtual URI (e.g. `"game://shaders/Cube.vert.gpvs"`).
-/// @param[out] outBytes Loaded raw `'GPVS'` bytecode bytes.
-/// @param[out] outHash Computed 128-bit shader hash.
-/// @return True if the file was read and non-empty.
-[[nodiscard]] bool loadShaderBytecode(
-    const gp::StringView virtualUri, gp::Vector<gp::UInt8>& outBytes, gp::rhi::shader::ShaderHash& outHash
-) noexcept
+/// @brief Locates the physical shader source directory, preferring `<repo>/source/shaders` over packaged content.
+/// @details Walks up to 4 parent directories from `Paths::executableDir()` looking for
+/// `source/shaders/private/Cube.hlsl`
+///          so live developer edits in `source/shaders/` trigger hot-reload immediately. Falls back to
+///          `<executableDir>/content/shaders` when running outside a source checkout.
+/// @param[out] outPhysicalRoot Receives the physical shader root directory mounted at `"/Engine/Shaders"`.
+/// @param[out] outCubeVirtualPath Receives the canonical virtual path to `Cube.hlsl`.
+/// @return True if a valid shader root containing `Cube.hlsl` was located; false otherwise.
+[[nodiscard]] bool resolveCubeShaderRoot(gp::String& outPhysicalRoot, gp::String& outCubeVirtualPath) noexcept
 {
-    const gp::Expected<gp::USize, gp::vfs::VfsError> readResult =
-        gp::vfs::VirtualFileSystem::readAllBytes(virtualUri, outBytes);
-    if (!readResult.hasValue() || outBytes.isEmpty())
+    gp::String currentDir(gp::platform::Paths::executableDir());
+    while (currentDir.size() > 1u &&
+           (currentDir[currentDir.size() - 1u] == '/' || currentDir[currentDir.size() - 1u] == '\\'))
     {
-        GP_LOG_ERROR(
-            LogEditor,
-            "Failed to load pre-compiled shader '{}' (VfsError={}).",
-            virtualUri,
-            static_cast<gp::Int32>(readResult.error())
-        );
-        return false;
+        currentDir.popBack();
     }
 
-    outHash = computeShaderHash(gp::ConstVectorView<gp::UInt8>(outBytes.data(), outBytes.size()));
-    GP_LOG_INFO(LogEditor, "Loaded pre-compiled shader '{}' ({} bytes).", virtualUri, outBytes.size());
-    return true;
+    gp::String probeDir = currentDir;
+    for (gp::UInt32 depth = 0u; depth <= 4u; ++depth)
+    {
+        gp::String candidateRoot = probeDir;
+        candidateRoot.append("/source/shaders");
+
+        gp::String candidateCube = candidateRoot;
+        candidateCube.append("/private/Cube.hlsl");
+        if (gp::platform::FileSystem::isFile(candidateCube))
+        {
+            outPhysicalRoot = std::move(candidateRoot);
+            outCubeVirtualPath = gp::String("/Engine/Shaders/private/Cube.hlsl");
+            return true;
+        }
+
+        const gp::USize lastSlash = probeDir.findLastOf("/\\");
+        if (lastSlash == gp::String::npos || lastSlash == 0u)
+        {
+            break;
+        }
+        probeDir.resize(lastSlash);
+    }
+
+    gp::String fallbackRoot = currentDir;
+    fallbackRoot.append("/content/shaders");
+    gp::String fallbackCube = fallbackRoot;
+    fallbackCube.append("/Cube.hlsl");
+    if (gp::platform::FileSystem::isFile(fallbackCube))
+    {
+        outPhysicalRoot = std::move(fallbackRoot);
+        outCubeVirtualPath = gp::String("/Engine/Shaders/Cube.hlsl");
+        return true;
+    }
+
+    return false;
 }
 
 }   // namespace
@@ -740,6 +787,7 @@ protected:
         );
 
         [[maybe_unused]] const gp::Float32 alpha = timeStats.fixedStep.interpolationAlpha;
+        updateShaderHotReload();
         renderCube();
     }
 
@@ -1070,9 +1118,10 @@ private:
         return true;
     }
 
-    /// @brief Creates the Vulkan swapchain viewport, cube geometry buffers, depth buffer, states, and file-loaded
-    /// shaders.
-    /// @details Loads `game://shaders/Cube.vert.gpvs` and `game://shaders/Cube.frag.gpvs` via `VirtualFileSystem`.
+    /// @brief Creates the Vulkan swapchain viewport, cube geometry buffers, depth buffer, states, and `gp::shaderc`
+    /// compiled shaders.
+    /// @details Compiles `game://shaders/Cube.hlsl` (`mainVS` / `mainPS`) via `shaderc/dxc` + `shaderc/vulkan` and
+    ///          auto-populates the vertex declaration from SPIR-V reflection via `ShaderReflectionBridge`.
     /// @note Must be executed on the main OS / render thread during `onInitialize()`.
     /// @return True if initialization succeeded or was intentionally skipped; false if Vulkan resource creation failed.
     [[nodiscard]] bool initializeCubeRenderer() noexcept
@@ -1088,7 +1137,7 @@ private:
         {
             GP_LOG_WARNING(
                 LogEditor,
-                "Cube renderer skipped: pre-compiled 'GPVS' shader files require Vulkan RHI (active='{}').",
+                "Cube renderer skipped: Vulkan shader compilation target requires Vulkan RHI (active='{}').",
                 (activeRHI != nullptr) ? activeRHI->getName() : gp::StringView("None")
             );
             return true;
@@ -1126,35 +1175,148 @@ private:
             gp::rhi::command::ImmediateFlushType::FlushRHIThread
         );
 
-        gp::Vector<gp::UInt8> vertexShaderBytes{};
-        gp::Vector<gp::UInt8> pixelShaderBytes{};
-        gp::rhi::shader::ShaderHash vertexShaderHash{};
-        gp::rhi::shader::ShaderHash pixelShaderHash{};
-        if (!loadShaderBytecode("game://shaders/Cube.vert.gpvs", vertexShaderBytes, vertexShaderHash) ||
-            !loadShaderBytecode("game://shaders/Cube.frag.gpvs", pixelShaderBytes, pixelShaderHash))
+        gp::String shadersPhysicalRoot{};
+        gp::String cubeVirtualPath{};
+        if (!resolveCubeShaderRoot(shadersPhysicalRoot, cubeVirtualPath))
         {
+            GP_LOG_ERROR(LogEditor, "Failed to locate Cube.hlsl under source/shaders or content/shaders.");
             shutdownCubeRenderer();
             return false;
         }
 
-        m_vertexShader = activeRHI->createVertexShader(
-            gp::ConstVectorView<gp::UInt8>(vertexShaderBytes.data(), vertexShaderBytes.size()), vertexShaderHash
-        );
-        m_pixelShader = activeRHI->createPixelShader(
-            gp::ConstVectorView<gp::UInt8>(pixelShaderBytes.data(), pixelShaderBytes.size()), pixelShaderHash
+        if (!m_shaderFormatRegistry.isFormatRegistered(gp::shaderc::ShaderTargetFormat::VulkanSM6) &&
+            !m_shaderFormatRegistry.registerFormat(&m_vulkanShaderFormat))
+        {
+            GP_LOG_ERROR(LogEditor, "Failed to register VulkanShaderFormat in ShaderFormatRegistry.");
+            shutdownCubeRenderer();
+            return false;
+        }
+
+        if (!m_shaderIncludeResolver.mountDirectory("/Engine/Shaders", shadersPhysicalRoot))
+        {
+            GP_LOG_ERROR(LogEditor, "Failed to mount shader source directory '{}'.", shadersPhysicalRoot);
+            shutdownCubeRenderer();
+            return false;
+        }
+
+        gp::shaderc::ShaderCacheConfig cacheConfig{};
+        cacheConfig.enableMemoryCache = true;
+        const gp::String tempDir(gp::platform::Paths::tempDir());
+        if (!tempDir.isEmpty())
+        {
+            cacheConfig.diskCacheDirectory = tempDir;
+            cacheConfig.diskCacheDirectory.append("/gp-shaderc-cache");
+            cacheConfig.enableDiskCache = true;
+        }
+        else
+        {
+            cacheConfig.enableDiskCache = false;
+        }
+        if (!m_shaderCache.initialize(cacheConfig))
+        {
+            GP_LOG_WARNING(LogEditor, "ShaderCache L2 disk init failed; continuing with L1/uncached compilation.");
+        }
+
+        gp::shaderc::ShaderCompilerManagerConfig managerConfig{};
+        managerConfig.formatRegistry = &m_shaderFormatRegistry;
+        managerConfig.includeResolver = &m_shaderIncludeResolver;
+        managerConfig.shaderCache = &m_shaderCache;
+        managerConfig.dependencyGraph = &m_shaderDependencyGraph;
+        managerConfig.jobSystem = getJobSystem().isInitialized() ? &getJobSystem() : nullptr;
+        m_shaderCompilerManager.initialize(managerConfig);
+
+        m_shaderFileWatcher.setPollIntervalNs(gp::shaderc::PollingShaderFileWatcher::kDefaultPollIntervalNs);
+        if (!m_shaderFileWatcher.addWatchRoot("/Engine/Shaders", shadersPhysicalRoot))
+        {
+            GP_LOG_WARNING(LogEditor, "Failed to watch shader directory '{}' for hot-reload.", shadersPhysicalRoot);
+        }
+
+        gp::shaderc::ShaderHotReloadConfig hotReloadConfig{};
+        hotReloadConfig.debounceWindowNs = 100'000'000ULL;
+        hotReloadConfig.enableContentHashFilter = true;
+        m_shaderHotReload.initialize(
+            m_shaderCompilerManager,
+            m_shaderDependencyGraph,
+            &m_shaderIncludeResolver,
+            &m_shaderFileWatcher,
+            hotReloadConfig
         );
 
+        gp::shaderc::ShaderCompileRequest vertexRequest{};
+        vertexRequest.virtualPath = cubeVirtualPath;
+        vertexRequest.entryPoint = gp::String("mainVS");
+        vertexRequest.frequency = gp::rhi::shader::ShaderFrequency::Vertex;
+        vertexRequest.targetFormat = gp::shaderc::ShaderTargetFormat::VulkanSM6;
+        vertexRequest.shaderModel = gp::shaderc::ShaderModel::SM_6_0;
+        vertexRequest.optimizationLevel = gp::shaderc::ShaderOptimizationLevel::Level3;
+        vertexRequest.matrixPacking = gp::shaderc::ShaderMatrixPacking::ColumnMajor;
+
+        gp::shaderc::ShaderCompileRequest pixelRequest = vertexRequest;
+        pixelRequest.entryPoint = gp::String("mainPS");
+        pixelRequest.frequency = gp::rhi::shader::ShaderFrequency::Pixel;
+
+        gp::shaderc::ShaderCompileResult vertexResult{};
+        gp::shaderc::ShaderCompileResult pixelResult{};
+        const bool vsOk = m_shaderCompilerManager.compileSync(vertexRequest, vertexResult);
+        logShaderDiagnostics("Cube.hlsl:mainVS", vertexResult);
+        const bool psOk = m_shaderCompilerManager.compileSync(pixelRequest, pixelResult);
+        logShaderDiagnostics("Cube.hlsl:mainPS", pixelResult);
+        if (!vsOk || !vertexResult.isValid() || !psOk || !pixelResult.isValid())
+        {
+            GP_LOG_ERROR(LogEditor, "Failed to compile Cube shaders from '{}'.", cubeVirtualPath);
+            shutdownCubeRenderer();
+            return false;
+        }
+
+        m_cubeVertexShaderHandle =
+            m_shaderHotReload.registerTrackedShader(vertexRequest, vertexResult, "Cube.hlsl:mainVS");
+        m_cubePixelShaderHandle =
+            m_shaderHotReload.registerTrackedShader(pixelRequest, pixelResult, "Cube.hlsl:mainPS");
+
+        GP_LOG_INFO(
+            LogEditor,
+            "Compiled '{}' from '{}' (VS={} bytes [{}], PS={} bytes [{}]) — hot-reload active.",
+            cubeVirtualPath,
+            shadersPhysicalRoot,
+            vertexResult.bytecode.size(),
+            vertexResult.stats.wasCacheHit ? "DDC hit" : "DXC+Vulkan",
+            pixelResult.bytecode.size(),
+            pixelResult.stats.wasCacheHit ? "DDC hit" : "DXC+Vulkan"
+        );
+
+        m_vertexShader = activeRHI->createVertexShader(
+            gp::ConstVectorView<gp::UInt8>(vertexResult.bytecode.data(), vertexResult.bytecode.size()),
+            vertexResult.codeHash
+        );
+        m_pixelShader = activeRHI->createPixelShader(
+            gp::ConstVectorView<gp::UInt8>(pixelResult.bytecode.data(), pixelResult.bytecode.size()),
+            pixelResult.codeHash
+        );
+        if (m_vertexShader.isValid())
+        {
+            gp::shaderc::ShaderReflectionBridge::populateShaderValidationData(vertexResult.reflection, *m_vertexShader);
+        }
+        if (m_pixelShader.isValid())
+        {
+            gp::shaderc::ShaderReflectionBridge::populateShaderValidationData(pixelResult.reflection, *m_pixelShader);
+        }
+
         gp::rhi::pipeline::VertexDeclarationElementList vertexElements{};
-        const gp::UInt16 vertexStride = static_cast<gp::UInt16>(sizeof(CubeVertex));
-        vertexElements.pushBack(
-            gp::rhi::pipeline::VertexElement(0u, 0u, gp::rhi::pipeline::VertexElementType::Float3, 0u, vertexStride)
-        );
-        vertexElements.pushBack(
-            gp::rhi::pipeline::VertexElement(0u, 12u, gp::rhi::pipeline::VertexElementType::Float3, 1u, vertexStride)
-        );
-        vertexElements.pushBack(
-            gp::rhi::pipeline::VertexElement(0u, 24u, gp::rhi::pipeline::VertexElementType::Float3, 2u, vertexStride)
-        );
+        gp::UInt16 reflectedVertexStride = 0u;
+        if (!gp::shaderc::ShaderReflectionBridge::buildVertexDeclarationElements(
+                vertexResult.reflection, 0u, vertexElements, reflectedVertexStride
+            ) ||
+            reflectedVertexStride != static_cast<gp::UInt16>(sizeof(CubeVertex)))
+        {
+            GP_LOG_ERROR(
+                LogEditor,
+                "Reflected vertex declaration mismatch for Cube.hlsl (reflectedStride={}, expected={}).",
+                reflectedVertexStride,
+                sizeof(CubeVertex)
+            );
+            shutdownCubeRenderer();
+            return false;
+        }
         m_vertexDeclaration = activeRHI->createVertexDeclaration(vertexElements);
 
         gp::rhi::resource::ResourceArrayUploadView vertexUpload(
@@ -1207,6 +1369,123 @@ private:
             LogEditor, "[TEMP] 3D Cube Vulkan renderer initialized ({}x{}).", m_viewportWidth, m_viewportHeight
         );
         return true;
+    }
+
+    /// @brief Polls `ShaderHotReloadManager` once per frame and swaps updated Vulkan shaders + PSOs atomically.
+    void updateShaderHotReload() noexcept
+    {
+        if (!m_cubeRendererReady || !isRHIInitialized())
+        {
+            return;
+        }
+
+        const gp::UInt64 nowNs = gp::platform::Time::nowNanoseconds();
+        static_cast<void>(m_shaderHotReload.tick(nowNs));
+
+        gp::Vector<gp::shaderc::ShaderHotReloadErrorEvent> errors{};
+        m_shaderHotReload.pollErrorEvents(errors);
+        for (gp::USize i = 0u; i < errors.size(); ++i)
+        {
+            const gp::shaderc::ShaderHotReloadErrorEvent& err = errors[i];
+            GP_LOG_ERROR(
+                LogEditor,
+                "Shader hot-reload failed for '{}' (keeping last-known-good):\n{}",
+                err.shaderKey,
+                err.diagnostics.formatAll()
+            );
+        }
+
+        gp::Vector<gp::shaderc::ShaderHotReloadEvent> reloads{};
+        m_shaderHotReload.pollReloadEvents(reloads);
+        if (reloads.isEmpty())
+        {
+            return;
+        }
+
+        gp::rhi::DynamicRHI* const activeRHI = getDynamicRHI();
+        if (activeRHI == nullptr)
+        {
+            return;
+        }
+
+        gp::rhi::command::getImmediateCommandList().blockUntilGPUIdle(true);
+
+        bool pipelinesInvalidated = false;
+        for (gp::USize i = 0u; i < reloads.size(); ++i)
+        {
+            const gp::shaderc::ShaderHotReloadEvent& ev = reloads[i];
+            if (!ev.result.isValid())
+            {
+                continue;
+            }
+
+            if (ev.handleId == m_cubeVertexShaderHandle)
+            {
+                gp::rhi::pipeline::VertexDeclarationElementList vertexElements{};
+                gp::UInt16 reflectedStride = 0u;
+                if (!gp::shaderc::ShaderReflectionBridge::buildVertexDeclarationElements(
+                        ev.result.reflection, 0u, vertexElements, reflectedStride
+                    ) ||
+                    reflectedStride != static_cast<gp::UInt16>(sizeof(CubeVertex)))
+                {
+                    GP_LOG_ERROR(
+                        LogEditor,
+                        "Hot-reload rejected for '{}': vertex stride {} != sizeof(CubeVertex) ({}).",
+                        ev.shaderKey,
+                        reflectedStride,
+                        sizeof(CubeVertex)
+                    );
+                    continue;
+                }
+
+                gp::rhi::shader::VertexShaderRef newVS = activeRHI->createVertexShader(
+                    gp::ConstVectorView<gp::UInt8>(ev.result.bytecode.data(), ev.result.bytecode.size()),
+                    ev.result.codeHash
+                );
+                gp::rhi::pipeline::VertexDeclarationRef newDecl = activeRHI->createVertexDeclaration(vertexElements);
+                if (newVS.isValid() && newDecl.isValid())
+                {
+                    gp::shaderc::ShaderReflectionBridge::populateShaderValidationData(ev.result.reflection, *newVS);
+                    m_vertexShader = std::move(newVS);
+                    m_vertexDeclaration = std::move(newDecl);
+                    pipelinesInvalidated = true;
+                    GP_LOG_INFO(
+                        LogEditor,
+                        "Hot-reloaded vertex shader '{}' (gen={}, {} bytes).",
+                        ev.shaderKey,
+                        ev.generation,
+                        ev.result.bytecode.size()
+                    );
+                }
+            }
+            else if (ev.handleId == m_cubePixelShaderHandle)
+            {
+                gp::rhi::shader::PixelShaderRef newPS = activeRHI->createPixelShader(
+                    gp::ConstVectorView<gp::UInt8>(ev.result.bytecode.data(), ev.result.bytecode.size()),
+                    ev.result.codeHash
+                );
+                if (newPS.isValid())
+                {
+                    gp::shaderc::ShaderReflectionBridge::populateShaderValidationData(ev.result.reflection, *newPS);
+                    m_pixelShader = std::move(newPS);
+                    pipelinesInvalidated = true;
+                    GP_LOG_INFO(
+                        LogEditor,
+                        "Hot-reloaded pixel shader '{}' (gen={}, {} bytes).",
+                        ev.shaderKey,
+                        ev.generation,
+                        ev.result.bytecode.size()
+                    );
+                }
+            }
+        }
+
+        if (pipelinesInvalidated)
+        {
+            m_pipelineStateSolid.reset();
+            m_pipelineStateWireframe.reset();
+            gp::rhi::resource::ResourceDeletionQueue::flushPendingDeletes(true);
+        }
     }
 
     /// @brief Records and presents one frame of the orbit-camera 3D Cube through `CommandListImmediate`.
@@ -1379,6 +1658,20 @@ private:
     /// @brief Waits for GPU idle, releases all temporary Cube RHI handles, and flushes deletion queues.
     void shutdownCubeRenderer() noexcept
     {
+        if (m_cubeVertexShaderHandle != gp::shaderc::kInvalidShaderHandleId)
+        {
+            static_cast<void>(m_shaderHotReload.unregisterTrackedShader(m_cubeVertexShaderHandle));
+            m_cubeVertexShaderHandle = gp::shaderc::kInvalidShaderHandleId;
+        }
+        if (m_cubePixelShaderHandle != gp::shaderc::kInvalidShaderHandleId)
+        {
+            static_cast<void>(m_shaderHotReload.unregisterTrackedShader(m_cubePixelShaderHandle));
+            m_cubePixelShaderHandle = gp::shaderc::kInvalidShaderHandleId;
+        }
+        static_cast<void>(m_shaderFileWatcher.removeWatchRoot("/Engine/Shaders"));
+        m_shaderIncludeResolver.clearAll();
+        m_shaderFormatRegistry.clear();
+
         if (isRHIInitialized())
         {
             gp::rhi::command::getImmediateCommandList().blockUntilGPUIdle(true);
@@ -1506,11 +1799,41 @@ private:
     /// @brief Depth buffer texture (`D32_Float`) sized to the swapchain.
     gp::rhi::resource::TextureRef m_depthTexture{};
 
-    /// @brief Compiled Vulkan vertex shader stage loaded from `game://shaders/Cube.vert.gpvs`.
+    /// @brief Compiled Vulkan vertex shader stage compiled from `source/shaders/private/Cube.hlsl`.
     gp::rhi::shader::VertexShaderRef m_vertexShader{};
 
-    /// @brief Compiled Vulkan pixel shader stage loaded from `game://shaders/Cube.frag.gpvs`.
+    /// @brief Compiled Vulkan pixel shader stage compiled from `source/shaders/private/Cube.hlsl`.
     gp::rhi::shader::PixelShaderRef m_pixelShader{};
+
+    /// @brief Local shader format registry hosting the Vulkan SPIR-V backend.
+    gp::shaderc::ShaderFormatRegistry m_shaderFormatRegistry{};
+
+    /// @brief Concrete Vulkan SPIR-V (`GPVS` v1) shader compiler backend.
+    gp::shaderc::vulkan::VulkanShaderFormat m_vulkanShaderFormat{};
+
+    /// @brief Virtual-to-physical `#include` resolver mounted onto `source/shaders`.
+    gp::shaderc::FileSystemIncludeResolver m_shaderIncludeResolver{};
+
+    /// @brief Two-tier L1 RAM + L2 disk Derived Data Cache for compiled shader artifacts.
+    gp::shaderc::ShaderCache m_shaderCache{};
+
+    /// @brief Bidirectional `#include` dependency graph for transitive shader hot-reload invalidation.
+    gp::shaderc::ShaderDependencyGraph m_shaderDependencyGraph{};
+
+    /// @brief Central shader compilation orchestrator.
+    gp::shaderc::ShaderCompilerManager m_shaderCompilerManager{};
+
+    /// @brief Portable polling file watcher monitoring `source/shaders` for live edits.
+    gp::shaderc::PollingShaderFileWatcher m_shaderFileWatcher{};
+
+    /// @brief Debounced, generation-tracked shader hot-reload coordinator.
+    gp::shaderc::ShaderHotReloadManager m_shaderHotReload{};
+
+    /// @brief Tracked hot-reload handle for `Cube.hlsl:mainVS`.
+    gp::shaderc::ShaderHandleId m_cubeVertexShaderHandle{ gp::shaderc::kInvalidShaderHandleId };
+
+    /// @brief Tracked hot-reload handle for `Cube.hlsl:mainPS`.
+    gp::shaderc::ShaderHandleId m_cubePixelShaderHandle{ gp::shaderc::kInvalidShaderHandleId };
 
     /// @brief Immutable opaque color blend state.
     gp::rhi::pipeline::BlendStateRef m_blendState{};
