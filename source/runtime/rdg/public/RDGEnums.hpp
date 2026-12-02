@@ -113,7 +113,10 @@ enum class RDGCompileStatus : gp::UInt8
     OutOfMemory = 4u,
 
     /// @brief Graph validation failed due to conflicting or malformed pass declarations.
-    ValidationFailed = 5u
+    ValidationFailed = 5u,
+
+    /// @brief The RHI failed to create a pooled physical resource, a deferred view, or a transition.
+    ResourceCreationFailed = 6u
 };
 
 /// @brief Converts an `RDGResourceLifetime` enumerator into a diagnostic `gp::StringView`.
@@ -173,6 +176,8 @@ enum class RDGCompileStatus : gp::UInt8
         return "OutOfMemory";
     case RDGCompileStatus::ValidationFailed:
         return "ValidationFailed";
+    case RDGCompileStatus::ResourceCreationFailed:
+        return "ResourceCreationFailed";
     default:
         break;
     }
