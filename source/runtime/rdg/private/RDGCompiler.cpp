@@ -61,42 +61,6 @@ struct SubresourceBox
     }
 };
 
-/// @brief Allocates an uninitialized array of `count` trivially destructible elements from `arena`.
-/// @param[in,out] arena Frame arena.
-/// @param[in] count Element count (zero yields `nullptr` and succeeds).
-/// @param[out] outData Receives the array.
-/// @return False only when a non-empty allocation fails.
-template <typename InElementType>
-[[nodiscard]] bool
-    allocateArray(gp::memory::IAllocator& arena, const gp::UInt32 count, InElementType*& outData) noexcept
-{
-    outData = nullptr;
-    if (count == 0u)
-    {
-        return true;
-    }
-
-    const gp::UInt32 alignment = static_cast<gp::UInt32>(
-        alignof(InElementType) > gp::memory::kMinimumAlignment ? alignof(InElementType) : gp::memory::kMinimumAlignment
-    );
-    outData =
-        static_cast<InElementType*>(arena.allocate(static_cast<gp::USize>(count) * sizeof(InElementType), alignment));
-    return outData != nullptr;
-}
-
-/// @brief Computes the subresource grid of a texture node (cube faces fold into array slices).
-/// @param[in] node Texture node.
-/// @return Mip x slice x plane layout.
-[[nodiscard]] SubresourceLayout getTextureLayout(const RDGTextureNode& node) noexcept
-{
-    const gp::UInt32 faceCount = node.desc.isTextureCube() ? rhi::resource::kCubeFaceCount : 1u;
-    return SubresourceLayout::forTexture(
-        static_cast<gp::UInt16>(node.desc.numMips),
-        static_cast<gp::UInt16>(static_cast<gp::UInt32>(node.desc.arraySize) * faceCount),
-        static_cast<gp::UInt16>(rhi::isStencilFormat(node.desc.format) ? 2u : 1u)
-    );
-}
-
 /// @brief Resolves one axis of a `SubresourceRange` against its extent.
 /// @param[in] index Axis index or `SubresourceRange::kAllSubresources`.
 /// @param[in] extent Axis extent.
@@ -439,6 +403,16 @@ private:
 }
 
 }   // namespace
+
+SubresourceLayout getTextureLayout(const RDGTextureNode& node) noexcept
+{
+    const gp::UInt32 faceCount = node.desc.isTextureCube() ? rhi::resource::kCubeFaceCount : 1u;
+    return SubresourceLayout::forTexture(
+        static_cast<gp::UInt16>(node.desc.numMips),
+        static_cast<gp::UInt16>(static_cast<gp::UInt32>(node.desc.arraySize) * faceCount),
+        static_cast<gp::UInt16>(rhi::isStencilFormat(node.desc.format) ? 2u : 1u)
+    );
+}
 
 RDGCompileStatus compileGraphStageA(
     const RDGCompileInput& input, gp::memory::IAllocator& frameArena, RDGCompiledGraph& outGraph

@@ -7,10 +7,12 @@
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "memory/allocators/IAllocator.hpp"
+#include "memory/MemoryBase.hpp"
 #include "RDGBase.hpp"
 #include "RDGEnums.hpp"
 #include "RDGForward.hpp"
 #include "RDGTypes.hpp"
+#include "SubresourceStateTracker.hpp"
 
 namespace gp::rdg
 {
@@ -53,6 +55,34 @@ struct RDGCompileInput
     /// @brief Number of acceleration structure nodes (always external, so only the count matters here).
     gp::UInt32 accelStructCount{ 0u };
 };
+
+/// @brief Allocates an uninitialized array of `count` trivially destructible elements from `arena`.
+/// @param[in,out] arena Frame arena.
+/// @param[in] count Element count (zero yields `nullptr` and succeeds).
+/// @param[out] outData Receives the array.
+/// @return False only when a non-empty allocation fails.
+template <typename InElementType>
+[[nodiscard]] inline bool
+    allocateArray(gp::memory::IAllocator& arena, const gp::UInt32 count, InElementType*& outData) noexcept
+{
+    outData = nullptr;
+    if (count == 0u)
+    {
+        return true;
+    }
+
+    const gp::UInt32 alignment = static_cast<gp::UInt32>(
+        alignof(InElementType) > gp::memory::kMinimumAlignment ? alignof(InElementType) : gp::memory::kMinimumAlignment
+    );
+    outData =
+        static_cast<InElementType*>(arena.allocate(static_cast<gp::USize>(count) * sizeof(InElementType), alignment));
+    return outData != nullptr;
+}
+
+/// @brief Computes the subresource grid of a texture node (cube faces fold into array slices).
+/// @param[in] node Texture node.
+/// @return Mip x slice x plane layout (two planes for depth-stencil formats).
+[[nodiscard]] SubresourceLayout getTextureLayout(const RDGTextureNode& node) noexcept;
 
 /// @brief Runs compile Stage A end to end: validation, dependency synthesis, culling, and scheduling.
 /// @details Rejects graphs holding passes flagged `hasValidationError`, seeds each pass's `refCount` with its culling
