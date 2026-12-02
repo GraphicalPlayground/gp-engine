@@ -57,6 +57,10 @@ struct RDGResourceAccessEdge;
 struct RDGPassExecutionContext;
 struct RDGCompileResult;
 struct RDGPassNode;
+struct RDGTextureNode;
+struct RDGBufferNode;
+struct RDGAccelStructNode;
+struct RDGViewNode;
 
 class RDGBlackboard;
 class RDGBuilder;
