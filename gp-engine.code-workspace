@@ -241,6 +241,8 @@
       "atomics": "atom",
       "time": "temp",
       "pendingstate": "temp",
+      "hotreload": "trigger",
+      "reflection": "meta",
       "fibers": "tasks",
       "sync": "ci",
       "lists": "queue",

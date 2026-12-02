@@ -9,4 +9,8 @@ gpStartModule(shaderc/vulkan)
 
   gpAddDependency(PUBLIC core)
   gpAddDependency(PUBLIC shaderc/base)
+
+  gpAddDependency(PRIVATE shaderc/dxc)
+  gpAddDependency(PRIVATE gp::thirdparty::spirv_reflect)
+  gpAddDependency(PRIVATE gp::thirdparty::spirv_cross)
 gpEndModule()

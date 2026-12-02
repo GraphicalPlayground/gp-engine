@@ -17,11 +17,13 @@ find_package(Vulkan COMPONENTS dxc QUIET)
 gpStartThirdparty("dxc" VERSION "1.9.2609")
   gpThirdpartyRequiresPlatforms(Windows Linux macOS)
 
-  # SYSTEM: LunarG Vulkan SDK (works on Windows, Linux, and macOS)
-  gpThirdpartySystem(
-    FIND_PACKAGE Vulkan
-    TARGET       Vulkan::dxc_lib
-  )
+  # SYSTEM: LunarG Vulkan SDK (only when the SDK actually exports Vulkan::dxc_lib; otherwise fall through to BINARY)
+  if(TARGET Vulkan::dxc_lib)
+    gpThirdpartySystem(
+      FIND_PACKAGE Vulkan
+      TARGET       Vulkan::dxc_lib
+    )
+  endif()
 
   # BINARY fallback: Linux official release already uses include/, lib/, bin/
   gpThirdpartyBinary(

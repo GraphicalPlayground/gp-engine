@@ -8,4 +8,5 @@ gpStartModule(shaderc/base)
   gpEnableTests()
 
   gpAddDependency(PUBLIC core)
+  gpAddDependency(PUBLIC rhi/base)
 gpEndModule()
