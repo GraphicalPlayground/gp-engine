@@ -338,11 +338,13 @@ void populateRHIGlobalsFromDevice(
     outGlobals.supportsMeshShadersTier0 = (extFlags.hasEXTMeshShader != 0u);
     outGlobals.supportsMeshShadersTier1 = (extFlags.hasEXTMeshShader != 0u);
 
-    // Bindless descriptors
-    const bool hasBindless = (extFlags.hasEXTDescriptorIndexing != 0u) || (extFlags.hasEXTDescriptorBuffer != 0u) ||
-                             (extFlags.hasEXTDescriptorHeap != 0u);
-    outGlobals.supportsBindlessResources = hasBindless;
-    outGlobals.supportsBindlessSamplers = hasBindless;
+    // Bindless descriptors: `supportsBindless` reports hardware capability only. The active flags stay false
+    // until `VulkanCommandListContext::setShaderParameters()` consumes `inBindlessParameters`; advertising them
+    // earlier would let callers route resources through a path the backend silently drops.
+    outGlobals.supportsBindless = (extFlags.hasEXTDescriptorIndexing != 0u) ||
+                                  (extFlags.hasEXTDescriptorBuffer != 0u) || (extFlags.hasEXTDescriptorHeap != 0u);
+    outGlobals.supportsBindlessResources = false;
+    outGlobals.supportsBindlessSamplers = false;
 
     // Ray tracing capabilities
     outGlobals.rayTracing.supported = extFlags.hasRaytracingExtensions();
