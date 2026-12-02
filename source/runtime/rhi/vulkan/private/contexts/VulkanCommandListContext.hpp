@@ -68,7 +68,11 @@ public:
     ///          feature: no render pass manager means no render passes, no descriptor pools means no descriptor sets,
     ///          no temp block allocator means no packed globals, no query pool manager means no render queries.
     /// @param[in] services Collaborators of the context; pointers must outlive it.
-    explicit VulkanCommandListContext(const VulkanContextServices& services) noexcept;
+    /// @param[in] pipeline Pipeline this context executes on: `Graphics`, or `AsyncCompute` when `services.queue` is
+    ///            the hardware compute queue. Barriers and cross-queue semaphores are resolved against it.
+    explicit VulkanCommandListContext(
+        const VulkanContextServices& services, sync::PipelineStage pipeline = sync::PipelineStage::Graphics
+    ) noexcept;
 
     /// @brief Releases any descriptor pool set still held and discards unfinished payloads.
     virtual ~VulkanCommandListContext() noexcept override;
@@ -79,6 +83,13 @@ public:
     VulkanCommandListContext& operator=(VulkanCommandListContext&&) = delete;
 
 public:
+    /// @copydoc command::IComputeContext::getPipeline()
+    /// @note Reports the pipeline chosen at construction, so a compute-queue context records async compute barriers.
+    [[nodiscard]] virtual sync::PipelineStage getPipeline() const noexcept override
+    {
+        return m_pipeline;
+    }
+
     /// @copydoc command::IComputeContext::setComputePipelineState()
     /// @note Applies the current static uniform buffers to the compute shader.
     virtual void setComputePipelineState(pipeline::ComputePipelineState* computePipelineState) noexcept override;
@@ -428,6 +439,9 @@ private:
     void resetViewportToRenderArea(const VkRect2D& renderArea) noexcept;
 
 private:
+    /// @brief Pipeline this context executes on (fixed by the queue it records for).
+    sync::PipelineStage m_pipeline{ sync::PipelineStage::Graphics };
+
     /// @brief Resolves RHI resources to barrier descriptions (also used for texture layouts).
     VulkanBarrierResourceResolver m_resolver{};
 

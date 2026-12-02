@@ -215,8 +215,11 @@ private:
 
 }   // namespace
 
-VulkanCommandListContext::VulkanCommandListContext(const VulkanContextServices& services) noexcept
+VulkanCommandListContext::VulkanCommandListContext(
+    const VulkanContextServices& services, const sync::PipelineStage pipeline
+) noexcept
     : VulkanContextCommon(services, VulkanCommandBufferType::Primary)
+    , m_pipeline(pipeline)
     , m_barrierDevice(makeVulkanBarrierDeviceDesc(*services.device))
     , m_barrierTranslation(makeVulkanBarrierTranslationDesc(*services.device))
     , m_descriptorDefaults(
@@ -664,8 +667,22 @@ void VulkanCommandListContext::beginTransitions(const gp::ConstVectorView<const 
 
 void VulkanCommandListContext::endTransitions(const gp::ConstVectorView<const sync::Transition*> transitions) noexcept
 {
+    if (transitions.isEmpty())
+    {
+        return;
+    }
+
+    // Queue the cross-queue waits before opening the command buffer: a wait added afterwards starts a new payload, so
+    // the acquire barriers would be submitted ahead of it, unsynchronized with the other queue.
+    gp::Vector<VulkanSemaphoreRef> crossQueueWaits{};
+    collectVulkanCrossQueueWaits(transitions, getPipeline(), crossQueueWaits);
+    for (const VulkanSemaphoreRef& semaphore: crossQueueWaits)
+    {
+        addWaitSemaphore(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, semaphore);
+    }
+
     VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
-    if ((commandBuffer == nullptr) || transitions.isEmpty())
+    if (commandBuffer == nullptr)
     {
         return;
     }
@@ -675,12 +692,6 @@ void VulkanCommandListContext::endTransitions(const gp::ConstVectorView<const sy
     );
     endVulkanTransitions(context, transitions);
 
-    const gp::ConstVectorView<VulkanSemaphoreRef> waits = recorder.getWaitSemaphores();
-    const gp::ConstVectorView<VkPipelineStageFlags> waitMasks = recorder.getWaitStageMasks();
-    for (gp::USize index = 0u; (index < waits.size()) && (index < waitMasks.size()); ++index)
-    {
-        addWaitSemaphore(waitMasks[index], waits[index]);
-    }
     for (const VulkanSemaphoreRef& semaphore: recorder.getSignalSemaphores())
     {
         addSignalSemaphore(semaphore);
