@@ -70,6 +70,7 @@
 #include "RHIPixelFormat.hpp"
 #include "ShaderCache.hpp"
 #include "ShaderCEnums.hpp"
+#include "ShaderCModuleDiscovery.hpp"
 #include "ShaderCompileDesc.hpp"
 #include "ShaderCompilerManager.hpp"
 #include "ShaderDependencyGraph.hpp"
@@ -81,7 +82,6 @@
 #include "sync/SyncEnums.hpp"
 #include "sync/TransitionDesc.hpp"
 #include "vfs/VirtualFileSystem.hpp"
-#include "VulkanShaderFormat.hpp"
 #include "window/NativeWindow.hpp"
 #include <cmath>
 #include <cstdio>
@@ -1184,10 +1184,16 @@ private:
             return false;
         }
 
-        if (!m_shaderFormatRegistry.isFormatRegistered(gp::shaderc::ShaderTargetFormat::VulkanSM6) &&
-            !m_shaderFormatRegistry.registerFormat(&m_vulkanShaderFormat))
+        gp::shaderc::ShaderTargetFormat targetFormat = gp::shaderc::ShaderTargetFormat::Invalid;
+        if (!gp::shaderc::loadShaderFormatModuleForInterface(
+                activeRHI->getInterfaceType(), targetFormat, getModuleManager()
+            ))
         {
-            GP_LOG_ERROR(LogEditor, "Failed to register VulkanShaderFormat in ShaderFormatRegistry.");
+            GP_LOG_ERROR(
+                LogEditor,
+                "Failed to dynamically load shader compiler module for active RHI '{}'.",
+                activeRHI->getName()
+            );
             shutdownCubeRenderer();
             return false;
         }
@@ -1218,7 +1224,7 @@ private:
         }
 
         gp::shaderc::ShaderCompilerManagerConfig managerConfig{};
-        managerConfig.formatRegistry = &m_shaderFormatRegistry;
+        managerConfig.formatRegistry = &gp::shaderc::ShaderFormatRegistry::get();
         managerConfig.includeResolver = &m_shaderIncludeResolver;
         managerConfig.shaderCache = &m_shaderCache;
         managerConfig.dependencyGraph = &m_shaderDependencyGraph;
@@ -1246,7 +1252,7 @@ private:
         vertexRequest.virtualPath = cubeVirtualPath;
         vertexRequest.entryPoint = gp::String("mainVS");
         vertexRequest.frequency = gp::rhi::shader::ShaderFrequency::Vertex;
-        vertexRequest.targetFormat = gp::shaderc::ShaderTargetFormat::VulkanSM6;
+        vertexRequest.targetFormat = targetFormat;
         vertexRequest.shaderModel = gp::shaderc::ShaderModel::SM_6_0;
         vertexRequest.optimizationLevel = gp::shaderc::ShaderOptimizationLevel::Level3;
         vertexRequest.matrixPacking = gp::shaderc::ShaderMatrixPacking::ColumnMajor;
@@ -1670,7 +1676,6 @@ private:
         }
         static_cast<void>(m_shaderFileWatcher.removeWatchRoot("/Engine/Shaders"));
         m_shaderIncludeResolver.clearAll();
-        m_shaderFormatRegistry.clear();
 
         if (isRHIInitialized())
         {
@@ -1804,12 +1809,6 @@ private:
 
     /// @brief Compiled Vulkan pixel shader stage compiled from `source/shaders/private/Cube.hlsl`.
     gp::rhi::shader::PixelShaderRef m_pixelShader{};
-
-    /// @brief Local shader format registry hosting the Vulkan SPIR-V backend.
-    gp::shaderc::ShaderFormatRegistry m_shaderFormatRegistry{};
-
-    /// @brief Concrete Vulkan SPIR-V (`GPVS` v1) shader compiler backend.
-    gp::shaderc::vulkan::VulkanShaderFormat m_vulkanShaderFormat{};
 
     /// @brief Virtual-to-physical `#include` resolver mounted onto `source/shaders`.
     gp::shaderc::FileSystemIncludeResolver m_shaderIncludeResolver{};
