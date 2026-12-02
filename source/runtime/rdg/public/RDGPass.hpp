@@ -76,6 +76,34 @@ struct RDGPassNode
 
     /// @brief Typed user pass data inside `payload`, exposed for diagnostics and tests.
     const void* passData{ nullptr };
+
+    /// @section Compiled Graph Metadata (written by `RDGBuilder::compile()`)
+
+    /// @brief Position in the compiled execution order (`kInvalidPassOrder` if culled or not compiled).
+    gp::UInt32 compiledOrder{ kInvalidPassOrder };
+
+    /// @brief Longest-path depth from a source pass; passes sharing a level have no mutual dependency.
+    gp::UInt32 waveLevel{ 0u };
+
+    /// @brief Live consumers of this pass's output, plus one for a culling root (`NeverCull`, `Readback`, or a write to
+    ///        an external/extracted resource). Zero after compile means the pass was culled.
+    gp::UInt32 refCount{ 0u };
+
+    /// @brief Offset of this pass's dependent slice inside `RDGCompiledGraph::dependents`.
+    gp::UInt32 csrEdgeOffset{ 0u };
+
+    /// @brief Number of live passes that depend on this pass.
+    gp::UInt32 csrEdgeCount{ 0u };
+
+    /// @brief Number of live passes this pass depends on.
+    gp::UInt32 prereqCount{ 0u };
+
+    /// @brief Checks whether the last `compile()` scheduled this pass for execution.
+    /// @return True if the pass survived dead-pass culling.
+    [[nodiscard]] bool isLive() const noexcept
+    {
+        return compiledOrder != kInvalidPassOrder;
+    }
 };
 
 namespace detail
