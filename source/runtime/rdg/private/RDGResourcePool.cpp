@@ -101,16 +101,18 @@ rhi::resource::Texture* RDGRenderTargetPool::acquire(
     }
 
     // Cache miss: allocate a new GPU texture through the active RHI backend.
-    rhi::resource::TextureRef newTexture = cmdList.createTexture(createDesc);
-    if (!newTexture.isValid()) [[unlikely]]
-    {
-        return nullptr;
-    }
-
+    // Create in the exact state the pool records so the backend's tracked state and the pool never disagree.
     const rhi::sync::ResourceAccess resolvedInitialAccess =
         (createDesc.initialState != rhi::sync::ResourceAccess::Unknown)
             ? createDesc.initialState
             : rhi::resource::getDefaultResourceState(createDesc.flags, false);
+    rhi::resource::TextureCreateDesc resolvedDesc = createDesc;
+    resolvedDesc.initialState = resolvedInitialAccess;
+    rhi::resource::TextureRef newTexture = cmdList.createTexture(resolvedDesc);
+    if (!newTexture.isValid()) [[unlikely]]
+    {
+        return nullptr;
+    }
 
     Entry newEntry{};
     newEntry.desc = targetDesc;
@@ -367,16 +369,18 @@ rhi::resource::Buffer* RDGBufferPool::acquire(
         }
     }
 
-    rhi::resource::BufferRef newBuffer = cmdList.createBuffer(createDesc);
-    if (!newBuffer.isValid()) [[unlikely]]
-    {
-        return nullptr;
-    }
-
+    // Create in the exact state the pool records so the backend's tracked state and the pool never disagree.
     const rhi::sync::ResourceAccess resolvedInitialAccess =
         (createDesc.initialState != rhi::sync::ResourceAccess::Unknown)
             ? createDesc.initialState
             : rhi::resource::getDefaultResourceState(createDesc.usage, false);
+    rhi::resource::BufferCreateDesc resolvedDesc = createDesc;
+    resolvedDesc.initialState = resolvedInitialAccess;
+    rhi::resource::BufferRef newBuffer = cmdList.createBuffer(resolvedDesc);
+    if (!newBuffer.isValid()) [[unlikely]]
+    {
+        return nullptr;
+    }
 
     Entry newEntry{};
     newEntry.desc = targetDesc;
