@@ -14,6 +14,9 @@
 #include "RDGHandle.hpp"
 #include "RDGTypes.hpp"
 #include "RHIDefinitions.hpp"
+#include "sync/SyncEnums.hpp"
+#include "sync/SyncForward.hpp"
+#include "sync/TransitionDesc.hpp"
 #include <utility>
 
 namespace gp::rdg
@@ -97,6 +100,21 @@ struct RDGPassNode
 
     /// @brief Number of live passes this pass depends on.
     gp::UInt32 prereqCount{ 0u };
+
+    /// @brief Batched barrier executed immediately before this pass (`nullptr` when no state change is needed).
+    /// @note Owned by the graph until execution begins and ends it; `RDGBuilder` retires it if never executed.
+    rhi::sync::Transition* prologueTransition{ nullptr };
+
+    /// @brief Exact per-subresource `accessBefore -> accessAfter` entries batched into `prologueTransition`.
+    gp::ConstVectorView<rhi::sync::TransitionInfo> prologueTransitionInfos{};
+
+    /// @brief True when this raster pass continues the hardware render pass opened by the previous pass in order.
+    /// @details Set by compile Stage B; execution then skips the `endRenderPass()`/`beginRenderPass()` pair between
+    /// them.
+    bool isMergedWithPrevious{ false };
+
+    /// @brief Queue the pass executes on, resolved by compile Stage B (`Graphics` unless scheduled on async compute).
+    rhi::sync::PipelineStage pipeline{ rhi::sync::PipelineStage::Graphics };
 
     /// @brief Checks whether the last `compile()` scheduled this pass for execution.
     /// @return True if the pass survived dead-pass culling.
