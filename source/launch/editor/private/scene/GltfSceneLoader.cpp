@@ -1,0 +1,644 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#include "GltfSceneLoader.hpp"
+#include "commands/CommandEnums.hpp"
+#include "commands/CommandListExecutor.hpp"
+#include "commands/CommandListImmediate.hpp"
+#include "EditorLog.hpp"
+#include "platforms/base/system/FileSystem.hpp"
+#include "RenderScene.hpp"
+#include "resources/BufferCreateDesc.hpp"
+#include "resources/TextureCreateDesc.hpp"
+#include "resources/TextureEnums.hpp"
+#include "resources/TextureInitializer.hpp"
+#include "sync/SyncEnums.hpp"
+#include "vfs/VirtualFileSystem.hpp"
+#include <cmath>
+#include <filesystem>
+#include <variant>
+
+GP_THIRD_PARTY_INCLUDES_START
+#include <fastgltf/core.hpp>
+#include <fastgltf/tools.hpp>
+#include <fastgltf/types.hpp>
+
+// The only translation unit that compiles stb_image; RGBA8 decode from memory is all the loader needs.
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#include <stb_image.h>
+GP_THIRD_PARTY_INCLUDES_END
+
+namespace gp::editor
+{
+
+namespace
+{
+
+/// @brief Bounding-sphere radius the loaded scene is rescaled to, matching the orbit camera's default framing.
+constexpr gp::Float32 kFitRadius = 1.5f;
+
+/// @brief Axis-aligned bounding box accumulated in a single space.
+struct Aabb
+{
+    gp::Float32 min[3]{ 1e30f, 1e30f, 1e30f };
+    gp::Float32 max[3]{ -1e30f, -1e30f, -1e30f };
+
+    /// @brief Grows the box to contain a point.
+    /// @param[in] x Point X.
+    /// @param[in] y Point Y.
+    /// @param[in] z Point Z.
+    void expand(const gp::Float32 x, const gp::Float32 y, const gp::Float32 z) noexcept
+    {
+        const gp::Float32 point[3] = { x, y, z };
+        for (gp::UInt32 axis = 0u; axis < 3u; ++axis)
+        {
+            min[axis] = (point[axis] < min[axis]) ? point[axis] : min[axis];
+            max[axis] = (point[axis] > max[axis]) ? point[axis] : max[axis];
+        }
+    }
+
+    /// @brief Checks whether at least one point was accumulated.
+    /// @return True when `min <= max` on every axis.
+    [[nodiscard]] bool isValid() const noexcept
+    {
+        return min[0] <= max[0] && min[1] <= max[1] && min[2] <= max[2];
+    }
+};
+
+/// @brief Converts a `std::string_view` coming out of fastgltf into an engine view (no copy).
+/// @param[in] view Standard view.
+/// @return Engine view over the same characters.
+[[nodiscard]] gp::StringView toStringView(const std::string_view view) noexcept
+{
+    return gp::StringView(view.data(), static_cast<gp::USize>(view.size()));
+}
+
+/// @brief Reads a whole file addressed by a VFS URI into memory.
+/// @param[in] vfsUri Logical VFS URI.
+/// @param[out] outBytes Receives the file content.
+/// @return True if the URI resolved to a readable, non-empty file.
+[[nodiscard]] bool readVfsFile(const gp::StringView vfsUri, gp::Vector<gp::Byte>& outBytes) noexcept
+{
+    const gp::Expected<gp::PathBuffer, gp::vfs::VfsError> physicalPath =
+        gp::vfs::VirtualFileSystem::resolvePhysicalPath(vfsUri);
+    if (!physicalPath.hasValue())
+    {
+        GP_LOG_ERROR(LogEditor, "glTF: cannot resolve '{}' through the VFS.", vfsUri);
+        return false;
+    }
+
+    const gp::Expected<gp::USize, gp::platform::FileError> readResult =
+        gp::platform::FileSystem::readAllBytes(physicalPath.value().view(), outBytes);
+    if (!readResult.hasValue() || readResult.value() == 0u)
+    {
+        GP_LOG_ERROR(LogEditor, "glTF: failed to read '{}' ({}).", vfsUri, physicalPath.value().view());
+        return false;
+    }
+    return true;
+}
+
+/// @brief Builds the VFS URI of a file referenced relative to the glTF document.
+/// @param[in] baseDirectoryUri VFS directory of the glTF file, ending with `/`.
+/// @param[in] relativePath Decoded relative path from the glTF `uri` field.
+/// @return Combined VFS URI.
+[[nodiscard]] gp::String
+    makeSiblingUri(const gp::StringView baseDirectoryUri, const std::string_view relativePath) noexcept
+{
+    gp::String uri(baseDirectoryUri);
+    uri.append(toStringView(relativePath));
+    return uri;
+}
+
+/// @brief Replaces every external (`uri`) buffer of the asset with bytes read through the VFS.
+/// @details fastgltf is parsed without `Options::LoadExternalBuffers`, so file references stay unresolved
+///          `sources::URI` entries; they are swapped for `sources::ByteView` spans over @p outStorage. GLB-embedded and
+///          base64 data-URI buffers are already decoded by fastgltf and left untouched.
+/// @param[in,out] asset Parsed asset whose buffers are patched.
+/// @param[in] baseDirectoryUri VFS directory of the glTF file, ending with `/`.
+/// @param[out] outStorage Owns the loaded bytes; must outlive every accessor read on @p asset.
+/// @return True if every external buffer was loaded.
+[[nodiscard]] bool loadExternalBuffers(
+    fastgltf::Asset& asset, const gp::StringView baseDirectoryUri, gp::Vector<gp::Vector<gp::Byte>>& outStorage
+) noexcept
+{
+    outStorage.reserve(static_cast<gp::USize>(asset.buffers.size()));
+    for (fastgltf::Buffer& buffer: asset.buffers)
+    {
+        const fastgltf::sources::URI* const uriSource = std::get_if<fastgltf::sources::URI>(&buffer.data);
+        if (uriSource == nullptr)
+        {
+            continue;
+        }
+
+        if (!uriSource->uri->isLocalPath())
+        {
+            GP_LOG_ERROR(
+                LogEditor, "glTF: buffer URI '{}' is not a local path.", toStringView(uriSource->uri->string())
+            );
+            return false;
+        }
+
+        gp::Vector<gp::Byte>& bytes = outStorage.emplaceBack();
+        const gp::String bufferUri = makeSiblingUri(baseDirectoryUri, uriSource->uri->path());
+        if (!readVfsFile(bufferUri.view(), bytes) || bytes.size() < uriSource->fileByteOffset + buffer.byteLength)
+        {
+            return false;
+        }
+
+        buffer.data = fastgltf::sources::ByteView{
+            std::span<const std::byte>(bytes.data() + uriSource->fileByteOffset, buffer.byteLength),
+            fastgltf::MimeType::None
+        };
+    }
+    return true;
+}
+
+/// @brief Creates a 2D RGBA8 shader-resource texture and uploads its single mip.
+/// @param[in] debugName RHI debug label.
+/// @param[in] width Width in texels.
+/// @param[in] height Height in texels.
+/// @param[in] rgba8Pixels Tightly packed RGBA8 pixels (`width * height * 4` bytes).
+/// @return The texture, or an invalid reference on failure.
+[[nodiscard]] gp::rhi::resource::TextureRef createTextureRGBA8(
+    const gp::StringView debugName, const gp::UInt32 width, const gp::UInt32 height, const gp::UInt8* const rgba8Pixels
+) noexcept
+{
+    // shortcut: single mip, sRGB-encoded bytes stored as UNorm (the scene target is UNorm too); add mip generation and
+    //           an `_SRGB` view once the renderer moves to a linear HDR target.
+    const gp::rhi::resource::TextureCreateDesc createDesc =
+        gp::rhi::resource::TextureCreateDesc::create2D(
+            debugName,
+            static_cast<gp::Int32>(width),
+            static_cast<gp::Int32>(height),
+            gp::rhi::PixelFormat::R8G8B8A8_UNorm
+        )
+            .setFlags(gp::rhi::resource::TextureCreateFlags::ShaderResource)
+            .setInitialState(gp::rhi::sync::ResourceAccess::SRVGraphics);
+
+    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
+    gp::rhi::resource::TextureRef texture = cmdList.createTexture(createDesc);
+    if (!texture.isValid())
+    {
+        return texture;
+    }
+
+    cmdList.updateTexture2D(
+        texture.get(),
+        0u,
+        gp::rhi::resource::UpdateTextureRegion2D(0u, 0u, 0, 0, width, height),
+        width * 4u,
+        rgba8Pixels
+    );
+    // The caller frees the pixels right after: make sure the RHI thread consumed them.
+    cmdList.immediateFlush(gp::rhi::command::ImmediateFlushType::FlushRHIThread);
+    return texture;
+}
+
+/// @brief Fetches the encoded (PNG / JPEG) bytes of a glTF image, wherever they live.
+/// @param[in] asset Parsed asset with resolved buffers.
+/// @param[in] image Image to read.
+/// @param[in] baseDirectoryUri VFS directory of the glTF file, ending with `/`.
+/// @param[out] outFileBytes Backing storage when the image is an external file.
+/// @param[out] outEncoded Receives a view over the encoded bytes.
+/// @return True if the bytes were found.
+[[nodiscard]] bool getEncodedImageBytes(
+    const fastgltf::Asset& asset,
+    const fastgltf::Image& image,
+    const gp::StringView baseDirectoryUri,
+    gp::Vector<gp::Byte>& outFileBytes,
+    std::span<const std::byte>& outEncoded
+) noexcept
+{
+    if (const fastgltf::sources::URI* const uriSource = std::get_if<fastgltf::sources::URI>(&image.data))
+    {
+        if (!uriSource->uri->isLocalPath() ||
+            !readVfsFile(makeSiblingUri(baseDirectoryUri, uriSource->uri->path()).view(), outFileBytes))
+        {
+            return false;
+        }
+        outEncoded = std::span<const std::byte>(outFileBytes.data(), outFileBytes.size());
+        return true;
+    }
+    if (const fastgltf::sources::Array* const arraySource = std::get_if<fastgltf::sources::Array>(&image.data))
+    {
+        outEncoded = std::span<const std::byte>(arraySource->bytes.data(), arraySource->bytes.size_bytes());
+        return true;
+    }
+    if (const fastgltf::sources::BufferView* const viewSource = std::get_if<fastgltf::sources::BufferView>(&image.data))
+    {
+        outEncoded = fastgltf::DefaultBufferDataAdapter{}(asset, viewSource->bufferViewIndex);
+        return true;
+    }
+    return false;
+}
+
+/// @brief Decodes and uploads every glTF image, appending to `outScene.textures` after the white fallback.
+/// @param[in] asset Parsed asset with resolved buffers.
+/// @param[in] baseDirectoryUri VFS directory of the glTF file, ending with `/`.
+/// @param[in,out] outScene Scene receiving the textures.
+/// @param[out] outImageToTexture Receives the `RenderScene::textures` slot of each glTF image (white on failure).
+void loadImages(
+    const fastgltf::Asset& asset,
+    const gp::StringView baseDirectoryUri,
+    RenderScene& outScene,
+    gp::Vector<gp::UInt32>& outImageToTexture
+) noexcept
+{
+    outImageToTexture.resize(static_cast<gp::USize>(asset.images.size()), RenderScene::kWhiteTextureIndex);
+    for (gp::USize imageIndex = 0u; imageIndex < asset.images.size(); ++imageIndex)
+    {
+        const fastgltf::Image& image = asset.images[imageIndex];
+
+        gp::Vector<gp::Byte> fileBytes{};
+        std::span<const std::byte> encoded{};
+        if (!getEncodedImageBytes(asset, image, baseDirectoryUri, fileBytes, encoded) || encoded.empty())
+        {
+            GP_LOG_WARNING(
+                LogEditor, "glTF: image {} ('{}') has no readable data.", imageIndex, toStringView(image.name)
+            );
+            continue;
+        }
+
+        int width = 0;
+        int height = 0;
+        int sourceChannels = 0;
+        stbi_uc* const pixels = stbi_load_from_memory(
+            reinterpret_cast<const stbi_uc*>(encoded.data()),
+            static_cast<int>(encoded.size()),
+            &width,
+            &height,
+            &sourceChannels,
+            STBI_rgb_alpha
+        );
+        if (pixels == nullptr)
+        {
+            GP_LOG_WARNING(
+                LogEditor,
+                "glTF: image {} ('{}') decode failed: {}.",
+                imageIndex,
+                toStringView(image.name),
+                stbi_failure_reason()
+            );
+            continue;
+        }
+
+        gp::rhi::resource::TextureRef texture =
+            createTextureRGBA8("GltfTexture", static_cast<gp::UInt32>(width), static_cast<gp::UInt32>(height), pixels);
+        stbi_image_free(pixels);
+        if (!texture.isValid())
+        {
+            GP_LOG_WARNING(LogEditor, "glTF: image {} ({}x{}) texture creation failed.", imageIndex, width, height);
+            continue;
+        }
+
+        outImageToTexture[imageIndex] = static_cast<gp::UInt32>(outScene.textures.size());
+        outScene.textures.pushBack(std::move(texture));
+    }
+}
+
+/// @brief Converts glTF materials into `RenderMaterial`s, plus a trailing default material for unassigned primitives.
+/// @param[in] asset Parsed asset.
+/// @param[in] imageToTexture Texture slot of each glTF image.
+/// @param[in,out] outScene Scene receiving the materials.
+void loadMaterials(
+    const fastgltf::Asset& asset, const gp::Vector<gp::UInt32>& imageToTexture, RenderScene& outScene
+) noexcept
+{
+    outScene.materials.reserve(static_cast<gp::USize>(asset.materials.size()) + 1u);
+    for (const fastgltf::Material& material: asset.materials)
+    {
+        RenderMaterial renderMaterial{};
+        for (gp::UInt32 channel = 0u; channel < 4u; ++channel)
+        {
+            renderMaterial.baseColorFactor[channel] = material.pbrData.baseColorFactor[channel];
+        }
+
+        if (material.pbrData.baseColorTexture.has_value())
+        {
+            const fastgltf::Texture& texture = asset.textures[material.pbrData.baseColorTexture->textureIndex];
+            if (texture.imageIndex.has_value())
+            {
+                renderMaterial.baseColorTextureIndex = imageToTexture[*texture.imageIndex];
+            }
+        }
+
+        renderMaterial.alphaCutoff = (material.alphaMode == fastgltf::AlphaMode::Mask) ? material.alphaCutoff : 0.0f;
+        outScene.materials.pushBack(renderMaterial);
+    }
+
+    outScene.materials.pushBack(RenderMaterial{});
+}
+
+/// @brief Uploads one triangle primitive as a `RenderMesh`.
+/// @param[in] asset Parsed asset with resolved buffers.
+/// @param[in] primitive Source primitive (must be a triangle list with `POSITION`).
+/// @param[in] defaultMaterialIndex Material used when the primitive has none.
+/// @param[out] outMesh Receives the GPU buffers and counts.
+/// @param[out] outLocalBounds Receives the primitive's mesh-space bounds.
+/// @return True if the buffers were created.
+[[nodiscard]] bool loadPrimitive(
+    const fastgltf::Asset& asset,
+    const fastgltf::Primitive& primitive,
+    const gp::UInt32 defaultMaterialIndex,
+    RenderMesh& outMesh,
+    Aabb& outLocalBounds
+) noexcept
+{
+    const auto positionAttribute = primitive.findAttribute("POSITION");
+    if (positionAttribute == primitive.attributes.end())
+    {
+        return false;
+    }
+
+    const fastgltf::Accessor& positionAccessor = asset.accessors[positionAttribute->accessorIndex];
+    gp::Vector<MeshVertex> vertices{};
+    vertices.resize(static_cast<gp::USize>(positionAccessor.count), MeshVertex{});
+
+    fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec3>(
+        asset,
+        positionAccessor,
+        [&vertices, &outLocalBounds](const fastgltf::math::fvec3 position, const std::size_t index) -> void
+    {
+        MeshVertex& vertex = vertices[index];
+        vertex.position[0] = position.x();
+        vertex.position[1] = position.y();
+        vertex.position[2] = position.z();
+        outLocalBounds.expand(position.x(), position.y(), position.z());
+    }
+    );
+
+    const auto normalAttribute = primitive.findAttribute("NORMAL");
+    if (normalAttribute != primitive.attributes.end())
+    {
+        fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec3>(
+            asset,
+            asset.accessors[normalAttribute->accessorIndex],
+            [&vertices](const fastgltf::math::fvec3 normal, const std::size_t index) -> void
+        {
+            vertices[index].normal[0] = normal.x();
+            vertices[index].normal[1] = normal.y();
+            vertices[index].normal[2] = normal.z();
+        }
+        );
+    }
+
+    const auto uvAttribute = primitive.findAttribute("TEXCOORD_0");
+    if (uvAttribute != primitive.attributes.end())
+    {
+        fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec2>(
+            asset,
+            asset.accessors[uvAttribute->accessorIndex],
+            [&vertices](const fastgltf::math::fvec2 uv, const std::size_t index) -> void
+        {
+            vertices[index].uv[0] = uv.x();
+            vertices[index].uv[1] = uv.y();
+        }
+        );
+    }
+
+    gp::Vector<gp::UInt32> indices{};
+    if (primitive.indicesAccessor.has_value())
+    {
+        const fastgltf::Accessor& indexAccessor = asset.accessors[*primitive.indicesAccessor];
+        indices.resize(static_cast<gp::USize>(indexAccessor.count), 0u);
+        fastgltf::copyFromAccessor<std::uint32_t>(asset, indexAccessor, indices.data());
+    }
+    else
+    {
+        // Non-indexed primitive: synthesize the identity index list so every mesh takes the same indexed draw path.
+        indices.resize(vertices.size(), 0u);
+        for (gp::USize i = 0u; i < indices.size(); ++i)
+        {
+            indices[i] = static_cast<gp::UInt32>(i);
+        }
+    }
+
+    if (vertices.isEmpty() || indices.size() < 3u)
+    {
+        return false;
+    }
+
+    outMesh.vertexCount = static_cast<gp::UInt32>(vertices.size());
+    outMesh.indexCount = static_cast<gp::UInt32>(indices.size() - (indices.size() % 3u));
+    outMesh.materialIndex =
+        primitive.materialIndex.has_value() ? static_cast<gp::UInt32>(*primitive.materialIndex) : defaultMaterialIndex;
+
+    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
+
+    gp::rhi::resource::ResourceArrayUploadView vertexUpload(
+        vertices.data(), static_cast<gp::UInt32>(vertices.size() * sizeof(MeshVertex))
+    );
+    gp::rhi::resource::BufferCreateDesc vertexDesc =
+        gp::rhi::resource::BufferCreateDesc::createVertex<MeshVertex>("GltfVertexBuffer", outMesh.vertexCount);
+    vertexDesc.setInitActionResourceArray(&vertexUpload);
+    outMesh.vertexBuffer = cmdList.createBuffer(vertexDesc);
+
+    gp::rhi::resource::ResourceArrayUploadView indexUpload(
+        indices.data(), static_cast<gp::UInt32>(indices.size() * sizeof(gp::UInt32))
+    );
+    gp::rhi::resource::BufferCreateDesc indexDesc =
+        gp::rhi::resource::BufferCreateDesc::createIndex<gp::UInt32>("GltfIndexBuffer", outMesh.indexCount);
+    indexDesc.setInitActionResourceArray(&indexUpload);
+    outMesh.indexBuffer = cmdList.createBuffer(indexDesc);
+
+    return outMesh.vertexBuffer.isValid() && outMesh.indexBuffer.isValid();
+}
+
+/// @brief Copies a fastgltf column-major matrix into an `OrbitMat4` (also column-major).
+/// @param[in] matrix Source matrix (`matrix[column][row]`).
+/// @return Engine-side matrix.
+[[nodiscard]] OrbitMat4 toOrbitMat4(const fastgltf::math::fmat4x4& matrix) noexcept
+{
+    OrbitMat4 result{};
+    for (gp::UInt32 column = 0u; column < 4u; ++column)
+    {
+        for (gp::UInt32 row = 0u; row < 4u; ++row)
+        {
+            result.m[column * 4u + row] = matrix[column][row];
+        }
+    }
+    return result;
+}
+
+/// @brief Transforms the 8 corners of a local box by a column-major affine matrix and grows a world box.
+/// @param[in] world Column-major world matrix.
+/// @param[in] local Mesh-space box.
+/// @param[in,out] ioWorldBounds World box to grow.
+void expandTransformedBounds(const OrbitMat4& world, const Aabb& local, Aabb& ioWorldBounds) noexcept
+{
+    for (gp::UInt32 corner = 0u; corner < 8u; ++corner)
+    {
+        const gp::Float32 x = (corner & 1u) ? local.max[0] : local.min[0];
+        const gp::Float32 y = (corner & 2u) ? local.max[1] : local.min[1];
+        const gp::Float32 z = (corner & 4u) ? local.max[2] : local.min[2];
+        ioWorldBounds.expand(
+            world.m[0] * x + world.m[4] * y + world.m[8] * z + world.m[12],
+            world.m[1] * x + world.m[5] * y + world.m[9] * z + world.m[13],
+            world.m[2] * x + world.m[6] * y + world.m[10] * z + world.m[14]
+        );
+    }
+}
+
+}   // namespace
+
+bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
+{
+    outScene.reset();
+
+    gp::Vector<gp::Byte> fileBytes{};
+    if (!readVfsFile(vfsUri, fileBytes))
+    {
+        return false;
+    }
+
+    fastgltf::Expected<fastgltf::GltfDataBuffer> dataBuffer =
+        fastgltf::GltfDataBuffer::FromBytes(fileBytes.data(), static_cast<std::size_t>(fileBytes.size()));
+    if (dataBuffer.error() != fastgltf::Error::None)
+    {
+        GP_LOG_ERROR(
+            LogEditor,
+            "glTF: '{}' buffer setup failed: {}.",
+            vfsUri,
+            toStringView(fastgltf::getErrorMessage(dataBuffer.error()))
+        );
+        return false;
+    }
+
+    // No external loading options: fastgltf only parses, every file access stays on the VFS side.
+    fastgltf::Parser parser(
+        fastgltf::Extensions::KHR_texture_transform | fastgltf::Extensions::KHR_materials_emissive_strength
+    );
+    fastgltf::Expected<fastgltf::Asset> parsed =
+        parser.loadGltf(dataBuffer.get(), std::filesystem::path{}, fastgltf::Options::None);
+    if (parsed.error() != fastgltf::Error::None)
+    {
+        GP_LOG_ERROR(
+            LogEditor, "glTF: '{}' parse failed: {}.", vfsUri, toStringView(fastgltf::getErrorMessage(parsed.error()))
+        );
+        return false;
+    }
+    fastgltf::Asset& asset = parsed.get();
+
+    gp::String baseDirectoryUri(vfsUri);
+    const gp::USize lastSlash = baseDirectoryUri.findLastOf("/");
+    baseDirectoryUri.resize((lastSlash == gp::String::npos) ? 0u : lastSlash + 1u);
+
+    gp::Vector<gp::Vector<gp::Byte>> bufferStorage{};
+    if (!loadExternalBuffers(asset, baseDirectoryUri.view(), bufferStorage))
+    {
+        GP_LOG_ERROR(LogEditor, "glTF: '{}' external buffers could not be loaded.", vfsUri);
+        return false;
+    }
+
+    const gp::UInt8 whitePixel[4] = { 255u, 255u, 255u, 255u };
+    outScene.textures.pushBack(createTextureRGBA8("GltfWhiteTexture", 1u, 1u, whitePixel));
+
+    gp::Vector<gp::UInt32> imageToTexture{};
+    loadImages(asset, baseDirectoryUri.view(), outScene, imageToTexture);
+    loadMaterials(asset, imageToTexture, outScene);
+    const gp::UInt32 defaultMaterialIndex = static_cast<gp::UInt32>(outScene.materials.size() - 1u);
+
+    // Flatten glTF meshes -> primitives: `meshFirstPrimitive[m]` .. `+ meshPrimitiveCount[m]` index `outScene.meshes`.
+    gp::Vector<gp::UInt32> meshFirstPrimitive{};
+    gp::Vector<gp::UInt32> meshPrimitiveCount{};
+    gp::Vector<Aabb> primitiveBounds{};
+    meshFirstPrimitive.resize(static_cast<gp::USize>(asset.meshes.size()), 0u);
+    meshPrimitiveCount.resize(static_cast<gp::USize>(asset.meshes.size()), 0u);
+    for (gp::USize meshIndex = 0u; meshIndex < asset.meshes.size(); ++meshIndex)
+    {
+        meshFirstPrimitive[meshIndex] = static_cast<gp::UInt32>(outScene.meshes.size());
+        for (const fastgltf::Primitive& primitive: asset.meshes[meshIndex].primitives)
+        {
+            if (primitive.type != fastgltf::PrimitiveType::Triangles)
+            {
+                continue;
+            }
+
+            RenderMesh mesh{};
+            Aabb localBounds{};
+            if (!loadPrimitive(asset, primitive, defaultMaterialIndex, mesh, localBounds))
+            {
+                GP_LOG_WARNING(
+                    LogEditor, "glTF: skipped a primitive of mesh {} (missing data or upload failure).", meshIndex
+                );
+                continue;
+            }
+            outScene.meshes.pushBack(std::move(mesh));
+            primitiveBounds.pushBack(localBounds);
+            ++meshPrimitiveCount[meshIndex];
+        }
+    }
+
+    // Flatten the node tree: one instance per (node, primitive) pair, carrying its accumulated world matrix.
+    Aabb worldBounds{};
+    const std::size_t sceneIndex = asset.defaultScene.has_value() ? *asset.defaultScene : 0u;
+    if (sceneIndex < asset.scenes.size())
+    {
+        fastgltf::iterateSceneNodes(
+            asset,
+            sceneIndex,
+            fastgltf::math::fmat4x4(),
+            [&outScene, &meshFirstPrimitive, &meshPrimitiveCount, &primitiveBounds, &worldBounds](
+                fastgltf::Node& node, const fastgltf::math::fmat4x4& matrix
+            ) -> void
+        {
+            if (!node.meshIndex.has_value())
+            {
+                return;
+            }
+
+            const OrbitMat4 world = toOrbitMat4(matrix);
+            const gp::UInt32 first = meshFirstPrimitive[*node.meshIndex];
+            for (gp::UInt32 primitive = first; primitive < first + meshPrimitiveCount[*node.meshIndex]; ++primitive)
+            {
+                outScene.worldTransforms.pushBack(world);
+                outScene.instanceMeshIndices.pushBack(primitive);
+                expandTransformedBounds(world, primitiveBounds[primitive], worldBounds);
+            }
+        }
+        );
+    }
+
+    if (outScene.isEmpty() || !worldBounds.isValid())
+    {
+        GP_LOG_ERROR(LogEditor, "glTF: '{}' has no drawable triangle geometry in its default scene.", vfsUri);
+        outScene.reset();
+        return false;
+    }
+
+    // shortcut: bakes a fit-to-camera root transform into the world matrices because the orbit camera only circles the
+    //           origin; drop it once the camera can frame arbitrary bounds.
+    const gp::Float32 center[3] = { (worldBounds.min[0] + worldBounds.max[0]) * 0.5f,
+                                    (worldBounds.min[1] + worldBounds.max[1]) * 0.5f,
+                                    (worldBounds.min[2] + worldBounds.max[2]) * 0.5f };
+    const gp::Float32 halfX = (worldBounds.max[0] - worldBounds.min[0]) * 0.5f;
+    const gp::Float32 halfY = (worldBounds.max[1] - worldBounds.min[1]) * 0.5f;
+    const gp::Float32 halfZ = (worldBounds.max[2] - worldBounds.min[2]) * 0.5f;
+    const gp::Float32 radius = std::sqrt(halfX * halfX + halfY * halfY + halfZ * halfZ);
+    const gp::Float32 scale = (radius > 0.0f) ? kFitRadius / radius : 1.0f;
+    const OrbitMat4 fit =
+        makeTranslationScale(-center[0] * scale, -center[1] * scale, -center[2] * scale, scale, scale, scale);
+    for (OrbitMat4& world: outScene.worldTransforms)
+    {
+        world = multiplyMat4(fit, world);
+    }
+
+    GP_LOG_INFO(
+        LogEditor,
+        "glTF: loaded '{}' ({} meshes, {} instances, {} materials, {} textures, radius {:.2f} -> {:.2f}).",
+        vfsUri,
+        outScene.meshes.size(),
+        outScene.instanceMeshIndices.size(),
+        outScene.materials.size(),
+        outScene.textures.size(),
+        radius,
+        kFitRadius
+    );
+    return true;
+}
+
+}   // namespace gp::editor
