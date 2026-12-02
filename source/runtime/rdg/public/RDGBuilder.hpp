@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "commands/CommandForward.hpp"
 #include "concepts/Construction.hpp"
 #include "concepts/Functional.hpp"
 #include "concepts/Memory.hpp"
@@ -28,6 +29,8 @@
 
 namespace gp::rdg
 {
+
+struct RDGStageBInput;   // Private compile Stage B input (`private/RDGBarrierSolver.hpp`).
 
 /// @brief Per-frame Render Dependency Graph builder (Phase 1: setup-phase resource registration).
 /// @details Every node table and the blackboard live exclusively in the caller-provided frame arena, so registration
@@ -191,6 +194,36 @@ public:
     /// @return Status plus pass, cull, and wave counts.
     [[nodiscard]] RDGCompileResult compile() noexcept;
 
+    /// @brief Compiles the recorded graph fully: Stage A, then Stage B (physical resources and barriers).
+    /// @details After Stage A, transient/extracted resources used by live passes lease physical memory from `pool`,
+    ///          deferred views are created, raster attachments are bound into each `renderPassInfo`, and every live
+    ///          pass receives one batched prologue `Transition` holding exact `accessBefore -> accessAfter` entries
+    ///          (redundant read barriers coalesced). External and extracted resources reach their final state through
+    ///          the graph epilogue (`getCompiledGraph().epilogueTransition`).
+    /// @note Passes flagged `AsyncCompute` run on the async compute queue when the RHI supports it and
+    ///       `r.RDG.AsyncCompute` is non-zero; cross-queue hand-offs become fork/join split transitions and every
+    ///       resource rejoins the graphics queue in the epilogue. The pool records each pooled resource's end
+    ///       state at compile time, so the compiled graph must then be executed. Transitions never executed are
+    ///       retired by the next compile or by `endGraph()`.
+    /// @param[in,out] pool Persistent pool backing transient and extracted resources.
+    /// @param[in,out] cmdList Command list creating resources on pool misses and creating views.
+    /// @return Status plus pass, cull, wave, and transition counts.
+    [[nodiscard]] RDGCompileResult compile(RDGResourcePool& pool, rhi::command::CommandListBase& cmdList) noexcept;
+
+    /// @section Execution
+
+    /// @brief Serially records the fully compiled graph into `cmdList`.
+    /// @details Walks live passes in compiled order. For each pass it records the prologue `Transition` (begin + end on
+    ///          the single queue), opens a render pass around `Raster` passes using the bound `renderPassInfo`, invokes
+    ///          the execute callback with an `RDGResourceResolver`, then destroys a non-trivial payload. Afterwards it
+    ///          records the epilogue transition and hands extracted resources to the pool, writing each
+    ///          `extractionTarget`.
+    /// @note Requires a successful `compile(pool, cmdList)` since the last setup change; executes at most once per
+    ///       compile. Recorded transitions are owned by the command list from then on.
+    /// @param[in,out] cmdList Immediate command list receiving every pass's commands.
+    /// @return True if the graph was executed; false if it was not fully compiled or was already executed.
+    [[nodiscard]] bool execute(rhi::command::CommandListImmediate& cmdList) noexcept;
+
     /// @brief Returns the tables produced by the last successful `compile()` (empty otherwise).
     /// @return Compiled graph view; valid until `endGraph()`.
     [[nodiscard]] const RDGCompiledGraph& getCompiledGraph() const noexcept
@@ -331,6 +364,9 @@ private:
         RDGResourceKind parentKind, gp::UInt32 parentIndex, const rhi::view::ViewDesc& desc, bool expectUAV
     ) noexcept;
 
+    /// @brief Builds the mutable node-table view consumed by compile Stage B and its release helpers.
+    [[nodiscard]] RDGStageBInput makeStageBInput() noexcept;
+
     /// @brief Shared implementation behind both `getViewNode` overloads.
     [[nodiscard]] const RDGViewNode* findViewNode(gp::UInt32 index, bool expectUAV) const noexcept;
 
@@ -360,6 +396,8 @@ private:
     NodeTable<RDGResourceAccessEdge> m_pendingWrites{};
     RDGPassNode* m_recordingPass{ nullptr };
     RDGCompiledGraph m_compiledGraph{};
+    /// @brief Pool bound by the last successful Stage B; `nullptr` when the graph is not executable.
+    RDGResourcePool* m_executablePool{ nullptr };
     RDGBlackboard m_blackboard{};
 };
 

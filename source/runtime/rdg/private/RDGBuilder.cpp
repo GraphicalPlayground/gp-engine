@@ -6,6 +6,7 @@
 #include "concepts/Memory.hpp"
 #include "diagnostics/Assert.hpp"   // IWYU pragma: keep
 #include "memory/Memory.hpp"        // IWYU pragma: keep
+#include "RDGBarrierSolver.hpp"
 #include "RDGCompiler.hpp"
 #include "resources/Buffer.hpp"
 #include "resources/Texture.hpp"
@@ -46,6 +47,9 @@ void RDGBuilder::endGraph() noexcept
     }
 
     GP_CHECKF(m_recordingPass == nullptr, "RDGBuilder::endGraph() called from inside a pass setup callback.");
+    const RDGStageBInput stageBInput = makeStageBInput();
+    releaseCompiledTransitions(stageBInput, m_compiledGraph);
+    releasePhysicalViews(stageBInput);
     for (gp::UInt32 i = 0u; i < m_passes.count; ++i)
     {
         RDGPassNode& pass = m_passes.data[i];
@@ -60,6 +64,7 @@ void RDGBuilder::endGraph() noexcept
     destroyNodes(m_pendingWrites);
     m_recordingPass = nullptr;
     m_compiledGraph = {};
+    m_executablePool = nullptr;
     destroyNodes(m_textures);
     destroyNodes(m_buffers);
     destroyNodes(m_accelStructs);
@@ -322,6 +327,10 @@ RDGCompileResult RDGBuilder::compile() noexcept
         return result;
     }
 
+    // Stage A overwrites the compiled graph, so transitions from a previous compile are retired before they leak.
+    releaseCompiledTransitions(makeStageBInput(), m_compiledGraph);
+    m_executablePool = nullptr;
+
     const RDGCompileInput input{ .passes = m_passes.data,
                                  .passCount = m_passes.count,
                                  .textures = m_textures.data,
@@ -337,6 +346,39 @@ RDGCompileResult RDGBuilder::compile() noexcept
         result.waveCount = m_compiledGraph.waveCount;
     }
     return result;
+}
+
+RDGCompileResult RDGBuilder::compile(RDGResourcePool& pool, rhi::command::CommandListBase& cmdList) noexcept
+{
+    RDGCompileResult result = compile();
+    if (result.status != RDGCompileStatus::Success)
+    {
+        return result;
+    }
+
+    result.status =
+        compileGraphStageB(makeStageBInput(), m_compiledGraph, pool, cmdList, *m_frameArena, result.transitionCount);
+    if (result.status == RDGCompileStatus::Success)
+    {
+        result.mergedPassCount = m_compiledGraph.mergedPassCount;
+        result.asyncComputePassCount = m_compiledGraph.asyncComputePassCount;
+        m_executablePool = &pool;
+    }
+    return result;
+}
+
+RDGStageBInput RDGBuilder::makeStageBInput() noexcept
+{
+    return RDGStageBInput{ .passes = m_passes.data,
+                           .passCount = m_passes.count,
+                           .textures = m_textures.data,
+                           .textureCount = m_textures.count,
+                           .buffers = m_buffers.data,
+                           .bufferCount = m_buffers.count,
+                           .accelStructs = m_accelStructs.data,
+                           .accelStructCount = m_accelStructs.count,
+                           .views = m_views.data,
+                           .viewCount = m_views.count };
 }
 
 gp::ConstVectorView<gp::UInt32> RDGBuilder::getPassDependents(const RDGPassHandle pass) const noexcept
