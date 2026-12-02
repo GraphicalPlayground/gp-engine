@@ -241,12 +241,16 @@ TEST(SparseSetTest, HeterogeneousLookupPrecomputedHashInsertOrReplaceAndCollisio
     const gp::SparseSet<gp::String>::InsertIdResult inserted = set.insertWithId(longKey);
     ASSERT_TRUE(inserted.second);
 
-    // Self-aliasing heap-string insertOrReplace preserves SetSlotId!
+    // Self-aliasing heap-string insertOrReplace preserves SetSlotId (heapView dangles once the old buffer is freed)
     const gp::String* const ptr = set.findPtrById(inserted.first);
     ASSERT_NE(ptr, nullptr);
     const gp::StringView heapView(ptr->data(), ptr->size());
-    EXPECT_FALSE(set.insertOrReplace(heapView).second);
-    EXPECT_EQ(set.findId(heapView), inserted.first);
+    const gp::SparseSet<gp::String>::InsertResult replaced = set.insertOrReplace(heapView);
+    EXPECT_FALSE(replaced.second);
+    ASSERT_NE(replaced.first, set.end());
+    EXPECT_EQ(replaced.first.id(), inserted.first);
+    EXPECT_EQ(*replaced.first, longKey);
+    EXPECT_EQ(set.findId(longKey.view()), inserted.first);
     EXPECT_EQ(set.getById(inserted.first), longKey);
 
     const gp::StringView keyView("sound_footstep");

@@ -228,12 +228,17 @@ TEST(CompactSetTest, InsertOrReplaceHeterogeneousPrecomputedHashPrefetchAndExtra
     const gp::String longKey("engine://assets/environments/desert_canyon_rock_cliff_lod0.mesh");
     ASSERT_TRUE(set.insert(longKey).second);
 
-    // Self-aliasing heap-string replacement via StringView
+    // Self-aliasing heap-string replacement via StringView (heapView dangles once the old buffer is freed)
     const gp::String* const ptr = set.findPtr(longKey);
     ASSERT_NE(ptr, nullptr);
     const gp::StringView heapView(ptr->data(), ptr->size());
-    EXPECT_FALSE(set.insertOrReplace(heapView).second);
-    EXPECT_EQ(*set.find(heapView), longKey);
+    const gp::CompactSet<gp::String>::InsertResult replaced = set.insertOrReplace(heapView);
+    EXPECT_FALSE(replaced.second);
+    ASSERT_NE(replaced.first, set.end());
+    EXPECT_EQ(*replaced.first, longKey);
+    const gp::CompactSet<gp::String>::Iterator foundAfterReplace = set.find(longKey.view());
+    ASSERT_NE(foundAfterReplace, set.end());
+    EXPECT_EQ(*foundAfterReplace, longKey);
 
     // Precomputed hash + prefetch
     const gp::StringView sv("mesh_water");
