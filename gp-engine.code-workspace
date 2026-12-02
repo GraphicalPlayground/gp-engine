@@ -241,6 +241,8 @@
       "threading": "app",
       "roles": "admin",
       "random": "cluster",
+      "handles": "controller",
+      "rdg": "context",
       "stb": "utils",
       "atomics": "atom",
       "time": "temp",
