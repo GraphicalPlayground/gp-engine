@@ -6,6 +6,7 @@
 #include "concepts/Memory.hpp"
 #include "diagnostics/Assert.hpp"   // IWYU pragma: keep
 #include "memory/Memory.hpp"        // IWYU pragma: keep
+#include "RDGCompiler.hpp"
 #include "resources/Buffer.hpp"
 #include "resources/Texture.hpp"
 #include <new>   // IWYU pragma: keep
@@ -58,6 +59,7 @@ void RDGBuilder::endGraph() noexcept
     destroyNodes(m_pendingReads);
     destroyNodes(m_pendingWrites);
     m_recordingPass = nullptr;
+    m_compiledGraph = {};
     destroyNodes(m_textures);
     destroyNodes(m_buffers);
     destroyNodes(m_accelStructs);
@@ -306,6 +308,45 @@ const RDGViewNode* RDGBuilder::getViewNode(const RDGUAVHandle uav) const noexcep
 const RDGPassNode* RDGBuilder::getPassNode(const RDGPassHandle pass) const noexcept
 {
     return isLiveHandle(pass, m_passes.count) ? &m_passes.data[pass.getIndex()] : nullptr;
+}
+
+RDGCompileResult RDGBuilder::compile() noexcept
+{
+    RDGCompileResult result{};
+    result.totalPassCount = m_passes.count;
+    GP_CHECKF(isGraphActive(), "RDGBuilder::compile() called before beginGraph().");
+    GP_CHECKF(m_recordingPass == nullptr, "RDGBuilder::compile() called from inside a pass setup callback.");
+    if (!isGraphActive() || m_recordingPass != nullptr)
+    {
+        result.status = RDGCompileStatus::ValidationFailed;
+        return result;
+    }
+
+    const RDGCompileInput input{ .passes = m_passes.data,
+                                 .passCount = m_passes.count,
+                                 .textures = m_textures.data,
+                                 .textureCount = m_textures.count,
+                                 .buffers = m_buffers.data,
+                                 .bufferCount = m_buffers.count,
+                                 .accelStructCount = m_accelStructs.count };
+    result.status = compileGraphStageA(input, *m_frameArena, m_compiledGraph);
+    if (result.isSuccess())
+    {
+        result.livePassCount = m_compiledGraph.livePassCount;
+        result.culledPassCount = m_passes.count - m_compiledGraph.livePassCount;
+        result.waveCount = m_compiledGraph.waveCount;
+    }
+    return result;
+}
+
+gp::ConstVectorView<gp::UInt32> RDGBuilder::getPassDependents(const RDGPassHandle pass) const noexcept
+{
+    const RDGPassNode* const node = getPassNode(pass);
+    if (node == nullptr || !node->isLive() || m_compiledGraph.dependents == nullptr)
+    {
+        return {};
+    }
+    return gp::ConstVectorView<gp::UInt32>(m_compiledGraph.dependents + node->csrEdgeOffset, node->csrEdgeCount);
 }
 
 RDGPassNode* RDGBuilder::beginPass(

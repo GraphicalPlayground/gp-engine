@@ -180,6 +180,29 @@ public:
     template <typename InPassData, typename InSetupFn, typename InExecuteFn>
     RDGPassHandle addPass(gp::Name name, RDGPassFlags flags, InSetupFn&& setupFn, InExecuteFn&& executeFn) noexcept;
 
+    /// @section Compilation
+
+    /// @brief Compiles the recorded graph (Stage A): dependency synthesis, dead-pass culling, and scheduling.
+    /// @details Synthesizes RAW/WAW/WAR edges per subresource into a CSR adjacency, culls passes whose output nothing
+    ///          live consumes (roots: `NeverCull`, `Readback`, writes to external or extracted resources), then orders
+    ///          the survivors with a deterministic Kahn sort and assigns wave levels. Results land in each pass node's
+    ///          compiled metadata and in `getCompiledGraph()`. Recompiling the same graph overwrites both.
+    /// @note All compiled tables are carved from the frame arena; zero heap allocations.
+    /// @return Status plus pass, cull, and wave counts.
+    [[nodiscard]] RDGCompileResult compile() noexcept;
+
+    /// @brief Returns the tables produced by the last successful `compile()` (empty otherwise).
+    /// @return Compiled graph view; valid until `endGraph()`.
+    [[nodiscard]] const RDGCompiledGraph& getCompiledGraph() const noexcept
+    {
+        return m_compiledGraph;
+    }
+
+    /// @brief Returns the live passes that must run after `pass`, as declaration indices.
+    /// @param[in] pass Pass handle of the active graph.
+    /// @return Dependent slice of the compiled CSR array (empty if culled, stale, or not compiled).
+    [[nodiscard]] gp::ConstVectorView<gp::UInt32> getPassDependents(RDGPassHandle pass) const noexcept;
+
     /// @section Node Lookup
 
     /// @brief Resolves a pass handle of the active graph to its node.
@@ -336,6 +359,7 @@ private:
     NodeTable<RDGResourceAccessEdge> m_pendingReads{};
     NodeTable<RDGResourceAccessEdge> m_pendingWrites{};
     RDGPassNode* m_recordingPass{ nullptr };
+    RDGCompiledGraph m_compiledGraph{};
     RDGBlackboard m_blackboard{};
 };
 
