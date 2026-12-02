@@ -4,8 +4,8 @@
 
 #include <gtest/gtest.h>
 
-// Include the header for the Convertions utilities
-#include "maths/base/Convertions.hpp"
+// Include the header for the Conversions utilities
+#include "maths/base/Conversions.hpp"
 
 namespace gp::math::convert::tests
 {
@@ -13,7 +13,7 @@ namespace gp::math::convert::tests
 /// @brief Helper constant for exact Gigabyte boundaries in tests
 constexpr UInt64 OneGB = 1024ull * 1024ull * 1024ull;
 
-TEST(ConvertionsTests, BytesToGigabytes)
+TEST(ConversionsTests, BytesToGigabytes)
 {
     EXPECT_EQ(bytesToGigabytes<UInt32>(0ull), 0u);
     EXPECT_EQ(bytesToGigabytes<UInt64>(0ull), 0ull);

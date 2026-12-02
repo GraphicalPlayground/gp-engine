@@ -15,109 +15,6 @@ namespace gp::math
 namespace
 {
 
-/// @brief Returns the `4x4` identity matrix.
-/// @return Identity `Matrix4x4<Float64>`.
-// TODO: Consider moving this to Matrix4x4.hpp as a method.
-[[nodiscard]] constexpr Matrix4x4<gp::Float64> makeIdentity4x4() noexcept
-{
-    Matrix4x4<gp::Float64> m{};
-    m.m00 = 1.0;
-    m.m11 = 1.0;
-    m.m22 = 1.0;
-    m.m33 = 1.0;
-    return m;
-}
-
-/// @brief Multiplies two `4x4` matrices (`result = a * b`).
-/// @param[in] a Left matrix.
-/// @param[in] b Right matrix.
-/// @return Matrix product `a * b`.
-// TODO: Consider moving this to Matrix4x4.hpp as a method.
-[[nodiscard]] constexpr Matrix4x4<gp::Float64>
-    multiply4x4(const Matrix4x4<gp::Float64>& a, const Matrix4x4<gp::Float64>& b) noexcept
-{
-    Matrix4x4<gp::Float64> out{};
-
-    out.m00 = a.m00 * b.m00 + a.m01 * b.m10 + a.m02 * b.m20 + a.m03 * b.m30;
-    out.m01 = a.m00 * b.m01 + a.m01 * b.m11 + a.m02 * b.m21 + a.m03 * b.m31;
-    out.m02 = a.m00 * b.m02 + a.m01 * b.m12 + a.m02 * b.m22 + a.m03 * b.m32;
-    out.m03 = a.m00 * b.m03 + a.m01 * b.m13 + a.m02 * b.m23 + a.m03 * b.m33;
-
-    out.m10 = a.m10 * b.m00 + a.m11 * b.m10 + a.m12 * b.m20 + a.m13 * b.m30;
-    out.m11 = a.m10 * b.m01 + a.m11 * b.m11 + a.m12 * b.m21 + a.m13 * b.m31;
-    out.m12 = a.m10 * b.m02 + a.m11 * b.m12 + a.m12 * b.m22 + a.m13 * b.m32;
-    out.m13 = a.m10 * b.m03 + a.m11 * b.m13 + a.m12 * b.m23 + a.m13 * b.m33;
-
-    out.m20 = a.m20 * b.m00 + a.m21 * b.m10 + a.m22 * b.m20 + a.m23 * b.m30;
-    out.m21 = a.m20 * b.m01 + a.m21 * b.m11 + a.m22 * b.m21 + a.m23 * b.m31;
-    out.m22 = a.m20 * b.m02 + a.m21 * b.m12 + a.m22 * b.m22 + a.m23 * b.m32;
-    out.m23 = a.m20 * b.m03 + a.m21 * b.m13 + a.m22 * b.m23 + a.m23 * b.m33;
-
-    out.m30 = a.m30 * b.m00 + a.m31 * b.m10 + a.m32 * b.m20 + a.m33 * b.m30;
-    out.m31 = a.m30 * b.m01 + a.m31 * b.m11 + a.m32 * b.m21 + a.m33 * b.m31;
-    out.m32 = a.m30 * b.m02 + a.m31 * b.m12 + a.m32 * b.m22 + a.m33 * b.m32;
-    out.m33 = a.m30 * b.m03 + a.m31 * b.m13 + a.m32 * b.m23 + a.m33 * b.m33;
-
-    return out;
-}
-
-/// @brief Multiplies the upper-left `3x3` block of a `4x4` matrix by a 3D column vector (`M * v`).
-/// @param[in] m `4x4` matrix.
-/// @param[in] v 3D column vector.
-/// @return Transformed 3D vector.
-// TODO: Consider moving this to Matrix4x4.hpp as a method.
-[[nodiscard]] constexpr Vector3<gp::Float64>
-    transform3x3(const Matrix4x4<gp::Float64>& m, const Vector3<gp::Float64>& v) noexcept
-{
-    return Vector3<gp::Float64>(
-        m.m00 * v.x + m.m01 * v.y + m.m02 * v.z,
-        m.m10 * v.x + m.m11 * v.y + m.m12 * v.z,
-        m.m20 * v.x + m.m21 * v.y + m.m22 * v.z
-    );
-}
-
-/// @brief Inverts the upper-left `3x3` block of a `4x4` matrix (`m33 = 1.0`).
-/// @param[in] m Source `4x4` matrix with zero translation/perspective rows.
-/// @return Inverted `4x4` matrix, or identity if singular (`|det| <= 1e-18`).
-// TODO: Consider moving this to Matrix4x4.hpp as a method.
-[[nodiscard]] constexpr Matrix4x4<gp::Float64> invert3x3Block(const Matrix4x4<gp::Float64>& m) noexcept
-{
-    const gp::Float64 c00 = m.m11 * m.m22 - m.m12 * m.m21;
-    const gp::Float64 c01 = m.m02 * m.m21 - m.m01 * m.m22;
-    const gp::Float64 c02 = m.m01 * m.m12 - m.m02 * m.m11;
-
-    const gp::Float64 c10 = m.m12 * m.m20 - m.m10 * m.m22;
-    const gp::Float64 c11 = m.m00 * m.m22 - m.m02 * m.m20;
-    const gp::Float64 c12 = m.m02 * m.m10 - m.m00 * m.m12;
-
-    const gp::Float64 c20 = m.m10 * m.m21 - m.m11 * m.m20;
-    const gp::Float64 c21 = m.m01 * m.m20 - m.m00 * m.m21;
-    const gp::Float64 c22 = m.m00 * m.m11 - m.m01 * m.m10;
-
-    const gp::Float64 det = m.m00 * c00 + m.m01 * c10 + m.m02 * c20;
-    if (gp::math::abs(det) <= 1.0e-18)
-    {
-        return makeIdentity4x4();
-    }
-
-    const gp::Float64 invDet = 1.0 / det;
-    Matrix4x4<gp::Float64> inv{};
-    inv.m00 = c00 * invDet;
-    inv.m01 = c01 * invDet;
-    inv.m02 = c02 * invDet;
-
-    inv.m10 = c10 * invDet;
-    inv.m11 = c11 * invDet;
-    inv.m12 = c12 * invDet;
-
-    inv.m20 = c20 * invDet;
-    inv.m21 = c21 * invDet;
-    inv.m22 = c22 * invDet;
-
-    inv.m33 = 1.0;
-    return inv;
-}
-
 /// @brief Global working color space mutex and instance.
 gp::thread::Mutex g_workingColorSpaceMutex{};
 
@@ -366,47 +263,23 @@ void ColorSpace::initializeMatrices() noexcept
 
     if (wXyz.isZero())
     {
-        m_rgbToXyz = makeIdentity4x4();
-        m_xyzToRgb = makeIdentity4x4();
+        m_rgbToXyz = Matrix4x4<gp::Float64>::identity();
+        m_xyzToRgb = Matrix4x4<gp::Float64>::identity();
         return;
     }
 
     // Build unscaled primary matrix P where columns 0, 1, 2 are R_xyz, G_xyz, B_xyz
-    Matrix4x4<gp::Float64> primaries{};
-    primaries.m00 = rXyz.x;
-    primaries.m10 = rXyz.y;
-    primaries.m20 = rXyz.z;
-
-    primaries.m01 = gXyz.x;
-    primaries.m11 = gXyz.y;
-    primaries.m21 = gXyz.z;
-
-    primaries.m02 = bXyz.x;
-    primaries.m12 = bXyz.y;
-    primaries.m22 = bXyz.z;
-
-    primaries.m33 = 1.0;
+    const Matrix3x3<gp::Float64> primaries = Matrix3x3<gp::Float64>::fromColumns(rXyz, gXyz, bXyz);
 
     // Solve for primary scale factors S = P^-1 * W_xyz
-    const Matrix4x4<gp::Float64> invPrimaries = invert3x3Block(primaries);
-    const Vector3<gp::Float64> scale = transform3x3(invPrimaries, wXyz);
+    const Matrix3x3<gp::Float64> invPrimaries = primaries.inversed(Matrix3x3<gp::Float64>::identity(), 1.0e-18);
+    const Vector3<gp::Float64> scale = invPrimaries * wXyz;
 
-    m_rgbToXyz = Matrix4x4<gp::Float64>{};
-    m_rgbToXyz.m00 = primaries.m00 * scale.x;
-    m_rgbToXyz.m10 = primaries.m10 * scale.x;
-    m_rgbToXyz.m20 = primaries.m20 * scale.x;
+    const Matrix3x3<gp::Float64> rgbToXyz3x3 =
+        Matrix3x3<gp::Float64>::fromColumns(rXyz * scale.x, gXyz * scale.y, bXyz * scale.z);
 
-    m_rgbToXyz.m01 = primaries.m01 * scale.y;
-    m_rgbToXyz.m11 = primaries.m11 * scale.y;
-    m_rgbToXyz.m21 = primaries.m21 * scale.y;
-
-    m_rgbToXyz.m02 = primaries.m02 * scale.z;
-    m_rgbToXyz.m12 = primaries.m12 * scale.z;
-    m_rgbToXyz.m22 = primaries.m22 * scale.z;
-
-    m_rgbToXyz.m33 = 1.0;
-
-    m_xyzToRgb = invert3x3Block(m_rgbToXyz);
+    m_rgbToXyz = Matrix4x4<gp::Float64>{ rgbToXyz3x3 };
+    m_xyzToRgb = Matrix4x4<gp::Float64>{ rgbToXyz3x3.inversed(Matrix3x3<gp::Float64>::identity(), 1.0e-18) };
 }
 
 Matrix4x4<gp::Float64> ColorSpaceTransform::calcChromaticAdaptationMatrix(
@@ -415,62 +288,47 @@ Matrix4x4<gp::Float64> ColorSpaceTransform::calcChromaticAdaptationMatrix(
 {
     if (sourceXyz.equals(destXyz, 1.0e-7) || sourceXyz.isZero() || destXyz.isZero())
     {
-        return makeIdentity4x4();
+        return Matrix4x4<gp::Float64>::identity();
     }
 
     if (method == ChromaticAdaptationMethod::None)
     {
-        Matrix4x4<gp::Float64> scaleMat = makeIdentity4x4();
-        scaleMat.m00 = (gp::math::abs(sourceXyz.x) > 1.0e-12) ? (destXyz.x / sourceXyz.x) : 1.0;
-        scaleMat.m11 = (gp::math::abs(sourceXyz.y) > 1.0e-12) ? (destXyz.y / sourceXyz.y) : 1.0;
-        scaleMat.m22 = (gp::math::abs(sourceXyz.z) > 1.0e-12) ? (destXyz.z / sourceXyz.z) : 1.0;
-        return scaleMat;
+        return Matrix4x4<gp::Float64>::scale(
+            (gp::math::abs(sourceXyz.x) > 1.0e-12) ? (destXyz.x / sourceXyz.x) : 1.0,
+            (gp::math::abs(sourceXyz.y) > 1.0e-12) ? (destXyz.y / sourceXyz.y) : 1.0,
+            (gp::math::abs(sourceXyz.z) > 1.0e-12) ? (destXyz.z / sourceXyz.z) : 1.0
+        );
     }
 
-    Matrix4x4<gp::Float64> coneMatrix = makeIdentity4x4();
+    Matrix4x4<gp::Float64> coneMatrix = Matrix4x4<gp::Float64>::identity();
     if (method == ChromaticAdaptationMethod::Bradford)
     {
-        coneMatrix.m00 = 0.8951;
-        coneMatrix.m01 = 0.2664;
-        coneMatrix.m02 = -0.1614;
-
-        coneMatrix.m10 = -0.7502;
-        coneMatrix.m11 = 1.7135;
-        coneMatrix.m12 = 0.0367;
-
-        coneMatrix.m20 = 0.0389;
-        coneMatrix.m21 = -0.0685;
-        coneMatrix.m22 = 1.0296;
+        coneMatrix = Matrix4x4<gp::Float64>{ 0.8951, 0.2664,  -0.1614, 0.0, -0.7502, 1.7135, 0.0367, 0.0,
+                                             0.0389, -0.0685, 1.0296,  0.0, 0.0,     0.0,    0.0,    1.0 };
     }
     else if (method == ChromaticAdaptationMethod::CAT02)
     {
-        coneMatrix.m00 = 0.7328;
-        coneMatrix.m01 = 0.4296;
-        coneMatrix.m02 = -0.1624;
-
-        coneMatrix.m10 = -0.7036;
-        coneMatrix.m11 = 1.6975;
-        coneMatrix.m12 = 0.0061;
-
-        coneMatrix.m20 = 0.0030;
-        coneMatrix.m21 = 0.0136;
-        coneMatrix.m22 = 0.9834;
+        coneMatrix = Matrix4x4<gp::Float64>{ 0.7328, 0.4296, -0.1624, 0.0, -0.7036, 1.6975, 0.0061, 0.0,
+                                             0.0030, 0.0136, 0.9834,  0.0, 0.0,     0.0,    0.0,    1.0 };
     }
     else
     {
-        return makeIdentity4x4();
+        return Matrix4x4<gp::Float64>::identity();
     }
 
-    const Vector3<gp::Float64> srcLms = transform3x3(coneMatrix, sourceXyz);
-    const Vector3<gp::Float64> dstLms = transform3x3(coneMatrix, destXyz);
+    const Vector3<gp::Float64> srcLms = coneMatrix.transformDirection(sourceXyz);
+    const Vector3<gp::Float64> dstLms = coneMatrix.transformDirection(destXyz);
 
-    Matrix4x4<gp::Float64> lmsScale = makeIdentity4x4();
-    lmsScale.m00 = (gp::math::abs(srcLms.x) > 1.0e-12) ? (dstLms.x / srcLms.x) : 1.0;
-    lmsScale.m11 = (gp::math::abs(srcLms.y) > 1.0e-12) ? (dstLms.y / srcLms.y) : 1.0;
-    lmsScale.m22 = (gp::math::abs(srcLms.z) > 1.0e-12) ? (dstLms.z / srcLms.z) : 1.0;
+    const Matrix4x4<gp::Float64> lmsScale = Matrix4x4<gp::Float64>::scale(
+        (gp::math::abs(srcLms.x) > 1.0e-12) ? (dstLms.x / srcLms.x) : 1.0,
+        (gp::math::abs(srcLms.y) > 1.0e-12) ? (dstLms.y / srcLms.y) : 1.0,
+        (gp::math::abs(srcLms.z) > 1.0e-12) ? (dstLms.z / srcLms.z) : 1.0
+    );
 
-    const Matrix4x4<gp::Float64> invConeMatrix = invert3x3Block(coneMatrix);
-    return multiply4x4(invConeMatrix, multiply4x4(lmsScale, coneMatrix));
+    const Matrix4x4<gp::Float64> invConeMatrix{
+        coneMatrix.toMatrix3x3().inversed(Matrix3x3<gp::Float64>::identity(), 1.0e-18)
+    };
+    return invConeMatrix * (lmsScale * coneMatrix);
 }
 
 ColorSpaceTransform::ColorSpaceTransform(
@@ -479,7 +337,7 @@ ColorSpaceTransform::ColorSpaceTransform(
 {
     if (source.equals(destination, 1.0e-7))
     {
-        m_matrix = makeIdentity4x4();
+        m_matrix = Matrix4x4<gp::Float64>::identity();
         return;
     }
 
@@ -488,7 +346,7 @@ ColorSpaceTransform::ColorSpaceTransform(
     const Matrix4x4<gp::Float64> cat = calcChromaticAdaptationMatrix(srcWhiteXyz, dstWhiteXyz, method);
 
     // M = Dst_XyzToRgb * CAT * Src_RgbToXyz
-    m_matrix = multiply4x4(destination.getXyzToRgb(), multiply4x4(cat, source.getRgbToXyz()));
+    m_matrix = destination.getXyzToRgb() * (cat * source.getRgbToXyz());
 }
 
 ColorSpaceTransform::ColorSpaceTransform(const Matrix4x4<gp::Float64>& matrix) noexcept
@@ -497,18 +355,14 @@ ColorSpaceTransform::ColorSpaceTransform(const Matrix4x4<gp::Float64>& matrix) n
 
 LinearColor ColorSpaceTransform::apply(const LinearColor& color) const noexcept
 {
-    const gp::Float64 r = static_cast<gp::Float64>(color.r);
-    const gp::Float64 g = static_cast<gp::Float64>(color.g);
-    const gp::Float64 b = static_cast<gp::Float64>(color.b);
+    const Vector3<gp::Float64> rgb{ static_cast<gp::Float64>(color.r),
+                                    static_cast<gp::Float64>(color.g),
+                                    static_cast<gp::Float64>(color.b) };
+    const Vector3<gp::Float64> out = m_matrix.transformPoint(rgb);
 
-    const gp::Float32 outR =
-        static_cast<gp::Float32>(m_matrix.m00 * r + m_matrix.m01 * g + m_matrix.m02 * b + m_matrix.m03);
-    const gp::Float32 outG =
-        static_cast<gp::Float32>(m_matrix.m10 * r + m_matrix.m11 * g + m_matrix.m12 * b + m_matrix.m13);
-    const gp::Float32 outB =
-        static_cast<gp::Float32>(m_matrix.m20 * r + m_matrix.m21 * g + m_matrix.m22 * b + m_matrix.m23);
-
-    return LinearColor(outR, outG, outB, color.a);
+    return LinearColor(
+        static_cast<gp::Float32>(out.x), static_cast<gp::Float32>(out.y), static_cast<gp::Float32>(out.z), color.a
+    );
 }
 
 }   // namespace gp::math
