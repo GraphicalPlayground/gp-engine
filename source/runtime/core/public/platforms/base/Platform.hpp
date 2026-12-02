@@ -54,6 +54,9 @@
 #ifndef GP_ARCHITECTURE_ARM64
     #define GP_ARCHITECTURE_ARM64           GP_FALSE
 #endif
+#ifndef GP_ARCHITECTURE_WASM
+    #define GP_ARCHITECTURE_WASM            GP_FALSE
+#endif
 
 #if (GP_ARCHITECTURE_X86 + GP_ARCHITECTURE_X64 + GP_ARCHITECTURE_ARM32 + GP_ARCHITECTURE_ARM64 != 1)
     #error "Exactly one architecture must be defined as true!"
