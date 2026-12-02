@@ -8,8 +8,12 @@
 #include "CoreMinimal.hpp"
 #include "maths/base/Constants.hpp"
 #include "maths/base/Scalar.hpp"
-#include "maths/base/Tresholds.hpp"
+#include "maths/base/Thresholds.hpp"
 #include "maths/MathForward.hpp"
+#include "maths/simd/SimdTraits.hpp"
+#include "maths/simd/vector/Vector4D.hpp"
+#include "maths/simd/vector/Vector4F.hpp"
+#include <type_traits>
 
 namespace gp::math
 {
@@ -143,6 +147,13 @@ public:
     /// @return The dot product of this vector and the other vector.
     [[nodiscard]] constexpr T operator|(const Vector2<T>& other) const noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return simd::vectorDot(toSimd(), other.toSimd());
+            }
+        }
         return x * other.x + y * other.y;
     }
 
@@ -150,6 +161,13 @@ public:
     /// @return A vector with all components negated.
     [[nodiscard]] constexpr Vector2<T> operator-() const noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(simd::vectorNeg(toSimd()));
+            }
+        }
         return Vector2<T>(-x, -y);
     }
 
@@ -165,6 +183,13 @@ public:
     /// @return The component-wise sum of this vector and the other vector.
     [[nodiscard]] constexpr Vector2<T> operator+(const Vector2<T>& other) const noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(simd::vectorAdd(toSimd(), other.toSimd()));
+            }
+        }
         return Vector2<T>(x + other.x, y + other.y);
     }
 
@@ -174,7 +199,15 @@ public:
     template <concepts::IsArithmetic U>
     [[nodiscard]] constexpr Vector2<T> operator+(const U bias) const noexcept
     {
-        return Vector2<T>(x + static_cast<T>(bias), y + static_cast<T>(bias));
+        const T scalar = static_cast<T>(bias);
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(simd::vectorAdd(toSimd(), simd::vectorSet(scalar)));
+            }
+        }
+        return Vector2<T>(x + scalar, y + scalar);
     }
 
     /// @brief Component-wise subtraction of another vector from this vector.
@@ -182,6 +215,13 @@ public:
     /// @return The component-wise difference of this vector and the other vector.
     [[nodiscard]] constexpr Vector2<T> operator-(const Vector2<T>& other) const noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(simd::vectorSub(toSimd(), other.toSimd()));
+            }
+        }
         return Vector2<T>(x - other.x, y - other.y);
     }
 
@@ -191,7 +231,15 @@ public:
     template <concepts::IsArithmetic U>
     [[nodiscard]] constexpr Vector2<T> operator-(const U bias) const noexcept
     {
-        return Vector2<T>(x - static_cast<T>(bias), y - static_cast<T>(bias));
+        const T scalar = static_cast<T>(bias);
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(simd::vectorSub(toSimd(), simd::vectorSet(scalar)));
+            }
+        }
+        return Vector2<T>(x - scalar, y - scalar);
     }
 
     /// @brief Component-wise multiplication of this vector with another vector.
@@ -199,6 +247,13 @@ public:
     /// @return The component-wise product of this vector and the other vector.
     [[nodiscard]] constexpr Vector2<T> operator*(const Vector2<T>& other) const noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(simd::vectorMul(toSimd(), other.toSimd()));
+            }
+        }
         return Vector2<T>(x * other.x, y * other.y);
     }
 
@@ -208,7 +263,15 @@ public:
     template <concepts::IsArithmetic U>
     [[nodiscard]] constexpr Vector2<T> operator*(const U scale) const noexcept
     {
-        return Vector2<T>(x * static_cast<T>(scale), y * static_cast<T>(scale));
+        const T scalar = static_cast<T>(scale);
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(simd::vectorMul(toSimd(), simd::vectorSet(scalar)));
+            }
+        }
+        return Vector2<T>(x * scalar, y * scalar);
     }
 
     /// @brief Component-wise division of this vector by another vector.
@@ -216,6 +279,17 @@ public:
     /// @return The component-wise quotient of this vector and the other vector.
     [[nodiscard]] constexpr Vector2<T> operator/(const Vector2<T>& other) const noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(
+                    simd::vectorDiv(
+                        simd::vectorSet(x, y, T{ 1 }, T{ 1 }), simd::vectorSet(other.x, other.y, T{ 1 }, T{ 1 })
+                    )
+                );
+            }
+        }
         return Vector2<T>(x / other.x, y / other.y);
     }
 
@@ -230,6 +304,13 @@ public:
     [[nodiscard]] constexpr Vector2<T> operator/(const U scale) const noexcept
     {
         const T invScale = static_cast<T>(1) / static_cast<T>(scale);
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(simd::vectorMul(toSimd(), simd::vectorSet(invScale)));
+            }
+        }
         return Vector2<T>(x * invScale, y * invScale);
     }
 
@@ -440,6 +521,13 @@ public:
     [[nodiscard]] constexpr bool
         equals(const Vector2<T>& other, const T tolerance = Constants<T>::kindaSmallNumber) const noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return simd::vectorAllNearEqual2(toSimd(), other.toSimd(), tolerance);
+            }
+        }
         return math::abs(x - other.x) <= tolerance && math::abs(y - other.y) <= tolerance;
     }
 
@@ -477,7 +565,7 @@ public:
     /// @brief Checks if the vector is normalized within a given tolerance.
     /// @param[in] tolerance The tolerance for the comparison.
     /// @return True if the vector is normalized within the tolerance, false otherwise.
-    [[nodiscard]] constexpr bool isNormalized(const T tolerance = Tresholds<T>::vectorNormalized) const noexcept
+    [[nodiscard]] constexpr bool isNormalized(const T tolerance = Thresholds<T>::vectorNormalized) const noexcept
     {
         return isUnit(tolerance);
     }
@@ -523,6 +611,13 @@ public:
     /// @return A vector containing the minimum of each component between this vector and the other vector.
     [[nodiscard]] constexpr Vector2<T> getComponentMin(const Vector2<T>& other) const noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(simd::vectorMin(toSimd(), other.toSimd()));
+            }
+        }
         return Vector2<T>(math::min(x, other.x), math::min(y, other.y));
     }
 
@@ -531,6 +626,13 @@ public:
     /// @return A vector containing the maximum of each component between this vector and the other vector.
     [[nodiscard]] constexpr Vector2<T> getComponentMax(const Vector2<T>& other) const noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(simd::vectorMax(toSimd(), other.toSimd()));
+            }
+        }
         return Vector2<T>(math::max(x, other.x), math::max(y, other.y));
     }
 
@@ -540,6 +642,13 @@ public:
     /// other vector.
     [[nodiscard]] constexpr Vector2<T> getComponentAbsMin(const Vector2<T>& other) const noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(simd::vectorMin(simd::vectorAbs(toSimd()), simd::vectorAbs(other.toSimd())));
+            }
+        }
         return Vector2<T>(math::min(math::abs(x), math::abs(other.x)), math::min(math::abs(y), math::abs(other.y)));
     }
 
@@ -549,6 +658,13 @@ public:
     /// other vector.
     [[nodiscard]] constexpr Vector2<T> getComponentAbsMax(const Vector2<T>& other) const noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(simd::vectorMax(simd::vectorAbs(toSimd()), simd::vectorAbs(other.toSimd())));
+            }
+        }
         return Vector2<T>(math::max(math::abs(x), math::abs(other.x)), math::max(math::abs(y), math::abs(other.y)));
     }
 
@@ -556,6 +672,13 @@ public:
     /// @return A vector with the absolute values of each component of this vector.
     [[nodiscard]] constexpr Vector2<T> getAbsolute() const noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(simd::vectorAbs(toSimd()));
+            }
+        }
         return Vector2<T>(math::abs(x), math::abs(y));
     }
 
@@ -563,6 +686,13 @@ public:
     /// @return The length of the vector.
     [[nodiscard]] constexpr T length() const noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return simd::vectorLength(toSimd());
+            }
+        }
         return math::sqrt(lengthSquared());
     }
 
@@ -570,6 +700,13 @@ public:
     /// @return The squared length of the vector.
     [[nodiscard]] constexpr T lengthSquared() const noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return simd::vectorLengthSquared(toSimd());
+            }
+        }
         return x * x + y * y;
     }
 
@@ -723,7 +860,33 @@ public:
     [[nodiscard]] constexpr static inline Vector2<T>
         clamp(const Vector2<T>& value, const Vector2<T>& minVec, const Vector2<T>& maxVec) noexcept
     {
+        if !consteval
+        {
+            if constexpr (std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+            {
+                return fromSimd(simd::vectorClamp(value.toSimd(), minVec.toSimd(), maxVec.toSimd()));
+            }
+        }
         return Vector2<T>(math::clamp(value.x, minVec.x, maxVec.x), math::clamp(value.y, minVec.y, maxVec.y));
+    }
+
+    /// @brief Converts this packed 2D vector to a register-resident SIMD 4-lane vector `(x, y, 0, 0)`.
+    /// @return SIMD vector with `x` and `y` loaded and `z = w = 0`.
+    [[nodiscard]] typename simd::SimdTraits<T>::Vector4 toSimd() const noexcept
+        requires(std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+    {
+        return simd::vectorSet(x, y, T{ 0 }, T{ 0 });
+    }
+
+    /// @brief Constructs a packed `Vector2<T>` from the `x` and `y` lanes of a SIMD vector.
+    /// @param[in] v Source SIMD 4-lane vector.
+    /// @return Packed `Vector2<T>` containing `(v.x, v.y)`.
+    [[nodiscard]] static Vector2<T> fromSimd(simd::Arg<typename simd::SimdTraits<T>::Vector4> v) noexcept
+        requires(std::is_same_v<T, gp::Float32> || std::is_same_v<T, gp::Float64>)
+    {
+        Vector2<T> out{};
+        simd::vectorStore2(v, &out.x);
+        return out;
     }
 };
 

@@ -2,7 +2,7 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-#include "maths/base/Convertions.hpp"
+#include "maths/base/Conversions.hpp"
 #include "maths/base/Scalar.hpp"
 #include "memory/MemoryConstants.hpp"
 #include "platforms/base/PlatformMemory.hpp"
