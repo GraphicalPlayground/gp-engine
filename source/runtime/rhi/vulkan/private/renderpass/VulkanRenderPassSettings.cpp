@@ -22,7 +22,7 @@ gp::console::AutoConsoleVariable<gp::Int32> g_cvarInputAttachmentShaderRead(
 
 gp::console::AutoConsoleVariable<gp::Int32> g_cvarDynamicRendering(
     "r.Vulkan.DynamicRendering",
-    0,
+    1,
     "Records passes through VK_KHR_dynamic_rendering instead of render pass and framebuffer objects when supported.",
     gp::console::ConsoleVarFlags::RenderThreadSafe
 );
