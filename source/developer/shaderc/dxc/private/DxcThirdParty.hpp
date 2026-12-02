@@ -13,6 +13,7 @@
     #pragma clang diagnostic ignored "-Wsign-conversion"
     #pragma clang diagnostic ignored "-Wnon-virtual-dtor"
     #pragma clang diagnostic ignored "-Wlanguage-extension-token"
+    #pragma clang diagnostic ignored "-Wmicrosoft-enum-value"
     #pragma clang diagnostic ignored "-Wzero-as-null-pointer-constant"
     #pragma clang diagnostic ignored "-Wunused-parameter"
 #elif defined(__GNUC__)
