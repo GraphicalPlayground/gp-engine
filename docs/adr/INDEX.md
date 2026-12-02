@@ -297,15 +297,17 @@ lock-free architectures.
   > in `gp::core`, pairing a 16-byte dual-counter reference controller wired to
   > `gp::RefCountThreadSafety` with single-allocation in-place construction and engine-allocator
   > integration.
-- [**ADR-0062**: Specialized Associative Map Trio (`gp::Map`, `gp::CompactMap`, `gp::SparseMap`)](
-  ./ADR-0062.md)
-  > Establishes three specialized associative hash-map families in `gp::core`, each paired with a
-  > duplicate-key multi-map variant: flat SIMD SwissTable (`gp::Map` / `gp::MultiMap`), dense-array
-  > plus open-addressed index (`gp::CompactMap` / `gp::CompactMultiMap`), and `BitArray`-backed
-  > sparse slot pooling with bucket chaining (`gp::SparseMap` / `gp::SparseMultiMap`). All six
-  > containers integrate sized `gp::concepts::IsAllocator` arenas ([ADR-0042](./ADR-0042.md)),
-  > separate `InHash` / `InEqual` / `InAllocator` template parameters, and zero-allocation
-  > heterogeneous lookup over `gp::hashing::hashOf`.
+- [**ADR-0062**: Specialized Associative Map and Set Trios (`gp::Map`, `gp::Set`, `Compact*`,
+  `Sparse*`)](./ADR-0062.md)
+  > Establishes three specialized associative hash-container topologies in `gp::core` for both
+  > key-value maps and key-only sets, each paired with a duplicate-key multi variant (twelve
+  > containers total): flat SIMD SwissTable (`gp::Map`, `gp::MultiMap`, `gp::Set`, `gp::MultiSet`),
+  > dense array plus 5-byte/slot open-addressed index (`gp::CompactMap`, `gp::CompactMultiMap`,
+  > `gp::CompactSet`, `gp::CompactMultiSet`), and `BitWord`-masked sparse slot pooling with bucket
+  > chaining (`gp::SparseMap`, `gp::SparseMultiMap`, `gp::SparseSet`, `gp::SparseMultiSet`). All
+  > twelve containers integrate sized `gp::concepts::IsAllocator` arenas
+  > ([ADR-0042](./ADR-0042.md)), separate `InHash` / `InEqual` / `InAllocator` template parameters,
+  > and zero-allocation heterogeneous lookup over `gp::hashing::hashOf`.
 
 ### Math & Core Types
 
