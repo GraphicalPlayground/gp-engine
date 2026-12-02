@@ -44,6 +44,20 @@ void RDGBuilder::endGraph() noexcept
         return;
     }
 
+    GP_CHECKF(m_recordingPass == nullptr, "RDGBuilder::endGraph() called from inside a pass setup callback.");
+    for (gp::UInt32 i = 0u; i < m_passes.count; ++i)
+    {
+        RDGPassNode& pass = m_passes.data[i];
+        if (pass.destroyPayloadFn != nullptr)
+        {
+            pass.destroyPayloadFn(pass.payload);
+            pass.destroyPayloadFn = nullptr;
+        }
+    }
+    destroyNodes(m_passes);
+    destroyNodes(m_pendingReads);
+    destroyNodes(m_pendingWrites);
+    m_recordingPass = nullptr;
     destroyNodes(m_textures);
     destroyNodes(m_buffers);
     destroyNodes(m_accelStructs);
@@ -287,6 +301,90 @@ const RDGViewNode* RDGBuilder::getViewNode(const RDGSRVHandle srv) const noexcep
 const RDGViewNode* RDGBuilder::getViewNode(const RDGUAVHandle uav) const noexcept
 {
     return isLiveHandle(uav, m_views.count) ? findViewNode(uav.getIndex(), true) : nullptr;
+}
+
+const RDGPassNode* RDGBuilder::getPassNode(const RDGPassHandle pass) const noexcept
+{
+    return isLiveHandle(pass, m_passes.count) ? &m_passes.data[pass.getIndex()] : nullptr;
+}
+
+RDGPassNode* RDGBuilder::beginPass(
+    const gp::Name name, const RDGPassFlags flags, const gp::USize payloadSize, const gp::USize payloadAlignment
+) noexcept
+{
+    GP_CHECKF(isGraphActive(), "RDGBuilder::addPass() called before beginGraph().");
+    GP_CHECKF(m_recordingPass == nullptr, "RDGBuilder::addPass() called from inside another pass setup callback.");
+    if (!isGraphActive() || m_recordingPass != nullptr)
+    {
+        return nullptr;
+    }
+
+    // Payload first: if the node append then fails, the payload block is simply reclaimed with the arena.
+    const gp::UInt32 alignment = static_cast<gp::UInt32>(
+        payloadAlignment > gp::memory::kMinimumAlignment ? payloadAlignment : gp::memory::kMinimumAlignment
+    );
+    void* const payload = m_frameArena->allocate(payloadSize, alignment);
+    GP_CHECKF(payload != nullptr, "RDGBuilder frame arena exhausted while allocating a pass payload.");
+    if (payload == nullptr)
+    {
+        return nullptr;
+    }
+
+    RDGPassNode* const pass = appendNode(m_passes);
+    if (pass == nullptr)
+    {
+        return nullptr;
+    }
+
+    pass->name = name;
+    pass->flags = flags;
+    pass->handle = RDGPassHandle::make(m_passes.count - 1u, m_graphEpoch);
+    pass->payload = payload;
+
+    m_pendingReads.count = 0u;
+    m_pendingWrites.count = 0u;
+    m_recordingPass = pass;
+    return pass;
+}
+
+RDGPassHandle RDGBuilder::endPass(RDGPassNode& pass) noexcept
+{
+    m_recordingPass = nullptr;
+
+    // Freeze the pending edges into exactly-sized slices; the scratch tables are reused by the next pass.
+    const auto freezeEdges =
+        [this, &pass](const NodeTable<RDGResourceAccessEdge>& pending) -> gp::ConstVectorView<RDGResourceAccessEdge>
+    {
+        if (pending.count == 0u)
+        {
+            return {};
+        }
+
+        RDGResourceAccessEdge* const edges = static_cast<RDGResourceAccessEdge*>(m_frameArena->allocate(
+            static_cast<gp::USize>(pending.count) * sizeof(RDGResourceAccessEdge), gp::memory::kMinimumAlignment
+        ));
+        GP_CHECKF(edges != nullptr, "RDGBuilder frame arena exhausted while freezing pass edges.");
+        if (edges == nullptr)
+        {
+            pass.hasValidationError = true;
+            return {};
+        }
+
+        for (gp::UInt32 i = 0u; i < pending.count; ++i)
+        {
+            edges[i] = pending.data[i];
+        }
+        return gp::ConstVectorView<RDGResourceAccessEdge>(edges, pending.count);
+    };
+
+    pass.reads = freezeEdges(m_pendingReads);
+    pass.writes = freezeEdges(m_pendingWrites);
+    return pass.handle;
+}
+
+RDGResourceAccessEdge* RDGBuilder::appendPendingEdge(const bool isWrite) noexcept
+{
+    return appendNode(isWrite ? m_pendingWrites : m_pendingReads);
 }
 
 template <typename InNodeType>

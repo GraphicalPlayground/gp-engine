@@ -4,6 +4,9 @@
 
 #pragma once
 
+#include "concepts/Construction.hpp"
+#include "concepts/Functional.hpp"
+#include "concepts/Memory.hpp"
 #include "containers/strings/Name.hpp"
 #include "core/ResourceForward.hpp"
 #include "CoreMinimal.hpp"
@@ -12,11 +15,16 @@
 #include "RDGBlackboard.hpp"
 #include "RDGForward.hpp"   // IWYU pragma: export
 #include "RDGHandle.hpp"
+#include "RDGPass.hpp"
+#include "RDGPassBuilder.hpp"
 #include "RDGResources.hpp"
 #include "resources/BufferDesc.hpp"
 #include "resources/TextureDesc.hpp"
 #include "sync/SyncEnums.hpp"
 #include "views/ViewDesc.hpp"
+#include <new>   // IWYU pragma: keep
+#include <type_traits>
+#include <utility>
 
 namespace gp::rdg
 {
@@ -156,7 +164,28 @@ public:
     /// @return Valid UAV handle, or invalid on stale handle, mismatched descriptor, or arena exhaustion.
     [[nodiscard]] RDGUAVHandle createUAV(RDGBufferHandle buffer, const rhi::view::ViewDesc& desc) noexcept;
 
+    /// @section Pass Registration
+
+    /// @brief Registers a pass, runs its setup callback immediately, and stores its payload in the frame arena.
+    /// @details `InPassData` is value-initialized in the frame arena next to a by-value copy of `executeFn`, then
+    ///          `setupFn(passBuilder, passData)` declares the pass's resource edges and fills `passData`. The execute
+    ///          callable is reached later through a stateless trampoline; a non-trivially destructible payload gets a
+    ///          destroy trampoline run by execution or, at the latest, by `endGraph()`. Zero heap allocations.
+    /// @note Not re-entrant: calling `addPass()` from inside a setup callback is rejected.
+    /// @param[in] name Interned diagnostic name.
+    /// @param[in] flags Execution domain and scheduling flags.
+    /// @param[in] setupFn Callable invoked once as `setupFn(RDGPassBuilder&, InPassData&)`.
+    /// @param[in] executeFn Const callable invoked as `executeFn(const RDGPassExecutionContext&, const InPassData&)`.
+    /// @return Valid pass handle, or invalid if no graph is active, setup is re-entered, or the arena is exhausted.
+    template <typename InPassData, typename InSetupFn, typename InExecuteFn>
+    RDGPassHandle addPass(gp::Name name, RDGPassFlags flags, InSetupFn&& setupFn, InExecuteFn&& executeFn) noexcept;
+
     /// @section Node Lookup
+
+    /// @brief Resolves a pass handle of the active graph to its node.
+    /// @param[in] pass Handle to resolve.
+    /// @return Node pointer, or `nullptr` (with `GP_CHECKF` under validation) if stale or out of range.
+    [[nodiscard]] const RDGPassNode* getPassNode(RDGPassHandle pass) const noexcept;
 
     /// @brief Resolves a texture handle of the active graph to its node.
     /// @param[in] texture Handle to resolve.
@@ -234,6 +263,13 @@ public:
         return m_accelStructs.count;
     }
 
+    /// @brief Returns the number of registered passes.
+    /// @return Pass node count.
+    [[nodiscard]] gp::UInt32 getPassCount() const noexcept
+    {
+        return m_passes.count;
+    }
+
     /// @brief Returns the number of registered SRV and UAV nodes.
     /// @return View node count.
     [[nodiscard]] gp::UInt32 getViewCount() const noexcept
@@ -242,6 +278,8 @@ public:
     }
 
 private:
+    friend class RDGPassBuilder;
+
     /// @brief Geometrically growing node array whose storage is carved from the frame arena.
     /// @details Growth move-constructs into a fresh arena block, destroys the old elements, and abandons the old block
     ///          to be reclaimed on arena reset.
@@ -273,6 +311,19 @@ private:
     /// @brief Shared implementation behind both `getViewNode` overloads.
     [[nodiscard]] const RDGViewNode* findViewNode(gp::UInt32 index, bool expectUAV) const noexcept;
 
+    /// @brief Appends a pass node with `payloadSize` bytes of uninitialized payload storage and opens its setup scope.
+    /// @return Pass node with `payload` pointing at the storage, or `nullptr` on failure.
+    [[nodiscard]] RDGPassNode*
+        beginPass(gp::Name name, RDGPassFlags flags, gp::USize payloadSize, gp::USize payloadAlignment) noexcept;
+
+    /// @brief Freezes the pending edges of `pass` into exactly-sized arena slices and closes its setup scope.
+    /// @return Handle of `pass`.
+    RDGPassHandle endPass(RDGPassNode& pass) noexcept;
+
+    /// @brief Appends an uninitialized edge to the pending read or write list of the pass being set up.
+    /// @return Edge pointer, or `nullptr` on arena exhaustion.
+    [[nodiscard]] RDGResourceAccessEdge* appendPendingEdge(bool isWrite) noexcept;
+
 private:
     gp::memory::IAllocator* m_frameArena{ nullptr };
     gp::UInt64 m_frameIndex{ 0ULL };
@@ -281,7 +332,47 @@ private:
     NodeTable<RDGBufferNode> m_buffers{};
     NodeTable<RDGAccelStructNode> m_accelStructs{};
     NodeTable<RDGViewNode> m_views{};
+    NodeTable<RDGPassNode> m_passes{};
+    NodeTable<RDGResourceAccessEdge> m_pendingReads{};
+    NodeTable<RDGResourceAccessEdge> m_pendingWrites{};
+    RDGPassNode* m_recordingPass{ nullptr };
     RDGBlackboard m_blackboard{};
 };
+
+template <typename InPassData, typename InSetupFn, typename InExecuteFn>
+RDGPassHandle RDGBuilder::addPass(
+    const gp::Name name, const RDGPassFlags flags, InSetupFn&& setupFn, InExecuteFn&& executeFn
+) noexcept
+{
+    using ExecuteFnType = std::remove_cvref_t<InExecuteFn>;
+    using PayloadType = detail::RDGPassPayload<InPassData, ExecuteFnType>;
+    static_assert(gp::concepts::IsDefaultConstructible<InPassData>, "RDG pass data must be default-constructible.");
+    static_assert(
+        gp::concepts::IsInvocable<InSetupFn&, RDGPassBuilder&, InPassData&>,
+        "RDG setup callback must be invocable as setupFn(RDGPassBuilder&, PassData&)."
+    );
+    static_assert(
+        gp::concepts::IsInvocable<const ExecuteFnType&, const RDGPassExecutionContext&, const InPassData&>,
+        "RDG execute callback must be const-invocable as executeFn(const RDGPassExecutionContext&, const PassData&)."
+    );
+
+    RDGPassNode* const pass = beginPass(name, flags, sizeof(PayloadType), alignof(PayloadType));
+    if (pass == nullptr)
+    {
+        return RDGPassHandle::invalid();
+    }
+
+    PayloadType* const payload = ::new (pass->payload) PayloadType(std::forward<InExecuteFn>(executeFn));
+    pass->passData = &payload->passData;
+    pass->executeFn = &PayloadType::execute;
+    if constexpr (!gp::concepts::IsTriviallyDestructible<PayloadType>)
+    {
+        pass->destroyPayloadFn = &PayloadType::destroy;
+    }
+
+    RDGPassBuilder passBuilder(*this, *pass);
+    setupFn(passBuilder, payload->passData);
+    return endPass(*pass);
+}
 
 }   // namespace gp::rdg
