@@ -24,9 +24,9 @@ namespace gp::rdg
 /// @brief Per-frame Render Dependency Graph builder (Phase 1: setup-phase resource registration).
 /// @details Every node table and the blackboard live exclusively in the caller-provided frame arena, so registration
 ///          performs zero heap allocations. `endGraph()` runs the few non-trivial node destructors; the arena itself is
-///          reclaimed by the caller with a single reset. Each `beginGraph()` advances a 12-bit graph epoch embedded in every returned handle, so a
-///          handle carried over from a previous frame is rejected in O(1) by `GP_CHECKF` instead of silently aliasing a
-///          different node.
+///          reclaimed by the caller with a single reset. Each `beginGraph()` advances a 12-bit graph epoch embedded in
+///          every returned handle, so a handle carried over from a previous frame is rejected in O(1) by `GP_CHECKF`
+///          instead of silently aliasing a different node.
 /// @note Not thread-safe. Populated on the render thread during the single-threaded setup phase.
 class GP_RDG_API RDGBuilder final
 {
