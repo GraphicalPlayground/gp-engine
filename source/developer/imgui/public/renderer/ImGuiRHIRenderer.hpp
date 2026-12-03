@@ -69,9 +69,10 @@ public:
 
     /// @brief Raster phase: records the ImGui draw commands into the currently open render pass.
     /// @note `drawData` must be the one passed to the preceding `prepareDrawData()` call of this frame.
-    /// @param[in,out] cmdList Immediate command list with an open render pass.
+    /// @note Records draws only, so any command list works, including an RDG worker list recording off-thread.
+    /// @param[in,out] cmdList Command list with an open render pass.
     /// @param[in] drawData Value of `ImGui::GetDrawData()`.
-    void drawInRenderPass(gp::rhi::command::CommandListImmediate& cmdList, ImDrawData* drawData) noexcept;
+    void drawInRenderPass(gp::rhi::command::CommandList& cmdList, ImDrawData* drawData) noexcept;
 
     /// @brief Convenience: `prepareDrawData()` + own `LoadStore` render pass on `renderTarget` + `drawInRenderPass()`.
     /// @note `renderTarget` must already be in the `RTV` access state; no render pass may be open.
@@ -128,22 +129,22 @@ private:
     ) noexcept;
 
     /// @brief Binds PSO, viewport, vertex stream and projection globals.
-    /// @param[in,out] cmdList Immediate command list.
+    /// @param[in,out] cmdList Command list with an open render pass.
     /// @param[in] drawData Draw data providing display rectangle and framebuffer scale.
     /// @param[in] framebufferWidth Render target width in pixels.
     /// @param[in] framebufferHeight Render target height in pixels.
     void setupRenderState(
-        gp::rhi::command::CommandListImmediate& cmdList,
+        gp::rhi::command::CommandList& cmdList,
         const ImDrawData* drawData,
         gp::UInt32 framebufferWidth,
         gp::UInt32 framebufferHeight
     ) noexcept;
 
     /// @brief Returns a PSO compatible with the open render pass, creating it on first use or on a format change.
-    /// @param[in,out] cmdList Immediate command list with an open render pass.
+    /// @param[in,out] cmdList Command list with an open render pass.
     /// @return Pipeline state, or `nullptr` on failure.
     [[nodiscard]] gp::rhi::pipeline::GraphicsPipelineState*
-        acquirePipelineState(gp::rhi::command::CommandListImmediate& cmdList) noexcept;
+        acquirePipelineState(gp::rhi::command::CommandList& cmdList) noexcept;
 
 private:
     ImGuiContext* m_context{ nullptr };
