@@ -680,6 +680,11 @@ TEST(VulkanExtensionsTest, FeatureGatedExtensionsChainIntoFeatures2AndDeviceCrea
     descIndexingFeatures->descriptorBindingPartiallyBound = VK_TRUE;
     descIndexingFeatures->descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
     descIndexingFeatures->descriptorBindingVariableDescriptorCount = VK_TRUE;
+    descIndexingFeatures->descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+    descIndexingFeatures->descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
+    descIndexingFeatures->descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
+    descIndexingFeatures->descriptorBindingUniformTexelBufferUpdateAfterBind = VK_TRUE;
+    descIndexingFeatures->descriptorBindingStorageTexelBufferUpdateAfterBind = VK_TRUE;
 
     reinterpret_cast<VkPhysicalDeviceMaintenance4Features*>(
         findInPNextChainMutable(features2.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES)
@@ -847,6 +852,11 @@ TEST(VulkanExtensionsTest, PromotedExtensionsPopulateFlagsFromCoreFeaturesAndOrd
     core12.descriptorBindingPartiallyBound = VK_TRUE;
     core12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
     core12.descriptorBindingVariableDescriptorCount = VK_TRUE;
+    core12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+    core12.descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
+    core12.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
+    core12.descriptorBindingUniformTexelBufferUpdateAfterBind = VK_TRUE;
+    core12.descriptorBindingStorageTexelBufferUpdateAfterBind = VK_TRUE;
 
     VkPhysicalDeviceVulkan13Features core13 =
         zeroVulkanStruct<VkPhysicalDeviceVulkan13Features>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
