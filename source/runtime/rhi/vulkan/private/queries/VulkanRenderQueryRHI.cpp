@@ -82,6 +82,39 @@ bool getVulkanRenderQueryResult(
     return false;
 }
 
+bool getVulkanRenderQueryRawResult(
+    sync::RenderQuery* const renderQuery, gp::UInt64& outResult, const bool wait
+) noexcept
+{
+    GP_CHECK(renderQuery != nullptr);
+    VulkanRenderQuery* const query = static_cast<VulkanRenderQuery*>(renderQuery);
+
+    if (!query->syncPoint.isValid())
+    {
+        outResult = 0u;
+        return false;
+    }
+
+    if (!query->syncPoint->isComplete())
+    {
+        if (!wait)
+        {
+            return false;
+        }
+        query->syncPoint->wait();
+    }
+
+    GP_CHECK(query->syncPoint->isComplete());
+    if (query->getQueryType() == sync::RenderQueryType::Occlusion ||
+        query->getQueryType() == sync::RenderQueryType::AbsoluteTime)
+    {
+        outResult = query->result;
+        return true;
+    }
+
+    return false;
+}
+
 void beginVulkanRenderQueryTopOfPipe(command::CommandListBase& cmdList, sync::RenderQuery* const renderQuery) noexcept
 {
     if (cmdList.isBottomOfPipe())

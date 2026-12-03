@@ -37,6 +37,14 @@ namespace gp::rhi::vulkan
     sync::RenderQuery* renderQuery, gp::UInt64& outResult, bool wait, gp::Float32 timestampPeriod
 ) noexcept;
 
+/// @brief Reads the raw result of a render query (unscaled GPU ticks for `AbsoluteTime`, sample count for `Occlusion`).
+/// @param[in] renderQuery Query created by `createVulkanRenderQuery()` and ended at least once.
+/// @param[out] outResult Receives the raw 64-bit value; set to 0 when the query was never used.
+/// @param[in] wait True to block until the result is available.
+/// @return True when `outResult` holds the result.
+[[nodiscard]] GP_RHI_VULKAN_API bool
+    getVulkanRenderQueryRawResult(sync::RenderQuery* renderQuery, gp::UInt64& outResult, bool wait) noexcept;
+
 /// @brief Begins a render query from the top of the pipe.
 /// @details Runs on the graphics context now when the command list is at the bottom of the pipe, otherwise enqueues
 ///          the command.
