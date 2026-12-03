@@ -5,6 +5,7 @@
 #pragma once
 
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
+#include "SceneRenderView.hpp"
 
 namespace gp::hal::input
 {
@@ -25,6 +26,12 @@ struct OrbitMat4
 /// @param[in] rhs Right-hand matrix.
 /// @return Product matrix `lhs * rhs`.
 [[nodiscard]] OrbitMat4 multiplyMat4(const OrbitMat4& lhs, const OrbitMat4& rhs) noexcept;
+
+/// @brief Inverts a general 4x4 matrix by cofactor expansion (adjugate / determinant).
+/// @param[in] matrix Matrix to invert.
+/// @param[out] outInverse Receives the inverse; untouched when @p matrix is singular.
+/// @return True if the determinant was non-zero.
+[[nodiscard]] bool invertMat4(const OrbitMat4& matrix, OrbitMat4& outInverse) noexcept;
 
 /// @brief Builds a Y-axis rotation matrix.
 /// @param[in] angleRadians Rotation angle in radians.
@@ -114,6 +121,9 @@ struct SandboxScene
 
     /// @brief True when wireframe rasterization is active (`Space` toggles).
     bool isWireframe{ false };
+
+    /// @brief Deferred buffer shown in the viewport instead of the lit image (`Off`: normal output).
+    gp::renderer::BufferVisualization bufferVisualization{ gp::renderer::BufferVisualization::Off };
 };
 
 }   // namespace gp::editor
