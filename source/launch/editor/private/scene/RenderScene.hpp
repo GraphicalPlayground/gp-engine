@@ -10,22 +10,15 @@
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/Texture.hpp"               // IWYU pragma: keep
 #include "SandboxScene.hpp"
+#include "SceneRenderView.hpp"                 // IWYU pragma: keep
 
 namespace gp::editor
 {
 
-/// @brief Interleaved vertex record consumed by `Mesh.hlsl` (`0`: position, `1`: normal, `2`: texcoord).
-struct MeshVertex
-{
-    gp::Float32 position[3];
-    gp::Float32 normal[3];
-    gp::Float32 uv[2];
-};
-
 /// @brief One GPU-resident draw-ready mesh (a single glTF primitive): its own vertex and `UInt32` index buffers.
 struct RenderMesh
 {
-    /// @brief Vertex buffer of `MeshVertex` records.
+    /// @brief Vertex buffer of `renderer::SceneVertex` records.
     gp::rhi::resource::BufferRef vertexBuffer{};
 
     /// @brief Triangle-list index buffer (`UInt32`).
@@ -41,7 +34,7 @@ struct RenderMesh
     gp::UInt32 materialIndex{ 0u };
 };
 
-/// @brief Minimal metallic-roughness material subset: base color only, plus the alpha-mask cutoff.
+/// @brief Minimal glTF metallic-roughness material: base color, metallic / roughness, and the alpha-mask cutoff.
 struct RenderMaterial
 {
     /// @brief Linear RGBA multiplier applied to the base color texture.
@@ -49,6 +42,15 @@ struct RenderMaterial
 
     /// @brief Index into `RenderScene::textures` (`RenderScene::kWhiteTextureIndex` when untextured).
     gp::UInt32 baseColorTextureIndex{ 0u };
+
+    /// @brief Multiplier of the metallic channel (glTF default `1`).
+    gp::Float32 metallicFactor{ 1.0f };
+
+    /// @brief Multiplier of the roughness channel (glTF default `1`).
+    gp::Float32 roughnessFactor{ 1.0f };
+
+    /// @brief Index into `RenderScene::textures` of the metallic (B) / roughness (G) texture (white when absent).
+    gp::UInt32 metallicRoughnessTextureIndex{ 0u };
 
     /// @brief Alpha below which fragments are discarded (`0` = opaque / blend materials, nothing is clipped).
     gp::Float32 alphaCutoff{ 0.0f };
@@ -87,7 +89,7 @@ struct RenderScene
     /// @brief Materials referenced by `RenderMesh::materialIndex`.
     gp::Vector<RenderMaterial> materials{};
 
-    /// @brief Shader-readable textures referenced by `RenderMaterial::baseColorTextureIndex`.
+    /// @brief Shader-readable textures referenced by the `RenderMaterial` texture indices.
     gp::Vector<gp::rhi::resource::TextureRef> textures{};
 
     /// @brief Column-major world matrix of each instance.
