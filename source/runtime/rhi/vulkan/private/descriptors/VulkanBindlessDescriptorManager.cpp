@@ -57,9 +57,13 @@ bool VulkanBindlessDescriptorManager::initialize() noexcept
     {
         return true;
     }
-    if ((m_device.getHandle() == VK_NULL_HANDLE) || (dynamic_api::vkCreateDescriptorSetLayout == nullptr) ||
-        (m_device.getOptionalExtensions().hasEXTDescriptorIndexing == 0u))
+    if ((m_device.getHandle() == VK_NULL_HANDLE) || (dynamic_api::vkCreateDescriptorSetLayout == nullptr))
     {
+        return false;
+    }
+    if (m_device.getOptionalExtensions().hasEXTDescriptorIndexing == 0u)
+    {
+        GP_LOG_WARNING(LogVulkanRHI, "Bindless heap disabled: the device lacks the descriptor indexing features.");
         return false;
     }
     if (m_device.getLimits().maxBoundDescriptorSets <= kSetIndex)

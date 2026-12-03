@@ -6,8 +6,8 @@
 
 #include "allocators/DescriptorAllocator.hpp"
 #include "containers/arrays/Array.hpp"
-#include "CoreMinimal.hpp"   // IWYU pragma: keep
-#include "descriptors/VulkanDescriptorSetsTypes.hpp"
+#include "CoreMinimal.hpp"                             // IWYU pragma: keep
+#include "descriptors/VulkanDescriptorSetsTypes.hpp"   // IWYU pragma: keep
 #include "RHIVulkan.hpp"
 #include "threading/sync/Mutex.hpp"
 #include "views/DescriptorHandle.hpp"
@@ -32,7 +32,7 @@ namespace gp::rhi::vulkan
 ///
 ///          Each resource owns a slot from the start to the end of its life; a shader reaches it by the slot index the
 ///          command context writes into its packed globals. The set sits after the per-stage sets
-///          (`kSetIndex = kVulkanMaxNumDescriptorStages`), so every pipeline layout pads the gap with an empty layout,
+///          (`kSetIndex = Stage::NumGraphicsStages`), so every pipeline layout pads the gap with an empty layout,
 ///          and it is bound once per pipeline bind.
 ///
 ///          The design mirrors the slot model of a descriptor-buffer heap, so a later port to
@@ -41,8 +41,12 @@ namespace gp::rhi::vulkan
 class GP_RHI_VULKAN_API VulkanBindlessDescriptorManager final
 {
 public:
-    /// @brief Descriptor set index of the bindless heap in every pipeline layout.
-    static constexpr gp::UInt32 kSetIndex = static_cast<gp::UInt32>(kVulkanMaxNumDescriptorStages);
+    /// @brief Descriptor set index of the bindless heap in every pipeline layout: the first set after the graphics
+    ///        stages' own sets (compute uses set 0 only).
+    /// @note Must equal `VulkanShaderFormat::kBindlessDescriptorSet`, which shaders hard-code as `[[vk::binding(b,
+    /// 5)]]`.
+    static constexpr gp::UInt32 kSetIndex = static_cast<gp::UInt32>(shader_stage::Stage::NumGraphicsStages);
+    static_assert(kSetIndex == 5u, "Shaders declare the bindless heap at descriptor set 5.");
 
     /// @brief Bindings of the heap set, one per descriptor kind.
     enum class Binding : gp::UInt32
