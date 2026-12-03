@@ -61,6 +61,7 @@ struct RDGTextureNode;
 struct RDGBufferNode;
 struct RDGAccelStructNode;
 struct RDGViewNode;
+struct RDGGraphSnapshot;
 
 class RDGBlackboard;
 class RDGBuilder;
