@@ -9,6 +9,7 @@
 #include "platforms/base/system/FileSystem.hpp"
 #include "platforms/base/system/Paths.hpp"
 #include "RDGBuilder.hpp"
+#include "RDGGraphSnapshot.hpp"
 #include "RDGPass.hpp"
 #include "RDGResources.hpp"
 #include "threading/atomics/Atomic.hpp"
@@ -138,7 +139,7 @@ void appendResourceId(gp::String& out, const RDGResourceAccessEdge& edge) noexce
 /// @brief Name and lifetime of one graph resource, independent of its kind.
 struct ResourceInfo
 {
-    gp::StringView name{};
+    gp::Name name{};
     RDGResourceLifetime lifetime{ RDGResourceLifetime::Transient };
 };
 
@@ -156,17 +157,17 @@ struct ResourceInfo
     case RDGResourceKind::Texture:
     {
         const RDGTextureNode* const node = builder.getTextureNode(RDGTextureHandle::make(index, epoch));
-        return node != nullptr ? ResourceInfo{ node->name.baseCString(), node->lifetime } : ResourceInfo{};
+        return node != nullptr ? ResourceInfo{ node->name, node->lifetime } : ResourceInfo{};
     }
     case RDGResourceKind::Buffer:
     {
         const RDGBufferNode* const node = builder.getBufferNode(RDGBufferHandle::make(index, epoch));
-        return node != nullptr ? ResourceInfo{ node->name.baseCString(), node->lifetime } : ResourceInfo{};
+        return node != nullptr ? ResourceInfo{ node->name, node->lifetime } : ResourceInfo{};
     }
     case RDGResourceKind::AccelStruct:
     {
         const RDGAccelStructNode* const node = builder.getAccelStructNode(RDGAccelStructHandle::make(index, epoch));
-        return node != nullptr ? ResourceInfo{ node->name.baseCString(), node->lifetime } : ResourceInfo{};
+        return node != nullptr ? ResourceInfo{ node->name, node->lifetime } : ResourceInfo{};
     }
     default:
         break;
@@ -206,7 +207,7 @@ void appendResourceNodeOnce(
     appendText(out, "  ");
     appendResourceId(out, edge);
     appendText(out, " [shape=ellipse, label=\"");
-    appendEscaped(out, info.name);
+    appendEscaped(out, info.name.baseCString());
     appendText(out, "\"");
     if (info.lifetime == RDGResourceLifetime::External)
     {
@@ -365,7 +366,8 @@ void RDGDebugDumper::writeLifetimeTable(const RDGBuilder& builder, gp::String& o
     for (const Span& span: spans)
     {
         const ResourceInfo info = getResourceInfo(builder, span.kind, span.index);
-        const gp::StringView name = info.name.substr(0u, info.name.size() < kNameWidth ? info.name.size() : kNameWidth);
+        const gp::StringView fullName = info.name.baseCString();
+        const gp::StringView name = fullName.substr(0u, fullName.size() < kNameWidth ? fullName.size() : kNameWidth);
         out.append(name);
         out.append(kNameWidth + 1u - name.size(), ' ');
         out.append(1u, resourcePrefix(span.kind));
@@ -381,6 +383,70 @@ void RDGDebugDumper::writeLifetimeTable(const RDGBuilder& builder, gp::String& o
             out.append(1u, (order >= span.first && order <= span.last) ? '#' : '.');
         }
         out.append(1u, '\n');
+    }
+}
+
+void RDGDebugDumper::captureSnapshot(
+    const RDGBuilder& builder, const gp::UInt64 frameIndex, RDGGraphSnapshot& out
+) noexcept
+{
+    const RDGCompiledGraph& graph = builder.getCompiledGraph();
+    out.frameIndex = frameIndex;
+    out.livePassCount = graph.livePassCount;
+    out.waveCount = graph.waveCount;
+    out.passes.clear();
+    out.accesses.clear();
+
+    const auto appendPass = [&builder, &out](const RDGPassNode& pass) -> void
+    {
+        RDGSnapshotPass entry{};
+        entry.name = pass.name;
+        entry.flags = pass.flags;
+        entry.compiledOrder = pass.compiledOrder;
+        entry.waveLevel = pass.waveLevel;
+        entry.barrierCount = static_cast<gp::UInt32>(pass.prologueTransitionInfos.size());
+        entry.accessOffset = static_cast<gp::UInt32>(out.accesses.size());
+        entry.isAsyncCompute = isAsync(pass);
+        entry.isMergedWithPrevious = pass.isMergedWithPrevious;
+        const auto appendAccess = [&builder, &out](const RDGResourceAccessEdge& edge, const bool isWrite) -> void
+        {
+            RDGSnapshotAccess access{};
+            access.resourceIndex = edge.resourceIndex;
+            access.resourceKind = edge.resourceKind;
+            access.access = edge.access;
+            access.isWrite = isWrite;
+            const ResourceInfo info = getResourceInfo(builder, edge.resourceKind, edge.resourceIndex);
+            access.resourceName = info.name;
+            access.lifetime = info.lifetime;
+            out.accesses.pushBack(access);
+        };
+        for (const RDGResourceAccessEdge& edge: pass.reads)
+        {
+            appendAccess(edge, false);
+        }
+        for (const RDGResourceAccessEdge& edge: pass.writes)
+        {
+            appendAccess(edge, true);
+        }
+        entry.accessCount = static_cast<gp::UInt32>(out.accesses.size()) - entry.accessOffset;
+        out.passes.pushBack(entry);
+    };
+
+    for (gp::UInt32 order = 0u; order < graph.livePassCount; ++order)
+    {
+        const RDGPassNode* const pass = getPass(builder, graph.passOrder[order]);
+        if (pass != nullptr)
+        {
+            appendPass(*pass);
+        }
+    }
+    for (gp::UInt32 index = 0u; index < builder.getPassCount(); ++index)
+    {
+        const RDGPassNode* const pass = getPass(builder, index);
+        if (pass != nullptr && !isLive(*pass))
+        {
+            appendPass(*pass);
+        }
     }
 }
 

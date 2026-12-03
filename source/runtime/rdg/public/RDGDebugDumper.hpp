@@ -50,6 +50,16 @@ public:
     /// @return True if all three files were written.
     static bool dumpToDirectory(const RDGBuilder& builder, gp::StringView directory, gp::UInt64 frameIndex) noexcept;
 
+    /// @brief Copies the compiled graph into `out` (cleared first) so views can read it after the frame ends.
+    /// @details Live passes are copied in execution order, then culled passes in declaration order. Call it between
+    ///          `compile()` and `execute()`: execution consumes the per-pass barrier lists `barrierCount` comes from.
+    /// @note Unlike the writers, allocation-free once `out` has grown to the graph's size: it runs every frame while
+    ///       an editor view is open.
+    /// @param[in] builder Builder holding a compiled graph.
+    /// @param[in] frameIndex Frame the graph belongs to.
+    /// @param[out] out Receives the snapshot.
+    static void captureSnapshot(const RDGBuilder& builder, gp::UInt64 frameIndex, RDGGraphSnapshot& out) noexcept;
+
     /// @brief Asks for a dump of the next executed frame (what `r.RDG.Dump` does).
     static void requestDump() noexcept;
 
