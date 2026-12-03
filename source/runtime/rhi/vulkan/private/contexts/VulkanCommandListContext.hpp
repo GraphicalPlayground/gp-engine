@@ -245,6 +245,20 @@ public:
         resource::Buffer* indexBuffer, resource::Buffer* argumentBuffer, gp::UInt32 argumentOffset
     ) noexcept override;
 
+    /// @copydoc command::ICommandContext::multiDrawIndexedPrimitiveIndirect()
+    /// @note Records one `vkCmdDrawIndexedIndirect` over `maxDrawArguments` tightly packed records. Devices without
+    ///       `multiDrawIndirect` fall back to one call per record. The material index hints are ignored.
+    virtual void multiDrawIndexedPrimitiveIndirect(
+        resource::Buffer* const indexBuffer,
+        resource::Buffer* const argumentBuffer,
+        const gp::UInt32 argumentOffset,
+        resource::Buffer* const countBuffer,
+        const gp::UInt32 countBufferOffset,
+        const gp::UInt32 maxDrawArguments,
+        const gp::UInt32 minMaterialIndex,
+        const gp::UInt32 maxMaterialIndex
+    ) noexcept override;
+
     /// @copydoc command::ICommandContext::beginRenderQuery()
     virtual void beginRenderQuery(sync::RenderQuery* renderQuery) noexcept override;
 
@@ -382,6 +396,8 @@ private:
     /// @param[in] parametersData Loose parameter bytes.
     /// @param[in] parameters Loose parameters.
     /// @param[in] resourceParameters Resource parameters.
+    /// @param[in] bindlessParameters Bindless parameters: each writes the heap slot index of its resource as a
+    ///                               `UInt32` into the packed globals, at the byte offset held in `index`.
     void applyShaderParameters(
         VulkanCommonPipelineDescriptorState& descriptorState,
         VulkanStageUniformBuffers& stageBuffers,
@@ -389,7 +405,8 @@ private:
         bool isCompute,
         gp::ConstVectorView<gp::UInt8> parametersData,
         gp::ConstVectorView<shader::ShaderParameter> parameters,
-        gp::ConstVectorView<shader::ShaderParameterResource> resourceParameters
+        gp::ConstVectorView<shader::ShaderParameterResource> resourceParameters,
+        gp::ConstVectorView<shader::ShaderParameterResource> bindlessParameters
     ) noexcept;
 
     /// @brief Binds `uniformBuffer` at `bufferIndex` and marks its resource table dirty.

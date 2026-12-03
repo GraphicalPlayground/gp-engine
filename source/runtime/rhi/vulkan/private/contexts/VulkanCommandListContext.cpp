@@ -18,6 +18,7 @@
 #include "contexts/VulkanDrawUtils.hpp"
 #include "contexts/VulkanResourceTable.hpp"
 #include "CoreMinimal.hpp"
+#include "device/RHIGlobals.hpp"
 #include "diagnostics/AssertionMacros.hpp"
 #include "loader/VulkanCommandWrappers.hpp"
 #include "logging/LogMacros.hpp"
@@ -402,7 +403,8 @@ void VulkanCommandListContext::applyShaderParameters(
     const bool isCompute,
     const gp::ConstVectorView<gp::UInt8> parametersData,
     const gp::ConstVectorView<shader::ShaderParameter> parameters,
-    const gp::ConstVectorView<shader::ShaderParameterResource> resourceParameters
+    const gp::ConstVectorView<shader::ShaderParameterResource> resourceParameters,
+    const gp::ConstVectorView<shader::ShaderParameterResource> bindlessParameters
 ) noexcept
 {
     // Loose parameters live in buffer 0, the packed globals buffer uploaded at draw time.
@@ -445,11 +447,57 @@ void VulkanCommandListContext::applyShaderParameters(
             break;
         case shader::ShaderParameterResource::Type::ResourceCollection:
         case shader::ShaderParameterResource::Type::DescriptorRange:
-            // Bindless resources are not supported by this backend yet.
+            GP_LOG_ERROR(LogVulkanRHI, "Resource collections and descriptor ranges need a bindless parameter.");
             break;
         default:
             break;
         }
+    }
+
+    // Bindless parameters are heap slot indices the shader reads from its packed globals.
+    for (const shader::ShaderParameterResource& parameter: bindlessParameters)
+    {
+        view::DescriptorHandle handle{};
+        switch (parameter.type)
+        {
+        case shader::ShaderParameterResource::Type::Texture:
+            if (parameter.resource != nullptr)
+            {
+                handle = static_cast<resource::Texture*>(parameter.resource)->getDefaultBindlessHandle();
+            }
+            break;
+        case shader::ShaderParameterResource::Type::ResourceView:
+            if (parameter.resource != nullptr)
+            {
+                handle = static_cast<view::ShaderResourceView*>(parameter.resource)->getBindlessHandle();
+            }
+            break;
+        case shader::ShaderParameterResource::Type::UnorderedAccessView:
+            if (parameter.resource != nullptr)
+            {
+                handle = static_cast<view::UnorderedAccessView*>(parameter.resource)->getBindlessHandle();
+            }
+            break;
+        case shader::ShaderParameterResource::Type::Sampler:
+            if (parameter.resource != nullptr)
+            {
+                handle = static_cast<pipeline::SamplerState*>(parameter.resource)->getBindlessHandle();
+            }
+            break;
+        default:
+            // shortcut: uniform buffers, collections and ranges have no heap slot yet, add them when a shader
+            // needs one.
+            GP_LOG_ERROR(
+                LogVulkanRHI, "Bindless parameter type {} is not supported.", static_cast<gp::UInt32>(parameter.type)
+            );
+            continue;
+        }
+
+        // An invalid handle writes `kInvalidIndex`, which a partially bound heap tolerates as long as it is unused.
+        const gp::UInt32 heapIndex = handle.getIndex();
+        descriptorState.setPackedGlobalParameter(
+            stage, parameter.index, static_cast<gp::UInt32>(sizeof(heapIndex)), &heapIndex
+        );
     }
 }
 
@@ -461,7 +509,6 @@ void VulkanCommandListContext::setShaderParameters(
     const gp::ConstVectorView<shader::ShaderParameterResource> inBindlessParameters
 ) noexcept
 {
-    static_cast<void>(inBindlessParameters);
     VulkanComputePipelineDescriptorState* const state = m_computeState->getCurrentState();
     if (state == nullptr)
     {
@@ -479,7 +526,8 @@ void VulkanCommandListContext::setShaderParameters(
         true,
         inParametersData,
         inParameters,
-        inResourceParameters
+        inResourceParameters,
+        inBindlessParameters
     );
 }
 
@@ -491,7 +539,6 @@ void VulkanCommandListContext::setShaderParameters(
     const gp::ConstVectorView<shader::ShaderParameterResource> inBindlessParameters
 ) noexcept
 {
-    static_cast<void>(inBindlessParameters);
     VulkanGraphicsPipelineDescriptorState* const state = m_gfxState->getCurrentState();
     if ((state == nullptr) || (shader == nullptr))
     {
@@ -506,7 +553,9 @@ void VulkanCommandListContext::setShaderParameters(
     }
     VulkanStageUniformBuffers& stageBuffers = getStageUniformBuffers(false, stage);
     stageBuffers.shader = shader;
-    applyShaderParameters(*state, stageBuffers, stage, false, inParametersData, inParameters, inResourceParameters);
+    applyShaderParameters(
+        *state, stageBuffers, stage, false, inParametersData, inParameters, inResourceParameters, inBindlessParameters
+    );
 }
 
 void VulkanCommandListContext::setShaderUnbinds(
@@ -1112,6 +1161,63 @@ void VulkanCommandListContext::drawIndexedPrimitiveIndirect(
         static_cast<gp::UInt32>(sizeof(VkDrawIndexedIndirectCommand))
     );
     recordDrawStats(1u, 0u);
+}
+
+void VulkanCommandListContext::multiDrawIndexedPrimitiveIndirect(
+    resource::Buffer* const indexBuffer,
+    resource::Buffer* const argumentBuffer,
+    const gp::UInt32 argumentOffset,
+    resource::Buffer* const countBuffer,
+    const gp::UInt32 countBufferOffset,
+    const gp::UInt32 maxDrawArguments,
+    const gp::UInt32 minMaterialIndex,
+    const gp::UInt32 maxMaterialIndex
+) noexcept
+{
+    static_cast<void>(countBufferOffset);
+    static_cast<void>(minMaterialIndex);
+    static_cast<void>(maxMaterialIndex);
+    if (countBuffer != nullptr)
+    {
+        // shortcut: no `vkCmdDrawIndexedIndirectCount` path yet, add it when a pass compacts draws on the GPU.
+        GP_LOG_ERROR(LogVulkanRHI, "multiDrawIndexedPrimitiveIndirect does not support a GPU count buffer yet.");
+        return;
+    }
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (indexBuffer == nullptr) || (argumentBuffer == nullptr) ||
+        (maxDrawArguments == 0u))
+    {
+        return;
+    }
+    commitGraphicsResourceTables();
+    if (!m_gfxState->prepareForDraw(*commandBuffer))
+    {
+        return;
+    }
+    const VulkanBuffer& indices = *static_cast<const VulkanBuffer*>(indexBuffer);
+    const VulkanBuffer& arguments = *static_cast<const VulkanBuffer*>(argumentBuffer);
+    const VkCommandBuffer handle = commandBuffer->getHandle();
+    vkCmdBindIndexBuffer(
+        handle, indices.getHandle(), static_cast<VkDeviceSize>(indices.getOffset()), indices.getIndexType()
+    );
+
+    constexpr gp::UInt32 kStride = static_cast<gp::UInt32>(sizeof(VkDrawIndexedIndirectCommand));
+    const VkDeviceSize baseOffset =
+        static_cast<VkDeviceSize>(arguments.getOffset()) + static_cast<VkDeviceSize>(argumentOffset);
+    if (getRHIGlobals().supportsMultiDrawIndirect)
+    {
+        vkCmdDrawIndexedIndirect(handle, arguments.getHandle(), baseOffset, maxDrawArguments, kStride);
+    }
+    else
+    {
+        for (gp::UInt32 drawIndex = 0u; drawIndex < maxDrawArguments; ++drawIndex)
+        {
+            vkCmdDrawIndexedIndirect(
+                handle, arguments.getHandle(), baseOffset + static_cast<VkDeviceSize>(drawIndex) * kStride, 1u, kStride
+            );
+        }
+    }
+    recordDrawStats(maxDrawArguments, 0u);
 }
 
 void VulkanCommandListContext::resetViewportToRenderArea(const VkRect2D& renderArea) noexcept
