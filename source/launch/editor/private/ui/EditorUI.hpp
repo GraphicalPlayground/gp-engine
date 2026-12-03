@@ -14,7 +14,9 @@
 #include "maths/vector/Vector2.hpp"
 #include "maths/vector/Vector3.hpp"
 #include "maths/vector/Vector4.hpp"
+#include "RDGForward.hpp"
 #include "time/TimeTypes.hpp"
+#include "ui/RenderGraphPanel.hpp"
 
 namespace gp::rhi::resource
 {
@@ -52,6 +54,9 @@ struct EditorUIFrame
     /// @brief Offscreen scene color target shown by the Viewport panel (SRV state), or `nullptr` before the first
     ///        offscreen frame.
     gp::rhi::resource::Texture* sceneTexture{ nullptr };
+
+    /// @brief Last captured render graph shown by the Render Graph panel, or `nullptr` to hide it.
+    const gp::rdg::RDGGraphSnapshot* renderGraph{ nullptr };
 };
 
 /// @brief Editor shell UI: Dear ImGui layer, drop-down console, menu bar, status bar, Scene and Statistics panels.
@@ -125,12 +130,24 @@ public:
         return m_isViewportFocused;
     }
 
+    /// @brief Returns whether the Render Graph panel showed its contents last frame (so the graph is worth capturing).
+    /// @return True if the panel is open and not a hidden tab.
+    [[nodiscard]] bool isRenderGraphPanelVisible() const noexcept
+    {
+        return m_isRenderGraphPanelVisible;
+    }
+
 private:
     /// @brief Draws the Viewport panel: the offscreen scene image filling the panel, with a resolution readout.
     /// @details The image sits under a full-size invisible button, so a drag that starts in the viewport orbits the
     ///          camera and never moves or undocks the panel.
     /// @param[in] frame Frame inputs (scene texture, scene mode).
     void drawViewportPanel(const EditorUIFrame& frame) noexcept;
+
+    /// @brief Labels the six cells of the buffer visualization overview drawn in the Viewport image.
+    /// @param[in] origin Top-left corner of the viewport image, in screen space.
+    /// @param[in] size Size of the viewport image.
+    void drawBufferOverviewLabels(const ImVec2& origin, const ImVec2& size) noexcept;
 
     /// @brief Draws the main menu bar (file actions, panel toggles, right-aligned frame readout).
     /// @param[in] frame Frame inputs.
@@ -243,6 +260,15 @@ private:
 
     /// @brief Outliner panel visibility.
     bool m_showOutlinerPanel{ true };
+
+    /// @brief Render Graph panel visibility.
+    bool m_showRenderGraphPanel{ true };
+
+    /// @brief True if the Render Graph panel's contents were drawn last frame.
+    bool m_isRenderGraphPanelVisible{ false };
+
+    /// @brief Render Graph panel state (selection, per-frame scratch).
+    RenderGraphPanel m_renderGraphPanel{};
 
     /// @brief True once the default dock layout has been applied.
     bool m_isDockLayoutBuilt{ false };
