@@ -43,6 +43,10 @@ struct GP_RHI_VULKAN_API VulkanResourceServices final
     /// @details `nullptr` skips the notification (dynamic rendering, standalone resources in tests).
     VulkanRenderPassManager* renderPassManager{ nullptr };
 
+    /// @brief Bindless descriptor heap giving views, textures and samplers their slot.
+    /// @details `nullptr`, or a disabled heap, leaves every bindless handle invalid.
+    VulkanBindlessDescriptorManager* bindlessManager{ nullptr };
+
     /// @brief Reports whether the device, memory and staging managers are all bound.
     /// @return True when resources can be allocated.
     [[nodiscard]] bool isValid() const noexcept;

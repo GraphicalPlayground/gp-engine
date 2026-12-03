@@ -4,6 +4,7 @@
 
 #include "views/VulkanView.hpp"
 #include "CoreMinimal.hpp"
+#include "descriptors/VulkanBindlessDescriptorManager.hpp"
 #include "device/VulkanDevice.hpp"
 #include "diagnostics/AssertionMacros.hpp"
 #include "loader/VulkanCommandWrappers.hpp"
@@ -14,8 +15,6 @@
 #include "resources/VulkanBuffer.hpp"
 #include "resources/VulkanBufferTypes.hpp"
 #include "threading/atomics/Atomic.hpp"
-#include "threading/sync/Mutex.hpp"
-#include "threading/sync/UniqueLock.hpp"
 #include "views/VulkanImageViewCreateInfo.hpp"
 #include "views/VulkanTextureViewDesc.hpp"
 #include "views/VulkanViewTranslation.hpp"
@@ -34,9 +33,6 @@ gp::thread::Atomic<gp::UInt32> g_imageViewIdCounter{ 0u };
 /// @brief Source of `VulkanTypedBufferView::viewId`; `0` is reserved for "not cacheable".
 gp::thread::Atomic<gp::UInt32> g_bufferViewIdCounter{ 0u };
 
-/// @brief Serializes the lazy `VkBufferView` creation of bindless typed buffer views.
-gp::thread::Mutex g_typedBufferViewCreationMutex{};
-
 /// @brief Returns the next non-zero id from `counter`.
 /// @param[in,out] counter Id counter to advance.
 /// @return New unique id.
@@ -53,16 +49,22 @@ VulkanView::VulkanView(const VulkanResourceServices& services, const view::Descr
 {
     GP_CHECKF(m_services.device != nullptr, "VulkanView needs a device.");
 
-    // Views used strictly as attachments pass `Invalid` and never get a bindless slot. The others would allocate one
-    // here from the bindless descriptor manager; until it exists `m_bindlessHandle` stays invalid and descriptor sets
-    // are written from the native state.
+    // Views used strictly as attachments pass `Invalid` and never get a bindless slot. The slot outlives every
+    // rebuild of the native object: each `initAs*()` rewrites the same index.
+    if ((m_services.bindlessManager != nullptr) && (descriptorType != view::DescriptorType::Invalid))
+    {
+        m_bindlessHandle = m_services.bindlessManager->allocate(descriptorType);
+    }
 }
 
 VulkanView::~VulkanView() noexcept
 {
     invalidate();
 
-    // A valid bindless slot would be returned to the deferred deletion queue here, once in-flight work is done.
+    if (m_bindlessHandle.isValid())
+    {
+        m_services.bindlessManager->free(m_bindlessHandle);
+    }
     m_bindlessHandle = view::DescriptorHandle{};
 }
 
@@ -121,19 +123,7 @@ const VulkanAccelerationStructureView& VulkanView::getAccelerationStructureView(
 const VulkanTypedBufferView& VulkanView::getOrCreateTypedBufferView() noexcept
 {
     GP_CHECK(m_kind == VulkanViewKind::TypedBuffer);
-    VulkanTypedBufferView& typedBufferView = m_storage.typedBuffer;
-
-    // Only bindless views defer the creation; parallel contexts may race to create it, hence the lock.
-    if (m_bindlessHandle.isValid())
-    {
-        gp::thread::UniqueLock<gp::thread::Mutex> lock(g_typedBufferViewCreationMutex);
-        if (typedBufferView.view == VK_NULL_HANDLE)
-        {
-            createTypedBufferViewHandle(typedBufferView);
-        }
-    }
-
-    return typedBufferView;
+    return m_storage.typedBuffer;
 }
 
 void VulkanView::createTextureView(const VkImage image, const VulkanTextureViewDesc& viewDesc) noexcept
@@ -156,7 +146,7 @@ void VulkanView::initAsTypedBufferView(
     const gp::UInt32 size
 ) noexcept
 {
-    // The contexts are only needed to update an in-use bindless descriptor, which is not wired yet.
+    // Update-after-bind descriptors are safe to rewrite while contexts record, so the contexts are not needed.
     static_cast<void>(contexts);
 
     GP_CHECKF(m_kind == VulkanViewKind::Null, "VulkanView must be invalidated before it is initialized again.");
@@ -177,10 +167,11 @@ void VulkanView::initAsTypedBufferView(
         typedBufferView.viewId = allocateViewId(g_bufferViewIdCounter);
     }
 
-    // Bindless descriptors are built from the buffer address, so only descriptor-set views need the handle now.
-    if (!m_bindlessHandle.isValid())
+    // Descriptor-indexing heaps store the native view, so bindless views need the handle as well.
+    createTypedBufferViewHandle(typedBufferView);
+    if (m_bindlessHandle.isValid())
     {
-        createTypedBufferViewHandle(typedBufferView);
+        m_services.bindlessManager->updateTexelBuffer(m_bindlessHandle, typedBufferView.view);
     }
 
     m_storage.typedBuffer = typedBufferView;
@@ -200,6 +191,15 @@ void VulkanView::initAsStructuredBufferView(
     structuredBufferView.handleId = buffer.getCurrentBufferAlloc().alloc.handleId;
     structuredBufferView.offset = buffer.getOffset() + offset;
     structuredBufferView.size = getVulkanStructuredBufferViewSize(buffer, size);
+    if (m_bindlessHandle.isValid())
+    {
+        m_services.bindlessManager->updateBuffer(
+            m_bindlessHandle,
+            structuredBufferView.buffer,
+            static_cast<VkDeviceSize>(structuredBufferView.offset),
+            static_cast<VkDeviceSize>(structuredBufferView.size)
+        );
+    }
 
     m_storage.structuredBuffer = structuredBufferView;
     m_kind = VulkanViewKind::StructuredBuffer;
@@ -269,6 +269,14 @@ void VulkanView::initAsTextureView(
         textureView.view = VK_NULL_HANDLE;
     }
     textureView.viewId = allocateViewId(g_imageViewIdCounter);
+    if (m_bindlessHandle.isValid())
+    {
+        m_services.bindlessManager->updateImage(
+            m_bindlessHandle,
+            textureView.view,
+            VulkanBindlessDescriptorManager::getImageLayout(m_descriptorType, viewDesc.aspectFlags, *m_services.device)
+        );
+    }
 
     m_storage.texture = textureView;
     m_kind = VulkanViewKind::Texture;

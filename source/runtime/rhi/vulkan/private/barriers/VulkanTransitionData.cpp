@@ -81,6 +81,10 @@ void createVulkanTransition(
     data->transitionInfos.append(createInfo.transitionInfos.data(), createInfo.transitionInfos.size());
     data->srcPipelines = srcPipelines;
     data->dstPipelines = dstPipelines;
+    for (const sync::TransientAliasingInfo& aliasInfo: createInfo.aliasingInfos)
+    {
+        data->hasAliasingAcquire = data->hasAliasingAcquire || (aliasInfo.isAcquire() && !aliasInfo.overlaps.isEmpty());
+    }
 
     // When queue ownership transfers are needed, cross-queue transitions always get a semaphore so the release and
     // acquire barriers are submitted in order.

@@ -493,6 +493,11 @@ void DynamicRHI::getSupportedResolution(gp::UInt32& inOutWidth, gp::UInt32& inOu
     static_cast<void>(inOutHeight);
 }
 
+gp::UniquePtr<allocator::IRHITransientResourceAllocator> DynamicRHI::createTransientResourceAllocator() noexcept
+{
+    return gp::UniquePtr<allocator::IRHITransientResourceAllocator>{};
+}
+
 resource::StagingBufferRef DynamicRHI::createStagingBuffer() noexcept
 {
     return resource::StagingBufferRef(new GenericStagingBuffer());
@@ -521,6 +526,18 @@ sync::RenderQueryPoolRef
     DynamicRHI::createRenderQueryPool(const sync::RenderQueryType queryType, const gp::UInt32 numQueries) noexcept
 {
     return sync::RenderQueryPoolRef(new DefaultRenderQueryPool(queryType, this, numQueries));
+}
+
+bool DynamicRHI::getRenderQueryRawResult(
+    sync::RenderQuery* const renderQuery, gp::UInt64& outResult, const bool wait, const gp::UInt32 gpuIndex
+) noexcept
+{
+    return getRenderQueryResult(renderQuery, outResult, wait, gpuIndex);
+}
+
+gp::Float64 DynamicRHI::getTimestampPeriodNanoseconds() const noexcept
+{
+    return 1000.0;
 }
 
 void DynamicRHI::writeGPUFenceTopOfPipe(command::CommandListBase& cmdList, sync::GPUFence* const fence) noexcept
@@ -559,6 +576,11 @@ void DynamicRHI::endRenderQueryTopOfPipe(
 
 void DynamicRHI::endFrameRenderThread() noexcept
 {
+    endFrame(latchEndFrameArgs());
+}
+
+EndFrameArgs DynamicRHI::latchEndFrameArgs() noexcept
+{
     ++m_frameCounter;
     EndFrameArgs args{};
     args.frameNumber = m_frameCounter;
@@ -572,7 +594,7 @@ void DynamicRHI::endFrameRenderThread() noexcept
         immediateCmdList.getCurrentBreadcrumbGPU(sync::PipelineStage::AsyncCompute);
 #endif
     profiling::DrawStatsCategory::getManager().latchFrameCounters();
-    endFrame(args);
+    return args;
 }
 
 bool DynamicRHI::getSupportedResolutions(
@@ -711,6 +733,8 @@ void rhiExit() noexcept
         return;
     }
 
+    // Shutdown runs inline: drain and join the RHI thread first.
+    command::getCommandListExecutor().stopRHIThread();
     command::getCommandListExecutor().immediateFlush(command::ImmediateFlushType::FlushRHIThreadFlushResources);
     resource::TextureReference::setDefaultTexture(nullptr);
     resource::ResourceDeletionQueue::flushPendingDeletes(true);

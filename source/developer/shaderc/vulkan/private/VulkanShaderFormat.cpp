@@ -113,7 +113,9 @@ bool VulkanShaderFormat::compile(
     // 1. Compile HLSL -> raw SPIR-V via DXC with per-stage descriptor set assignment.
     dxc::DxcCompileOptions dxcOptions{};
     dxcOptions.targetIR = dxc::DxcTargetIR::Spirv;
-    dxcOptions.vulkan.targetEnv = gp::String("vulkan1.3");
+    // Must match the RHI's instance version (`kVulkanApiVersion`, 1.1): newer envs emit SPIR-V and capabilities
+    // (1.6, DemoteToHelperInvocation) the device is not created with.
+    dxcOptions.vulkan.targetEnv = gp::String("vulkan1.1");
     dxcOptions.vulkan.descriptorSetIndex = getDescriptorSetForFrequency(request.frequency);
     dxcOptions.vulkan.useDxLayout = true;
     dxcOptions.vulkan.autoShiftBindings = true;

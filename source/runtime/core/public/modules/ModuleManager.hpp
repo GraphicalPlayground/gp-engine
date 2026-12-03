@@ -58,6 +58,8 @@ private:
         gp::Name canonicalName{};
         gp::PathBuffer explicitLibraryPath{};
         gp::PathBuffer resolvedLibraryPath{};
+        /// @brief Private copy actually mapped on Windows dev builds (empty when the original was loaded in place).
+        gp::PathBuffer shadowLibraryPath{};
         IModule* instance{ nullptr };
         void* libraryHandle{ nullptr };
         DestroyModuleFn dynamicDestroyFn{ nullptr };

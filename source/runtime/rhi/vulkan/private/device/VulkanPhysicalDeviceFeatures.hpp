@@ -124,6 +124,10 @@ private:
     VkPhysicalDeviceVulkan12Features m_core12{};
     VkPhysicalDeviceVulkan13Features m_core13{};
     VkPhysicalDeviceVulkan14Features m_core14{};
+
+    /// @brief Standalone carrier of `m_core11.shaderDrawParameters` for devices created without the core 1.1 block
+    ///        (API 1.1, or `useCoreStructs = false`), where the feature is otherwise never requested.
+    VkPhysicalDeviceShaderDrawParametersFeatures m_shaderDrawParameters{};
 };
 
 }   // namespace gp::rhi::vulkan

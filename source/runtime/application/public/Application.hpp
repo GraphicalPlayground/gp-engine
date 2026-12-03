@@ -42,6 +42,7 @@
 #include "memory/pointers/UniquePtr.hpp"
 #include "modules/ModuleEnums.hpp"
 #include "modules/ModuleForward.hpp"
+#include "RDGHost.hpp"
 #include "templates/Delegate.hpp"
 #include "threading/Atomic.hpp"
 #include "threading/jobs/JobGraph.hpp"
@@ -105,6 +106,8 @@ private:
     gp::thread::NamedThreadDispatcher m_namedThreadDispatcher{};
     gp::memory::LinearAllocator m_frameArenas[kFrameArenaBufferCount]{};
     gp::thread::JobGraph m_frameGraph{};
+    rdg::RDGHost m_rdgHost{};
+    hal::NativeWindowHandle m_nativeWindowHandle{};
     log::ConsoleSink m_consoleSink{};
     log::FileSink m_fileSink{};
     log::DebugOutputSink m_debugOutputSink{};
@@ -113,6 +116,9 @@ private:
     ConsoleControlBindings m_consoleBindings{};
 
     gp::UInt32 m_activeFrameArenaIndex{ 0u };
+    gp::UInt32 m_rdgViewportWidth{ 0u };
+    gp::UInt32 m_rdgViewportHeight{ 0u };
+    bool m_isRDGViewportFullscreen{ false };
     gp::Atomic<bool> m_isRunning{ false };
     bool m_isInitialized{ false };
     bool m_isSuspended{ false };
@@ -286,6 +292,14 @@ public:
         return m_frameGraph;
     }
 
+    /// @brief Retrieves the persistent Render Dependency Graph host (swapchain, frame arenas, pools, shader and PSO
+    ///        registries, render feature registry).
+    /// @return Reference to `rdg::RDGHost`; initialized only while an RHI is active.
+    [[nodiscard]] constexpr rdg::RDGHost& getRDGHost() noexcept
+    {
+        return m_rdgHost;
+    }
+
     /// @brief Queries the active frame arena buffer slot index (`0u` or `1u`).
     /// @return Active double-buffer index in `[0, kFrameArenaBufferCount - 1]`.
     [[nodiscard]] constexpr gp::UInt32 getActiveFrameArenaIndex() const noexcept
@@ -438,6 +452,23 @@ protected:
     ) noexcept
     {}
 
+    /// @brief Invoked once per rendered frame, after `onBuildRenderGraph()`'s job graph has completed, to add passes to
+    ///        the GPU Render Dependency Graph.
+    /// @details `RDGHost::beginFrame()` has already imported the swapchain backbuffer and run every render feature
+    ///          registered in `getRDGHost().getPassRegistry()`; passes added here are appended after them. When the
+    ///          hook returns, the graph is compiled, recorded (in parallel on `frameContext.jobSystem`), submitted and
+    ///          presented.
+    /// @note Render thread only; runs only while `getRDGHost()` is initialized.
+    /// @param[in,out] builder Builder with an open graph.
+    /// @param[in] backBuffer Imported swapchain backbuffer (`Present` in and out), or invalid when headless.
+    /// @param[in] frameContext Active frame context.
+    virtual void onBuildRDG(
+        [[maybe_unused]] rdg::RDGBuilder& builder,
+        [[maybe_unused]] rdg::RDGTextureHandle backBuffer,
+        [[maybe_unused]] const ApplicationFrameContext& frameContext
+    ) noexcept
+    {}
+
     /// @brief Invoked at the end of every frame after update and render task graphs have completed, before frame
     ///        pacing and arena rotation ([ADR-0053]).
     /// @param[in] frameContext Active frame context while both `currentFrameArena` and `previousFrameArena` remain
@@ -582,6 +613,15 @@ private:
 
     /// @brief Calls `rhiExit()` before module unloading when this `Application` owns RHI initialization.
     void shutdownRHIInternal() noexcept;
+
+    /// @brief Initializes `m_rdgHost` over the main window (headless without one) once an RHI is active.
+    /// @return True if the host is ready or no RHI is active; false if host or swapchain creation failed.
+    [[nodiscard]] bool initializeRDGInternal() noexcept;
+
+    /// @brief Runs one GPU frame: shader hot-reload tick, swapchain resize, `RDGHost::beginFrame()`, `onBuildRDG()`,
+    ///        then compile, record, submit and present in `RDGHost::endFrame()`.
+    /// @param[in] frameContext Active frame context.
+    void renderRDGFrameInternal(const ApplicationFrameContext& frameContext) noexcept;
 
     /// @brief Pulls runtime CVar values from `m_consoleBindings` into `m_desc` and `m_clock`.
     void syncConsoleControlValues() noexcept;

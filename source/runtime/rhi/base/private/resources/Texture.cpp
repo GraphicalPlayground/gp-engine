@@ -320,8 +320,9 @@ Texture::Texture(const TextureCreateDesc& createDesc) noexcept
         (m_textureDesc.format == PixelFormat::D16_UNorm);
     const gp::UInt32 numPlanes = isDepthStencil ? static_cast<gp::UInt32>(validation::ResourcePlane::Max) : 1u;
 
+    const bool isTransient = (m_textureDesc.flags & TextureCreateFlags::Transient) != TextureCreateFlags::None;
     m_validationResource.initBarrierTracking(
-        numMips, effectiveSlices, numPlanes, createDesc.initialState, createDesc.debugName, false
+        numMips, effectiveSlices, numPlanes, createDesc.initialState, createDesc.debugName, isTransient
     );
 #endif
 }

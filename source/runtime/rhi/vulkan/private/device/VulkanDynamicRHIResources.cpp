@@ -10,6 +10,7 @@
 #include "CoreMinimal.hpp"
 #include "device/VulkanDevice.hpp"
 #include "device/VulkanDynamicRHI.hpp"
+#include "memory/VulkanTransientResourceAllocator.hpp"
 #include "pipeline/GraphicsPipelineStateDesc.hpp"
 #include "pipeline/VulkanBoundShaderState.hpp"
 #include "pipeline/VulkanPipelinePrecache.hpp"
@@ -265,6 +266,17 @@ void VulkanDynamicRHI::replaceResources(
     replaceVulkanResources(cmdList, infos);
 }
 
+gp::UniquePtr<allocator::IRHITransientResourceAllocator> VulkanDynamicRHI::createTransientResourceAllocator() noexcept
+{
+    if (!m_isInitialized)
+    {
+        return gp::UniquePtr<allocator::IRHITransientResourceAllocator>{};
+    }
+    return gp::UniquePtr<allocator::IRHITransientResourceAllocator>(
+        new VulkanTransientResourceAllocator(m_resourceServices)
+    );
+}
+
 resource::StagingBufferRef VulkanDynamicRHI::createStagingBuffer() noexcept
 {
     return createVulkanStagingBuffer();
@@ -510,6 +522,19 @@ bool VulkanDynamicRHI::getRenderQueryResult(
     static_cast<void>(gpuIndex);
     const gp::Float32 timestampPeriod = (m_device != nullptr) ? m_device->getLimits().timestampPeriod : 1.0f;
     return getVulkanRenderQueryResult(renderQuery, outResult, wait, timestampPeriod);
+}
+
+bool VulkanDynamicRHI::getRenderQueryRawResult(
+    sync::RenderQuery* const renderQuery, gp::UInt64& outResult, const bool wait, const gp::UInt32 gpuIndex
+) noexcept
+{
+    static_cast<void>(gpuIndex);
+    return getVulkanRenderQueryRawResult(renderQuery, outResult, wait);
+}
+
+gp::Float64 VulkanDynamicRHI::getTimestampPeriodNanoseconds() const noexcept
+{
+    return (m_device != nullptr) ? static_cast<gp::Float64>(m_device->getLimits().timestampPeriod) : 1.0;
 }
 
 void VulkanDynamicRHI::writeGPUFenceTopOfPipe(command::CommandListBase& cmdList, sync::GPUFence* const fence) noexcept

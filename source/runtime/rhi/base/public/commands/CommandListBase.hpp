@@ -380,6 +380,14 @@ public:
     /// @brief Detaches all bound backend contexts and clears `m_activePipelines` after submission.
     void detachContexts() noexcept;
 
+    /// @brief Hands every recorded packet, the arena pages backing them and the pipelines they use to `target`, then
+    ///        leaves this list empty and ready to record again.
+    /// @details Used by the RHI thread: the render thread keeps recording into this list while `target` is replayed.
+    ///          Contexts are not handed over; `target.execute()` binds its own. Persistent recording state (render
+    ///          pass, GPU mask, breadcrumb stack) stays here, because the next packets continue from it.
+    /// @param[in,out] target Empty list of the same kind (immediate or not) that will replay the packets.
+    void moveRecordingTo(CommandListBase& target) noexcept;
+
 #if GP_WITH_RHI_BREADCRUMBS
 
 public:

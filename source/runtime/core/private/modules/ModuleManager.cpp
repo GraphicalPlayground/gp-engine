@@ -13,9 +13,11 @@
 #include "logging/LogMacros.hpp"
 #include "memory/GlobalMemory.hpp"
 #include "platforms/base/Platform.hpp"
+#include "platforms/base/system/FileSystem.hpp"
 #include "platforms/base/system/Paths.hpp"
 #include "platforms/base/system/SharedLibrary.hpp"
 #include "platforms/base/system/Thread.hpp"
+#include "platforms/base/system/Time.hpp"
 #include "threading/atomics/AtomicFlag.hpp"
 #include "threading/sync/SharedLock.hpp"
 #include "threading/sync/UniqueLock.hpp"
@@ -95,6 +97,131 @@ private:
     gp::PathBuffer m_directory{};
     bool m_isActive{ false };
 };
+
+#if GP_HAS_HOT_RELOAD && GP_PLATFORM_WINDOWS
+
+/// @brief Directory, next to the original library, that holds one subdirectory per shadow copy.
+constexpr gp::StringView kShadowCopyDirName = "hotreload-shadow";
+
+/// @brief Appends the decimal digits of `value` to `outPath`.
+/// @param[in,out] outPath Path being built.
+/// @param[in] value Number to append.
+void appendDecimal(gp::PathBuffer& outPath, gp::UInt64 value) noexcept
+{
+    char digits[20]{};
+    gp::UInt32 count = 0u;
+    do
+    {
+        digits[count++] = static_cast<char>('0' + (value % 10u));
+        value /= 10u;
+    }
+    while (value != 0u);
+    while (count > 0u)
+    {
+        --count;
+        outPath.append(gp::StringView(&digits[count], 1u));
+    }
+}
+
+/// @brief Deletes shadow copies left behind by earlier (possibly crashed) runs.
+/// @details A copy still mapped by a live process cannot be deleted on Windows, so each copy's DLLs are removed first
+///          and the directory (with its PDB) is only removed once they are gone; live copies are left intact.
+/// @param[in] shadowRoot `hotreload-shadow` directory to sweep.
+void removeStaleShadowCopies(const gp::StringView shadowRoot) noexcept
+{
+    static_cast<void>(gp::platform::FileSystem::iterateDirectory(
+        shadowRoot,
+        [](const gp::platform::DirectoryEntry& copyDir) -> gp::platform::DirectoryVisitControl
+    {
+        if (!copyDir.isDirectory())
+        {
+            return gp::platform::DirectoryVisitControl::Continue;
+        }
+        bool isInUse = false;
+        static_cast<void>(gp::platform::FileSystem::iterateDirectory(
+            copyDir.path,
+            [&isInUse](const gp::platform::DirectoryEntry& file) -> gp::platform::DirectoryVisitControl
+        {
+            if (gp::platform::Paths::getExtension(file.path) == "dll" &&
+                !gp::platform::FileSystem::removeFile(file.path).hasValue())
+            {
+                isInUse = true;
+            }
+            return gp::platform::DirectoryVisitControl::Continue;
+        }
+        ));
+        if (!isInUse)
+        {
+            static_cast<void>(gp::platform::FileSystem::removeDirectoryTree(copyDir.path));
+        }
+        return gp::platform::DirectoryVisitControl::Continue;
+    }
+    ));
+}
+
+/// @brief Copies a module library (and its PDB) to a private directory so the original stays writable while loaded.
+/// @details The linker can then overwrite the original DLL/PDB during a hot-reload rebuild. The copy keeps the original
+///          filename inside `hotreload-shadow/<unique>/` so the debugger still finds the PDB next to it, and it is
+///          deleted again when the module unloads.
+/// @param[in] sourcePath Full path of the original library.
+/// @return Path of the copied library, or empty when the source is not a DLL or copying failed (load the original).
+[[nodiscard]] gp::PathBuffer createShadowCopy(const gp::StringView sourcePath) noexcept
+{
+    // Only real DLLs not yet mapped are shadowed: an executable cannot be mapped as a library, and a second copy of an
+    // already-imported DLL would duplicate its globals (singletons, registries) instead of sharing them.
+    if (gp::platform::Paths::getExtension(sourcePath) != "dll" || !gp::platform::FileSystem::isFile(sourcePath) ||
+        gp::platform::SharedLibrary::isLoaded(sourcePath))
+    {
+        return {};
+    }
+    constinit static gp::thread::Atomic<gp::UInt32> s_copyCounter{ 0u };
+
+    const gp::PathBuffer shadowRoot =
+        gp::platform::Paths::combine(gp::platform::Paths::getPath(sourcePath), kShadowCopyDirName);
+    removeStaleShadowCopies(shadowRoot.view());
+
+    gp::PathBuffer copyDirName{};
+    appendDecimal(copyDirName, gp::platform::Time::nowNanoseconds());
+    copyDirName.append(gp::StringView("-"));
+    appendDecimal(copyDirName, s_copyCounter.fetchAdd(1u, gp::MemoryOrder::Relaxed));
+    const gp::PathBuffer copyDir = gp::platform::Paths::combine(shadowRoot.view(), copyDirName.view());
+    if (!gp::platform::FileSystem::createDirectoryTree(copyDir.view()).hasValue())
+    {
+        return {};
+    }
+
+    const gp::PathBuffer shadowPath =
+        gp::platform::Paths::combine(copyDir.view(), gp::platform::Paths::getCleanFilename(sourcePath));
+    if (!gp::platform::FileSystem::copyFile(sourcePath, shadowPath.view()).hasValue())
+    {
+        static_cast<void>(gp::platform::FileSystem::removeDirectoryTree(copyDir.view()));
+        return {};
+    }
+
+    gp::PathBuffer sourcePdb(gp::platform::Paths::getBaseFilename(sourcePath, false));
+    sourcePdb.append(gp::StringView(".pdb"));
+    if (gp::platform::FileSystem::isFile(sourcePdb.view()))
+    {
+        // Best effort: without the PDB copy the module still runs, only symbols are missing.
+        static_cast<void>(gp::platform::FileSystem::copyFile(
+            sourcePdb.view(),
+            gp::platform::Paths::combine(copyDir.view(), gp::platform::Paths::getCleanFilename(sourcePdb.view())).view()
+        ));
+    }
+    return shadowPath;
+}
+
+/// @brief Deletes the directory of a shadow copy after its library was unmapped.
+/// @param[in] shadowPath Path returned by `createShadowCopy()`.
+void removeShadowCopy(const gp::StringView shadowPath) noexcept
+{
+    if (!shadowPath.isEmpty())
+    {
+        static_cast<void>(gp::platform::FileSystem::removeDirectoryTree(gp::platform::Paths::getPath(shadowPath)));
+    }
+}
+
+#endif
 
 /// @brief Acquires the `.bss` static registrant spinlock with processor pause hints.
 GP_FORCEINLINE_HINT void lockStaticRegistrantList() noexcept
@@ -541,6 +668,7 @@ IModule* ModuleManager::loadModuleWithDesc(const ModuleDesc& desc, ModuleLoadRes
     DestroyModuleFn dynamicDestroyFn = nullptr;
     gp::memory::Malloc* boundShadowMalloc = nullptr;
     gp::PathBuffer resolvedPath{};
+    gp::PathBuffer shadowPath{};
     ModuleFlags resolvedFlags = desc.flags;
     ModuleLoadResult loadStatus = ModuleLoadResult::Success;
 
@@ -564,13 +692,35 @@ IModule* ModuleManager::loadModuleWithDesc(const ModuleDesc& desc, ModuleLoadRes
     else
     {
         // Resolve shared library via explicit path override, GPBT canonical filename ("gp-<name>.dll"), or bare name.
-        if (!explicitPathSnapshot.isEmpty())
+#if GP_HAS_HOT_RELOAD && GP_PLATFORM_WINDOWS
+        // shortcut: only the explicit path and `executableDir()` are shadowed; search-directory hits load in place.
+        const gp::PathBuffer shadowSource =
+            !explicitPathSnapshot.isEmpty()
+                ? explicitPathSnapshot
+                : gp::platform::Paths::combine(
+                      gp::platform::Paths::executableDir(), formatLibraryFilename(canonicalStr.view()).view()
+                  );
+        shadowPath = createShadowCopy(shadowSource.view());
+        if (!shadowPath.isEmpty())
+        {
+            // Dependencies still resolve from the original directory.
+            const ScopedModuleSearchDirectory scopedDir(shadowSource.view(), true);
+            resolvedPath = shadowSource;
+            loadedLibHandle = gp::platform::SharedLibrary::getHandle(shadowPath.view());
+            if (loadedLibHandle == nullptr)
+            {
+                removeShadowCopy(shadowPath.view());
+                shadowPath = {};
+            }
+        }
+#endif
+        if (loadedLibHandle == nullptr && !explicitPathSnapshot.isEmpty())
         {
             const ScopedModuleSearchDirectory scopedDir(explicitPathSnapshot.view(), true);
             resolvedPath = explicitPathSnapshot;
             loadedLibHandle = gp::platform::SharedLibrary::getHandle(explicitPathSnapshot.view());
         }
-        else
+        else if (loadedLibHandle == nullptr)
         {
             const gp::PathBuffer gpbtFilename = formatLibraryFilename(canonicalStr.view());
             resolvedPath = gpbtFilename;
@@ -747,6 +897,7 @@ IModule* ModuleManager::loadModuleWithDesc(const ModuleDesc& desc, ModuleLoadRes
                 slot->dynamicDestroyFn = dynamicDestroyFn;
                 slot->boundShadowMalloc = boundShadowMalloc;
                 slot->resolvedLibraryPath = resolvedPath;
+                slot->shadowLibraryPath = shadowPath;
                 slot->flags = resolvedFlags;
                 slot->loadOrder = assignedLoadOrder;
                 slot->state = ModuleState::Loaded;
@@ -778,6 +929,10 @@ IModule* ModuleManager::loadModuleWithDesc(const ModuleDesc& desc, ModuleLoadRes
         return createdInstance;
     }
 
+#if GP_HAS_HOT_RELOAD && GP_PLATFORM_WINDOWS
+    // Every failure path above already unmapped the library.
+    removeShadowCopy(shadowPath.view());
+#endif
     GP_LOG_WARNING(
         LogModules, "Failed to load module '{}' (reason={}).", canonicalStr.view(), toStringView(loadStatus)
     );
@@ -797,6 +952,7 @@ ModuleUnloadResult ModuleManager::unloadModule(const gp::StringView name, const 
 
     IModule* instanceToDestroy = nullptr;
     void* libraryHandleToFree = nullptr;
+    gp::PathBuffer shadowPathToRemove{};
     DestroyModuleFn dynamicDestroyFn = nullptr;
     StaticModuleDestroyFn staticDestroyFn = nullptr;
     bool keepStaticRegistration = false;
@@ -826,6 +982,7 @@ ModuleUnloadResult ModuleManager::unloadModule(const gp::StringView name, const 
 
         instanceToDestroy = slot->instance;
         libraryHandleToFree = slot->libraryHandle;
+        shadowPathToRemove = slot->shadowLibraryPath;
         dynamicDestroyFn = slot->dynamicDestroyFn;
         staticDestroyFn = slot->staticDestroyFn;
         keepStaticRegistration = (slot->staticCreateFn != nullptr && slot->staticDestroyFn != nullptr);
@@ -855,6 +1012,9 @@ ModuleUnloadResult ModuleManager::unloadModule(const gp::StringView name, const 
     if (libraryHandleToFree != nullptr)
     {
         flushLoggerAndFreeLibrary(libraryHandleToFree);
+#if GP_HAS_HOT_RELOAD && GP_PLATFORM_WINDOWS
+        removeShadowCopy(shadowPathToRemove.view());
+#endif
     }
 
     {
@@ -864,6 +1024,7 @@ ModuleUnloadResult ModuleManager::unloadModule(const gp::StringView name, const 
         {
             slot->instance = nullptr;
             slot->libraryHandle = nullptr;
+            slot->shadowLibraryPath = {};
             slot->dynamicDestroyFn = nullptr;
             slot->boundShadowMalloc = nullptr;
             slot->transitionThreadId = 0ULL;

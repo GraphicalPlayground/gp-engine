@@ -119,11 +119,13 @@ VulkanPipelineStateCacheManager::VulkanPipelineStateCacheManager(
     VulkanDevice& device,
     VulkanDeferredDeletionQueue* const deferredDeletionQueue,
     VulkanRenderPassManager* const renderPassManager,
-    const VulkanPipelineLRUSettings& lruSettings
+    const VulkanPipelineLRUSettings& lruSettings,
+    const VulkanBindlessDescriptorManager* const bindlessManager
 ) noexcept
     : m_device(device)
     , m_deferredDeletionQueue(deferredDeletionQueue)
     , m_renderPassManager(renderPassManager)
+    , m_bindlessManager(bindlessManager)
     , m_lruSettings(lruSettings)
     , m_renderTargetCaps(
           (renderPassManager != nullptr) ? renderPassManager->getCaps() : makeVulkanRenderTargetCaps(device)
@@ -343,7 +345,7 @@ VulkanPipelineLayout* VulkanPipelineStateCacheManager::findOrAddLayout(
     }
 
     VulkanPipelineLayout* const layout =
-        new VulkanPipelineLayout(m_device, isGfxLayout, false, m_deferredDeletionQueue);
+        new VulkanPipelineLayout(m_device, isGfxLayout, false, m_deferredDeletionQueue, m_bindlessManager);
     static_cast<VulkanDescriptorSetsLayoutInfo&>(layout->getDescriptorSetsLayout()) = layoutInfo;
     if (!layout->compile(m_descriptorSetLayoutCache))
     {

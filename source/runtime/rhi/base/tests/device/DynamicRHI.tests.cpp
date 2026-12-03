@@ -677,6 +677,9 @@ TEST(DynamicRHITest, DefaultHelpersQueryPoolStagingTextureRefAndPrecacheHash)
         EXPECT_EQ(q2.getQuery(), firstRaw);
     }
 
+    // Backends without placed resources have no transient allocator; callers fall back to committed resources.
+    EXPECT_FALSE(mock->createTransientResourceAllocator().isValid());
+
     // GenericStagingBuffer writeShadowData / lock / unlock / getGPUSizeBytes.
     resource::StagingBufferRef staging = mock->createStagingBuffer();
     ASSERT_TRUE(staging.isValid());

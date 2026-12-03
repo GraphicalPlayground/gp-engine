@@ -31,6 +31,7 @@
 #include "sync/VulkanSyncPoint.hpp"
 #include "utils/VulkanDebugBarrier.hpp"
 #include "VulkanCommon.hpp"
+#include "VulkanConfiguration.hpp"
 
 namespace gp::rhi::vulkan
 {
@@ -123,6 +124,45 @@ VulkanBuffer::~VulkanBuffer() noexcept
     }
 
     releaseOwnership();
+}
+
+VulkanBuffer::VulkanBuffer(
+    const VulkanResourceServices& services,
+    const resource::BufferCreateDesc& createDesc,
+    const VkDeviceMemory memory,
+    const VkDeviceSize memoryOffset
+) noexcept
+    : resource::Buffer(createDesc)
+    , m_services(services)
+{
+    GP_CHECKF(m_services.isValid(), "VulkanBuffer requires a device, a memory manager and a staging manager.");
+    GP_CHECKF(
+        createDesc.size != 0u && !isDynamicBufferUsage(getUsage()),
+        "A heap-placed buffer must be non-empty and device-local only."
+    );
+
+    m_bufferUsageFlags = translateBufferUsageFlags(m_services.device->getOptionalExtensions(), getUsage(), false);
+    const gp::UInt32 bufferSize = gp::memory::align(getSize(), 4u);
+    const VkBuffer bufferHandle = createVulkanBuffer(*m_services.device, bufferSize, m_bufferUsageFlags);
+    if (bufferHandle == VK_NULL_HANDLE)
+    {
+        GP_LOG_ERROR(LogVulkanRHI, "Failed to create a heap-placed buffer of {} bytes.", getSize());
+        return;
+    }
+    const VkDevice deviceHandle = m_services.device->getHandle();
+    if (vkBindBufferMemory(deviceHandle, bufferHandle, memory, memoryOffset) != VK_SUCCESS)
+    {
+        GP_LOG_ERROR(LogVulkanRHI, "vkBindBufferMemory failed for a heap-placed buffer of {} bytes.", getSize());
+        vkDestroyBuffer(deviceHandle, bufferHandle, GP_VULKAN_CPU_ALLOCATOR);
+        return;
+    }
+
+    // The allocation stays empty: releaseOwnership() then destroys the buffer without freeing the heap.
+    m_currentBufferAlloc.isPlacedResource = true;
+    m_currentBufferAlloc.alloc.size = bufferSize;
+    m_currentBufferAlloc.alloc.vulkanHandle = reinterpret_cast<gp::UInt64>(bufferHandle);
+    m_currentBufferAlloc.alloc.handleId = generateVulkanBufferHandleId();
+    m_currentBufferAlloc.deviceAddress = getVulkanBufferDeviceAddress(*m_services.device, bufferHandle);
 }
 
 void VulkanBuffer::createReservedResource() noexcept

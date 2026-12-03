@@ -92,6 +92,9 @@ class VulkanMemoryManager;
 /// @brief Frame-latency and GPU sync-point gated deferred deletion queue for Vulkan handles and memory allocations.
 class VulkanDeferredDeletionQueue;
 
+/// @brief Global bindless descriptor heap giving every view, texture and sampler a persistent slot.
+class VulkanBindlessDescriptorManager;
+
 /// @brief Host-visible staging `VkBuffer` used for CPU-to-GPU uploads and GPU-to-CPU readbacks.
 class VulkanStagingBuffer;
 

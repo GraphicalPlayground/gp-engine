@@ -71,10 +71,7 @@ bool VulkanPendingComputeState::prepareForDispatch(VulkanCommandBuffer& commandB
     }
 
     m_currentPipeline->bind(commandBuffer);
-    if (hasDescriptorSets)
-    {
-        m_currentState->bindDescriptorSets(commandBuffer.getHandle());
-    }
+    m_currentState->bindDescriptorSets(commandBuffer.getHandle());
     return true;
 }
 

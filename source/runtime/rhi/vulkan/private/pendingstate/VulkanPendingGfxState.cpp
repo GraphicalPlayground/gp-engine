@@ -289,10 +289,7 @@ bool VulkanPendingGfxState::prepareForDraw(VulkanCommandBuffer& commandBuffer) n
 
     // 4. Descriptor sets.
     const VkCommandBuffer handle = commandBuffer.getHandle();
-    if (hasDescriptorSets)
-    {
-        m_currentState->bindDescriptorSets(handle);
-    }
+    m_currentState->bindDescriptorSets(handle);
 
     // 5. Vertex buffers.
     if (m_hasDirtyVertexStreams)

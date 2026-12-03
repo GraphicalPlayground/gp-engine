@@ -7,6 +7,7 @@
 #include "console/IConsoleManager.hpp"
 #include "console/IConsoleVariable.hpp"
 #include "console/ImGuiConsoleDesc.hpp"
+#include "DeferredRenderer.hpp"
 #include "EditorLog.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"   // BeginViewportSideBar(), DockBuilder*(), ImStristr().
@@ -31,6 +32,26 @@ namespace
 
 /// @brief Width of each docked side column in the default layout, authored at 100 % scale.
 constexpr gp::Float32 kSideDockWidth = 340.0f;
+
+/// @brief Height of the Render Graph strip under the viewport in the default layout, authored at 100 % scale.
+constexpr gp::Float32 kBottomDockHeight = 260.0f;
+
+/// @brief Display names of `gp::renderer::BufferVisualization`, indexed by enumerator value.
+constexpr const char* kBufferVisualizationNames[] = {
+    "Off",         "Overview", "Lit",      "Base Color", "World Normal", "Scene Depth", "Metallic / Roughness",
+    "Light Tiles", "SSAO",     "Velocity", "Bloom",      "Shadow Mask"
+};
+
+/// @brief Returns the display name of a buffer visualization mode.
+/// @param[in] mode Visualization mode.
+/// @return Static display name.
+[[nodiscard]] const char* getBufferVisualizationName(const gp::renderer::BufferVisualization mode) noexcept
+{
+    const gp::UInt32 index = static_cast<gp::UInt32>(mode);
+    return index < sizeof(kBufferVisualizationNames) / sizeof(kBufferVisualizationNames[0])
+               ? kBufferVisualizationNames[index]
+               : "?";
+}
 
 /// @brief Writes a label/value text row into a property grid.
 /// @param[in] label Row label.
@@ -133,7 +154,7 @@ void EditorUI::update(const EditorUIFrame& frame) noexcept
     }
     if (m_showScenePanel)
     {
-        drawScenePanel(*frame.scene);
+        drawScenePanel(*frame.scene, frame.rendererSettings);
     }
     if (m_showStatsPanel)
     {
@@ -143,6 +164,11 @@ void EditorUI::update(const EditorUIFrame& frame) noexcept
     {
         drawDetailsPanel();
     }
+    m_isRenderGraphPanelVisible =
+        m_showRenderGraphPanel && frame.renderGraph != nullptr &&
+        m_renderGraphPanel.draw(
+            *frame.renderGraph, m_showRenderGraphPanel, m_layer.getUIScale(), &frame.scene->debugInspectTexture
+        );
     if (m_showImGuiDemo)
     {
         ImGui::ShowDemoWindow(&m_showImGuiDemo);
@@ -192,6 +218,7 @@ void EditorUI::drawMainMenuBar(const EditorUIFrame& frame) noexcept
         ImGui::MenuItem("Scene", nullptr, &m_showScenePanel);
         ImGui::MenuItem("Statistics", nullptr, &m_showStatsPanel);
         ImGui::MenuItem("Details", nullptr, &m_showDetailsPanel);
+        ImGui::MenuItem("Render Graph", nullptr, &m_showRenderGraphPanel);
         if (ImGui::MenuItem("Console", "`", m_console.isOpen()))
         {
             m_console.toggle();
@@ -310,6 +337,29 @@ void EditorUI::drawToolbar(SandboxScene& scene) noexcept
         {
             scene.isWireframe = true;
         }
+        ImGui::SameLine();
+        // Buffer visualization: what the deferred passes wrote, one buffer fullscreen or all of them in a grid.
+        ImGui::SetNextItemWidth(170.0f * m_layer.getUIScale());
+        if (ImGui::BeginCombo("##buffervis", getBufferVisualizationName(scene.bufferVisualization)))
+        {
+            for (gp::UInt32 index = 0u;
+                 index < sizeof(kBufferVisualizationNames) / sizeof(kBufferVisualizationNames[0]);
+                 ++index)
+            {
+                const gp::renderer::BufferVisualization mode = static_cast<gp::renderer::BufferVisualization>(index);
+                if (ImGui::Selectable(kBufferVisualizationNames[index], mode == scene.bufferVisualization))
+                {
+                    scene.bufferVisualization = mode;
+                    scene.debugInspectTexture = gp::Name{};
+                }
+                if (index == 1u || index == 7u)
+                {
+                    ImGui::Separator();
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("Buffer visualization: show the deferred passes' intermediate buffers");
 
         ImGui::ToolbarSeparator();
         if (ImGui::ToolbarButton("Reset Camera"))
@@ -347,13 +397,18 @@ void EditorUI::drawViewportPanel(const EditorUIFrame& frame) noexcept
         m_viewportPixelWidth = static_cast<gp::UInt32>(size.x * scale.x);
         m_viewportPixelHeight = static_cast<gp::UInt32>(size.y * scale.y);
 
-        // Claims the press, so dragging inside the viewport orbits the camera instead of moving the panel.
+        // Claims the press, so dragging inside the viewport steers the camera instead of moving the panel.
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         (void)ImGui::InvisibleButton(
             "##ViewportCanvas",
             size,
             ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle
         );
+        if (ImGui::IsItemHovered() &&
+            (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsMouseClicked(ImGuiMouseButton_Middle)))
+        {
+            ImGui::SetWindowFocus();
+        }
         m_isViewportMouseOwner = ImGui::IsItemHovered() || ImGui::IsItemActive();
         m_isViewportFocused = ImGui::IsWindowFocused();
 
@@ -364,18 +419,41 @@ void EditorUI::drawViewportPanel(const EditorUIFrame& frame) noexcept
             const ImTextureID textureId =
                 static_cast<ImTextureID>(gp::imgui::ImGuiRHIRenderer::toTextureId(frame.sceneTexture));
             drawList->AddImage(ImTextureRef(textureId), origin, maxCorner);
+            if (frame.scene->debugInspectTexture.isNone() &&
+                frame.scene->bufferVisualization == gp::renderer::BufferVisualization::Overview)
+            {
+                drawBufferOverviewLabels(origin, size);
+            }
         }
 
         // Resolution and view-mode readout in the top-left corner, on a translucent plate for legibility.
-        char readout[64]{};
-        (void)std::snprintf(
-            readout,
-            sizeof(readout),
-            "%u x %u  |  %s",
-            m_viewportPixelWidth,
-            m_viewportPixelHeight,
-            frame.scene->isWireframe ? "Wireframe" : "Lit"
-        );
+        char readout[128]{};
+        if (!frame.scene->debugInspectTexture.isNone())
+        {
+            (void)std::snprintf(
+                readout,
+                sizeof(readout),
+                "%u x %u  |  Inspect: %s",
+                m_viewportPixelWidth,
+                m_viewportPixelHeight,
+                frame.scene->debugInspectTexture.baseCString()
+            );
+        }
+        else
+        {
+            (void)std::snprintf(
+                readout,
+                sizeof(readout),
+                "%u x %u  |  %s%s%s",
+                m_viewportPixelWidth,
+                m_viewportPixelHeight,
+                frame.scene->isWireframe ? "Wireframe" : "Lit",
+                frame.scene->bufferVisualization != gp::renderer::BufferVisualization::Off ? "  |  Buffer: " : "",
+                frame.scene->bufferVisualization != gp::renderer::BufferVisualization::Off
+                    ? getBufferVisualizationName(frame.scene->bufferVisualization)
+                    : ""
+            );
+        }
         const ImGuiStyle& style = ImGui::GetStyle();
         gp::imgui::pushThemeFont(gp::imgui::FontRole::Mono);
         const ImVec2 textSize = ImGui::CalcTextSize(readout);
@@ -392,6 +470,45 @@ void EditorUI::drawViewportPanel(const EditorUIFrame& frame) noexcept
         gp::imgui::popThemeFont();
     }
     ImGui::End();
+}
+
+void EditorUI::drawBufferOverviewLabels(const ImVec2& origin, const ImVec2& size) noexcept
+{
+    // Mirrors the cell layout of `BufferVisualization.hlsl`: 3 x 2 cells, each showing the whole render target scaled
+    // to fit and centered. The render target is the viewport itself, so its aspect is the panel's.
+    constexpr gp::UInt32 kColumns = 3u;
+    constexpr gp::UInt32 kRows = 2u;
+    const ImVec2 cellSize(size.x / static_cast<gp::Float32>(kColumns), size.y / static_cast<gp::Float32>(kRows));
+    const gp::Float32 fit = ImMin(cellSize.x / size.x, cellSize.y / size.y);
+    const ImVec2 contentSize(size.x * fit, size.y * fit);
+    const ImGuiStyle& style = ImGui::GetStyle();
+    ImDrawList* const drawList = ImGui::GetWindowDrawList();
+    for (gp::UInt32 tile = 0u; tile < gp::renderer::kBufferVisualizationTileCount; ++tile)
+    {
+        const gp::UInt32 column = tile % kColumns;
+        const gp::UInt32 row = tile / kColumns;
+        const ImVec2 contentMin(
+            origin.x + cellSize.x * static_cast<gp::Float32>(column) + 0.5f * (cellSize.x - contentSize.x),
+            origin.y + cellSize.y * static_cast<gp::Float32>(row) + 0.5f * (cellSize.y - contentSize.y)
+        );
+        // Tile `i` shows the mode right after `Overview` plus `i`.
+        const char* const label = getBufferVisualizationName(
+            static_cast<gp::renderer::BufferVisualization>(
+                static_cast<gp::UInt32>(gp::renderer::BufferVisualization::Lit) + tile
+            )
+        );
+        const ImVec2 textSize = ImGui::CalcTextSize(label);
+        const ImVec2 plateMin(contentMin.x + style.ItemSpacing.x, contentMin.y + style.ItemSpacing.y);
+        const ImVec2 plateMax(
+            plateMin.x + textSize.x + style.FramePadding.x * 2.0f, plateMin.y + textSize.y + style.FramePadding.y * 2.0f
+        );
+        drawList->AddRectFilled(plateMin, plateMax, IM_COL32(0, 0, 0, 150), style.FrameRounding);
+        drawList->AddText(
+            ImVec2(plateMin.x + style.FramePadding.x, plateMin.y + style.FramePadding.y),
+            ImGui::GetColorU32(ImGuiCol_Text),
+            label
+        );
+    }
 }
 
 void EditorUI::buildDefaultDockLayout(const gp::UInt32 dockspaceId) noexcept
@@ -412,6 +529,10 @@ void EditorUI::buildDefaultDockLayout(const gp::UInt32 dockspaceId) noexcept
     ImGuiID center = dockspaceId;
     const ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, rightRatio, nullptr, &center);
     const ImGuiID left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, leftRatio, nullptr, &center);
+    // The Render Graph panel wants width more than height: a strip under the viewport, sized in pixels too.
+    const gp::Float32 bottomRatio =
+        ImClamp(kBottomDockHeight * m_layer.getUIScale() / ImMax(workSize.y, 1.0f), 0.20f, 0.45f);
+    const ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, bottomRatio, nullptr, &center);
     ImGuiID rightBottom = 0u;
     const ImGuiID rightTop = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.36f, nullptr, &rightBottom);
     ImGuiID leftBottom = 0u;
@@ -422,9 +543,10 @@ void EditorUI::buildDefaultDockLayout(const gp::UInt32 dockspaceId) noexcept
     ImGui::DockBuilderDockWindow("Scene", leftTop);
     ImGui::DockBuilderDockWindow("Statistics", leftBottom);
     ImGui::DockBuilderDockWindow("Viewport", center);
+    ImGui::DockBuilderDockWindow("Render Graph", bottom);
 
     // Each tab already carries its own close cross; the extra node-level one at the tab bar's right edge is noise.
-    for (const ImGuiID nodeId: { rightTop, rightBottom, leftTop, leftBottom, center })
+    for (const ImGuiID nodeId: { rightTop, rightBottom, leftTop, leftBottom, center, bottom })
     {
         ImGuiDockNode* const node = ImGui::DockBuilderGetNode(nodeId);
         if (node != nullptr)
@@ -437,7 +559,7 @@ void EditorUI::buildDefaultDockLayout(const gp::UInt32 dockspaceId) noexcept
 
 void EditorUI::drawOutlinerPanel() noexcept
 {
-    /// @brief One row of the sandbox hierarchy (the objects `CubeRenderer` actually draws).
+    /// @brief One row of the sandbox hierarchy (the objects the editor renders).
     struct OutlinerItem
     {
         const char* label;
@@ -445,11 +567,11 @@ void EditorUI::drawOutlinerPanel() noexcept
     };
 
     static constexpr OutlinerItem kItems[] = {
-        {      "Sandbox",       "World" },
-        { "Orbit Camera",      "Camera" },
-        {         "Cube", "Static Mesh" },
-        {        "Floor", "Static Mesh" },
-        {  "Point Light", "Point Light" },
+        {         "Sandbox",       "World" },
+        { "Viewport Camera",      "Camera" },
+        {            "Cube", "Static Mesh" },
+        {           "Floor", "Static Mesh" },
+        {     "Point Light", "Point Light" },
     };
     static constexpr gp::Int32 kItemCount = static_cast<gp::Int32>(sizeof(kItems) / sizeof(kItems[0]));
 
@@ -531,7 +653,9 @@ void EditorUI::drawOutlinerPanel() noexcept
     ImGui::End();
 }
 
-void EditorUI::drawScenePanel(SandboxScene& scene) noexcept
+void EditorUI::drawScenePanel(
+    SandboxScene& scene, gp::renderer::DeferredRendererSettings* const rendererSettings
+) noexcept
 {
     // Initial layout sizes are authored at 100 % and multiplied by the DPI-driven UI scale.
     const gp::Float32 uiScale = m_layer.getUIScale();
@@ -543,22 +667,47 @@ void EditorUI::drawScenePanel(SandboxScene& scene) noexcept
         return;
     }
 
-    if (ImGui::SectionHeader("Orbit Camera") && ImGui::BeginPropertyGrid("##camera"))
+    if (ImGui::SectionHeader("Viewport Camera") && ImGui::BeginPropertyGrid("##camera"))
     {
+        ImGui::PropertyRow("Position");
+        ImGui::DragVector("##camPos", scene.camera.position, 0.05f, 0.0, 0.0, "%.2f");
         ImGui::PropertyRow("Yaw");
         ImGui::SliderAngle("##yaw", &scene.camera.yaw, -360.0f, 360.0f);
         ImGui::PropertyRow("Pitch");
         ImGui::SliderAngle("##pitch", &scene.camera.pitch, -84.0f, 84.0f);
-        ImGui::PropertyRow("Distance");
+        ImGui::PropertyRow("Fly Speed");
         ImGui::SliderFloat(
-            "##distance", &scene.camera.distance, OrbitCamera::kMinDistance, OrbitCamera::kMaxDistance, "%.2f m"
+            "##movespeed",
+            &scene.camera.moveSpeed,
+            ViewportCamera::kMinMoveSpeed,
+            ViewportCamera::kMaxMoveSpeed,
+            "%.2f m/s"
         );
+        ImGui::PropertyRow("Orbit Dist.");
+        const gp::Float32 previousDistance = scene.camera.distance;
+        if (ImGui::SliderFloat(
+                "##distance",
+                &scene.camera.distance,
+                ViewportCamera::kMinDistance,
+                ViewportCamera::kMaxDistance,
+                "%.2f m"
+            ))
+        {
+            const gp::math::Vector3<gp::Float32> forward = scene.camera.getForward();
+            const gp::math::Vector3<gp::Float32> pivot = scene.camera.position + forward * previousDistance;
+            scene.camera.position = pivot - forward * scene.camera.distance;
+        }
+        ImGui::PropertyRow("FOV");
+        ImGui::SliderFloat("##fov", &scene.camera.fovDegrees, 25.0f, 110.0f, "%.0f\xC2\xB0");
         ImGui::PropertyRow("");
         if (ImGui::ActionButton("Reset Camera", gp::imgui::ButtonVariant::Default, -1.0f))
         {
             scene.camera.reset();
         }
         ImGui::EndPropertyGrid();
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("RMB+Drag: Look | RMB+WASD/QE: Fly | MMB: Pan | LMB: Orbit | F: Reset");
+        ImGui::PopTextWrapPos();
     }
 
     if (ImGui::SectionHeader("Rendering") && ImGui::BeginPropertyGrid("##render"))
@@ -569,10 +718,68 @@ void EditorUI::drawScenePanel(SandboxScene& scene) noexcept
         ImGui::TextDisabled("Space");
         ImGui::PropertyRow("Anim. Speed");
         ImGui::SliderFloat("##speed", &scene.animationSpeed, 0.0f, 4.0f, "%.2fx");
+        if (rendererSettings != nullptr)
+        {
+            ImGui::PropertyRow("TAA");
+            ImGui::ToggleSwitch("##taa", &rendererSettings->enableTAA);
+            ImGui::PropertyRow("GPU Culling");
+            ImGui::ToggleSwitch("##gpucull", &rendererSettings->enableGPUCulling);
+            ImGui::PropertyRow("Hi-Z Occlusion");
+            ImGui::ToggleSwitch("##hzbocclusion", &rendererSettings->enableHZBOcclusion);
+        }
         ImGui::EndPropertyGrid();
     }
 
-    if (ImGui::SectionHeader("Appearance") && ImGui::BeginPropertyGrid("##theme"))
+    if (rendererSettings != nullptr)
+    {
+        if (ImGui::SectionHeader("Shadows & AO") && ImGui::BeginPropertyGrid("##shadowsao"))
+        {
+            ImGui::PropertyRow("Shadows (CSM)");
+            ImGui::ToggleSwitch("##shadows", &rendererSettings->enableShadows);
+            ImGui::PropertyRow("Shadow Dist.");
+            ImGui::SliderFloat("##shadowdist", &rendererSettings->shadowMaxDistance, 5.0f, 100.0f, "%.1f m");
+
+            ImGui::PropertyRow("SSAO");
+            ImGui::ToggleSwitch("##ssao", &rendererSettings->enableSSAO);
+            ImGui::PropertyRow("AO Radius");
+            ImGui::SliderFloat("##ssaoradius", &rendererSettings->ssaoRadius, 0.1f, 2.0f, "%.2f m");
+            ImGui::PropertyRow("AO Intensity");
+            ImGui::SliderFloat("##ssaointensity", &rendererSettings->ssaoIntensity, 0.0f, 3.0f, "%.2f");
+            ImGui::EndPropertyGrid();
+        }
+
+        if (ImGui::SectionHeader("Bloom & Exposure") && ImGui::BeginPropertyGrid("##postfx"))
+        {
+            ImGui::PropertyRow("Bloom");
+            ImGui::ToggleSwitch("##bloom", &rendererSettings->enableBloom);
+            ImGui::PropertyRow("Threshold");
+            ImGui::SliderFloat("##bloomthreshold", &rendererSettings->bloomThreshold, 0.1f, 4.0f, "%.2f");
+            ImGui::PropertyRow("Intensity");
+            ImGui::SliderFloat("##bloomintensity", &rendererSettings->bloomIntensity, 0.0f, 1.0f, "%.2f");
+
+            ImGui::PropertyRow("Auto-Exposure");
+            ImGui::ToggleSwitch("##autoexposure", &rendererSettings->enableAutoExposure);
+            ImGui::PropertyRow("Adapt Speed");
+            ImGui::SliderFloat("##adaptspeed", &rendererSettings->autoExposureSpeed, 0.2f, 10.0f, "%.1f");
+            ImGui::PropertyRow("Exposure Bias");
+            ImGui::SliderFloat("##exposure", &rendererSettings->exposure, 0.1f, 4.0f, "%.2f");
+
+            ImGui::PropertyRow("");
+            if (ImGui::ActionButton("Reset Defaults", gp::imgui::ButtonVariant::Default, -1.0f))
+            {
+                const gp::UInt32 savedWidth = rendererSettings->renderWidth;
+                const gp::UInt32 savedHeight = rendererSettings->renderHeight;
+                const gp::renderer::DeferredRendererShaders savedShaders = rendererSettings->shaders;
+                *rendererSettings = gp::renderer::DeferredRendererSettings{};
+                rendererSettings->renderWidth = savedWidth;
+                rendererSettings->renderHeight = savedHeight;
+                rendererSettings->shaders = savedShaders;
+            }
+            ImGui::EndPropertyGrid();
+        }
+    }
+
+    if (ImGui::SectionHeader("Appearance", false) && ImGui::BeginPropertyGrid("##theme"))
     {
         ImGui::PropertyRow("Accent");
         if (ImGui::ColorEdit3("##accent", m_accentColor, ImGuiColorEditFlags_NoInputs))

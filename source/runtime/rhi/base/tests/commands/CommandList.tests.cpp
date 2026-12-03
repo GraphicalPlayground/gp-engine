@@ -29,6 +29,7 @@
 #include "pipeline/RasterizerState.hpp"
 #include "pipeline/SamplerState.hpp"
 #include "pipeline/VertexDeclaration.hpp"
+#include "platforms/base/system/Thread.hpp"
 #include "presentation/Viewport.hpp"
 #include "resources/Buffer.hpp"
 #include "resources/BufferCreateDesc.hpp"
@@ -1369,6 +1370,63 @@ TEST_F(CommandListFixture, LatchBypassAndFrameLifecycle)
     EXPECT_EQ(m_rhi->beginViewportCalls, 1u);
     EXPECT_EQ(m_rhi->endViewportCalls, 1u);
     EXPECT_EQ(m_rhi->blockIdleCalls, 1u);
+}
+
+TEST_F(CommandListFixture, RHIThreadReplaysFramesInOrderOffTheRecordingThread)
+{
+    CommandListExecutor& executor = getCommandListExecutor();
+    ASSERT_TRUE(executor.startRHIThread());
+    CommandListImmediate& immediate = getImmediateCommandList();
+
+    // Twice as many frames as batch slots, two dispatches each, recorded without ever waiting explicitly: the ring
+    // and the one-frame latency bound must throttle the recording thread on their own.
+    constexpr gp::UInt32 kFrameCount = 2u * CommandListExecutor::kMaxQueuedBatches;
+    const gp::platform::ThreadId recordingThreadId = gp::platform::Thread::currentThreadId();
+    gp::Vector<gp::UInt32> replayedFrames{};
+    gp::UInt32 offThreadReplays = 0u;
+    gp::UInt32 routedToReplayList = 0u;
+    gp::Vector<gp::UInt32>* const replayedFramesPtr = &replayedFrames;
+    gp::UInt32* const offThreadPtr = &offThreadReplays;
+    gp::UInt32* const routedPtr = &routedToReplayList;
+    CommandListImmediate* const recordingList = &immediate;
+    for (gp::UInt32 frame = 0u; frame < kFrameCount; ++frame)
+    {
+        immediate.beginFrame();
+        immediate.enqueueLambda(
+            [replayedFramesPtr, offThreadPtr, routedPtr, recordingList, recordingThreadId, frame](
+                CommandListImmediate& executing
+            ) noexcept -> void
+        {
+            replayedFramesPtr->pushBack(frame);
+            *offThreadPtr += (gp::platform::Thread::currentThreadId() != recordingThreadId) ? 1u : 0u;
+            // Backend code asking for "the immediate list" from inside a command must get the replayed one.
+            *routedPtr += (&executing != recordingList && &getImmediateCommandList() == &executing) ? 1u : 0u;
+        }
+        );
+        immediate.immediateFlush(ImmediateFlushType::DispatchToRHIThread);
+        immediate.dispatchComputeShader(1u, 1u, 1u);
+        immediate.endFrame();
+    }
+    immediate.immediateFlush(ImmediateFlushType::FlushRHIThread);
+
+    ASSERT_EQ(replayedFrames.size(), static_cast<gp::USize>(kFrameCount));
+    for (gp::UInt32 frame = 0u; frame < kFrameCount; ++frame)
+    {
+        EXPECT_EQ(replayedFrames[frame], frame);
+    }
+    EXPECT_EQ(offThreadReplays, kFrameCount);
+    EXPECT_EQ(routedToReplayList, kFrameCount);
+    EXPECT_EQ(m_rhi->beginFrameCalls, kFrameCount);
+    EXPECT_EQ(m_rhi->endFrameCalls, kFrameCount);
+    EXPECT_EQ(m_rhi->graphicsLog.dispatches, kFrameCount);
+    EXPECT_EQ(m_rhi->getFrameCounter(), static_cast<gp::UInt64>(kFrameCount));
+
+    // Back to inline replay: commands run on the recording thread again.
+    executor.stopRHIThread();
+    EXPECT_FALSE(executor.isRHIThreadRunning());
+    immediate.dispatchComputeShader(1u, 1u, 1u);
+    immediate.immediateFlush(ImmediateFlushType::FlushRHIThread);
+    EXPECT_EQ(m_rhi->graphicsLog.dispatches, kFrameCount + 1u);
 }
 
 }   // namespace

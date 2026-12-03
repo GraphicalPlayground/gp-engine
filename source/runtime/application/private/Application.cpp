@@ -299,6 +299,12 @@ void Application::applyCommandLineOverrides() noexcept
     {
         m_desc.enableRHI = false;
     }
+
+    const Optional<bool> optRHIThread = CommandLine::tryGetBool("rhithread");
+    if (optRHIThread.hasValue())
+    {
+        m_desc.dedicatedRHIThread = *optRHIThread;
+    }
 }
 
 vfs::VfsError Application::initializeVirtualFileSystemInternal() noexcept
@@ -369,7 +375,7 @@ bool Application::attachThreadRolesInternal() noexcept
     if (m_desc.singleThreadedRenderAndRHI)
     {
         if (!tryAttachRole(thread::NamedThread::Render, m_ownsRenderThreadRole) ||
-            !tryAttachRole(thread::NamedThread::RHI, m_ownsRHIThreadRole))
+            (!m_desc.dedicatedRHIThread && !tryAttachRole(thread::NamedThread::RHI, m_ownsRHIThreadRole)))
         {
             detachThreadRolesInternal();
             return false;
@@ -1156,8 +1162,9 @@ bool Application::initializeInternal() noexcept
         return false;
     }
 
-    if (!initializeRHIInternal()) [[unlikely]]
+    if (!initializeRHIInternal() || !initializeRDGInternal()) [[unlikely]]
     {
+        m_rdgHost.shutdown();
         shutdownRHIInternal();
         shutdownModulesInternal();
         shutdownConsoleInternal();
@@ -1211,6 +1218,9 @@ void Application::shutdownInternal() noexcept
 
     pumpOwnedNamedThreadQueuesInternal();
     m_namedThreadDispatcher.shutdown();
+
+    // The RDG host drains the GPU and releases its swapchain, pools and registries while the RHI is still alive.
+    m_rdgHost.shutdown();
 
     // Shut down and destroy DynamicRHI BEFORE unloading backend DLLs so virtual shutdown() and destructor calls
     // execute while the backend shared library is still mapped in memory.
@@ -1395,6 +1405,11 @@ gp::Int32 Application::run() noexcept
             {
                 GP_PROFILE_SCOPE_NC_ACTIVE("Application::ExecuteRenderGraph", GP_U32_COLOR_BLUE, profZones);
                 (void)m_frameGraph.executeAndWait(m_jobSystem);
+            }
+            if (m_rdgHost.isInitialized())
+            {
+                GP_PROFILE_SCOPE_NC_ACTIVE("Application::RenderRDG", GP_U32_COLOR_BLUE, profZones);
+                renderRDGFrameInternal(frameContext);
             }
             if (thread::isInRHIThread())
             {

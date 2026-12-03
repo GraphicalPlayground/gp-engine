@@ -5,6 +5,7 @@
 #include "pendingstate/VulkanCommonPipelineDescriptorState.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"                   // IWYU pragma: keep
+#include "descriptors/VulkanBindlessDescriptorManager.hpp"
 #include "descriptors/VulkanDescriptorSetCache.hpp"
 #include "descriptors/VulkanDescriptorSetsLayout.hpp"
 #include "descriptors/VulkanDescriptorSetsLayoutInfo.hpp"
@@ -533,6 +534,12 @@ void VulkanCommonPipelineDescriptorState::bindDescriptorSets(const VkCommandBuff
             numDynamicOffsets,
             (numDynamicOffsets != 0u) ? m_dynamicOffsets.data() + firstDynamicOffset : nullptr
         );
+    }
+
+    // Rebinding the per-stage sets with another layout disturbs every higher set, so the heap follows them.
+    if (m_defaults.bindlessManager != nullptr)
+    {
+        m_defaults.bindlessManager->bind(commandBuffer, m_bindPoint, m_pipelineLayout);
     }
 }
 

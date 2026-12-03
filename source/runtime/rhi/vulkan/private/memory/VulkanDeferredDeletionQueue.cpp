@@ -132,7 +132,9 @@ void VulkanDeferredDeletionQueue::releaseResources(
     }
     else
     {
-        flushRHIDeletionQueue(true);
+        // No `flushRHIDeletionQueue()` here: frame-end submits carry `SubmitFlags::DeleteResources`, which already
+        // deleted the frame's resources. On the RHI thread a global flush would also free resources the render thread
+        // released after the dispatch, which its next packets may still use.
         [[maybe_unused]] const gp::UInt32 retiredBatches = processCompletedBatches(false);
     }
 

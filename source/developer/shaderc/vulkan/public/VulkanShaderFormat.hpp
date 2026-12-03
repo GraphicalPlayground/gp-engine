@@ -21,13 +21,19 @@ class GP_SHADERC_VULKAN_API VulkanShaderFormat final : public IShaderFormat
 {
 public:
     /// @brief Current schema version folded into `ShaderCacheKey` digests for `VulkanSM6` artifacts.
-    static constexpr gp::UInt32 kFormatVersion = 1u;
+    /// @note 3: a pixel shader's `inOutMask` holds its render-target outputs, not its inputs.
+    static constexpr gp::UInt32 kFormatVersion = 3u;
 
     /// @brief Constructs the Vulkan shader format backend.
     VulkanShaderFormat() noexcept = default;
 
     /// @brief Destroys the Vulkan shader format backend.
     virtual ~VulkanShaderFormat() noexcept override = default;
+
+    /// @brief Descriptor set of the runtime bindless heap, right after the per-stage sets.
+    /// @details Shaders declare heap arrays with an explicit `[[vk::binding(b, 5)]]`; reflection and set patching
+    ///          leave that set alone, since the runtime owns its layout. Must match the runtime heap set index.
+    static constexpr gp::UInt32 kBindlessDescriptorSet = 5u;
 
     /// @brief Maps an RHI `ShaderFrequency` to its dedicated Vulkan descriptor set index (`shader_stage::Stage`).
     /// @param[in] frequency Pipeline stage frequency.

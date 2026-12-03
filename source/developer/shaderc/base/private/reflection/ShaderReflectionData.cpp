@@ -215,6 +215,24 @@ gp::UInt32 ShaderReflectionData::computeInputLocationMask() const noexcept
     return mask;
 }
 
+gp::UInt32 ShaderReflectionData::computeInOutLocationMask() const noexcept
+{
+    if (frequency != rhi::shader::ShaderFrequency::Pixel)
+    {
+        return computeInputLocationMask();
+    }
+
+    gp::UInt32 mask = 0u;
+    for (const ReflectedStageVariable& output: stageOutputs)
+    {
+        if (output.location < 32u)
+        {
+            mask |= (1u << output.location);
+        }
+    }
+    return mask;
+}
+
 gp::Vector<gp::UInt8> ShaderReflectionData::serialize() const noexcept
 {
     gp::Vector<gp::UInt8> payload{};

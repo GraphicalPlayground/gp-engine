@@ -326,6 +326,51 @@ void loadMaterials(
             }
         }
 
+        renderMaterial.metallicFactor = material.pbrData.metallicFactor;
+        renderMaterial.roughnessFactor = material.pbrData.roughnessFactor;
+        if (material.pbrData.metallicRoughnessTexture.has_value())
+        {
+            const fastgltf::Texture& texture = asset.textures[material.pbrData.metallicRoughnessTexture->textureIndex];
+            if (texture.imageIndex.has_value())
+            {
+                renderMaterial.metallicRoughnessTextureIndex = imageToTexture[*texture.imageIndex];
+            }
+        }
+
+        if (material.normalTexture.has_value())
+        {
+            renderMaterial.normalScale = material.normalTexture->scale;
+            const fastgltf::Texture& texture = asset.textures[material.normalTexture->textureIndex];
+            if (texture.imageIndex.has_value())
+            {
+                renderMaterial.normalTextureIndex = imageToTexture[*texture.imageIndex];
+            }
+        }
+
+        if (material.occlusionTexture.has_value())
+        {
+            renderMaterial.occlusionStrength = material.occlusionTexture->strength;
+            const fastgltf::Texture& texture = asset.textures[material.occlusionTexture->textureIndex];
+            if (texture.imageIndex.has_value())
+            {
+                renderMaterial.occlusionTextureIndex = imageToTexture[*texture.imageIndex];
+            }
+        }
+
+        const gp::Float32 emissiveStrength = material.emissiveStrength;
+        for (gp::UInt32 channel = 0u; channel < 3u; ++channel)
+        {
+            renderMaterial.emissiveFactor[channel] = material.emissiveFactor[channel] * emissiveStrength;
+        }
+        if (material.emissiveTexture.has_value())
+        {
+            const fastgltf::Texture& texture = asset.textures[material.emissiveTexture->textureIndex];
+            if (texture.imageIndex.has_value())
+            {
+                renderMaterial.emissiveTextureIndex = imageToTexture[*texture.imageIndex];
+            }
+        }
+
         renderMaterial.alphaCutoff = (material.alphaMode == fastgltf::AlphaMode::Mask) ? material.alphaCutoff : 0.0f;
         outScene.materials.pushBack(renderMaterial);
     }
@@ -333,19 +378,218 @@ void loadMaterials(
     outScene.materials.pushBack(RenderMaterial{});
 }
 
-/// @brief Uploads one triangle primitive as a `RenderMesh`.
+/// @brief CPU copy of the whole scene's geometry, uploaded once into the shared buffers of `RenderScene`.
+struct SceneGeometryStaging
+{
+    gp::Vector<renderer::SceneVertex> vertices{};
+    gp::Vector<gp::UInt32> indices{};
+};
+
+/// @brief Appends one mesh to the scene geometry and records where it landed.
+/// @param[in] vertices Interleaved vertices of the mesh.
+/// @param[in] indices Triangle-list indices of the mesh; the first `ioMesh.indexCount` are kept.
+/// @param[in,out] ioMesh Mesh with `indexCount` set; receives `firstIndex` / `baseVertex`.
+/// @param[in,out] ioStaging Scene geometry to append to.
+void appendMeshGeometry(
+    const gp::Vector<renderer::SceneVertex>& vertices,
+    const gp::Vector<gp::UInt32>& indices,
+    RenderMesh& ioMesh,
+    SceneGeometryStaging& ioStaging
+) noexcept
+{
+    ioMesh.baseVertex = static_cast<gp::Int32>(ioStaging.vertices.size());
+    ioMesh.firstIndex = static_cast<gp::UInt32>(ioStaging.indices.size());
+    for (const renderer::SceneVertex& vertex: vertices)
+    {
+        ioStaging.vertices.pushBack(vertex);
+    }
+    for (gp::UInt32 i = 0u; i < ioMesh.indexCount; ++i)
+    {
+        ioStaging.indices.pushBack(indices[i]);
+    }
+}
+
+/// @brief Creates the shared GPU vertex and index buffers of the scene.
+/// @param[in] staging Geometry of every mesh; must not be empty.
+/// @param[in,out] ioScene Scene receiving `vertexBuffer` / `indexBuffer`.
+/// @return True if both buffers were created.
+[[nodiscard]] bool uploadSceneGeometry(const SceneGeometryStaging& staging, RenderScene& ioScene) noexcept
+{
+    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
+
+    gp::rhi::resource::ResourceArrayUploadView vertexUpload(
+        staging.vertices.data(), static_cast<gp::UInt32>(staging.vertices.size() * sizeof(renderer::SceneVertex))
+    );
+    gp::rhi::resource::BufferCreateDesc vertexDesc =
+        gp::rhi::resource::BufferCreateDesc::createVertex<renderer::SceneVertex>(
+            "SceneVertexBuffer", static_cast<gp::UInt32>(staging.vertices.size())
+        );
+    vertexDesc.setInitActionResourceArray(&vertexUpload);
+    ioScene.vertexBuffer = cmdList.createBuffer(vertexDesc);
+
+    gp::rhi::resource::ResourceArrayUploadView indexUpload(
+        staging.indices.data(), static_cast<gp::UInt32>(staging.indices.size() * sizeof(gp::UInt32))
+    );
+    gp::rhi::resource::BufferCreateDesc indexDesc = gp::rhi::resource::BufferCreateDesc::createIndex<gp::UInt32>(
+        "SceneIndexBuffer", static_cast<gp::UInt32>(staging.indices.size())
+    );
+    indexDesc.setInitActionResourceArray(&indexUpload);
+    ioScene.indexBuffer = cmdList.createBuffer(indexDesc);
+
+    return ioScene.vertexBuffer.isValid() && ioScene.indexBuffer.isValid();
+}
+
+/// @brief Synthesizes smooth per-vertex tangents and handedness (`w`) from positions, normals, UVs and triangle
+/// indices.
+/// @details Uses Lengyel's tangent/bitangent accumulation followed by Gram-Schmidt orthogonalization against each
+///          vertex normal, falling back to an arbitrary perpendicular axis when UVs are degenerate.
+/// @param[in,out] ioVertices Vertex array whose `tangent` field is populated.
+/// @param[in] indices Triangle-list index array.
+void generateVertexTangents(
+    gp::Vector<renderer::SceneVertex>& ioVertices, const gp::Vector<gp::UInt32>& indices
+) noexcept
+{
+    const gp::USize vertexCount = ioVertices.size();
+    gp::Vector<gp::Float32> tan1{};
+    gp::Vector<gp::Float32> tan2{};
+    tan1.resize(vertexCount * 3u, 0.0f);
+    tan2.resize(vertexCount * 3u, 0.0f);
+
+    const gp::USize triangleCount = indices.size() / 3u;
+    for (gp::USize tri = 0u; tri < triangleCount; ++tri)
+    {
+        const gp::UInt32 i0 = indices[tri * 3u + 0u];
+        const gp::UInt32 i1 = indices[tri * 3u + 1u];
+        const gp::UInt32 i2 = indices[tri * 3u + 2u];
+        if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount)
+        {
+            continue;
+        }
+
+        const renderer::SceneVertex& v0 = ioVertices[i0];
+        const renderer::SceneVertex& v1 = ioVertices[i1];
+        const renderer::SceneVertex& v2 = ioVertices[i2];
+
+        const gp::Float32 x1 = v1.position[0] - v0.position[0];
+        const gp::Float32 y1 = v1.position[1] - v0.position[1];
+        const gp::Float32 z1 = v1.position[2] - v0.position[2];
+        const gp::Float32 x2 = v2.position[0] - v0.position[0];
+        const gp::Float32 y2 = v2.position[1] - v0.position[1];
+        const gp::Float32 z2 = v2.position[2] - v0.position[2];
+
+        const gp::Float32 s1 = v1.uv[0] - v0.uv[0];
+        const gp::Float32 t1 = v1.uv[1] - v0.uv[1];
+        const gp::Float32 s2 = v2.uv[0] - v0.uv[0];
+        const gp::Float32 t2 = v2.uv[1] - v0.uv[1];
+
+        const gp::Float32 det = s1 * t2 - s2 * t1;
+        if (std::fabs(det) < 1e-8f)
+        {
+            continue;
+        }
+        const gp::Float32 invDet = 1.0f / det;
+        const gp::Float32 sx = (t2 * x1 - t1 * x2) * invDet;
+        const gp::Float32 sy = (t2 * y1 - t1 * y2) * invDet;
+        const gp::Float32 sz = (t2 * z1 - t1 * z2) * invDet;
+        const gp::Float32 tx = (s1 * x2 - s2 * x1) * invDet;
+        const gp::Float32 ty = (s1 * y2 - s2 * y1) * invDet;
+        const gp::Float32 tz = (s1 * z2 - s2 * z1) * invDet;
+
+        for (const gp::UInt32 idx: { i0, i1, i2 })
+        {
+            tan1[idx * 3u + 0u] += sx;
+            tan1[idx * 3u + 1u] += sy;
+            tan1[idx * 3u + 2u] += sz;
+            tan2[idx * 3u + 0u] += tx;
+            tan2[idx * 3u + 1u] += ty;
+            tan2[idx * 3u + 2u] += tz;
+        }
+    }
+
+    for (gp::USize i = 0u; i < vertexCount; ++i)
+    {
+        renderer::SceneVertex& v = ioVertices[i];
+        gp::Float32 nx = v.normal[0];
+        gp::Float32 ny = v.normal[1];
+        gp::Float32 nz = v.normal[2];
+        const gp::Float32 nLen = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (nLen > 1e-6f)
+        {
+            nx /= nLen;
+            ny /= nLen;
+            nz /= nLen;
+        }
+        else
+        {
+            nx = 0.0f;
+            ny = 1.0f;
+            nz = 0.0f;
+        }
+
+        const gp::Float32 tx = tan1[i * 3u + 0u];
+        const gp::Float32 ty = tan1[i * 3u + 1u];
+        const gp::Float32 tz = tan1[i * 3u + 2u];
+
+        // Gram-Schmidt orthogonalize: T' = normalize(T - N * dot(N, T)).
+        const gp::Float32 nDotT = nx * tx + ny * ty + nz * tz;
+        gp::Float32 ox = tx - nx * nDotT;
+        gp::Float32 oy = ty - ny * nDotT;
+        gp::Float32 oz = tz - nz * nDotT;
+        const gp::Float32 oLen = std::sqrt(ox * ox + oy * oy + oz * oz);
+        if (oLen > 1e-6f)
+        {
+            ox /= oLen;
+            oy /= oLen;
+            oz /= oLen;
+
+            // Handedness sign: +1 when (N x T) aligns with accumulated bitangent B, -1 otherwise.
+            const gp::Float32 cx = ny * oz - nz * oy;
+            const gp::Float32 cy = nz * ox - nx * oz;
+            const gp::Float32 cz = nx * oy - ny * ox;
+            const gp::Float32 bDot = cx * tan2[i * 3u + 0u] + cy * tan2[i * 3u + 1u] + cz * tan2[i * 3u + 2u];
+            v.tangent[0] = ox;
+            v.tangent[1] = oy;
+            v.tangent[2] = oz;
+            v.tangent[3] = (bDot < 0.0f) ? -1.0f : 1.0f;
+        }
+        else
+        {
+            // Degenerate UVs: pick an arbitrary unit vector perpendicular to N.
+            const gp::Float32 refX = (std::fabs(ny) < 0.99f) ? 0.0f : 1.0f;
+            const gp::Float32 refY = (std::fabs(ny) < 0.99f) ? 1.0f : 0.0f;
+            gp::Float32 fx = refY * nz;
+            gp::Float32 fy = -refX * nz;
+            gp::Float32 fz = refX * ny - refY * nx;
+            const gp::Float32 fLen = std::sqrt(fx * fx + fy * fy + fz * fz);
+            if (fLen > 1e-6f)
+            {
+                fx /= fLen;
+                fy /= fLen;
+                fz /= fLen;
+            }
+            v.tangent[0] = fx;
+            v.tangent[1] = fy;
+            v.tangent[2] = fz;
+            v.tangent[3] = 1.0f;
+        }
+    }
+}
+
+/// @brief Loads one triangle primitive as a `RenderMesh` and appends its geometry to the scene's.
 /// @param[in] asset Parsed asset with resolved buffers.
 /// @param[in] primitive Source primitive (must be a triangle list with `POSITION`).
 /// @param[in] defaultMaterialIndex Material used when the primitive has none.
-/// @param[out] outMesh Receives the GPU buffers and counts.
+/// @param[out] outMesh Receives the counts and the mesh's range of the scene geometry.
 /// @param[out] outLocalBounds Receives the primitive's mesh-space bounds.
-/// @return True if the buffers were created.
+/// @param[in,out] ioStaging Scene geometry the primitive is appended to.
+/// @return True if the primitive had drawable triangles.
 [[nodiscard]] bool loadPrimitive(
     const fastgltf::Asset& asset,
     const fastgltf::Primitive& primitive,
     const gp::UInt32 defaultMaterialIndex,
     RenderMesh& outMesh,
-    Aabb& outLocalBounds
+    Aabb& outLocalBounds,
+    SceneGeometryStaging& ioStaging
 ) noexcept
 {
     const auto positionAttribute = primitive.findAttribute("POSITION");
@@ -355,15 +599,15 @@ void loadMaterials(
     }
 
     const fastgltf::Accessor& positionAccessor = asset.accessors[positionAttribute->accessorIndex];
-    gp::Vector<MeshVertex> vertices{};
-    vertices.resize(static_cast<gp::USize>(positionAccessor.count), MeshVertex{});
+    gp::Vector<renderer::SceneVertex> vertices{};
+    vertices.resize(static_cast<gp::USize>(positionAccessor.count), renderer::SceneVertex{});
 
     fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec3>(
         asset,
         positionAccessor,
         [&vertices, &outLocalBounds](const fastgltf::math::fvec3 position, const std::size_t index) -> void
     {
-        MeshVertex& vertex = vertices[index];
+        renderer::SceneVertex& vertex = vertices[index];
         vertex.position[0] = position.x();
         vertex.position[1] = position.y();
         vertex.position[2] = position.z();
@@ -422,64 +666,76 @@ void loadMaterials(
         return false;
     }
 
+    const auto tangentAttribute = primitive.findAttribute("TANGENT");
+    if (tangentAttribute != primitive.attributes.end())
+    {
+        fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec4>(
+            asset,
+            asset.accessors[tangentAttribute->accessorIndex],
+            [&vertices](const fastgltf::math::fvec4 tangent, const std::size_t index) -> void
+        {
+            vertices[index].tangent[0] = tangent.x();
+            vertices[index].tangent[1] = tangent.y();
+            vertices[index].tangent[2] = tangent.z();
+            vertices[index].tangent[3] = (tangent.w() < 0.0f) ? -1.0f : 1.0f;
+        }
+        );
+    }
+    else
+    {
+        generateVertexTangents(vertices, indices);
+    }
+
     outMesh.vertexCount = static_cast<gp::UInt32>(vertices.size());
     outMesh.indexCount = static_cast<gp::UInt32>(indices.size() - (indices.size() % 3u));
     outMesh.materialIndex =
         primitive.materialIndex.has_value() ? static_cast<gp::UInt32>(*primitive.materialIndex) : defaultMaterialIndex;
+    if (outLocalBounds.isValid())
+    {
+        outMesh.localBoundsCenter[0] = (outLocalBounds.min[0] + outLocalBounds.max[0]) * 0.5f;
+        outMesh.localBoundsCenter[1] = (outLocalBounds.min[1] + outLocalBounds.max[1]) * 0.5f;
+        outMesh.localBoundsCenter[2] = (outLocalBounds.min[2] + outLocalBounds.max[2]) * 0.5f;
+        const gp::Float32 hx = (outLocalBounds.max[0] - outLocalBounds.min[0]) * 0.5f;
+        const gp::Float32 hy = (outLocalBounds.max[1] - outLocalBounds.min[1]) * 0.5f;
+        const gp::Float32 hz = (outLocalBounds.max[2] - outLocalBounds.min[2]) * 0.5f;
+        outMesh.localBoundsRadius = std::sqrt(hx * hx + hy * hy + hz * hz);
+    }
 
-    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
-
-    gp::rhi::resource::ResourceArrayUploadView vertexUpload(
-        vertices.data(), static_cast<gp::UInt32>(vertices.size() * sizeof(MeshVertex))
-    );
-    gp::rhi::resource::BufferCreateDesc vertexDesc =
-        gp::rhi::resource::BufferCreateDesc::createVertex<MeshVertex>("GltfVertexBuffer", outMesh.vertexCount);
-    vertexDesc.setInitActionResourceArray(&vertexUpload);
-    outMesh.vertexBuffer = cmdList.createBuffer(vertexDesc);
-
-    gp::rhi::resource::ResourceArrayUploadView indexUpload(
-        indices.data(), static_cast<gp::UInt32>(indices.size() * sizeof(gp::UInt32))
-    );
-    gp::rhi::resource::BufferCreateDesc indexDesc =
-        gp::rhi::resource::BufferCreateDesc::createIndex<gp::UInt32>("GltfIndexBuffer", outMesh.indexCount);
-    indexDesc.setInitActionResourceArray(&indexUpload);
-    outMesh.indexBuffer = cmdList.createBuffer(indexDesc);
-
-    return outMesh.vertexBuffer.isValid() && outMesh.indexBuffer.isValid();
+    appendMeshGeometry(vertices, indices, outMesh, ioStaging);
+    return true;
 }
 
-/// @brief Copies a fastgltf column-major matrix into an `OrbitMat4` (also column-major).
-/// @param[in] matrix Source matrix (`matrix[column][row]`).
-/// @return Engine-side matrix.
-[[nodiscard]] OrbitMat4 toOrbitMat4(const fastgltf::math::fmat4x4& matrix) noexcept
+/// @brief Copies a fastgltf column-major matrix into a row-major `gp::math::Matrix4x4F`.
+/// @param[in] matrix Source column-major matrix (`matrix[column][row]`).
+/// @return Engine-side row-major matrix.
+[[nodiscard]] gp::math::Matrix4x4F toMatrix4x4(const fastgltf::math::fmat4x4& matrix) noexcept
 {
-    OrbitMat4 result{};
-    for (gp::UInt32 column = 0u; column < 4u; ++column)
+    gp::math::Matrix4x4F result{};
+    for (gp::UInt32 row = 0u; row < 4u; ++row)
     {
-        for (gp::UInt32 row = 0u; row < 4u; ++row)
+        for (gp::UInt32 column = 0u; column < 4u; ++column)
         {
-            result.m[column * 4u + row] = matrix[column][row];
+            result(row, column) = matrix[column][row];
         }
     }
     return result;
 }
 
-/// @brief Transforms the 8 corners of a local box by a column-major affine matrix and grows a world box.
-/// @param[in] world Column-major world matrix.
+/// @brief Transforms the 8 corners of a local box by an affine matrix and grows a world box.
+/// @param[in] world Row-major world matrix.
 /// @param[in] local Mesh-space box.
 /// @param[in,out] ioWorldBounds World box to grow.
-void expandTransformedBounds(const OrbitMat4& world, const Aabb& local, Aabb& ioWorldBounds) noexcept
+void expandTransformedBounds(const gp::math::Matrix4x4F& world, const Aabb& local, Aabb& ioWorldBounds) noexcept
 {
     for (gp::UInt32 corner = 0u; corner < 8u; ++corner)
     {
-        const gp::Float32 x = (corner & 1u) ? local.max[0] : local.min[0];
-        const gp::Float32 y = (corner & 2u) ? local.max[1] : local.min[1];
-        const gp::Float32 z = (corner & 4u) ? local.max[2] : local.min[2];
-        ioWorldBounds.expand(
-            world.m[0] * x + world.m[4] * y + world.m[8] * z + world.m[12],
-            world.m[1] * x + world.m[5] * y + world.m[9] * z + world.m[13],
-            world.m[2] * x + world.m[6] * y + world.m[10] * z + world.m[14]
+        const gp::math::Vector3<gp::Float32> point(
+            (corner & 1u) ? local.max[0] : local.min[0],
+            (corner & 2u) ? local.max[1] : local.min[1],
+            (corner & 4u) ? local.max[2] : local.min[2]
         );
+        const gp::math::Vector3<gp::Float32> transformed = world.transformPoint(point);
+        ioWorldBounds.expand(transformed.x, transformed.y, transformed.z);
     }
 }
 
@@ -535,7 +791,9 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
     }
 
     const gp::UInt8 whitePixel[4] = { 255u, 255u, 255u, 255u };
+    const gp::UInt8 flatNormalPixel[4] = { 128u, 128u, 255u, 255u };
     outScene.textures.pushBack(createTextureRGBA8("GltfWhiteTexture", 1u, 1u, whitePixel));
+    outScene.textures.pushBack(createTextureRGBA8("GltfFlatNormalTexture", 1u, 1u, flatNormalPixel));
 
     gp::Vector<gp::UInt32> imageToTexture{};
     loadImages(asset, baseDirectoryUri.view(), outScene, imageToTexture);
@@ -546,6 +804,7 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
     gp::Vector<gp::UInt32> meshFirstPrimitive{};
     gp::Vector<gp::UInt32> meshPrimitiveCount{};
     gp::Vector<Aabb> primitiveBounds{};
+    SceneGeometryStaging geometry{};
     meshFirstPrimitive.resize(static_cast<gp::USize>(asset.meshes.size()), 0u);
     meshPrimitiveCount.resize(static_cast<gp::USize>(asset.meshes.size()), 0u);
     for (gp::USize meshIndex = 0u; meshIndex < asset.meshes.size(); ++meshIndex)
@@ -560,11 +819,9 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
 
             RenderMesh mesh{};
             Aabb localBounds{};
-            if (!loadPrimitive(asset, primitive, defaultMaterialIndex, mesh, localBounds))
+            if (!loadPrimitive(asset, primitive, defaultMaterialIndex, mesh, localBounds, geometry))
             {
-                GP_LOG_WARNING(
-                    LogEditor, "glTF: skipped a primitive of mesh {} (missing data or upload failure).", meshIndex
-                );
+                GP_LOG_WARNING(LogEditor, "glTF: skipped a primitive of mesh {} (missing data).", meshIndex);
                 continue;
             }
             outScene.meshes.pushBack(std::move(mesh));
@@ -591,7 +848,7 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
                 return;
             }
 
-            const OrbitMat4 world = toOrbitMat4(matrix);
+            const gp::math::Matrix4x4F world = toMatrix4x4(matrix);
             const gp::UInt32 first = meshFirstPrimitive[*node.meshIndex];
             for (gp::UInt32 primitive = first; primitive < first + meshPrimitiveCount[*node.meshIndex]; ++primitive)
             {
@@ -609,6 +866,12 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
         outScene.reset();
         return false;
     }
+    if (!uploadSceneGeometry(geometry, outScene))
+    {
+        GP_LOG_ERROR(LogEditor, "glTF: failed to upload the geometry of '{}'.", vfsUri);
+        outScene.reset();
+        return false;
+    }
 
     // shortcut: bakes a fit-to-camera root transform into the world matrices because the orbit camera only circles the
     //           origin; drop it once the camera can frame arbitrary bounds.
@@ -620,11 +883,12 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
     const gp::Float32 halfZ = (worldBounds.max[2] - worldBounds.min[2]) * 0.5f;
     const gp::Float32 radius = std::sqrt(halfX * halfX + halfY * halfY + halfZ * halfZ);
     const gp::Float32 scale = (radius > 0.0f) ? kFitRadius / radius : 1.0f;
-    const OrbitMat4 fit =
-        makeTranslationScale(-center[0] * scale, -center[1] * scale, -center[2] * scale, scale, scale, scale);
-    for (OrbitMat4& world: outScene.worldTransforms)
+    const gp::math::Matrix4x4F fit =
+        gp::math::Matrix4x4F::translation(-center[0] * scale, -center[1] * scale, -center[2] * scale) *
+        gp::math::Matrix4x4F::scale(scale, scale, scale);
+    for (gp::math::Matrix4x4F& world: outScene.worldTransforms)
     {
-        world = multiplyMat4(fit, world);
+        world = fit * world;
     }
 
     GP_LOG_INFO(
@@ -637,6 +901,113 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
         outScene.textures.size(),
         radius,
         kFitRadius
+    );
+    return true;
+}
+
+bool loadDemoScene(RenderScene& outScene) noexcept
+{
+    outScene.reset();
+
+    // Unit cube with 4 vertices per face, so each face keeps its own flat normal.
+    constexpr gp::Float32 kFaceNormals[6u][3u] = {
+        {  0.0f,  0.0f,  1.0f },
+        {  0.0f,  0.0f, -1.0f },
+        {  1.0f,  0.0f,  0.0f },
+        { -1.0f,  0.0f,  0.0f },
+        {  0.0f,  1.0f,  0.0f },
+        {  0.0f, -1.0f,  0.0f }
+    };
+    gp::Vector<renderer::SceneVertex> vertices{};
+    gp::Vector<gp::UInt32> indices{};
+    vertices.reserve(24u);
+    indices.reserve(36u);
+    for (const gp::Float32(&normal)[3u]: kFaceNormals)
+    {
+        // Two tangent axes spanning the face: `u` is any axis perpendicular to `normal`, `v = normal x u`.
+        const gp::Float32 u[3] = { normal[1] + normal[2], normal[0], 0.0f };
+        const gp::Float32 v[3] = { normal[1] * u[2] - normal[2] * u[1],
+                                   normal[2] * u[0] - normal[0] * u[2],
+                                   normal[0] * u[1] - normal[1] * u[0] };
+        constexpr gp::Float32 kCorners[4u][2u] = {
+            { -0.5f, -0.5f },
+            {  0.5f, -0.5f },
+            {  0.5f,  0.5f },
+            { -0.5f,  0.5f }
+        };
+        const gp::UInt32 base = static_cast<gp::UInt32>(vertices.size());
+        for (const gp::Float32(&corner)[2u]: kCorners)
+        {
+            renderer::SceneVertex vertex{};
+            for (gp::UInt32 axis = 0u; axis < 3u; ++axis)
+            {
+                vertex.position[axis] = normal[axis] * 0.5f + u[axis] * corner[0] + v[axis] * corner[1];
+                vertex.normal[axis] = normal[axis];
+            }
+            vertex.uv[0] = corner[0] + 0.5f;
+            vertex.uv[1] = corner[1] + 0.5f;
+            vertex.tangent[0] = u[0];
+            vertex.tangent[1] = u[1];
+            vertex.tangent[2] = u[2];
+            vertex.tangent[3] = 1.0f;
+            vertices.pushBack(vertex);
+        }
+        const gp::UInt32 quad[6u] = { base, base + 1u, base + 2u, base, base + 2u, base + 3u };
+        for (const gp::UInt32 index: quad)
+        {
+            indices.pushBack(index);
+        }
+    }
+
+    const gp::UInt8 whitePixel[4] = { 255u, 255u, 255u, 255u };
+    const gp::UInt8 flatNormalPixel[4] = { 128u, 128u, 255u, 255u };
+    outScene.textures.pushBack(createTextureRGBA8("DemoWhiteTexture", 1u, 1u, whitePixel));
+    outScene.textures.pushBack(createTextureRGBA8("DemoFlatNormalTexture", 1u, 1u, flatNormalPixel));
+
+    // One cube mesh per material: a glossy coral dielectric and a rough grey floor slab.
+    RenderMaterial cubeMaterial{};
+    cubeMaterial.baseColorFactor[0] = 0.90f;
+    cubeMaterial.baseColorFactor[1] = 0.32f;
+    cubeMaterial.baseColorFactor[2] = 0.25f;
+    cubeMaterial.metallicFactor = 0.0f;
+    cubeMaterial.roughnessFactor = 0.35f;
+    RenderMaterial floorMaterial{};
+    floorMaterial.baseColorFactor[0] = 0.55f;
+    floorMaterial.baseColorFactor[1] = 0.56f;
+    floorMaterial.baseColorFactor[2] = 0.60f;
+    floorMaterial.metallicFactor = 0.0f;
+    floorMaterial.roughnessFactor = 0.85f;
+    outScene.materials.pushBack(cubeMaterial);
+    outScene.materials.pushBack(floorMaterial);
+
+    // Both meshes draw the same cube geometry with a different material.
+    SceneGeometryStaging geometry{};
+    RenderMesh cubeMesh{};
+    cubeMesh.vertexCount = static_cast<gp::UInt32>(vertices.size());
+    cubeMesh.indexCount = static_cast<gp::UInt32>(indices.size());
+    cubeMesh.localBoundsCenter[0] = 0.0f;
+    cubeMesh.localBoundsCenter[1] = 0.0f;
+    cubeMesh.localBoundsCenter[2] = 0.0f;
+    cubeMesh.localBoundsRadius = 0.8660254f;
+    appendMeshGeometry(vertices, indices, cubeMesh, geometry);
+    if (!uploadSceneGeometry(geometry, outScene))
+    {
+        outScene.reset();
+        return false;
+    }
+    for (gp::UInt32 material = 0u; material < 2u; ++material)
+    {
+        RenderMesh mesh = cubeMesh;
+        mesh.materialIndex = material;
+        outScene.meshes.pushBack(std::move(mesh));
+    }
+
+    // Instance 0 is the spinning cube (its transform is animated by the host), instance 1 the floor slab.
+    outScene.instanceMeshIndices.pushBack(0u);
+    outScene.worldTransforms.pushBack(gp::math::Matrix4x4F::identity());
+    outScene.instanceMeshIndices.pushBack(1u);
+    outScene.worldTransforms.pushBack(
+        gp::math::Matrix4x4F::translation(0.0f, -1.05f, 0.0f) * gp::math::Matrix4x4F::scale(3.8f, 0.08f, 3.8f)
     );
     return true;
 }

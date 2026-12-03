@@ -5,5 +5,9 @@
 include(gp-build-tool)
 
 gpStartModule(renderer)
+  gpEnableTests()
+
   gpAddDependency(PUBLIC core)
+  gpAddDependency(PUBLIC rhi/base)
+  gpAddDependency(PUBLIC rdg)
 gpEndModule()

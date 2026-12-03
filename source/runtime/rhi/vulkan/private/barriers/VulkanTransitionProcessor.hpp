@@ -7,6 +7,7 @@
 #include "barriers/IVulkanBarrierCommandRecorder.hpp"
 #include "barriers/VulkanBarrierContext.hpp"
 #include "barriers/VulkanBarrierForward.hpp"   // IWYU pragma: keep
+#include "containers/arrays/Vector.hpp"        // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"     // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "diagnostics/AssertionMacros.hpp"
@@ -102,6 +103,18 @@ GP_RHI_VULKAN_API void processVulkanCrossQueueSemaphores(
     bool isBeginTransition
 ) noexcept;
 
+/// @brief Collects the cross-queue semaphores the executing queue must wait on before the end half of `transitions`.
+/// @details The caller queues these waits before opening the command buffer that receives the acquire barriers, so
+///          the wait sits ahead of those barriers in submission order. `endVulkanTransitions` records no waits.
+/// @param[in] transitions Transitions about to end.
+/// @param[in] executingPipeline Queue the end half is recorded on.
+/// @param[out] outWaits Receives one semaphore per transition that needs a wait on this queue.
+GP_RHI_VULKAN_API void collectVulkanCrossQueueWaits(
+    gp::ConstVectorView<const sync::Transition*> transitions,
+    sync::PipelineStage executingPipeline,
+    gp::Vector<VulkanSemaphoreRef>& outWaits
+) noexcept;
+
 /// @brief Collects reserved buffer commits carried by transitions and hands them to the recorder.
 /// @param[in] context Barrier context.
 /// @param[in] transitions Transitions to scan.
@@ -119,8 +132,10 @@ GP_RHI_VULKAN_API void beginVulkanTransitions(
 ) noexcept;
 
 /// @brief Records the end half of `transitions`.
-/// @details With `synchronization2`, cross-queue semaphores are waited on first, reserved buffer commits are queued,
-///          then the acquire barriers are recorded. The legacy path records the whole barrier here.
+/// @details With `synchronization2`, reserved buffer commits are queued, then the acquire barriers are recorded. The
+///          cross-queue waits are not recorded here: the caller queues `collectVulkanCrossQueueWaits` first, since a
+///          wait added after the barriers' command buffer is open would land in a later submission. The legacy path
+///          records the whole barrier here.
 /// @param[in] context Barrier context.
 /// @param[in] transitions Transitions to end.
 GP_RHI_VULKAN_API void endVulkanTransitions(

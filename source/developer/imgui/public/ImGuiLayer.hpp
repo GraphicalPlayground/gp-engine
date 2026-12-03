@@ -72,8 +72,8 @@ public:
     void prepareRender(gp::rhi::command::CommandListImmediate& cmdList) noexcept;
 
     /// @brief Raster phase inside the caller's render pass (see `ImGuiRHIRenderer::drawInRenderPass()`).
-    /// @param[in,out] cmdList Immediate command list with an open render pass.
-    void renderInPass(gp::rhi::command::CommandListImmediate& cmdList) noexcept;
+    /// @param[in,out] cmdList Command list with an open render pass (immediate or an RDG worker list).
+    void renderInPass(gp::rhi::command::CommandList& cmdList) noexcept;
 
     /// @brief Uploads and draws the last finished frame in its own `LoadStore` pass on `renderTarget`.
     /// @param[in,out] cmdList Immediate command list, outside any render pass.

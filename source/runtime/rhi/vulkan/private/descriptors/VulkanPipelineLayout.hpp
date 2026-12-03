@@ -28,11 +28,14 @@ public:
     /// @param[in] isGfxLayout True for graphics pipelines, false for compute.
     /// @param[in] usesBindless True when the pipeline reads resources through bindless heaps.
     /// @param[in] deferredDeletionQueue Queue used to release the layout; null destroys it immediately.
+    /// @param[in] bindlessManager Heap whose set is appended at `VulkanBindlessDescriptorManager::kSetIndex` when
+    ///                            live; null builds a layout of the per-stage sets only.
     VulkanPipelineLayout(
         VulkanDevice& device,
         bool isGfxLayout,
         bool usesBindless,
-        VulkanDeferredDeletionQueue* deferredDeletionQueue = nullptr
+        VulkanDeferredDeletionQueue* deferredDeletionQueue = nullptr,
+        const VulkanBindlessDescriptorManager* bindlessManager = nullptr
     ) noexcept;
 
     /// @brief Releases the pipeline layout.
@@ -107,6 +110,9 @@ protected:
 
     /// @brief Descriptor sets layout.
     VulkanDescriptorSetsLayout m_descriptorSetsLayout;
+
+    /// @brief Bindless heap appended to the layout; may be null.
+    const VulkanBindlessDescriptorManager* m_bindlessManager{ nullptr };
 
     /// @brief Native pipeline layout.
     VkPipelineLayout m_pipelineLayout{ VK_NULL_HANDLE };

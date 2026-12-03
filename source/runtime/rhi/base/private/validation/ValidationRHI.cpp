@@ -796,6 +796,11 @@ sync::GPUFenceRef ValidationRHI::createGPUFence(const gp::Name name) noexcept
     return m_rhi->createGPUFence(name);
 }
 
+gp::UniquePtr<allocator::IRHITransientResourceAllocator> ValidationRHI::createTransientResourceAllocator() noexcept
+{
+    return m_rhi->createTransientResourceAllocator();
+}
+
 resource::StagingBufferRef ValidationRHI::createStagingBuffer() noexcept
 {
     return m_rhi->createStagingBuffer();
@@ -832,6 +837,18 @@ bool ValidationRHI::getRenderQueryResult(
 ) noexcept
 {
     return m_rhi->getRenderQueryResult(renderQuery, outResult, wait, gpuIndex);
+}
+
+bool ValidationRHI::getRenderQueryRawResult(
+    sync::RenderQuery* const renderQuery, gp::UInt64& outResult, const bool wait, const gp::UInt32 gpuIndex
+) noexcept
+{
+    return m_rhi->getRenderQueryRawResult(renderQuery, outResult, wait, gpuIndex);
+}
+
+gp::Float64 ValidationRHI::getTimestampPeriodNanoseconds() const noexcept
+{
+    return m_rhi->getTimestampPeriodNanoseconds();
 }
 
 void ValidationRHI::writeGPUFenceTopOfPipe(command::CommandListBase& cmdList, sync::GPUFence* const fence) noexcept
