@@ -773,7 +773,14 @@ public:
     }
 
     /// @brief Render-thread end-of-frame hook invoked by `CommandListImmediate::endFrame()`.
+    /// @details Equivalent to `endFrame(latchEndFrameArgs())`.
     virtual void endFrameRenderThread() noexcept;
+
+    /// @brief Render-thread half of the frame boundary: advances the frame counter and snapshots the frame metadata.
+    /// @details With a dedicated RHI thread the render thread latches the arguments when it dispatches the frame, and
+    ///          the RHI thread calls `endFrame()` with them once the frame's commands are translated.
+    /// @return Arguments for `endFrame()`.
+    [[nodiscard]] EndFrameArgs latchEndFrameArgs() noexcept;
 
     /// @brief Returns the monotonic frame counter incremented by `endFrameRenderThread()`.
     /// @return Current backend frame counter.

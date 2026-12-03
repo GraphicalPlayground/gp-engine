@@ -576,6 +576,11 @@ void DynamicRHI::endRenderQueryTopOfPipe(
 
 void DynamicRHI::endFrameRenderThread() noexcept
 {
+    endFrame(latchEndFrameArgs());
+}
+
+EndFrameArgs DynamicRHI::latchEndFrameArgs() noexcept
+{
     ++m_frameCounter;
     EndFrameArgs args{};
     args.frameNumber = m_frameCounter;
@@ -589,7 +594,7 @@ void DynamicRHI::endFrameRenderThread() noexcept
         immediateCmdList.getCurrentBreadcrumbGPU(sync::PipelineStage::AsyncCompute);
 #endif
     profiling::DrawStatsCategory::getManager().latchFrameCounters();
-    endFrame(args);
+    return args;
 }
 
 bool DynamicRHI::getSupportedResolutions(
@@ -728,6 +733,8 @@ void rhiExit() noexcept
         return;
     }
 
+    // Shutdown runs inline: drain and join the RHI thread first.
+    command::getCommandListExecutor().stopRHIThread();
     command::getCommandListExecutor().immediateFlush(command::ImmediateFlushType::FlushRHIThreadFlushResources);
     resource::TextureReference::setDefaultTexture(nullptr);
     resource::ResourceDeletionQueue::flushPendingDeletes(true);
