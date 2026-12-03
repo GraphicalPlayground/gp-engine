@@ -217,7 +217,7 @@ void ImGuiLayer::prepareRender(gp::rhi::command::CommandListImmediate& cmdList) 
     m_renderer.prepareDrawData(cmdList, ImGui::GetDrawData());
 }
 
-void ImGuiLayer::renderInPass(gp::rhi::command::CommandListImmediate& cmdList) noexcept
+void ImGuiLayer::renderInPass(gp::rhi::command::CommandList& cmdList) noexcept
 {
     if (m_context == nullptr || !m_hasPendingFrame)
     {
