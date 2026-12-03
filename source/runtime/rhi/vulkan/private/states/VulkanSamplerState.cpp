@@ -4,6 +4,7 @@
 
 #include "states/VulkanSamplerState.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
+#include "descriptors/VulkanBindlessDescriptorManager.hpp"
 #include "device/VulkanDevice.hpp"
 #include "device/VulkanPhysicalDeviceFeatures.hpp"
 #include "diagnostics/AssertionMacros.hpp"
@@ -46,11 +47,13 @@ VulkanSamplerState::VulkanSamplerState(
     VulkanDevice& device,
     const VkSamplerCreateInfo& createInfo,
     VulkanDeferredDeletionQueue* const deferredDeletionQueue,
-    const bool isImmutable
+    const bool isImmutable,
+    VulkanBindlessDescriptorManager* const bindlessManager
 ) noexcept
     : m_device(device)
     , m_deferredDeletionQueue(deferredDeletionQueue)
     , m_samplerId(g_samplerIdCounter.fetchAdd(1u, gp::memory::MemoryOrder::Relaxed) + 1u)
+    , m_bindlessManager(bindlessManager)
     , m_isImmutable(isImmutable)
 {
     if ((m_device.getHandle() == VK_NULL_HANDLE) || (dynamic_api::vkCreateSampler == nullptr))
@@ -63,11 +66,22 @@ VulkanSamplerState::VulkanSamplerState(
     {
         GP_LOG_ERROR(LogVulkanRHI, "vkCreateSampler failed with {}.", vulkanResultToString(result));
         m_sampler = VK_NULL_HANDLE;
+        return;
+    }
+
+    if (m_bindlessManager != nullptr)
+    {
+        m_bindlessHandle = m_bindlessManager->allocate(view::DescriptorType::Sampler);
+        m_bindlessManager->updateSampler(m_bindlessHandle, m_sampler);
     }
 }
 
 VulkanSamplerState::~VulkanSamplerState() noexcept
 {
+    if (m_bindlessHandle.isValid())
+    {
+        m_bindlessManager->free(m_bindlessHandle);
+    }
     if (m_sampler == VK_NULL_HANDLE)
     {
         return;

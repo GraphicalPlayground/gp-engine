@@ -146,7 +146,8 @@ public:
 
     /// @brief Records `vkCmdBindDescriptorSets` for every set with a handle, with the current dynamic offsets.
     /// @details Consecutive sets are bound by one call; a set without a handle (an empty set from the cache path)
-    ///          splits the range, since a null set cannot be bound.
+    ///          splits the range, since a null set cannot be bound. The bindless heap of the defaults, when live, is
+    ///          bound after them.
     /// @param[in] commandBuffer Command buffer in the recording state.
     void bindDescriptorSets(VkCommandBuffer commandBuffer) const noexcept;
 

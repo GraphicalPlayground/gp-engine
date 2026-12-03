@@ -4,7 +4,12 @@
 
 #pragma once
 
+#include "containers/strings/Name.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
+#include "maths/matrix/Matrix4x4.hpp"
+#include "maths/vector/Vector3.hpp"
+#include "SceneRenderView.hpp"
+#include <cstring>
 
 namespace gp::hal::input
 {
@@ -14,97 +19,120 @@ class IInputSystem;
 namespace gp::editor
 {
 
-/// @brief Column-major 4x4 matrix matching the HLSL `-Zpc` / GLSL `mat4` memory layout.
-struct OrbitMat4
+/// @brief Copies a row-major `gp::math::Matrix4x4F` into a column-major 16-float array matching HLSL `-Zpc` layout.
+/// @param[in] matrix Source row-major matrix (`M * v` column-vector convention).
+/// @param[out] outColumnMajor Destination column-major 16-float shader matrix.
+inline void copyMatrixToColumnMajor(const gp::math::Matrix4x4F& matrix, gp::Float32 (&outColumnMajor)[16]) noexcept
 {
-    gp::Float32 m[16]{};
-};
+    const gp::math::Matrix4x4F transposed = matrix.transposed();
+    std::memcpy(outColumnMajor, transposed.data(), sizeof(outColumnMajor));
+}
 
-/// @brief Multiplies two column-major 4x4 matrices (`lhs * rhs`).
-/// @param[in] lhs Left-hand matrix.
-/// @param[in] rhs Right-hand matrix.
-/// @return Product matrix `lhs * rhs`.
-[[nodiscard]] OrbitMat4 multiplyMat4(const OrbitMat4& lhs, const OrbitMat4& rhs) noexcept;
-
-/// @brief Builds a Y-axis rotation matrix.
-/// @param[in] angleRadians Rotation angle in radians.
-/// @return Column-major rotation matrix.
-[[nodiscard]] OrbitMat4 makeRotationY(const gp::Float32 angleRadians) noexcept;
-
-/// @brief Builds a translation + non-uniform scale matrix.
-/// @param[in] tx World X translation.
-/// @param[in] ty World Y translation.
-/// @param[in] tz World Z translation.
-/// @param[in] sx Scale along X.
-/// @param[in] sy Scale along Y.
-/// @param[in] sz Scale along Z.
-/// @return Column-major TRS matrix.
-[[nodiscard]] OrbitMat4 makeTranslationScale(
-    const gp::Float32 tx,
-    const gp::Float32 ty,
-    const gp::Float32 tz,
-    const gp::Float32 sx,
-    const gp::Float32 sy,
-    const gp::Float32 sz
-) noexcept;
-
-/// @brief Spherical orbit camera looking at the world origin (`+Y` up).
-struct OrbitCamera
+/// @brief Free-fly and orbit editor viewport camera (`+Y` up, right-handed, depth `[0, 1]`).
+/// @details Supports full 6-DOF viewport navigation:
+///          - **Right-mouse drag:** free-look yaw/pitch around the camera eye.
+///          - **Right-mouse + `W/A/S/D` & `E/Q`:** fly forward/back, strafe, and ascend/descend (`Shift` boosts speed,
+///            mouse wheel adjusts fly speed while right-mouse is held).
+///          - **Middle-mouse drag:** pan in the camera's screen plane.
+///          - **Left-mouse drag / Arrow keys:** orbit around the current focus target.
+///          - **Mouse wheel:** dolly toward/away from the focus target.
+///          - **`F` key:** reset camera back to the default framing around the world origin.
+struct ViewportCamera
 {
-    /// @brief Default horizontal azimuth in radians.
-    static constexpr gp::Float32 kDefaultYaw = 0.65f;
+    /// @brief Default eye position framing the origin from an elevated 3/4 angle.
+    static constexpr gp::Float32 kDefaultYaw = -2.49159265f;   // 0.65 rad - pi (looking toward origin from +X/+Z).
 
-    /// @brief Default vertical elevation in radians.
-    static constexpr gp::Float32 kDefaultPitch = 0.45f;
+    /// @brief Default downward pitch angle in radians.
+    static constexpr gp::Float32 kDefaultPitch = -0.45f;
 
-    /// @brief Default orbit radius.
+    /// @brief Default orbit distance from the focus pivot in meters.
     static constexpr gp::Float32 kDefaultDistance = 3.0f;
 
-    /// @brief Closest allowed orbit radius.
-    static constexpr gp::Float32 kMinDistance = 1.5f;
+    /// @brief Default free-fly movement speed in meters per second.
+    static constexpr gp::Float32 kDefaultMoveSpeed = 3.5f;
 
-    /// @brief Farthest allowed orbit radius.
-    static constexpr gp::Float32 kMaxDistance = 12.0f;
+    /// @brief Default vertical field of view in degrees.
+    static constexpr gp::Float32 kDefaultFovDegrees = 45.0f;
+
+    /// @brief Closest allowed orbit/dolly distance in meters.
+    static constexpr gp::Float32 kMinDistance = 0.35f;
+
+    /// @brief Farthest allowed orbit/dolly distance in meters.
+    static constexpr gp::Float32 kMaxDistance = 50.0f;
+
+    /// @brief Minimum free-fly movement speed in meters per second.
+    static constexpr gp::Float32 kMinMoveSpeed = 0.25f;
+
+    /// @brief Maximum free-fly movement speed in meters per second.
+    static constexpr gp::Float32 kMaxMoveSpeed = 40.0f;
 
     /// @brief Pitch limit (just under 85 degrees) keeping the look-at basis away from the `+Y` singularity.
     static constexpr gp::Float32 kMaxPitch = 1.48f;
 
-    /// @brief Restores the default framing.
+    /// @brief Constructs the camera at the default framing around the world origin.
+    ViewportCamera() noexcept
+    {
+        reset();
+    }
+
+    /// @brief Restores the default framing around the world origin.
     void reset() noexcept;
 
-    /// @brief Applies arrow-key orbit, left-drag orbit and wheel zoom, then clamps pitch and distance.
+    /// @brief Computes the unit world-space forward look direction from `yaw` and `pitch`.
+    /// @return Unit forward vector.
+    [[nodiscard]] gp::math::Vector3<gp::Float32> getForward() const noexcept;
+
+    /// @brief Computes the unit world-space right axis perpendicular to `getForward()` and world `+Y`.
+    /// @return Unit right vector.
+    [[nodiscard]] gp::math::Vector3<gp::Float32> getRight() const noexcept;
+
+    /// @brief Computes the current orbit focus point (`position + getForward() * distance`).
+    /// @return World-space focus pivot.
+    [[nodiscard]] gp::math::Vector3<gp::Float32> getPivot() const noexcept;
+
+    /// @brief Applies free-look, fly translation, pan, orbit, zoom, and speed adjustments from input.
     /// @param[in] input Input system polled this frame.
     /// @param[in] deltaSeconds Unscaled frame delta in seconds.
-    /// @param[in] isKeyboardAllowed False while the UI owns the keyboard.
-    /// @param[in] isMouseAllowed False while the UI owns the mouse.
+    /// @param[in] isKeyboardAllowed False while a UI text field owns the keyboard.
+    /// @param[in] isMouseAllowed False while a non-viewport UI widget owns the mouse.
     void updateFromInput(
-        const gp::hal::input::IInputSystem& input,
-        const gp::Float32 deltaSeconds,
-        const bool isKeyboardAllowed,
-        const bool isMouseAllowed
+        const gp::hal::input::IInputSystem& input, gp::Float32 deltaSeconds, bool isKeyboardAllowed, bool isMouseAllowed
     ) noexcept;
 
     /// @brief Computes the combined view-projection matrix (right-handed, depth `[0, 1]`) and eye position.
     /// @param[in] aspectRatio Viewport width divided by height.
     /// @param[out] outEye Receives the world-space camera position (`x, y, z`).
-    /// @return Column-major `projection * view` matrix.
-    [[nodiscard]] OrbitMat4 buildViewProjection(const gp::Float32 aspectRatio, gp::Float32 (&outEye)[3]) const noexcept;
+    /// @return Row-major `projection * view` matrix.
+    [[nodiscard]] gp::math::Matrix4x4F
+        buildViewProjection(gp::Float32 aspectRatio, gp::Float32 (&outEye)[3]) const noexcept;
 
-    /// @brief Horizontal azimuth in radians.
+    /// @brief World-space camera eye position in meters.
+    gp::math::Vector3<gp::Float32> position{ 0.0f, 0.0f, 3.0f };
+
+    /// @brief Horizontal look azimuth in radians.
     gp::Float32 yaw{ kDefaultYaw };
 
-    /// @brief Vertical elevation in radians.
+    /// @brief Vertical look pitch in radians (positive looks up, negative looks down).
     gp::Float32 pitch{ kDefaultPitch };
 
-    /// @brief Orbit radius from the origin.
+    /// @brief Distance in meters to the orbit focus pivot along `getForward()`.
     gp::Float32 distance{ kDefaultDistance };
+
+    /// @brief Base free-fly translation speed in meters per second.
+    gp::Float32 moveSpeed{ kDefaultMoveSpeed };
+
+    /// @brief Vertical field of view in degrees.
+    gp::Float32 fovDegrees{ kDefaultFovDegrees };
+
+    /// @brief True while right-mouse fly mode is actively held.
+    bool isFlying{ false };
 };
 
 /// @brief Mutable state of the sandbox scene shared by the input, UI and renderer layers.
 struct SandboxScene
 {
-    /// @brief Orbit camera framing the cube.
-    OrbitCamera camera{};
+    /// @brief Editor viewport camera (free-fly, pan, and orbit).
+    ViewportCamera camera{};
 
     /// @brief Animation clock in seconds (scaled by `animationSpeed`) driving cube spin and light orbit.
     gp::Float32 elapsedTime{ 0.0f };
@@ -114,6 +142,12 @@ struct SandboxScene
 
     /// @brief True when wireframe rasterization is active (`Space` toggles).
     bool isWireframe{ false };
+
+    /// @brief Deferred buffer shown in the viewport instead of the lit image (`Off`: normal output).
+    gp::renderer::BufferVisualization bufferVisualization{ gp::renderer::BufferVisualization::Off };
+
+    /// @brief RDG texture currently selected in the Render Graph panel for live fullscreen inspection (none = off).
+    gp::Name debugInspectTexture{};
 };
 
 }   // namespace gp::editor

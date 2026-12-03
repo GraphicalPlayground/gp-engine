@@ -4,6 +4,9 @@
 
 #include "presentation/VulkanViewportRHI.hpp"
 #include "commands/CommandListBase.hpp"
+#include "commands/IComputeContext.hpp"
+#include "contexts/VulkanCommandListContext.hpp"
+#include "contexts/VulkanContextEnums.hpp"
 #include "CoreMinimal.hpp"
 #include "logging/LogMacros.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
@@ -129,6 +132,22 @@ void endDrawingVulkanViewport(
     {
         return;
     }
+
+    // Graphics work of this frame may wait on async compute (RDG cross-queue syncs): hand the compute payloads to the
+    // queue first, or the present flush strands the graphics payload, and the present waits on a never-signaled
+    // semaphore.
+    cmdList.enqueueLambdaMultiPipe(
+        sync::PipelineStage::Graphics,
+        [](sync::PipelineArray<command::IComputeContext*>& contexts) -> void
+    {
+        command::IComputeContext* const asyncContext = contexts[sync::PipelineStage::AsyncCompute];
+        if (asyncContext != nullptr)
+        {
+            static_cast<void>(static_cast<VulkanCommandListContext&>(asyncContext->getLowestLevelContext())
+                                  .flushCommands(VulkanFlushFlags::None));
+        }
+    }
+    );
 
     const VulkanViewportRef viewportRef(vulkanViewport);
     cmdList.enqueueLambda(

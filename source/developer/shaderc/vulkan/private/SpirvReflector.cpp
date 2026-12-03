@@ -10,6 +10,7 @@
 #include "SpirvEntryPointPatcher.hpp"
 #include "SpirvThirdParty.hpp"   // IWYU pragma: keep
 #include "VulkanShaderC.hpp"
+#include "VulkanShaderFormat.hpp"
 #include <algorithm>
 #include <utility>
 
@@ -431,7 +432,8 @@ bool SpirvReflector::reflect(
 
             for (const SpvReflectDescriptorBinding* const raw: rawBindings)
             {
-                if (raw == nullptr)
+                // Heap arrays keep their declared binding and are not part of the per-stage set layout.
+                if ((raw == nullptr) || (raw->set == VulkanShaderFormat::kBindlessDescriptorSet))
                 {
                     continue;
                 }
@@ -644,7 +646,7 @@ bool SpirvReflector::reflect(
         }
     }
 
-    outHeader.inOutMask = outReflection.computeInputLocationMask();
+    outHeader.inOutMask = outReflection.computeInOutLocationMask();
 
     // Propagate bindless usage flags into `VulkanShaderHeader::usageFlags`.
     if (hasShaderCompileFlag(compileFlags, ShaderCompileFlags::BindlessResources))

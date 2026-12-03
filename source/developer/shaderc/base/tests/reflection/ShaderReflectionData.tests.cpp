@@ -61,6 +61,28 @@ TEST(ShaderReflectionDataTest, QueriesAndInputLocationMaskWorkCorrectly)
     EXPECT_EQ(data.computeInputLocationMask(), (1u << 0u) | (1u << 2u));
 }
 
+TEST(ShaderReflectionDataTest, InOutMaskIsRenderTargetOutputsForPixelAndInputsOtherwise)
+{
+    ShaderReflectionData data{};
+    ReflectedStageVariable variable{};
+    variable.location = 2u;
+    data.stageInputs.pushBack(variable);
+    variable.location = 0u;
+    data.stageOutputs.pushBack(variable);
+    variable.location = 1u;
+    data.stageOutputs.pushBack(variable);
+
+    data.frequency = rhi::shader::ShaderFrequency::Vertex;
+    EXPECT_EQ(data.computeInOutLocationMask(), 1u << 2u);
+
+    data.frequency = rhi::shader::ShaderFrequency::Pixel;
+    EXPECT_EQ(data.computeInOutLocationMask(), (1u << 0u) | (1u << 1u));
+
+    // Regression: a pixel shader without varyings (fullscreen pass) still writes SV_Target0.
+    data.stageInputs.clear();
+    EXPECT_EQ(data.computeInOutLocationMask(), (1u << 0u) | (1u << 1u));
+}
+
 TEST(ShaderReflectionDataTest, BinarySerializationRoundTripAndCrcCorruptionRejection)
 {
     ShaderReflectionData original{};

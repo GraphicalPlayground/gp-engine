@@ -41,6 +41,17 @@ namespace
     return transition->getPrivateData<VulkanTransitionData>();
 }
 
+/// @brief Checks whether the end half of a cross-queue transition waits on its semaphore on `executingPipeline`.
+/// @param[in] data Transition data carrying a semaphore.
+/// @param[in] executingPipeline Queue the end half is recorded on.
+/// @return True if this queue must wait.
+[[nodiscard]] bool
+    isCrossQueueWaitOnPipeline(const VulkanTransitionData& data, const sync::PipelineStage executingPipeline) noexcept
+{
+    return (sync::isSinglePipelineStage(data.dstPipelines) && (data.dstPipelines == executingPipeline)) ||
+           (sync::isSinglePipelineStage(data.srcPipelines) && (data.srcPipelines != executingPipeline));
+}
+
 }   // namespace
 
 void submitVulkanSync2Barriers(
@@ -417,13 +428,25 @@ void processVulkanCrossQueueSemaphores(
                 context.recorder->addSignalSemaphore(data->semaphore);
             }
         }
-        else
+        else if (isCrossQueueWaitOnPipeline(*data, executingPipeline))
         {
-            if ((sync::isSinglePipelineStage(data->dstPipelines) && (data->dstPipelines == executingPipeline)) ||
-                (sync::isSinglePipelineStage(data->srcPipelines) && (data->srcPipelines != executingPipeline)))
-            {
-                context.recorder->addWaitSemaphore(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, data->semaphore);
-            }
+            context.recorder->addWaitSemaphore(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, data->semaphore);
+        }
+    }
+}
+
+void collectVulkanCrossQueueWaits(
+    const gp::ConstVectorView<const sync::Transition*> transitions,
+    const sync::PipelineStage executingPipeline,
+    gp::Vector<VulkanSemaphoreRef>& outWaits
+) noexcept
+{
+    for (const sync::Transition* const transition: transitions)
+    {
+        const VulkanTransitionData* const data = getTransitionData(transition);
+        if (data->semaphore && isCrossQueueWaitOnPipeline(*data, executingPipeline))
+        {
+            outWaits.pushBack(data->semaphore);
         }
     }
 }
@@ -490,9 +513,6 @@ void endVulkanTransitions(
     if (context.device.supportsParallelRendering)
     {
         constexpr bool kIsBeginTransition = false;
-
-        // Wait on the semaphores before the acquire barriers.
-        processVulkanCrossQueueSemaphores(context, transitions, kIsBeginTransition);
 
         // Update reserved resource memory mappings.
         handleVulkanReservedResourceCommits(context, transitions);

@@ -39,6 +39,8 @@ class MemoryPool;
 /// @brief Multi-pool allocator supporting sorted pool selection, async pre-allocation, and defragmentation.
 class PoolAllocator;
 
+class IRHITransientResourceAllocator;
+
 /// @brief Inclusive index range `[first, last]` inside a descriptor heap.
 struct DescriptorAllocatorRange;
 

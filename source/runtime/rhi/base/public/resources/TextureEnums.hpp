@@ -66,6 +66,8 @@ enum class TextureCreateFlags : gp::UInt64
     AtomicCompatible = 1ull << 33,
     External = 1ull << 34,
     MultiGPUGraphIgnore = 1ull << 35,
+    /// @brief Placed in a transient heap whose bytes other resources reuse; contents are undefined until written.
+    Transient = 1ull << 36,
     /// @brief Tiled or sparse texture created without physical memory backing.
     ReservedResource = 1ull << 37,
     /// @brief Commits physical pages immediately alongside ReservedResource.

@@ -115,7 +115,9 @@ private:
     bool m_ownsScratchPool{ false };
 
     alignas(gp::memory::HardwareConstants::cacheLineSize) Atomic<gp::UInt64> m_sleepingWorkerMask{ 0ULL };
-    Atomic<gp::UInt64> m_workAvailableEpoch{ 0ULL };
+    /// @brief Futex word parked workers wait on; every publication of work advances it (wrap-around is harmless,
+    ///        parking only compares for equality).
+    Atomic<gp::UInt32> m_workAvailableEpoch{ 0u };
     Atomic<gp::UInt8> m_shouldShutdown{ 0u };
     Atomic<gp::UInt8> m_isInitialized{ 0u };
 
@@ -343,12 +345,13 @@ private:
     /// @param[in] decl Task declaration to execute inline.
     void executeInlineJobItem(const JobDecl& decl) noexcept;
 
-    /// @brief Wakes up to `maxWorkersToWake` parked background worker threads by clearing bits in
-    ///        `m_sleepingWorkerMask` and advancing `m_workAvailableEpoch`.
+    /// @brief Advances `m_workAvailableEpoch` and wakes up to `maxWorkersToWake` workers parked on it.
+    /// @details Workers clear their own `m_sleepingWorkerMask` bit after waking, so the mask only says how many may
+    ///          be in the kernel; the futex chooses which ones wake.
     /// @param[in] maxWorkersToWake Maximum number of sleeping workers to wake (`0u` is a no-op).
     void wakeSleepingWorkers(gp::UInt32 maxWorkersToWake) noexcept;
 
-    /// @brief Clears `m_sleepingWorkerMask` and advances `m_workAvailableEpoch` to wake all parked workers.
+    /// @brief Advances `m_workAvailableEpoch` and wakes every worker parked on it.
     void wakeAllWorkers() noexcept;
 
     /// @brief Performs a relaxed scan across all resumed, global priority, and per-worker queues to check if any work

@@ -44,6 +44,11 @@ public:
     ///       the command line. Thread-safe; never holds internal locks across Win32 loader calls.
     [[nodiscard]] static void* getHandle(const gp::StringView filename) noexcept;
 
+    /// @brief Returns whether the library at `path` is already mapped in this process (for example as an import).
+    /// @param[in] path Full or bare library path.
+    /// @return True if the loader already holds the image.
+    [[nodiscard]] static bool isLoaded(const gp::StringView path) noexcept;
+
     /// @copydoc gp::platform::generic::SharedLibrary::getExport()
     /// @note Safely null-terminates `procName` on the stack before invoking Win32 `GetProcAddress()`.
     [[nodiscard]] static void* getExport(void* const handle, const gp::StringView procName) noexcept;

@@ -26,7 +26,6 @@ VulkanImmediatePayloadSubmitter::VulkanImmediatePayloadSubmitter(const bool useS
 
 void VulkanImmediatePayloadSubmitter::submitPayloads(gp::Vector<VulkanPayload*>& payloads) noexcept
 {
-    gp::Vector<VulkanQueue*> touchedQueues{};
     for (gp::USize index = 0u; index < payloads.size(); ++index)
     {
         VulkanPayload* const payload = payloads[index];
@@ -38,25 +37,22 @@ void VulkanImmediatePayloadSubmitter::submitPayloads(gp::Vector<VulkanPayload*>&
         VulkanQueue& queue = payload->queue;
         rememberQueue(queue);
 
-        bool isTouched = false;
-        for (VulkanQueue* const touched: touchedQueues)
-        {
-            isTouched = isTouched || (touched == &queue);
-        }
-        if (!isTouched)
-        {
-            touchedQueues.pushBack(&queue);
-        }
-
         // Ownership moves to the queue, which deletes the payload once its interrupt completes.
         queue.enqueuePayload(payload);
         ++m_numSubmittedPayloads;
     }
     payloads.clear();
 
-    for (VulkanQueue* const queue: touchedQueues)
+    // A queue stops at a payload waiting on a binary semaphore another queue has not signaled yet (graphics <-> async
+    // compute ping-pong): sweep every queue until nothing moves, so no payload stays stranded behind its producer.
+    gp::Int32 submittedCount = 1;
+    while (submittedCount > 0)
     {
-        static_cast<void>(queue->submitQueuedPayloads(m_signaledSemaphores, m_useSubmit2));
+        submittedCount = 0;
+        for (VulkanQueue* const queue: m_knownQueues)
+        {
+            submittedCount += queue->submitQueuedPayloads(m_signaledSemaphores, m_useSubmit2);
+        }
     }
 }
 

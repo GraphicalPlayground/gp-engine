@@ -63,5 +63,19 @@
       ""
     ],
     "description": "Standard Shell Script file"
+  },
+  "Include What You Use Pragma Keep": {
+    "scope": "cpp",
+    "prefix": "iwk",
+    "include": ["**/*.hpp", "**/*.hxx", "**/*.hh", "**/*.h", "**/*.inl", "**/*.inc", "**/*.cpp", "**/*.cxx", "**/*.cc", "**/*.c"],
+    "body": ["// IWYU pragma: keep"],
+    "description": "Include What You Use pragma keep"
+  },
+  "Include What You Use Pragma Export": {
+    "scope": "cpp",
+    "prefix": "iwe",
+    "include": ["**/*.hpp", "**/*.hxx", "**/*.hh", "**/*.h", "**/*.inl", "**/*.inc", "**/*.cpp", "**/*.cxx", "**/*.cc", "**/*.c"],
+    "body": ["// IWYU pragma: export"],
+    "description": "Include What You Use pragma export"
   }
 }

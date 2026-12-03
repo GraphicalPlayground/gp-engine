@@ -151,7 +151,8 @@ struct VulkanShaderHeader
     /// @brief Input attachments in use; bit `N` is `VulkanShaderAttachmentType` value `N`.
     gp::UInt32 inputAttachmentsMask{ 0u };
 
-    /// @brief Bit mask of the stage input and output locations (mostly relevant for vertex shaders).
+    /// @brief Stage interface locations: vertex attribute inputs for a vertex shader, render-target outputs for a
+    ///        pixel shader (a target without its bit is never written), inputs for every other stage.
     gp::UInt32 inOutMask{ 0u };
 
     /// @brief Ray tracing payload type identifier.

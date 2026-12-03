@@ -49,7 +49,8 @@ struct JobSystemDesc
     /// @brief Number of `Thread::yieldExecution()` iterations an idle worker executes before entering sleep backoff.
     gp::UInt32 yieldIterationsBeforeSleep{ kDefaultYieldIterations };
 
-    /// @brief Sub-millisecond sleep quantum in nanoseconds for parked idle workers (`100 us` default).
+    /// @brief Longest time a parked idle worker stays in the kernel before re-polling, in nanoseconds
+    ///        (`0` = park until work is published).
     gp::UInt64 idleSleepNanoseconds{ kDefaultIdleSleepNanoseconds };
 
     /// @brief Hardware scheduling priority applied to spawned background worker threads.

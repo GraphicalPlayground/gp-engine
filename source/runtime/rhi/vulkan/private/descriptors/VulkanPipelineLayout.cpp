@@ -5,6 +5,7 @@
 #include "descriptors/VulkanPipelineLayout.hpp"
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"                // IWYU pragma: keep
+#include "descriptors/VulkanBindlessDescriptorManager.hpp"
 #include "descriptors/VulkanDescriptorSetLayoutCache.hpp"
 #include "device/VulkanDevice.hpp"
 #include "loader/VulkanCommandWrappers.hpp"
@@ -21,11 +22,13 @@ VulkanPipelineLayout::VulkanPipelineLayout(
     VulkanDevice& device,
     const bool isGfxLayout,
     const bool usesBindless,
-    VulkanDeferredDeletionQueue* const deferredDeletionQueue
+    VulkanDeferredDeletionQueue* const deferredDeletionQueue,
+    const VulkanBindlessDescriptorManager* const bindlessManager
 ) noexcept
     : m_device(device)
     , m_deferredDeletionQueue(deferredDeletionQueue)
     , m_descriptorSetsLayout(device)
+    , m_bindlessManager(bindlessManager)
     , m_isGfxLayout(isGfxLayout)
     , m_usesBindless(usesBindless)
 {}
@@ -71,7 +74,16 @@ bool VulkanPipelineLayout::compile(VulkanDescriptorSetLayoutCache& cache) noexce
         return false;
     }
 
-    const gp::Vector<VkDescriptorSetLayout>& layoutHandles = m_descriptorSetsLayout.getHandles();
+    gp::Vector<VkDescriptorSetLayout> layoutHandles = m_descriptorSetsLayout.getHandles();
+    if ((m_bindlessManager != nullptr) && m_bindlessManager->isEnabled())
+    {
+        // Stages without descriptors leave holes up to the heap set; empty layouts keep the indices stable.
+        while (layoutHandles.size() < VulkanBindlessDescriptorManager::kSetIndex)
+        {
+            layoutHandles.pushBack(m_bindlessManager->getEmptySetLayout());
+        }
+        layoutHandles.pushBack(m_bindlessManager->getSetLayout());
+    }
 
     VkPipelineLayoutCreateInfo createInfo;
     zeroVulkanStruct(createInfo, VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);

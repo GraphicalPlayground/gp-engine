@@ -72,11 +72,18 @@ void VulkanPhysicalDeviceFeatures::query(const VkPhysicalDevice physicalDevice, 
 
     if (dynamic_api::vkGetPhysicalDeviceFeatures2 != nullptr)
     {
+        m_shaderDrawParameters = zeroVulkanStruct<VkPhysicalDeviceShaderDrawParametersFeatures>(
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES
+        );
         if (m_apiVersion >= VK_API_VERSION_1_2)
         {
             // Vulkan 1.1 feature struct was introduced in Vulkan 1.2.
             addToPNext(m_core10, m_core11);
             addToPNext(m_core10, m_core12);
+        }
+        else if (m_apiVersion >= VK_API_VERSION_1_1)
+        {
+            addToPNext(m_core10, m_shaderDrawParameters);
         }
 
         if (m_apiVersion >= VK_API_VERSION_1_3)
@@ -90,6 +97,10 @@ void VulkanPhysicalDeviceFeatures::query(const VkPhysicalDevice physicalDevice, 
         }
 
         vkGetPhysicalDeviceFeatures2(physicalDevice, &m_core10);
+        if (m_apiVersion < VK_API_VERSION_1_2)
+        {
+            m_core11.shaderDrawParameters = m_shaderDrawParameters.shaderDrawParameters;
+        }
 
         // Detach internal pNext links so copying or re-chaining in addToCreateDevice is always clean.
         m_core10.pNext = nullptr;
@@ -97,6 +108,7 @@ void VulkanPhysicalDeviceFeatures::query(const VkPhysicalDevice physicalDevice, 
         m_core12.pNext = nullptr;
         m_core13.pNext = nullptr;
         m_core14.pNext = nullptr;
+        m_shaderDrawParameters.pNext = nullptr;
     }
     else if (dynamic_api::vkGetPhysicalDeviceFeatures != nullptr)
     {
@@ -173,6 +185,16 @@ void VulkanPhysicalDeviceFeatures::addToCreateDevice(VkDeviceCreateInfo& deviceI
     else
     {
         deviceInfo.pEnabledFeatures = &m_core10.features;
+
+        // `BaseInstance` (multi-draw indirect draw IDs) needs this core 1.1 feature, carried outside the 1.1 block.
+        if ((m_apiVersion >= VK_API_VERSION_1_1) && (m_core11.shaderDrawParameters == VK_TRUE))
+        {
+            m_shaderDrawParameters = zeroVulkanStruct<VkPhysicalDeviceShaderDrawParametersFeatures>(
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES
+            );
+            m_shaderDrawParameters.shaderDrawParameters = VK_TRUE;
+            addToPNext(deviceInfo, m_shaderDrawParameters);
+        }
     }
 }
 

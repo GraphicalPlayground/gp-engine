@@ -219,6 +219,7 @@ TEST(VulkanDeviceCapabilitiesTest, PopulateRHIGlobalsFromDeviceSetsLimitsWaveOps
     coreProps.limits.maxComputeSharedMemorySize = 49152u;
     coreProps.limits.maxUniformBufferRange = 65536u;
     coreProps.limits.maxStorageBufferRange = 2147483648u;
+    coreProps.limits.maxBoundDescriptorSets = 32u;
     coreProps.limits.maxPerStageDescriptorSamplers = 1024u;
     coreProps.limits.maxPerStageDescriptorStorageBuffers = 32u;
     coreProps.limits.maxPerStageDescriptorStorageImages = 32u;
@@ -303,7 +304,9 @@ TEST(VulkanDeviceCapabilitiesTest, PopulateRHIGlobalsFromDeviceSetsLimitsWaveOps
     EXPECT_TRUE(globals.supportsAtomicUInt64);
     EXPECT_TRUE(globals.supportsMeshShadersTier0);
     EXPECT_TRUE(globals.supportsMeshShadersTier1);
+    EXPECT_TRUE(globals.supportsBindless);
     EXPECT_TRUE(globals.supportsBindlessResources);
+    EXPECT_TRUE(globals.supportsBindlessSamplers);
     EXPECT_TRUE(globals.rayTracing.supported);
     EXPECT_TRUE(globals.rayTracing.supportsInlineRayTracing);
     EXPECT_EQ(globals.rayTracing.scratchBufferAlignment, 512u);
@@ -349,6 +352,8 @@ TEST(VulkanDeviceCapabilitiesTest, PopulateRHIGlobalsFromDeviceSetsLimitsWaveOps
     EXPECT_FALSE(fallbackGlobals.supportsAtomicUInt64);
     EXPECT_FALSE(fallbackGlobals.reservedResources.supported);
     EXPECT_FALSE(fallbackGlobals.supportsTimestampQueries);
+    EXPECT_FALSE(fallbackGlobals.supportsBindless);
+    EXPECT_FALSE(fallbackGlobals.supportsBindlessResources);
 }
 
 TEST(VulkanDeviceTest, NullHandleDeviceSafelyFailsInitializeAndDestroysCleanly)

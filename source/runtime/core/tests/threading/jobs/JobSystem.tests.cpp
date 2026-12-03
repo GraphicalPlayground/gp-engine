@@ -6,6 +6,7 @@
 #include "memory/allocators/FiberScratchAllocator.hpp"
 #include "memory/MemoryOrder.hpp"
 #include "platforms/base/system/Thread.hpp"
+#include "platforms/base/system/Time.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include "threading/fibers/Fiber.hpp"
 #include "threading/jobs/JobSystemDesc.hpp"
@@ -387,6 +388,74 @@ TEST(JobSystemSyncTest, CooperativeFenceWaitAndSignal)
     EXPECT_EQ(jobSystem.waitForFence(fenceCtx.gateFence), JobSystemResult::Success);
     EXPECT_EQ(jobSystem.waitForCounter(completionCounter, 0u), JobSystemResult::Success);
     EXPECT_EQ(fenceCtx.stageReached.load(gp::MemoryOrder::Acquire), 2u);
+
+    jobSystem.shutdown();
+}
+
+TEST(JobSystemParkingTest, ParkedWorkersNeverMissAWakeAcross10kDispatches)
+{
+    JobSystem jobSystem{};
+    JobSystemDesc desc{};
+    desc.workerThreadCount = 4u;
+    // Park on the first idle iteration so almost every dispatch races a worker going to sleep.
+    desc.spinIterationsBeforeYield = 0u;
+    desc.yieldIterationsBeforeSleep = 0u;
+    ASSERT_EQ(jobSystem.initialize(desc), JobSystemResult::Success);
+
+    constexpr gp::UInt32 kIterations = 10'000u;
+    constexpr gp::UInt64 kTimeoutNanoseconds = 2'000'000'000ULL;
+    Atomic<gp::UInt32> done{ 0u };
+    const JobEntryFunction setDone = [](void* const rawData) noexcept -> void
+    {
+        static_cast<Atomic<gp::UInt32>*>(rawData)->store(1u, gp::MemoryOrder::Release);
+    };
+
+    gp::UInt32 completed = 0u;
+    for (; completed < kIterations; ++completed)
+    {
+        done.store(0u, gp::MemoryOrder::Relaxed);
+        ASSERT_EQ(jobSystem.dispatch(setDone, &done), JobSystemResult::Success);
+
+        // The main thread does not help: only a woken worker can run the job, so a lost wakeup shows up as a timeout.
+        const gp::UInt64 deadline = gp::platform::Time::nowNanoseconds() + kTimeoutNanoseconds;
+        while (done.load(gp::MemoryOrder::Acquire) == 0u && gp::platform::Time::nowNanoseconds() < deadline)
+        {
+            gp::platform::Thread::yieldExecution();
+        }
+        if (done.load(gp::MemoryOrder::Acquire) == 0u)
+        {
+            break;
+        }
+    }
+    EXPECT_EQ(completed, kIterations) << "Lost wakeup: iteration " << completed << " never ran.";
+
+    jobSystem.shutdown();
+}
+
+TEST(JobSystemFiberPoolTest, HighContentionAcquireAndReleaseNeverFailsFreeListPush)
+{
+    JobSystem jobSystem{};
+    JobSystemDesc desc{};
+    desc.workerThreadCount = 8u;
+    desc.standardFiberCount = 16u;
+    desc.largeFiberCount = 4u;
+    ASSERT_EQ(jobSystem.initialize(desc), JobSystemResult::Success);
+
+    Atomic<gp::UInt32> counter{ 0u };
+    const ParallelForFunction work =
+        [](const gp::UInt32 start, const gp::UInt32 count, void* const userData, const JobContext&) noexcept -> void
+    {
+        static_cast<void>(start);
+        static_cast<Atomic<gp::UInt32>*>(userData)->fetchAdd(count, gp::MemoryOrder::Relaxed);
+    };
+
+    constexpr gp::UInt32 kRounds = 400u;
+    constexpr gp::UInt32 kItemsPerRound = 64u;
+    for (gp::UInt32 round = 0u; round < kRounds; ++round)
+    {
+        ASSERT_EQ(jobSystem.parallelFor(kItemsPerRound, 1u, work, &counter), JobSystemResult::Success);
+    }
+    EXPECT_EQ(counter.load(gp::MemoryOrder::Acquire), kRounds * kItemsPerRound);
 
     jobSystem.shutdown();
 }

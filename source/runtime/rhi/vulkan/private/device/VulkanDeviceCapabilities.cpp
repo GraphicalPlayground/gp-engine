@@ -5,6 +5,7 @@
 #include "device/VulkanDeviceCapabilities.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "descriptors/VulkanBindlessDescriptorManager.hpp"
 #include "device/RHIGlobals.hpp"
 #include "logging/LogMacros.hpp"
 #include "pipeline/PipelineEnums.hpp"
@@ -314,6 +315,7 @@ void populateRHIGlobalsFromDevice(
     outGlobals.supportsDualSrcBlending = (coreFeatures.dualSrcBlend == VK_TRUE);
     outGlobals.supportsMultiDrawIndirect = (coreFeatures.multiDrawIndirect == VK_TRUE);
     outGlobals.supportsSplitBarriers = (extFlags.hasKHRSynchronization2 != 0u);
+    outGlobals.supportsTransientResourceAliasing = true;
 
     outGlobals.supportsTimestampQueries = (limits.timestampPeriod > 0.0f);
     outGlobals.supportsOcclusionQueries = true;
@@ -338,11 +340,14 @@ void populateRHIGlobalsFromDevice(
     outGlobals.supportsMeshShadersTier0 = (extFlags.hasEXTMeshShader != 0u);
     outGlobals.supportsMeshShadersTier1 = (extFlags.hasEXTMeshShader != 0u);
 
-    // Bindless descriptors
-    const bool hasBindless = (extFlags.hasEXTDescriptorIndexing != 0u) || (extFlags.hasEXTDescriptorBuffer != 0u) ||
-                             (extFlags.hasEXTDescriptorHeap != 0u);
-    outGlobals.supportsBindlessResources = hasBindless;
-    outGlobals.supportsBindlessSamplers = hasBindless;
+    // Bindless descriptors: `supportsBindless` reports hardware capability. The active flags follow the heap the
+    // backend actually builds, a descriptor-indexing set bound after the per-stage sets.
+    outGlobals.supportsBindless = (extFlags.hasEXTDescriptorIndexing != 0u) ||
+                                  (extFlags.hasEXTDescriptorBuffer != 0u) || (extFlags.hasEXTDescriptorHeap != 0u);
+    const bool hasBindlessHeap = (extFlags.hasEXTDescriptorIndexing != 0u) &&
+                                 (limits.maxBoundDescriptorSets > VulkanBindlessDescriptorManager::kSetIndex);
+    outGlobals.supportsBindlessResources = hasBindlessHeap;
+    outGlobals.supportsBindlessSamplers = hasBindlessHeap;
 
     // Ray tracing capabilities
     outGlobals.rayTracing.supported = extFlags.hasRaytracingExtensions();

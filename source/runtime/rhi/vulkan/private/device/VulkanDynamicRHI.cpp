@@ -13,6 +13,7 @@
 #include "contexts/VulkanImmediatePayloadSubmitter.hpp"
 #include "contexts/VulkanUploadContext.hpp"
 #include "CoreMinimal.hpp"
+#include "descriptors/VulkanBindlessDescriptorManager.hpp"
 #include "descriptors/VulkanDescriptorPoolsManager.hpp"
 #include "descriptors/VulkanDescriptorSetCache.hpp"
 #include "device/VulkanDevice.hpp"
@@ -236,6 +237,10 @@ void VulkanDynamicRHI::endFrame(const EndFrameArgs& args) noexcept
     m_deviceMemoryManager->updateMemoryProperties();
 
     m_defaultContext->setCurrentFrame(args.frameNumber);
+    if (m_defaultAsyncComputeContext != nullptr)
+    {
+        m_defaultAsyncComputeContext->setCurrentFrame(args.frameNumber);
+    }
     gp::thread::UniqueLock<gp::thread::Mutex> lock(m_contextMutex);
     for (gp::UniquePtr<VulkanCommandListContext>& context: m_parallelContexts)
     {
@@ -298,25 +303,39 @@ command::ICommandContext* VulkanDynamicRHI::getDefaultContext() noexcept
 
 command::IComputeContext* VulkanDynamicRHI::getDefaultAsyncComputeContext() noexcept
 {
+    if (m_defaultAsyncComputeContext != nullptr)
+    {
+        return m_defaultAsyncComputeContext.get();
+    }
     return m_defaultContext.get();
 }
 
 command::IComputeContext* VulkanDynamicRHI::getCommandContext(const sync::PipelineStage pipeline) noexcept
 {
-    if (!m_isInitialized || (pipeline != sync::PipelineStage::Graphics))
+    const bool isAsyncCompute = (pipeline == sync::PipelineStage::AsyncCompute);
+    if (!m_isInitialized || (!isAsyncCompute && (pipeline != sync::PipelineStage::Graphics)) ||
+        (isAsyncCompute && (m_defaultAsyncComputeContext == nullptr)))
     {
         return nullptr;
     }
 
     gp::thread::UniqueLock<gp::thread::Mutex> lock(m_contextMutex);
-    if (!m_freeParallelContexts.isEmpty())
+    for (gp::USize index = m_freeParallelContexts.size(); index-- > 0u;)
     {
-        VulkanCommandListContext* const context = m_freeParallelContexts[m_freeParallelContexts.size() - 1u];
-        m_freeParallelContexts.popBack();
-        return context;
+        VulkanCommandListContext* const context = m_freeParallelContexts[index];
+        if (context->getPipeline() == pipeline)
+        {
+            m_freeParallelContexts[index] = m_freeParallelContexts[m_freeParallelContexts.size() - 1u];
+            m_freeParallelContexts.popBack();
+            return context;
+        }
     }
 
-    m_parallelContexts.pushBack(gp::makeUnique<VulkanCommandListContext>(m_contextServices));
+    m_parallelContexts.pushBack(
+        gp::makeUnique<VulkanCommandListContext>(
+            isAsyncCompute ? m_computeContextServices : m_contextServices, pipeline
+        )
+    );
     VulkanCommandListContext* const context = m_parallelContexts[m_parallelContexts.size() - 1u].get();
     context->setCurrentFrame(m_currentFrame);
     return context;
@@ -350,6 +369,7 @@ void VulkanDynamicRHI::finalizeContexts(FinalizeContextsArgs&& args, FinalizeCon
     };
 
     outResult.commandLists.reserve(args.contexts.size() + 1u);
+    bool hasGraphicsSyncPoint = false;
     for (gp::USize index = 0u; index < args.contexts.size(); ++index)
     {
         command::IComputeContext* const context = args.contexts[index];
@@ -365,7 +385,15 @@ void VulkanDynamicRHI::finalizeContexts(FinalizeContextsArgs&& args, FinalizeCon
             finalizeUploadsInto(*commandList);
         }
 
-        m_lastSubmittedSyncPoint = vulkanContext.getContextSyncPoint();
+        // shortcut: deferred deletions are gated on one queue, graphics when it submitted in this batch; resources
+        // used solely by async compute rely on the work joining back to graphics. Track one sync point per queue if
+        // that changes.
+        const bool isGraphics = vulkanContext.getPipeline() == sync::PipelineStage::Graphics;
+        if (isGraphics || !hasGraphicsSyncPoint)
+        {
+            m_lastSubmittedSyncPoint = vulkanContext.getContextSyncPoint();
+            hasGraphicsSyncPoint = hasGraphicsSyncPoint || isGraphics;
+        }
         vulkanContext.finalize(*commandList);
         outResult.commandLists.pushBack(commandList);
         releaseParallelContext(vulkanContext);
@@ -488,6 +516,10 @@ void VulkanDynamicRHI::onGraphicsPipelineDeleted(const VulkanGraphicsPipelineSta
     {
         m_defaultContext->getPendingGfxState().notifyDeletedPipeline(pipeline);
     }
+    if (m_defaultAsyncComputeContext != nullptr)
+    {
+        m_defaultAsyncComputeContext->getPendingGfxState().notifyDeletedPipeline(pipeline);
+    }
 
     gp::thread::UniqueLock<gp::thread::Mutex> lock(m_contextMutex);
     for (gp::UniquePtr<VulkanCommandListContext>& context: m_parallelContexts)
@@ -501,6 +533,10 @@ void VulkanDynamicRHI::onComputePipelineDeleted(const VulkanComputePipelineState
     if (m_defaultContext != nullptr)
     {
         m_defaultContext->getPendingComputeState().notifyDeletedPipeline(pipeline);
+    }
+    if (m_defaultAsyncComputeContext != nullptr)
+    {
+        m_defaultAsyncComputeContext->getPendingComputeState().notifyDeletedPipeline(pipeline);
     }
 
     gp::thread::UniqueLock<gp::thread::Mutex> lock(m_contextMutex);
@@ -614,16 +650,24 @@ bool VulkanDynamicRHI::initServices() noexcept
     m_descriptorPoolsManager = gp::makeUnique<VulkanDescriptorPoolsManager>();
     m_descriptorPoolsManager->init(*m_device);
     m_descriptorSetCache = gp::makeUnique<VulkanDescriptorSetCache>(*m_device);
+    m_bindlessManager = gp::makeUnique<VulkanBindlessDescriptorManager>(*m_device, m_deferredDeletionQueue.get());
+    // Every consumer checks `isEnabled()`, so a device without descriptor indexing just keeps a disabled heap.
+    static_cast<void>(m_bindlessManager->initialize());
 
     const bool useDynamicRendering =
         getVulkanAllowDynamicRendering() && (m_device->getOptionalExtensions().hasKHRDynamicRendering != 0u);
     m_renderPassManager = gp::makeUnique<VulkanRenderPassManager>(
         *m_device, m_deferredDeletionQueue.get(), makeVulkanRenderTargetCaps(*m_device), useDynamicRendering
     );
-    m_samplerCache = gp::makeUnique<VulkanSamplerStateCache>(*m_device, m_deferredDeletionQueue.get());
+    m_samplerCache =
+        gp::makeUnique<VulkanSamplerStateCache>(*m_device, m_deferredDeletionQueue.get(), m_bindlessManager.get());
     m_shaderFactory = gp::makeUnique<VulkanShaderFactory>();
     m_pipelineCache = gp::makeUnique<VulkanPipelineStateCacheManager>(
-        *m_device, m_deferredDeletionQueue.get(), m_renderPassManager.get(), getVulkanPipelineLRUSettings()
+        *m_device,
+        m_deferredDeletionQueue.get(),
+        m_renderPassManager.get(),
+        getVulkanPipelineLRUSettings(),
+        m_bindlessManager.get()
     );
     m_tempBlockAllocator = gp::makeUnique<VulkanTempBlockAllocator>(
         *m_memoryManager,
@@ -652,6 +696,8 @@ bool VulkanDynamicRHI::initServices() noexcept
     m_resourceServices.contextProvider = m_contextProvider.get();
     m_resourceServices.tempBlockAllocator = m_tempBlockAllocator.get();
     m_resourceServices.renderPassManager = m_renderPassManager.get();
+    m_resourceServices.bindlessManager = m_bindlessManager.get();
+    m_descriptorDefaults.bindlessManager = m_bindlessManager.get();
 
     m_viewportServices.resourceServices = m_resourceServices;
     m_viewportServices.fenceManager = m_fenceManager.get();
@@ -714,6 +760,15 @@ void VulkanDynamicRHI::initContexts() noexcept
 {
     // Contexts copy the descriptor defaults when they are built, so this runs after `initDescriptorDefaults()`.
     m_defaultContext = gp::makeUnique<VulkanCommandListContext>(m_contextServices);
+    if (m_computeQueue != nullptr)
+    {
+        // Same collaborators, but payloads record and submit on the compute queue, whose own timeline semaphore
+        // tracks completion; cross-queue transitions add the wait/signal semaphores between the two queues.
+        m_computeContextServices = m_contextServices;
+        m_computeContextServices.queue = m_computeQueue.get();
+        m_defaultAsyncComputeContext =
+            gp::makeUnique<VulkanCommandListContext>(m_computeContextServices, sync::PipelineStage::AsyncCompute);
+    }
 }
 
 void VulkanDynamicRHI::releaseAll() noexcept
@@ -755,6 +810,7 @@ void VulkanDynamicRHI::releaseAll() noexcept
     }
     m_freeParallelContexts.clear();
     m_parallelContexts.clear();
+    m_defaultAsyncComputeContext.reset();
     m_defaultContext.reset();
     m_contextProvider.reset();
     m_uploadPool.reset();
@@ -819,6 +875,8 @@ void VulkanDynamicRHI::releaseAll() noexcept
         m_memoryManager->setDeferredDeletionQueue(nullptr);
     }
     m_deferredDeletionQueue.reset();
+    // After the queue: its last flush recycles the heap slots of resources released during shutdown.
+    m_bindlessManager.reset();
     if (m_memoryManager != nullptr)
     {
         m_memoryManager->deinit();
@@ -898,7 +956,7 @@ VulkanCommandListContext& VulkanDynamicRHI::toVulkanContext(command::IComputeCon
 
 void VulkanDynamicRHI::releaseParallelContext(VulkanCommandListContext& context) noexcept
 {
-    if (&context == m_defaultContext.get())
+    if ((&context == m_defaultContext.get()) || (&context == m_defaultAsyncComputeContext.get()))
     {
         return;
     }

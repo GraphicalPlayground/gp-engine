@@ -9,6 +9,7 @@
 #include "shaders/VulkanShaderHeaderEnums.hpp"
 #include "states/VulkanStateForward.hpp"   // IWYU pragma: keep
 #include "views/VulkanViewForward.hpp"     // IWYU pragma: keep
+#include "VulkanForward.hpp"               // IWYU pragma: keep
 #include "VulkanThirdParty.hpp"            // IWYU pragma: keep
 
 namespace gp::rhi::vulkan
@@ -59,6 +60,9 @@ struct VulkanDescriptorDefaults
 
     /// @brief Global sampler per `VulkanGlobalSamplerType`; a null entry leaves the binding on the default sampler.
     gp::Array<const VulkanSamplerState*, kVulkanNumGlobalSamplers> globalSamplers{};
+
+    /// @brief Bindless heap bound after the per-stage sets; null, or disabled, binds nothing.
+    const VulkanBindlessDescriptorManager* bindlessManager{ nullptr };
 };
 
 }   // namespace gp::rhi::vulkan

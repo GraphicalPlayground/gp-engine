@@ -8,7 +8,7 @@
 #include "logging/LogMacros.hpp"
 #include "memory/GlobalMemory.hpp"
 #include "memory/Memory.hpp"
-#include "resources/TextureEnums.hpp"
+#include "resources/TextureEnums.hpp"   // IWYU pragma: keep
 #include "resources/TextureSubresourceHelpers.hpp"
 #include "resources/TextureUtils.hpp"
 #include "RHIDefinitions.hpp"

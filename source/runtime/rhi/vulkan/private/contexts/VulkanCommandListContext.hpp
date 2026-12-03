@@ -68,7 +68,11 @@ public:
     ///          feature: no render pass manager means no render passes, no descriptor pools means no descriptor sets,
     ///          no temp block allocator means no packed globals, no query pool manager means no render queries.
     /// @param[in] services Collaborators of the context; pointers must outlive it.
-    explicit VulkanCommandListContext(const VulkanContextServices& services) noexcept;
+    /// @param[in] pipeline Pipeline this context executes on: `Graphics`, or `AsyncCompute` when `services.queue` is
+    ///            the hardware compute queue. Barriers and cross-queue semaphores are resolved against it.
+    explicit VulkanCommandListContext(
+        const VulkanContextServices& services, sync::PipelineStage pipeline = sync::PipelineStage::Graphics
+    ) noexcept;
 
     /// @brief Releases any descriptor pool set still held and discards unfinished payloads.
     virtual ~VulkanCommandListContext() noexcept override;
@@ -79,6 +83,13 @@ public:
     VulkanCommandListContext& operator=(VulkanCommandListContext&&) = delete;
 
 public:
+    /// @copydoc command::IComputeContext::getPipeline()
+    /// @note Reports the pipeline chosen at construction, so a compute-queue context records async compute barriers.
+    [[nodiscard]] virtual sync::PipelineStage getPipeline() const noexcept override
+    {
+        return m_pipeline;
+    }
+
     /// @copydoc command::IComputeContext::setComputePipelineState()
     /// @note Applies the current static uniform buffers to the compute shader.
     virtual void setComputePipelineState(pipeline::ComputePipelineState* computePipelineState) noexcept override;
@@ -234,6 +245,20 @@ public:
         resource::Buffer* indexBuffer, resource::Buffer* argumentBuffer, gp::UInt32 argumentOffset
     ) noexcept override;
 
+    /// @copydoc command::ICommandContext::multiDrawIndexedPrimitiveIndirect()
+    /// @note Records one `vkCmdDrawIndexedIndirect` over `maxDrawArguments` tightly packed records. Devices without
+    ///       `multiDrawIndirect` fall back to one call per record. The material index hints are ignored.
+    virtual void multiDrawIndexedPrimitiveIndirect(
+        resource::Buffer* const indexBuffer,
+        resource::Buffer* const argumentBuffer,
+        const gp::UInt32 argumentOffset,
+        resource::Buffer* const countBuffer,
+        const gp::UInt32 countBufferOffset,
+        const gp::UInt32 maxDrawArguments,
+        const gp::UInt32 minMaterialIndex,
+        const gp::UInt32 maxMaterialIndex
+    ) noexcept override;
+
     /// @copydoc command::ICommandContext::beginRenderQuery()
     virtual void beginRenderQuery(sync::RenderQuery* renderQuery) noexcept override;
 
@@ -371,6 +396,8 @@ private:
     /// @param[in] parametersData Loose parameter bytes.
     /// @param[in] parameters Loose parameters.
     /// @param[in] resourceParameters Resource parameters.
+    /// @param[in] bindlessParameters Bindless parameters: each writes the heap slot index of its resource as a
+    ///                               `UInt32` into the packed globals, at the byte offset held in `index`.
     void applyShaderParameters(
         VulkanCommonPipelineDescriptorState& descriptorState,
         VulkanStageUniformBuffers& stageBuffers,
@@ -378,7 +405,8 @@ private:
         bool isCompute,
         gp::ConstVectorView<gp::UInt8> parametersData,
         gp::ConstVectorView<shader::ShaderParameter> parameters,
-        gp::ConstVectorView<shader::ShaderParameterResource> resourceParameters
+        gp::ConstVectorView<shader::ShaderParameterResource> resourceParameters,
+        gp::ConstVectorView<shader::ShaderParameterResource> bindlessParameters
     ) noexcept;
 
     /// @brief Binds `uniformBuffer` at `bufferIndex` and marks its resource table dirty.
@@ -428,6 +456,9 @@ private:
     void resetViewportToRenderArea(const VkRect2D& renderArea) noexcept;
 
 private:
+    /// @brief Pipeline this context executes on (fixed by the queue it records for).
+    sync::PipelineStage m_pipeline{ sync::PipelineStage::Graphics };
+
     /// @brief Resolves RHI resources to barrier descriptions (also used for texture layouts).
     VulkanBarrierResourceResolver m_resolver{};
 

@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "allocators/TransientResourceAllocator.hpp"
 #include "commands/CommandEnums.hpp"   // IWYU pragma: keep
 #include "commands/CommandForward.hpp"
 #include "commands/ICommandContext.hpp"
@@ -20,6 +21,7 @@
 #include "maths/color/Color.hpp"
 #include "maths/color/LinearColor.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"    // IWYU pragma: keep
+#include "memory/pointers/UniquePtr.hpp"
 #include "pipeline/BlendState.hpp"              // IWYU pragma: keep
 #include "pipeline/BlendStateDesc.hpp"
 #include "pipeline/BoundShaderState.hpp"        // IWYU pragma: keep
@@ -590,6 +592,14 @@ public:
     /// @return Owning `sync::GPUFenceRef`.
     [[nodiscard]] virtual sync::GPUFenceRef createGPUFence(gp::Name name) noexcept = 0;
 
+    /// @brief Creates an allocator that places transient textures in aliasable heaps.
+    /// @details Backends with placed resources return one and set `RHIGlobals::supportsTransientResourceAliasing`;
+    ///          the default returns null and callers fall back to committed resources.
+    /// @note The caller owns the allocator and must release every texture it created before destroying it.
+    /// @return New allocator, or null when the backend has no placed resources.
+    [[nodiscard]] virtual gp::UniquePtr<allocator::IRHITransientResourceAllocator>
+        createTransientResourceAllocator() noexcept;
+
     /// @brief Creates a CPU-readable staging buffer for GPU readback.
     /// @return Owning `resource::StagingBufferRef`.
     [[nodiscard]] virtual resource::StagingBufferRef createStagingBuffer() noexcept;
@@ -629,6 +639,22 @@ public:
     [[nodiscard]] virtual bool getRenderQueryResult(
         sync::RenderQuery* renderQuery, gp::UInt64& outResult, bool wait, gp::UInt32 gpuIndex = 0u
     ) noexcept = 0;
+
+    /// @brief Reads the raw, backend-native result of `renderQuery` (for timestamps, unscaled GPU clock ticks).
+    /// @details Preserves sub-microsecond resolution for cross-queue GPU timeline views; convert tick deltas to
+    ///          nanoseconds using `getTimestampPeriodNanoseconds()`. Defaults to `getRenderQueryResult()`.
+    /// @param[in] renderQuery Target query.
+    /// @param[out] outResult Receives raw tick count (or occlusion sample count).
+    /// @param[in] wait True to block until available.
+    /// @param[in] gpuIndex Multi-GPU node index (`0` default).
+    /// @return True when available.
+    [[nodiscard]] virtual bool getRenderQueryRawResult(
+        sync::RenderQuery* renderQuery, gp::UInt64& outResult, bool wait, gp::UInt32 gpuIndex = 0u
+    ) noexcept;
+
+    /// @brief Returns the duration of one raw GPU timestamp tick in nanoseconds.
+    /// @return Nanoseconds per tick (defaults to `1000.0`, i.e., microsecond ticks).
+    [[nodiscard]] virtual gp::Float64 getTimestampPeriodNanoseconds() const noexcept;
 
     /// @brief Hook invoked at the top of the pipe when a `writeGPUFence` command is recorded.
     /// @param[in,out] cmdList Active command list.
@@ -747,7 +773,14 @@ public:
     }
 
     /// @brief Render-thread end-of-frame hook invoked by `CommandListImmediate::endFrame()`.
+    /// @details Equivalent to `endFrame(latchEndFrameArgs())`.
     virtual void endFrameRenderThread() noexcept;
+
+    /// @brief Render-thread half of the frame boundary: advances the frame counter and snapshots the frame metadata.
+    /// @details With a dedicated RHI thread the render thread latches the arguments when it dispatches the frame, and
+    ///          the RHI thread calls `endFrame()` with them once the frame's commands are translated.
+    /// @return Arguments for `endFrame()`.
+    [[nodiscard]] EndFrameArgs latchEndFrameArgs() noexcept;
 
     /// @brief Returns the monotonic frame counter incremented by `endFrameRenderThread()`.
     /// @return Current backend frame counter.

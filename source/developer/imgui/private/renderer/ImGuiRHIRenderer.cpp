@@ -427,9 +427,7 @@ void ImGuiRHIRenderer::prepareDrawData(
     }
 }
 
-void ImGuiRHIRenderer::drawInRenderPass(
-    gp::rhi::command::CommandListImmediate& cmdList, ImDrawData* const drawData
-) noexcept
+void ImGuiRHIRenderer::drawInRenderPass(gp::rhi::command::CommandList& cmdList, ImDrawData* const drawData) noexcept
 {
     if (m_context == nullptr || drawData == nullptr || drawData->CmdLists.Size == 0)
     {
@@ -712,7 +710,7 @@ bool ImGuiRHIRenderer::ensureGeometryCapacity(
 }
 
 void ImGuiRHIRenderer::setupRenderState(
-    gp::rhi::command::CommandListImmediate& cmdList,
+    gp::rhi::command::CommandList& cmdList,
     [[maybe_unused]] const ImDrawData* const drawData,
     const gp::UInt32 framebufferWidth,
     const gp::UInt32 framebufferHeight
@@ -732,7 +730,7 @@ void ImGuiRHIRenderer::setupRenderState(
 }
 
 gp::rhi::pipeline::GraphicsPipelineState*
-    ImGuiRHIRenderer::acquirePipelineState(gp::rhi::command::CommandListImmediate& cmdList) noexcept
+    ImGuiRHIRenderer::acquirePipelineState(gp::rhi::command::CommandList& cmdList) noexcept
 {
     gp::rhi::pipeline::GraphicsPipelineStateInitializer psoInit{};
     psoInit.boundShaderState =

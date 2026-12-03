@@ -1,0 +1,13 @@
+diff --git a/stb_image.h b/stb_image.h
+index 9e65b83..e8c260f 100644
+--- a/stb_image.h
++++ b/stb_image.h
+@@ -2151,7 +2151,7 @@ static void stbi__grow_buffer_unsafe(stbi__jpeg *j)
+          if (c != 0) {
+             j->marker = (unsigned char) c;
+             j->nomore = 1;
+-            return;
++            b = 0; // zero-fill past the marker (libjpeg behaviour) so a final code that ends in padding still decodes
+          }
+       }
+       j->code_buffer |= b << (24 - j->code_bits);

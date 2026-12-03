@@ -166,6 +166,16 @@ TEST(VulkanDeviceFeaturesTest, AddToCreateDeviceChainsByApiVersionAndCoreStructs
     EXPECT_EQ(info11.pEnabledFeatures, &features.getCore10());
     EXPECT_EQ(info11.pNext, nullptr);
 
+    // API 1.1 carries a supported `shaderDrawParameters` in its standalone struct.
+    features.getCore11Mutable().shaderDrawParameters = VK_TRUE;
+    VkDeviceCreateInfo info11Draw = zeroVulkanStruct<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
+    features.addToCreateDevice(info11Draw, true);
+    EXPECT_EQ(info11Draw.pEnabledFeatures, &features.getCore10());
+    EXPECT_EQ(countPNextChain(info11Draw.pNext), 1u);
+    EXPECT_TRUE(
+        pNextChainContains(info11Draw.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES)
+    );
+
     // API 1.2 chains Core10, Core11, Core12 (3 structs).
     features.setApiVersion(VK_API_VERSION_1_2);
     VkDeviceCreateInfo info12 = zeroVulkanStruct<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
@@ -176,6 +186,7 @@ TEST(VulkanDeviceFeaturesTest, AddToCreateDeviceChainsByApiVersionAndCoreStructs
     EXPECT_TRUE(pNextChainContains(info12.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES));
     EXPECT_TRUE(pNextChainContains(info12.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES));
     EXPECT_FALSE(pNextChainContains(info12.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES));
+    EXPECT_FALSE(pNextChainContains(info12.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES));
 
     // API 1.3 chains Core10..Core13 (4 structs).
     features.setApiVersion(VK_API_VERSION_1_3);

@@ -824,4 +824,55 @@ TEST_F(ModuleManagerTest, RealExternalBackendDllLoadBindsShadowMallocAcrossProce
     EXPECT_FALSE(m_manager.isModuleLoaded("rhi/null"));
 }
 
+#if GP_HAS_HOT_RELOAD && GP_PLATFORM_WINDOWS
+TEST_F(ModuleManagerTest, ShadowCopiedDllLoadsLeavesOriginalWritableAndCleansUpCopies)
+{
+    const gp::PathBuffer rhiNullLib = gp::platform::Paths::combine(
+        gp::platform::Paths::executableDir(), ModuleManager::formatLibraryFilename("rhi/null").view()
+    );
+    if (!gp::platform::FileSystem::isFile(rhiNullLib.view()))
+    {
+        GTEST_SKIP() << "gp-rhi-null shared library has not been built in executableDir yet.";
+    }
+    const gp::PathBuffer shadowRoot =
+        gp::platform::Paths::combine(gp::platform::Paths::executableDir(), gp::StringView("hotreload-shadow"));
+    const auto countCopies = [&shadowRoot]() -> gp::UInt32
+    {
+        gp::UInt32 count = 0u;
+        static_cast<void>(gp::platform::FileSystem::iterateDirectory(
+            shadowRoot.view(),
+            [&count](const gp::platform::DirectoryEntry& entry) -> gp::platform::DirectoryVisitControl
+        {
+            count += entry.isDirectory() ? 1u : 0u;
+            return gp::platform::DirectoryVisitControl::Continue;
+        }
+        ));
+        return count;
+    };
+
+    // A stale copy from a crashed run: nothing maps it, so the next load must sweep it.
+    const gp::PathBuffer staleDir = gp::platform::Paths::combine(shadowRoot.view(), gp::StringView("stale-copy"));
+    ASSERT_TRUE(gp::platform::FileSystem::createDirectoryTree(staleDir.view()).hasValue());
+    ASSERT_TRUE(
+        gp::platform::FileSystem::copyFile(
+            rhiNullLib.view(), gp::platform::Paths::combine(staleDir.view(), gp::StringView("gp-rhi-null.dll")).view()
+        )
+            .hasValue()
+    );
+
+    ASSERT_NE(m_manager.loadModule("rhi/null"), nullptr);
+    EXPECT_FALSE(gp::platform::FileSystem::isDirectory(staleDir.view())) << "Stale copies are removed.";
+    EXPECT_EQ(countCopies(), 1u) << "The loaded image is a private copy.";
+
+    // The original is not mapped, so a rebuild can overwrite it: write its own bytes back over it.
+    const gp::PathBuffer backup = gp::platform::Paths::combine(shadowRoot.view(), gp::StringView("original.bak"));
+    ASSERT_TRUE(gp::platform::FileSystem::copyFile(rhiNullLib.view(), backup.view()).hasValue());
+    EXPECT_TRUE(gp::platform::FileSystem::copyFile(backup.view(), rhiNullLib.view()).hasValue());
+    static_cast<void>(gp::platform::FileSystem::removeFile(backup.view()));
+
+    EXPECT_EQ(m_manager.unloadModule("rhi/null", ModuleShutdownPhase::Exit), ModuleUnloadResult::Success);
+    EXPECT_EQ(countCopies(), 0u) << "Unload deletes the copy.";
+}
+#endif
+
 }   // namespace gp::modules::tests

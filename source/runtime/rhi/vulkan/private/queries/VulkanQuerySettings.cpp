@@ -15,11 +15,11 @@ namespace
 
 gp::console::AutoConsoleVariable<gp::Int32> g_cvarTimestampQueryStage(
     "r.Vulkan.TimestampQueryStage",
-    0,
+    1,
     "Defines which pipeline stage is used for timestamp queries.\n"
-    " 0: Use VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, less precise measures but less likely to alter performance "
-    "(default)\n"
-    " 1: Use VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, more precise measures but may alter performance on some platforms",
+    " 0: Use VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, less precise measures but less likely to alter performance\n"
+    " 1: Use VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, more precise measures but may alter performance on some platforms "
+    "(default: a top-of-pipe end stamp does not wait for the work before it, so RDG pass timings read ~0)",
     gp::console::ConsoleVarFlags::RenderThreadSafe
 );
 
