@@ -228,6 +228,17 @@ public:
     [[nodiscard]] bool
         execute(rhi::command::CommandListImmediate& cmdList, gp::thread::JobSystem* jobSystem = nullptr) noexcept;
 
+    /// @brief Makes `execute()` write a GPU timestamp just before and just after each live pass's commands.
+    /// @details The timestamps sit inside the pass's render pass and on its queue, so a pass's duration excludes its
+    ///          prologue barriers. The caller owns the queries and reads them once the GPU finished the frame.
+    /// @note Call between `compile()` and `execute()`; `endGraph()` clears it.
+    /// @param[in] queries `2 * getCompiledGraph().livePassCount` `AbsoluteTime` queries (see
+    ///            `RDGCompiledGraph::passTimestampQueries`), or `nullptr` to record none.
+    void setPassTimestampQueries(rhi::sync::RenderQuery* const* const queries) noexcept
+    {
+        m_compiledGraph.passTimestampQueries = queries;
+    }
+
     /// @brief Returns the tables produced by the last successful `compile()` (empty otherwise).
     /// @return Compiled graph view; valid until `endGraph()`.
     [[nodiscard]] const RDGCompiledGraph& getCompiledGraph() const noexcept
