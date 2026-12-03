@@ -5,6 +5,7 @@
 #include "device/VulkanDeviceCapabilities.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "descriptors/VulkanBindlessDescriptorManager.hpp"
 #include "device/RHIGlobals.hpp"
 #include "logging/LogMacros.hpp"
 #include "pipeline/PipelineEnums.hpp"
@@ -339,13 +340,14 @@ void populateRHIGlobalsFromDevice(
     outGlobals.supportsMeshShadersTier0 = (extFlags.hasEXTMeshShader != 0u);
     outGlobals.supportsMeshShadersTier1 = (extFlags.hasEXTMeshShader != 0u);
 
-    // Bindless descriptors: `supportsBindless` reports hardware capability only. The active flags stay false
-    // until `VulkanCommandListContext::setShaderParameters()` consumes `inBindlessParameters`; advertising them
-    // earlier would let callers route resources through a path the backend silently drops.
+    // Bindless descriptors: `supportsBindless` reports hardware capability. The active flags follow the heap the
+    // backend actually builds, a descriptor-indexing set bound after the per-stage sets.
     outGlobals.supportsBindless = (extFlags.hasEXTDescriptorIndexing != 0u) ||
                                   (extFlags.hasEXTDescriptorBuffer != 0u) || (extFlags.hasEXTDescriptorHeap != 0u);
-    outGlobals.supportsBindlessResources = false;
-    outGlobals.supportsBindlessSamplers = false;
+    const bool hasBindlessHeap = (extFlags.hasEXTDescriptorIndexing != 0u) &&
+                                 (limits.maxBoundDescriptorSets > VulkanBindlessDescriptorManager::kSetIndex);
+    outGlobals.supportsBindlessResources = hasBindlessHeap;
+    outGlobals.supportsBindlessSamplers = hasBindlessHeap;
 
     // Ray tracing capabilities
     outGlobals.rayTracing.supported = extFlags.hasRaytracingExtensions();
