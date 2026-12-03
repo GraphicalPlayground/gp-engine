@@ -276,12 +276,15 @@ JobSystemResult JobSystem::initialize(const JobSystemDesc& desc) noexcept
     }
 
     // Initialize the lock-free index free-lists and two-tier Fiber pools.
+    // Size each Vyukov MPMC ring to at least 2x the fiber count so a returning fiber never collides on the same slot
+    // lap with a concurrent consumer that has advanced `m_dequeuePos` before storing the next slot sequence.
+    const gp::USize stdFreeListMin = static_cast<gp::USize>(m_standardFiberCount) * 2u;
+    const gp::USize largeFreeListMin = static_cast<gp::USize>(m_largeFiberCount) * 2u;
     const gp::USize stdFreeListCap = gp::memory::roundUpToPowerOfTwo(
-        (m_standardFiberCount < kMinJobQueueCapacity) ? kMinJobQueueCapacity
-                                                      : static_cast<gp::USize>(m_standardFiberCount)
+        (stdFreeListMin < kMinJobQueueCapacity) ? kMinJobQueueCapacity : stdFreeListMin
     );
     const gp::USize largeFreeListCap = gp::memory::roundUpToPowerOfTwo(
-        (m_largeFiberCount < kMinJobQueueCapacity) ? kMinJobQueueCapacity : static_cast<gp::USize>(m_largeFiberCount)
+        (largeFreeListMin < kMinJobQueueCapacity) ? kMinJobQueueCapacity : largeFreeListMin
     );
 
     if (m_freeStandardFibers.initialize(stdFreeListCap, m_allocator) != JobQueueResult::Success ||
@@ -900,12 +903,22 @@ void JobSystem::releaseFiberSlot(FiberPoolSlot& fiberSlot) noexcept
 {
     if (fiberSlot.tier == FiberStackTier::Large512KiB)
     {
-        [[maybe_unused]] const JobQueueResult res = m_freeLargeFibers.tryPush(fiberSlot.poolIndex);
+        JobQueueResult res = m_freeLargeFibers.tryPush(fiberSlot.poolIndex);
+        while (res == JobQueueResult::Full) [[unlikely]]
+        {
+            gp::platform::Thread::spinWait();
+            res = m_freeLargeFibers.tryPush(fiberSlot.poolIndex);
+        }
         GP_ASSERT(res == JobQueueResult::Success, "Failed to return Large512KiB fiber index to free-list.");
     }
     else
     {
-        [[maybe_unused]] const JobQueueResult res = m_freeStandardFibers.tryPush(fiberSlot.poolIndex);
+        JobQueueResult res = m_freeStandardFibers.tryPush(fiberSlot.poolIndex);
+        while (res == JobQueueResult::Full) [[unlikely]]
+        {
+            gp::platform::Thread::spinWait();
+            res = m_freeStandardFibers.tryPush(fiberSlot.poolIndex);
+        }
         GP_ASSERT(res == JobQueueResult::Success, "Failed to return Standard64KiB fiber index to free-list.");
     }
 }
