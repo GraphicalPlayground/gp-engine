@@ -104,12 +104,14 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     ASSERT_EQ(result.status, gp::rdg::RDGCompileStatus::Success);
     EXPECT_EQ(result.livePassCount, DeferredRenderer::kPassCount) << "The swapchain (or NeverCull) keeps every pass.";
 
+    const gp::rdg::RDGPassHandle instanceCull = findPass(builder, "InstanceCull");
     const gp::rdg::RDGPassHandle shadow0 = findPass(builder, "ShadowCascade0");
     const gp::rdg::RDGPassHandle shadow1 = findPass(builder, "ShadowCascade1");
     const gp::rdg::RDGPassHandle shadow2 = findPass(builder, "ShadowCascade2");
     const gp::rdg::RDGPassHandle shadow3 = findPass(builder, "ShadowCascade3");
     const gp::rdg::RDGPassHandle skyIBL = findPass(builder, "SkyIBL");
     const gp::rdg::RDGPassHandle depthPrePass = findPass(builder, "DepthPrePass");
+    const gp::rdg::RDGPassHandle buildHzb = findPass(builder, "BuildHZB");
     const gp::rdg::RDGPassHandle gbuffer = findPass(builder, "GBuffer");
     const gp::rdg::RDGPassHandle velocity = findPass(builder, "Velocity");
     const gp::rdg::RDGPassHandle lightCull = findPass(builder, "LightCull");
@@ -123,6 +125,7 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     const gp::rdg::RDGPassHandle bloomDown = findPass(builder, "BloomDownsample");
     const gp::rdg::RDGPassHandle bloomUp = findPass(builder, "BloomUpsample");
     const gp::rdg::RDGPassHandle tonemap = findPass(builder, "Tonemap");
+    ASSERT_TRUE(instanceCull.isValid() && buildHzb.isValid());
     ASSERT_TRUE(shadow0.isValid() && shadow1.isValid() && shadow2.isValid() && shadow3.isValid());
     ASSERT_TRUE(skyIBL.isValid() && depthPrePass.isValid() && gbuffer.isValid() && velocity.isValid());
     ASSERT_TRUE(lightCull.isValid() && ssao.isValid() && ssaoBlur.isValid() && lighting.isValid());
@@ -131,15 +134,29 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
 
     const gp::rdg::RDGCompiledGraph& graph = builder.getCompiledGraph();
     EXPECT_EQ(graph.passOrder[DeferredRenderer::kPassCount - 1u], tonemap.getIndex());
-    for (gp::UInt32 slot = 0u; slot < 3u; ++slot)
+    for (gp::UInt32 slot = 0u; slot < 4u; ++slot)
     {
         EXPECT_TRUE(builder.getPassNode(gbuffer)->colorTargets[slot].isValid()) << "G-buffer MRT slot " << slot;
     }
 
-    // Feature 1: All four shadow cascades are independent Wave-0 views feeding DeferredLighting.
+    // GPU-driven culling + Hi-Z pyramid: InstanceCull runs in Wave 0 on AsyncCompute and feeds indirect draw args to
+    // all shadow cascades, DepthPrePass, GBuffer, and Velocity; BuildHZB runs on AsyncCompute after DepthPrePass.
+    EXPECT_EQ(builder.getPassNode(instanceCull)->waveLevel, 0u);
+    EXPECT_NE(
+        builder.getPassNode(instanceCull)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None
+    );
+    EXPECT_NE(builder.getPassNode(buildHzb)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
+    EXPECT_TRUE(builder.getPassDependents(instanceCull).contains(depthPrePass.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(instanceCull).contains(gbuffer.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(instanceCull).contains(velocity.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(depthPrePass).contains(buildHzb.getIndex()));
+    EXPECT_TRUE(builder.findTextureByName("HZB").isValid());
+
+    // Feature 1: All four shadow cascades are independent Wave-1 views fed by InstanceCull and feeding lighting.
     for (const gp::rdg::RDGPassHandle cascade: { shadow0, shadow1, shadow2, shadow3 })
     {
-        EXPECT_EQ(builder.getPassNode(cascade)->waveLevel, 0u);
+        EXPECT_EQ(builder.getPassNode(cascade)->waveLevel, 1u);
+        EXPECT_TRUE(builder.getPassDependents(instanceCull).contains(cascade.getIndex()));
         EXPECT_TRUE(builder.getPassDependents(cascade).contains(lighting.getIndex()));
     }
 
