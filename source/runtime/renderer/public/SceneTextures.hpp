@@ -24,6 +24,8 @@ struct SceneViewOutput
 
 /// @brief Scene textures a scene renderer publishes for the passes composited after it (forward, gizmos, overlays).
 /// @details Handles only: consumers declare their own accesses, so RDG still orders the passes and places the barriers.
+///          The geometry stage creates the entry; the output stage fills `sceneColor` last, so it is only valid for
+///          callbacks registered after the scene renderer.
 struct SceneTextures
 {
     GP_RDG_BLACKBOARD_STRUCT(SceneTextures);
@@ -31,9 +33,66 @@ struct SceneTextures
     /// @brief Scene depth (`D32_Float`, render resolution), complete after the depth pre-pass.
     gp::rdg::RDGTextureHandle sceneDepth{};
 
+    /// @brief G-buffer MRTs: albedo, normal, metallic/roughness/AO, emissive (see `GBuffer.hlsl`).
+    gp::rdg::RDGTextureHandle gbuffers[4]{};
+
+    /// @brief Screen-space UV motion vectors (`R16G16_Float`).
+    gp::rdg::RDGTextureHandle velocity{};
+
     /// @brief Final LDR color the renderer wrote: `SceneViewOutput::colorTarget`, the backbuffer, or a transient target
     ///        when headless.
     gp::rdg::RDGTextureHandle sceneColor{};
+};
+
+/// @brief Directional cascaded shadow maps published by the shadow stage.
+struct ShadowData
+{
+    GP_RDG_BLACKBOARD_STRUCT(ShadowData);
+
+    /// @brief Number of directional shadow cascades.
+    static constexpr gp::UInt32 kCascadeCount = 4u;
+
+    /// @brief Cascade depth maps (`D32_Float`, `mapSize` squared).
+    gp::rdg::RDGTextureHandle cascades[kCascadeCount]{};
+
+    /// @brief Edge resolution in texels of each cascade.
+    gp::UInt32 mapSize{ 0u };
+};
+
+/// @brief Lit HDR scene and its lighting inputs, published by the lighting stage.
+struct LightingData
+{
+    GP_RDG_BLACKBOARD_STRUCT(LightingData);
+
+    /// @brief Lit HDR scene color (`R16G16B16A16_Float`, before TAA).
+    gp::rdg::RDGTextureHandle sceneColorHDR{};
+
+    /// @brief Bilateral-blurred ambient occlusion (`R8_UNorm`).
+    gp::rdg::RDGTextureHandle ssao{};
+
+    /// @brief Procedural sky and prefiltered IBL octahedral atlas.
+    gp::rdg::RDGTextureHandle skyIBL{};
+
+    /// @brief Tiled light list (`UInt32` structured buffer; slot 0 of each tile holds its count).
+    gp::rdg::RDGBufferHandle lightGrid{};
+
+    /// @brief Element count of `lightGrid`.
+    gp::UInt32 lightGridElementCount{ 0u };
+};
+
+/// @brief Post-processing outputs consumed by the final output stage (tonemap, visualization, inspect).
+struct PostProcessData
+{
+    GP_RDG_BLACKBOARD_STRUCT(PostProcessData);
+
+    /// @brief Temporally resolved HDR scene color.
+    gp::rdg::RDGTextureHandle sceneColorTAA{};
+
+    /// @brief Half-resolution bloom.
+    gp::rdg::RDGTextureHandle bloomHalf{};
+
+    /// @brief Adapted exposure (two `Float32`).
+    gp::rdg::RDGBufferHandle exposureBuffer{};
 };
 
 }   // namespace gp::renderer
