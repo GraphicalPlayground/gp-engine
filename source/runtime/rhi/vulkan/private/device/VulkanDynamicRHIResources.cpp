@@ -10,6 +10,7 @@
 #include "CoreMinimal.hpp"
 #include "device/VulkanDevice.hpp"
 #include "device/VulkanDynamicRHI.hpp"
+#include "memory/VulkanTransientResourceAllocator.hpp"
 #include "pipeline/GraphicsPipelineStateDesc.hpp"
 #include "pipeline/VulkanBoundShaderState.hpp"
 #include "pipeline/VulkanPipelinePrecache.hpp"
@@ -263,6 +264,17 @@ void VulkanDynamicRHI::replaceResources(
 ) noexcept
 {
     replaceVulkanResources(cmdList, infos);
+}
+
+gp::UniquePtr<allocator::IRHITransientResourceAllocator> VulkanDynamicRHI::createTransientResourceAllocator() noexcept
+{
+    if (!m_isInitialized)
+    {
+        return gp::UniquePtr<allocator::IRHITransientResourceAllocator>{};
+    }
+    return gp::UniquePtr<allocator::IRHITransientResourceAllocator>(
+        new VulkanTransientResourceAllocator(m_resourceServices)
+    );
 }
 
 resource::StagingBufferRef VulkanDynamicRHI::createStagingBuffer() noexcept
