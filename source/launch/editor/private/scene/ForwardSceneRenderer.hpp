@@ -8,10 +8,8 @@
 #include "CoreMinimal.hpp"          // IWYU pragma: keep
 #include "device/DeviceForward.hpp"
 #include "FileSystemIncludeResolver.hpp"
-#include "HALForward.hpp"
 #include "hotreload/PollingShaderFileWatcher.hpp"
 #include "hotreload/ShaderHotReloadManager.hpp"
-#include "ImGuiForward.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"    // IWYU pragma: keep
 #include "modules/ModuleForward.hpp"
 #include "pipeline/BlendState.hpp"              // IWYU pragma: keep
@@ -20,9 +18,10 @@
 #include "pipeline/RasterizerState.hpp"         // IWYU pragma: keep
 #include "pipeline/SamplerState.hpp"            // IWYU pragma: keep
 #include "pipeline/VertexDeclaration.hpp"       // IWYU pragma: keep
-#include "presentation/Viewport.hpp"            // IWYU pragma: keep
-#include "resources/Buffer.hpp"                 // IWYU pragma: keep
-#include "resources/Texture.hpp"                // IWYU pragma: keep
+#include "RDGForward.hpp"
+#include "RDGHandle.hpp"
+#include "resources/Buffer.hpp"    // IWYU pragma: keep
+#include "resources/Texture.hpp"   // IWYU pragma: keep
 #include "RHIPixelFormat.hpp"
 #include "SandboxScene.hpp"
 #include "ShaderCache.hpp"
@@ -31,66 +30,59 @@
 #include "shaders/PixelShader.hpp"    // IWYU pragma: keep
 #include "shaders/VertexShader.hpp"   // IWYU pragma: keep
 #include "threading/jobs/JobSystemForward.hpp"
-#include "window/NativeWindow.hpp"
 
 namespace gp::editor
 {
 
 struct RenderScene;
 
-/// @brief [TEMP] Vulkan orbit-cube renderer: swapchain, depth buffer, `gp::shaderc` compilation with hot-reload, and
-///        the single render pass the Dear ImGui overlay composites into.
-/// @details Stands in for the real scene renderer until the render graph lands. Compiles `Cube.hlsl` and `Mesh.hlsl`
-///          (`mainVS` / `mainPS`) through `shaderc/dxc` + `shaderc/vulkan`, builds each vertex declaration from SPIR-V
-///          reflection, and swaps shaders + PSOs atomically when `source/shaders` changes on disk. A non-empty
-///          `RenderScene` (glTF) replaces the cube demo, drawn as one linear loop over its flat instance arrays.
-/// @note Main / render thread only.
-class CubeRenderer
+/// @brief Editor forward scene pass: the glTF meshes (or the cube demo) drawn as one RDG raster pass on top of the
+///        deferred renderer's output, plus the offscreen color target the Viewport panel samples.
+/// @details Compiles `Cube.hlsl` and `Mesh.hlsl` (`mainVS` / `mainPS`) through `shaderc/dxc` + `shaderc/vulkan`, builds
+///          each vertex declaration from SPIR-V reflection, and swaps shaders + PSOs when `source/shaders` changes on
+///          disk. The swapchain, frame and barriers belong to `RDGHost`; this class only declares one pass per frame.
+/// @note Main / render thread only, except the pass body, which RDG may record on a worker command list.
+class ForwardSceneRenderer
 {
 public:
-    /// @brief Creates the swapchain, geometry, pipeline states and compiled shaders.
-    /// @param[in] window Window presenting the swapchain.
+    /// @brief Creates the geometry, fixed-function states and compiled shaders.
     /// @param[in,out] moduleManager Loads the shader-format module matching the active RHI.
     /// @param[in] jobSystem Optional job system for parallel compilation (`nullptr` compiles inline).
-    /// @return True if initialization succeeded or was intentionally skipped (no Vulkan RHI, NullRHI, no window);
-    ///         false if resource creation or shader compilation failed.
-    [[nodiscard]] bool initialize(
-        gp::hal::IWindow* window, gp::modules::ModuleManager& moduleManager, gp::thread::JobSystem* jobSystem
-    ) noexcept;
+    /// @return True if initialization succeeded or was intentionally skipped (no Vulkan RHI or NullRHI); false if
+    ///         resource creation or shader compilation failed.
+    [[nodiscard]] bool initialize(gp::modules::ModuleManager& moduleManager, gp::thread::JobSystem* jobSystem) noexcept;
 
     /// @brief Waits for GPU idle, releases every RHI handle and flushes deletion queues. Safe to call repeatedly.
     void shutdown() noexcept;
 
-    /// @brief Polls the hot-reload manager and swaps updated shaders + PSOs.
+    /// @brief Polls the hot-reload manager and swaps updated shaders + PSOs; call between frames.
     void updateHotReload() noexcept;
 
-    /// @brief Records and presents one frame.
-    /// @details With a scene target requested (`requestSceneTargetSize()`), the frame runs two passes: the cube scene
-    ///          into the offscreen color target, left in an SRV state, then a swapchain pass holding only @p overlay,
-    ///          which samples that target through the editor's Viewport panel. Without one, the scene and the overlay
-    ///          share a single swapchain pass, as a game view would.
+    /// @brief Creates, resizes or drops the offscreen scene color target; call before the UI samples it.
+    /// @details The previous target may still be referenced by GPU work in flight: dropping the last reference hands
+    ///          it to the deferred deletion queue.
+    /// @param[in] width Target width in pixels (`0` drops it, so the scene renders straight into the swapchain).
+    /// @param[in] height Target height in pixels (`0` drops it, so the scene renders straight into the swapchain).
+    void updateSceneTarget(const gp::UInt32 width, const gp::UInt32 height) noexcept;
+
+    /// @brief Declares the `ForwardScene` raster pass drawing the scene over @p colorTarget.
+    /// @details Loads @p colorTarget and @p sceneDepth (written earlier in the graph) and depth-tests against them, so
+    ///          the forward draws composite over the deferred output. Camera, clock and mode are snapshotted now.
+    /// @param[in,out] builder Graph of the current frame.
+    /// @param[in] colorTarget Color texture the scene is drawn into.
+    /// @param[in] sceneDepth `D32_Float` depth texture matching @p colorTarget's size.
     /// @param[in] scene Camera, animation clock and rasterization mode.
-    /// @param[in] renderScene Loaded glTF scene drawn instead of the cube demo when not empty.
-    /// @param[in] window Window owning the swapchain (resize and VSync source).
-    /// @param[in,out] overlay Dear ImGui layer whose pending draw data is composited last.
-    void render(
+    /// @param[in] renderScene Loaded glTF scene drawn instead of the cube demo when not empty; must outlive the frame.
+    void addForwardPass(
+        gp::rdg::RDGBuilder& builder,
+        const gp::rdg::RDGTextureHandle colorTarget,
+        const gp::rdg::RDGTextureHandle sceneDepth,
         const SandboxScene& scene,
-        const RenderScene& renderScene,
-        gp::hal::IWindow& window,
-        gp::imgui::ImGuiLayer& overlay
+        const RenderScene& renderScene
     ) noexcept;
 
-    /// @brief Sets the size of the offscreen scene target, applied on the next `render()`.
-    /// @param[in] width Target width in pixels (`0` renders the scene straight into the swapchain).
-    /// @param[in] height Target height in pixels (`0` renders the scene straight into the swapchain).
-    void requestSceneTargetSize(const gp::UInt32 width, const gp::UInt32 height) noexcept
-    {
-        m_requestedSceneWidth = width;
-        m_requestedSceneHeight = height;
-    }
-
-    /// @brief Returns the offscreen scene color target, in an SRV state between frames.
-    /// @return Texture to sample (e.g. `ImGui::Image()`), or `nullptr` before the first offscreen frame.
+    /// @brief Returns the offscreen scene color target, in the `SRVGraphics` state between frames.
+    /// @return Texture to sample (e.g. `ImGui::Image()`), or `nullptr` when the scene renders into the swapchain.
     [[nodiscard]] gp::rhi::resource::Texture* getSceneTexture() const noexcept
     {
         return m_sceneColorTexture.get();
@@ -101,20 +93,6 @@ public:
     [[nodiscard]] bool isReady() const noexcept
     {
         return m_isReady;
-    }
-
-    /// @brief Returns the last applied swapchain width in pixels.
-    /// @return Width, or `0` when not ready.
-    [[nodiscard]] gp::UInt32 getViewportWidth() const noexcept
-    {
-        return m_viewportWidth;
-    }
-
-    /// @brief Returns the last applied swapchain height in pixels.
-    /// @return Height, or `0` when not ready.
-    [[nodiscard]] gp::UInt32 getViewportHeight() const noexcept
-    {
-        return m_viewportHeight;
     }
 
 private:
@@ -142,10 +120,10 @@ private:
         /// @brief Tracked hot-reload handle for `mainPS`.
         gp::shaderc::ShaderHandleId pixelShaderHandle{ gp::shaderc::kInvalidShaderHandleId };
 
-        /// @brief Cached solid PSO matching `m_cachedBackBufferFormat`.
+        /// @brief Cached solid PSO matching `m_cachedTargetFormat`.
         gp::rhi::pipeline::GraphicsPipelineStateRef pipelineStateSolid{};
 
-        /// @brief Cached wireframe PSO matching `m_cachedBackBufferFormat`.
+        /// @brief Cached wireframe PSO matching `m_cachedTargetFormat`.
         gp::rhi::pipeline::GraphicsPipelineStateRef pipelineStateWireframe{};
 
         /// @brief Checks whether both stages and the input layout exist.
@@ -154,6 +132,19 @@ private:
         {
             return vertexDeclaration.isValid() && vertexShader.isValid() && pixelShader.isValid();
         }
+    };
+
+    /// @brief Per-frame snapshot carried by the `ForwardScene` pass.
+    struct ForwardPassData
+    {
+        /// @brief Color target of the pass.
+        gp::rdg::RDGTextureHandle colorTarget{};
+
+        /// @brief Scene state copied at declaration time.
+        SandboxScene scene{};
+
+        /// @brief Loaded glTF scene (immutable while a frame is in flight).
+        const RenderScene* renderScene{ nullptr };
     };
 
     /// @brief Compiles `mainVS` / `mainPS` of one shader file, registers both for hot-reload and builds the reflected
@@ -174,10 +165,13 @@ private:
     /// @param[in,out] program Program to release.
     void releaseProgram(ShaderProgram& program) noexcept;
 
-    /// @brief (Re)creates a program's solid and wireframe PSOs against the currently cached render targets.
+    /// @brief (Re)creates a program's solid and wireframe PSOs against @p cmdList's open render pass.
+    /// @param[in,out] cmdList Command list with the `ForwardScene` render pass open.
     /// @param[in] activeRHI Active DynamicRHI.
     /// @param[in,out] program Program whose PSOs are rebuilt.
-    void createPipelineStates(gp::rhi::DynamicRHI& activeRHI, ShaderProgram& program) noexcept;
+    void createPipelineStates(
+        gp::rhi::command::CommandList& cmdList, gp::rhi::DynamicRHI& activeRHI, ShaderProgram& program
+    ) noexcept;
 
     /// @brief Sets up the include resolver, DDC, compiler manager, file watcher and hot-reload manager, then compiles
     ///        the cube and glTF mesh programs.
@@ -189,54 +183,36 @@ private:
         gp::rhi::DynamicRHI& activeRHI, gp::modules::ModuleManager& moduleManager, gp::thread::JobSystem* jobSystem
     ) noexcept;
 
-    /// @brief Creates or recreates the depth buffer matching `width x height`; no-op when it already matches.
-    /// @param[in] width Target width in pixels.
-    /// @param[in] height Target height in pixels.
-    /// @return True if `m_depthTexture` is valid after the call.
-    [[nodiscard]] bool createOrResizeDepthTexture(const gp::UInt32 width, const gp::UInt32 height) noexcept;
-
-    /// @brief Creates or recreates the offscreen scene color target matching `width x height`.
-    /// @param[in] width Target width in pixels.
-    /// @param[in] height Target height in pixels.
-    /// @return True if `m_sceneColorTexture` is valid after the call.
-    [[nodiscard]] bool createOrResizeSceneColorTexture(const gp::UInt32 width, const gp::UInt32 height) noexcept;
-
-    /// @brief Records the scene draws into the open render pass: every glTF instance when @p renderScene is not empty,
-    ///        otherwise the floor, spinning cube and light gizmo.
-    /// @param[in] scene Scene state.
-    /// @param[in] renderScene Loaded glTF scene.
-    /// @param[in] activeRHI Active DynamicRHI (PSO creation).
+    /// @brief Records the scene draws into the open render pass: every glTF instance when the render scene is not
+    ///        empty, otherwise the floor, spinning cube and light gizmo.
+    /// @param[in,out] cmdList Command list with the `ForwardScene` render pass open.
+    /// @param[in] data Pass snapshot.
     /// @param[in] renderTarget Color target of the open pass (sets the PSO format and the aspect ratio).
     void drawScene(
-        const SandboxScene& scene,
-        const RenderScene& renderScene,
-        gp::rhi::DynamicRHI& activeRHI,
-        gp::rhi::resource::Texture& renderTarget
+        gp::rhi::command::CommandList& cmdList,
+        const ForwardPassData& data,
+        const gp::rhi::resource::Texture& renderTarget
     ) noexcept;
 
     /// @brief Records one indexed draw per `RenderScene` instance with the mesh program bound.
+    /// @param[in,out] cmdList Command list with the `ForwardScene` render pass open.
     /// @param[in] renderScene Loaded glTF scene (not empty).
     /// @param[in] viewProj Camera view-projection matrix.
     /// @param[in] eye World-space camera position.
     /// @param[in] isWireframe Selects the wireframe PSO.
     void drawRenderScene(
-        const RenderScene& renderScene, const OrbitMat4& viewProj, const gp::Float32 (&eye)[3], const bool isWireframe
+        gp::rhi::command::CommandList& cmdList,
+        const RenderScene& renderScene,
+        const OrbitMat4& viewProj,
+        const gp::Float32 (&eye)[3],
+        const bool isWireframe
     ) noexcept;
-
-    /// @brief Cached native OS window handle passed to `DynamicRHI::createViewport()`.
-    gp::hal::NativeWindowHandle m_nativeWindowHandle{};
-
-    /// @brief Swapchain presentation viewport bound to the window.
-    gp::rhi::presentation::ViewportRef m_viewport{};
 
     /// @brief Vertex buffer holding the 24 cube vertices.
     gp::rhi::resource::BufferRef m_vertexBuffer{};
 
     /// @brief Index buffer holding the 36 cube triangle-list indices.
     gp::rhi::resource::BufferRef m_indexBuffer{};
-
-    /// @brief Depth buffer texture (`D32_Float`) sized to whichever target the scene is drawn into.
-    gp::rhi::resource::TextureRef m_depthTexture{};
 
     /// @brief Offscreen scene color target (`R8G8B8A8_UNorm`) shown by the editor Viewport panel.
     gp::rhi::resource::TextureRef m_sceneColorTexture{};
@@ -280,29 +256,8 @@ private:
     /// @brief Bilinear wrap sampler for glTF base color textures.
     gp::rhi::pipeline::SamplerStateRef m_samplerState{};
 
-    /// @brief Backbuffer pixel format compiled into the cached PSOs.
-    gp::rhi::PixelFormat m_cachedBackBufferFormat{ gp::rhi::PixelFormat::Unknown };
-
-    /// @brief Last applied swapchain width in pixels.
-    gp::UInt32 m_viewportWidth{ 0u };
-
-    /// @brief Last applied swapchain height in pixels.
-    gp::UInt32 m_viewportHeight{ 0u };
-
-    /// @brief Current depth buffer width in pixels.
-    gp::UInt32 m_depthWidth{ 0u };
-
-    /// @brief Current depth buffer height in pixels.
-    gp::UInt32 m_depthHeight{ 0u };
-
-    /// @brief Offscreen scene width asked for by `requestSceneTargetSize()` (`0` = draw into the swapchain).
-    gp::UInt32 m_requestedSceneWidth{ 0u };
-
-    /// @brief Offscreen scene height asked for by `requestSceneTargetSize()` (`0` = draw into the swapchain).
-    gp::UInt32 m_requestedSceneHeight{ 0u };
-
-    /// @brief Last applied swapchain fullscreen state.
-    bool m_isViewportFullscreen{ false };
+    /// @brief Color target pixel format compiled into the cached PSOs.
+    gp::rhi::PixelFormat m_cachedTargetFormat{ gp::rhi::PixelFormat::Unknown };
 
     /// @brief True once all RHI resources have been created and validated.
     bool m_isReady{ false };

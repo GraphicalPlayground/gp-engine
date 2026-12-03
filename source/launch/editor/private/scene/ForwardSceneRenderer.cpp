@@ -2,11 +2,11 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-#include "CubeRenderer.hpp"
+#include "ForwardSceneRenderer.hpp"
 #include "commands/CommandEnums.hpp"
+#include "commands/CommandList.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
-#include "commands/RenderPassInfo.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "core/ClearValueBinding.hpp"
 #include "core/ResourceDeletionQueue.hpp"
@@ -14,7 +14,6 @@
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
 #include "EditorLog.hpp"
-#include "ImGuiLayer.hpp"
 #include "modules/ModuleManager.hpp"
 #include "pipeline/BlendStateDesc.hpp"
 #include "pipeline/BoundShaderState.hpp"
@@ -27,6 +26,9 @@
 #include "platforms/base/system/FileSystem.hpp"
 #include "platforms/base/system/Paths.hpp"
 #include "platforms/base/system/Time.hpp"
+#include "RDGBuilder.hpp"
+#include "RDGPassBuilder.hpp"
+#include "RDGResourceResolver.hpp"
 #include "reflection/ShaderReflectionBridge.hpp"
 #include "RenderScene.hpp"
 #include "resources/BufferCreateDesc.hpp"
@@ -39,9 +41,7 @@
 #include "ShaderFormatRegistry.hpp"
 #include "shaders/ShaderParameters.hpp"
 #include "sync/SyncEnums.hpp"
-#include "sync/TransitionDesc.hpp"
 #include "threading/jobs/JobSystem.hpp"
-#include "window/IWindow.hpp"
 #include <cmath>
 
 namespace gp::editor
@@ -237,13 +237,13 @@ void logShaderDiagnostics(const gp::StringView stageLabel, const gp::shaderc::Sh
 
 }   // namespace
 
-bool CubeRenderer::initialize(
-    gp::hal::IWindow* const window, gp::modules::ModuleManager& moduleManager, gp::thread::JobSystem* const jobSystem
+bool ForwardSceneRenderer::initialize(
+    gp::modules::ModuleManager& moduleManager, gp::thread::JobSystem* const jobSystem
 ) noexcept
 {
     if (!isRHIActive() || gp::rhi::getRHIGlobals().usingNullRHI)
     {
-        GP_LOG_INFO(LogEditor, "Cube renderer skipped (RHI inactive or running NullRHI).");
+        GP_LOG_INFO(LogEditor, "Forward scene renderer skipped (RHI inactive or running NullRHI).");
         return true;
     }
 
@@ -252,40 +252,11 @@ bool CubeRenderer::initialize(
     {
         GP_LOG_WARNING(
             LogEditor,
-            "Cube renderer skipped: Vulkan shader compilation target requires Vulkan RHI (active='{}').",
+            "Forward scene renderer skipped: Vulkan shader compilation target requires Vulkan RHI (active='{}').",
             (activeRHI != nullptr) ? activeRHI->getName() : gp::StringView("None")
         );
         return true;
     }
-
-    if (window == nullptr)
-    {
-        GP_LOG_INFO(LogEditor, "Cube renderer skipped (no main window).");
-        return true;
-    }
-
-    m_nativeWindowHandle = window->getNativeHandle();
-
-    gp::hal::Extent2D fbSize = window->getFramebufferSize();
-    if (fbSize.width == 0u || fbSize.height == 0u)
-    {
-        fbSize = window->getSize();
-    }
-
-    const gp::UInt32 initialWidth = (fbSize.width > 0u) ? fbSize.width : 1u;
-    const gp::UInt32 initialHeight = (fbSize.height > 0u) ? fbSize.height : 1u;
-    const bool initialFullscreen = window->isFullscreen();
-
-    m_viewport = activeRHI->createViewport(
-        &m_nativeWindowHandle, initialWidth, initialHeight, initialFullscreen, gp::rhi::PixelFormat::Unknown
-    );
-    if (!m_viewport.isValid())
-    {
-        GP_LOG_ERROR(LogEditor, "Failed to create Vulkan RHI swapchain viewport.");
-        return false;
-    }
-
-    gp::rhi::command::getImmediateCommandList().immediateFlush(gp::rhi::command::ImmediateFlushType::FlushRHIThread);
 
     if (!initializeShaders(*activeRHI, moduleManager, jobSystem))
     {
@@ -330,26 +301,21 @@ bool CubeRenderer::initialize(
         )
     );
 
-    if (!createOrResizeDepthTexture(initialWidth, initialHeight) || !m_cubeProgram.isValid() ||
-        !m_meshProgram.isValid() || !m_vertexBuffer.isValid() || !m_indexBuffer.isValid() || !m_blendState.isValid() ||
-        !m_rasterizerStateSolid.isValid() || !m_rasterizerStateWireframe.isValid() || !m_depthStencilState.isValid() ||
-        !m_samplerState.isValid())
+    if (!m_cubeProgram.isValid() || !m_meshProgram.isValid() || !m_vertexBuffer.isValid() || !m_indexBuffer.isValid() ||
+        !m_blendState.isValid() || !m_rasterizerStateSolid.isValid() || !m_rasterizerStateWireframe.isValid() ||
+        !m_depthStencilState.isValid() || !m_samplerState.isValid())
     {
-        GP_LOG_ERROR(LogEditor, "Failed to create Vulkan Cube pipeline or geometry resources.");
+        GP_LOG_ERROR(LogEditor, "Failed to create forward scene pipeline or geometry resources.");
         shutdown();
         return false;
     }
 
-    m_viewportWidth = initialWidth;
-    m_viewportHeight = initialHeight;
-    m_isViewportFullscreen = initialFullscreen;
     m_isReady = true;
-
-    GP_LOG_INFO(LogEditor, "[TEMP] 3D Cube Vulkan renderer initialized ({}x{}).", m_viewportWidth, m_viewportHeight);
+    GP_LOG_INFO(LogEditor, "Forward scene renderer initialized.");
     return true;
 }
 
-bool CubeRenderer::initializeShaders(
+bool ForwardSceneRenderer::initializeShaders(
     gp::rhi::DynamicRHI& activeRHI, gp::modules::ModuleManager& moduleManager, gp::thread::JobSystem* const jobSystem
 ) noexcept
 {
@@ -430,7 +396,7 @@ bool CubeRenderer::initializeShaders(
            compileProgram(activeRHI, meshVirtualPath.view(), targetFormat, m_meshProgram);
 }
 
-bool CubeRenderer::compileProgram(
+bool ForwardSceneRenderer::compileProgram(
     gp::rhi::DynamicRHI& activeRHI,
     const gp::StringView virtualPath,
     const gp::shaderc::ShaderTargetFormat targetFormat,
@@ -515,7 +481,7 @@ bool CubeRenderer::compileProgram(
     return true;
 }
 
-void CubeRenderer::releaseProgram(ShaderProgram& program) noexcept
+void ForwardSceneRenderer::releaseProgram(ShaderProgram& program) noexcept
 {
     if (program.vertexShaderHandle != gp::shaderc::kInvalidShaderHandleId)
     {
@@ -534,7 +500,9 @@ void CubeRenderer::releaseProgram(ShaderProgram& program) noexcept
     program.pixelShader.reset();
 }
 
-void CubeRenderer::createPipelineStates(gp::rhi::DynamicRHI& activeRHI, ShaderProgram& program) noexcept
+void ForwardSceneRenderer::createPipelineStates(
+    gp::rhi::command::CommandList& cmdList, gp::rhi::DynamicRHI& activeRHI, ShaderProgram& program
+) noexcept
 {
     gp::rhi::pipeline::GraphicsPipelineStateInitializer psoInit{};
     psoInit.boundShaderState = gp::rhi::pipeline::BoundShaderStateInput(
@@ -543,7 +511,7 @@ void CubeRenderer::createPipelineStates(gp::rhi::DynamicRHI& activeRHI, ShaderPr
     psoInit.blendState = m_blendState.get();
     psoInit.depthStencilState = m_depthStencilState.get();
     psoInit.primitiveType = gp::rhi::pipeline::PrimitiveType::TriangleList;
-    gp::rhi::command::getImmediateCommandList().applyCachedRenderTargets(psoInit);
+    cmdList.applyCachedRenderTargets(psoInit);
 
     psoInit.rasterizerState = m_rasterizerStateSolid.get();
     program.pipelineStateSolid = activeRHI.createGraphicsPipelineState(psoInit);
@@ -552,40 +520,20 @@ void CubeRenderer::createPipelineStates(gp::rhi::DynamicRHI& activeRHI, ShaderPr
     program.pipelineStateWireframe = activeRHI.createGraphicsPipelineState(psoInit);
 }
 
-bool CubeRenderer::createOrResizeDepthTexture(const gp::UInt32 width, const gp::UInt32 height) noexcept
+void ForwardSceneRenderer::updateSceneTarget(const gp::UInt32 width, const gp::UInt32 height) noexcept
 {
-    if (m_depthTexture.isValid() && m_depthWidth == width && m_depthHeight == height)
+    if (!m_isReady || width == 0u || height == 0u)
     {
-        return true;
+        m_sceneColorTexture.reset();
+        return;
+    }
+    if (m_sceneColorTexture.isValid() && m_sceneColorTexture->getSizeX() == width &&
+        m_sceneColorTexture->getSizeY() == height)
+    {
+        return;
     }
 
-    const gp::rhi::resource::TextureCreateDesc depthDesc =
-        gp::rhi::resource::TextureCreateDesc::create2D(
-            "CubeDepthBuffer",
-            static_cast<gp::Int32>(width),
-            static_cast<gp::Int32>(height),
-            gp::rhi::PixelFormat::D32_Float
-        )
-            .setFlags(gp::rhi::resource::TextureCreateFlags::DepthStencilTargetable)
-            .setClearValue(gp::rhi::resource::ClearValueBinding::kDepthOne);
-
-    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
-    m_depthTexture = cmdList.createTexture(depthDesc);
-    if (!m_depthTexture.isValid())
-    {
-        GP_LOG_ERROR(LogEditor, "Failed to create Cube depth buffer ({}x{}).", width, height);
-        return false;
-    }
-
-    m_depthWidth = width;
-    m_depthHeight = height;
-    cmdList.immediateFlush(gp::rhi::command::ImmediateFlushType::FlushRHIThread);
-    return true;
-}
-
-bool CubeRenderer::createOrResizeSceneColorTexture(const gp::UInt32 width, const gp::UInt32 height) noexcept
-{
-    // Starts in the SRV state every frame ends in, so the first RTV transition has a valid source state.
+    // Starts in the SRV state every frame ends in, so RDG's import has a valid source state.
     const gp::rhi::resource::TextureCreateDesc colorDesc =
         gp::rhi::resource::TextureCreateDesc::create2D(
             "SceneViewportColor",
@@ -605,14 +553,12 @@ bool CubeRenderer::createOrResizeSceneColorTexture(const gp::UInt32 width, const
     if (!m_sceneColorTexture.isValid())
     {
         GP_LOG_ERROR(LogEditor, "Failed to create scene viewport color target ({}x{}).", width, height);
-        return false;
+        return;
     }
-
     cmdList.immediateFlush(gp::rhi::command::ImmediateFlushType::FlushRHIThread);
-    return true;
 }
 
-void CubeRenderer::updateHotReload() noexcept
+void ForwardSceneRenderer::updateHotReload() noexcept
 {
     if (!m_isReady || !isRHIActive())
     {
@@ -731,162 +677,78 @@ void CubeRenderer::updateHotReload() noexcept
     }
 }
 
-void CubeRenderer::render(
-    const SandboxScene& scene, const RenderScene& renderScene, gp::hal::IWindow& window, gp::imgui::ImGuiLayer& overlay
+void ForwardSceneRenderer::addForwardPass(
+    gp::rdg::RDGBuilder& builder,
+    const gp::rdg::RDGTextureHandle colorTarget,
+    const gp::rdg::RDGTextureHandle sceneDepth,
+    const SandboxScene& scene,
+    const RenderScene& renderScene
 ) noexcept
 {
-    if (!m_isReady || !m_viewport.isValid() || !isRHIActive() || window.isMinimized())
+    if (!m_isReady || !colorTarget.isValid() || !sceneDepth.isValid())
     {
         return;
     }
 
-    const gp::hal::Extent2D fbSize = window.getFramebufferSize();
-    if (fbSize.width == 0u || fbSize.height == 0u)
+    static_cast<void>(builder.addPass<ForwardPassData>(
+        "ForwardScene",
+        gp::rdg::RDGPassFlags::Raster,
+        [colorTarget, sceneDepth, &scene, &renderScene](gp::rdg::RDGPassBuilder& passBuilder, ForwardPassData& data)
+            -> void
     {
-        return;
+        static_cast<void>(passBuilder.writeRenderTarget(
+            0u,
+            colorTarget,
+            gp::rhi::command::RenderTargetLoadAction::Load,
+            gp::rhi::command::RenderTargetStoreAction::Store
+        ));
+        static_cast<void>(passBuilder.writeDepthStencil(
+            sceneDepth,
+            gp::rhi::command::RenderTargetLoadAction::Load,
+            gp::rhi::command::RenderTargetStoreAction::Store,
+            gp::rhi::command::RenderTargetLoadAction::NoAction,
+            gp::rhi::command::RenderTargetStoreAction::NoAction,
+            gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop
+        ));
+        data.colorTarget = colorTarget;
+        data.scene = scene;
+        data.renderScene = &renderScene;
+    },
+        [this](const gp::rdg::RDGPassExecutionContext& ctx, const ForwardPassData& data) -> void
+    {
+        const gp::rhi::resource::Texture* const target = ctx.resources.getTexture(data.colorTarget);
+        if (target != nullptr)
+        {
+            drawScene(ctx.cmdList, data, *target);
+        }
     }
+    ));
+}
 
+void ForwardSceneRenderer::drawScene(
+    gp::rhi::command::CommandList& cmdList, const ForwardPassData& data, const gp::rhi::resource::Texture& renderTarget
+) noexcept
+{
     gp::rhi::DynamicRHI* const activeRHI = gp::rhi::getDynamicRHI();
     if (activeRHI == nullptr)
     {
         return;
     }
 
-    const bool isFullscreen = window.isFullscreen();
-    if (fbSize.width != m_viewportWidth || fbSize.height != m_viewportHeight || isFullscreen != m_isViewportFullscreen)
-    {
-        activeRHI->resizeViewport(
-            m_viewport.get(), fbSize.width, fbSize.height, isFullscreen, gp::rhi::PixelFormat::Unknown
-        );
-        m_viewportWidth = fbSize.width;
-        m_viewportHeight = fbSize.height;
-        m_isViewportFullscreen = isFullscreen;
-    }
-
-    // This frame's ImGui draw data still points at the previous scene target, so a resize keeps it alive until the
-    // frame is recorded; dropping the last reference afterwards hands it to the deferred deletion queue.
-    gp::rhi::resource::TextureRef retiredSceneColor{};
-    const bool isOffscreen = m_requestedSceneWidth > 0u && m_requestedSceneHeight > 0u;
-    if (isOffscreen)
-    {
-        if (!m_sceneColorTexture.isValid() || m_sceneColorTexture->getSizeX() != m_requestedSceneWidth ||
-            m_sceneColorTexture->getSizeY() != m_requestedSceneHeight)
-        {
-            retiredSceneColor = std::move(m_sceneColorTexture);
-            (void)createOrResizeSceneColorTexture(m_requestedSceneWidth, m_requestedSceneHeight);
-        }
-    }
-    else
-    {
-        m_sceneColorTexture.reset();
-    }
-
-    const bool isSceneOffscreen = isOffscreen && m_sceneColorTexture.isValid();
-    const gp::UInt32 sceneWidth = isSceneOffscreen ? m_requestedSceneWidth : m_viewportWidth;
-    const gp::UInt32 sceneHeight = isSceneOffscreen ? m_requestedSceneHeight : m_viewportHeight;
-    if (!createOrResizeDepthTexture(sceneWidth, sceneHeight))
-    {
-        return;
-    }
-
-    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
-    cmdList.beginFrame();
-    cmdList.beginDrawingViewport(m_viewport.get(), nullptr);
-
-    const gp::rhi::resource::TextureRef backBuffer = activeRHI->getViewportBackBuffer(m_viewport.get());
-    if (backBuffer.isValid())
-    {
-        // ImGui upload phase (texture streaming + geometry copy) must be recorded outside any render pass.
-        overlay.prepareRender(cmdList);
-
-        if (isSceneOffscreen)
-        {
-            gp::rhi::resource::Texture* const sceneColor = m_sceneColorTexture.get();
-            cmdList.transition(
-                gp::rhi::sync::TransitionInfo(
-                    sceneColor, gp::rhi::sync::ResourceAccess::SRVGraphics, gp::rhi::sync::ResourceAccess::RTV
-                )
-            );
-
-            const gp::rhi::command::RenderPassInfo scenePassInfo(
-                sceneColor,
-                gp::rhi::command::RenderTargetActions::ClearStore,
-                m_depthTexture.get(),
-                gp::rhi::command::DepthStencilTargetActions::ClearDepthNotStencilDontStore
-            );
-            cmdList.beginRenderPass(scenePassInfo, "SceneViewport");
-            drawScene(scene, renderScene, *activeRHI, *sceneColor);
-            cmdList.endRenderPass();
-
-            // The Viewport panel samples the target in the overlay pass below.
-            cmdList.transition(
-                gp::rhi::sync::TransitionInfo(
-                    sceneColor, gp::rhi::sync::ResourceAccess::RTV, gp::rhi::sync::ResourceAccess::SRVGraphics
-                )
-            );
-        }
-
-        cmdList.transition(
-            gp::rhi::sync::TransitionInfo(
-                backBuffer.get(), gp::rhi::sync::ResourceAccess::Present, gp::rhi::sync::ResourceAccess::RTV
-            )
-        );
-
-        if (isSceneOffscreen)
-        {
-            const gp::rhi::command::RenderPassInfo overlayPassInfo(
-                backBuffer.get(), gp::rhi::command::RenderTargetActions::ClearStore
-            );
-            cmdList.beginRenderPass(overlayPassInfo, "EditorOverlay");
-        }
-        else
-        {
-            const gp::rhi::command::RenderPassInfo renderPassInfo(
-                backBuffer.get(),
-                gp::rhi::command::RenderTargetActions::ClearStore,
-                m_depthTexture.get(),
-                gp::rhi::command::DepthStencilTargetActions::ClearDepthNotStencilDontStore
-            );
-            cmdList.beginRenderPass(renderPassInfo, "OrbitCube");
-            drawScene(scene, renderScene, *activeRHI, *backBuffer);
-        }
-
-        // Overlay: ImGui draws last, compositing over the scene (or the Viewport panel's image of it).
-        overlay.renderInPass(cmdList);
-
-        cmdList.endRenderPass();
-
-        cmdList.transition(
-            gp::rhi::sync::TransitionInfo(
-                backBuffer.get(), gp::rhi::sync::ResourceAccess::RTV, gp::rhi::sync::ResourceAccess::Present
-            )
-        );
-    }
-
-    cmdList.endDrawingViewport(m_viewport.get(), true, window.isVSyncEnabled());
-    cmdList.endFrame();
-}
-
-void CubeRenderer::drawScene(
-    const SandboxScene& scene,
-    const RenderScene& renderScene,
-    gp::rhi::DynamicRHI& activeRHI,
-    gp::rhi::resource::Texture& renderTarget
-) noexcept
-{
-    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
-
-    const gp::rhi::PixelFormat backBufferFormat = renderTarget.getFormat();
+    // Only this pass touches the PSO cache, so building it here on the recording thread is race-free.
+    const gp::rhi::PixelFormat targetFormat = renderTarget.getFormat();
     if (!m_cubeProgram.pipelineStateSolid.isValid() || !m_meshProgram.pipelineStateSolid.isValid() ||
-        m_cachedBackBufferFormat != backBufferFormat)
+        m_cachedTargetFormat != targetFormat)
     {
-        createPipelineStates(activeRHI, m_cubeProgram);
-        createPipelineStates(activeRHI, m_meshProgram);
-        m_cachedBackBufferFormat = backBufferFormat;
+        createPipelineStates(cmdList, *activeRHI, m_cubeProgram);
+        createPipelineStates(cmdList, *activeRHI, m_meshProgram);
+        m_cachedTargetFormat = targetFormat;
     }
 
-    const gp::UInt32 rtWidth = (renderTarget.getSizeX() > 0u) ? renderTarget.getSizeX() : m_viewportWidth;
-    const gp::UInt32 rtHeight = (renderTarget.getSizeY() > 0u) ? renderTarget.getSizeY() : m_viewportHeight;
+    const SandboxScene& scene = data.scene;
+    const RenderScene& renderScene = *data.renderScene;
+    const gp::UInt32 rtWidth = (renderTarget.getSizeX() > 0u) ? renderTarget.getSizeX() : 1u;
+    const gp::UInt32 rtHeight = (renderTarget.getSizeY() > 0u) ? renderTarget.getSizeY() : 1u;
     const gp::Float32 aspectRatio =
         static_cast<gp::Float32>(rtWidth) / static_cast<gp::Float32>((rtHeight > 0u) ? rtHeight : 1u);
 
@@ -896,7 +758,7 @@ void CubeRenderer::drawScene(
     cmdList.setViewport(0.0f, 0.0f, 0.0f, static_cast<gp::Float32>(rtWidth), static_cast<gp::Float32>(rtHeight), 1.0f);
     if (!renderScene.isEmpty())
     {
-        drawRenderScene(renderScene, viewProj, eye, scene.isWireframe);
+        drawRenderScene(cmdList, renderScene, viewProj, eye, scene.isWireframe);
         return;
     }
 
@@ -952,8 +814,12 @@ void CubeRenderer::drawScene(
     }
 }
 
-void CubeRenderer::drawRenderScene(
-    const RenderScene& renderScene, const OrbitMat4& viewProj, const gp::Float32 (&eye)[3], const bool isWireframe
+void ForwardSceneRenderer::drawRenderScene(
+    gp::rhi::command::CommandList& cmdList,
+    const RenderScene& renderScene,
+    const OrbitMat4& viewProj,
+    const gp::Float32 (&eye)[3],
+    const bool isWireframe
 ) noexcept
 {
     gp::rhi::pipeline::GraphicsPipelineState* const activePso =
@@ -963,7 +829,6 @@ void CubeRenderer::drawRenderScene(
         return;
     }
 
-    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
     cmdList.setGraphicsPipelineState(activePso, 0u, true);
 
     // Linear walk over the parallel instance arrays; every lookup is an index into a contiguous array.
@@ -999,7 +864,7 @@ void CubeRenderer::drawRenderScene(
     }
 }
 
-void CubeRenderer::shutdown() noexcept
+void ForwardSceneRenderer::shutdown() noexcept
 {
     releaseProgram(m_cubeProgram);
     releaseProgram(m_meshProgram);
@@ -1014,21 +879,14 @@ void CubeRenderer::shutdown() noexcept
 
     m_vertexBuffer.reset();
     m_indexBuffer.reset();
-    m_depthTexture.reset();
     m_sceneColorTexture.reset();
-    m_depthWidth = 0u;
-    m_depthHeight = 0u;
     m_samplerState.reset();
     m_blendState.reset();
     m_rasterizerStateSolid.reset();
     m_rasterizerStateWireframe.reset();
     m_depthStencilState.reset();
-    m_viewport.reset();
 
-    m_cachedBackBufferFormat = gp::rhi::PixelFormat::Unknown;
-    m_viewportWidth = 0u;
-    m_viewportHeight = 0u;
-    m_isViewportFullscreen = false;
+    m_cachedTargetFormat = gp::rhi::PixelFormat::Unknown;
     m_isReady = false;
 
     if (isRHIAlive)
