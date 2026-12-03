@@ -127,11 +127,25 @@ constexpr gp::Int32 kToolingExtensionEnabled = kVulkanExtensionEnabled;
 constexpr gp::Int32 kToolingExtensionEnabled = kVulkanExtensionDisabled;
 #endif
 
-}   // namespace
+/// @brief Reports whether a descriptor indexing feature block can back the bindless descriptor heap.
+/// @details The heap is one update-after-bind, partially bound set holding unbounded arrays of every descriptor kind
+///          it stores, so each of those kinds must support update-after-bind.
+/// @param[in] features `VkPhysicalDeviceDescriptorIndexingFeatures` or `VkPhysicalDeviceVulkan12Features`.
+/// @return True when every feature the bindless heap relies on is present.
+template <typename InFeatureBlock>
+[[nodiscard]] bool hasBindlessDescriptorIndexingFeatures(const InFeatureBlock& features) noexcept
+{
+    return (features.runtimeDescriptorArray == VK_TRUE) && (features.descriptorBindingPartiallyBound == VK_TRUE) &&
+           (features.descriptorBindingUpdateUnusedWhilePending == VK_TRUE) &&
+           (features.descriptorBindingVariableDescriptorCount == VK_TRUE) &&
+           (features.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE) &&
+           (features.descriptorBindingStorageImageUpdateAfterBind == VK_TRUE) &&
+           (features.descriptorBindingStorageBufferUpdateAfterBind == VK_TRUE) &&
+           (features.descriptorBindingUniformTexelBufferUpdateAfterBind == VK_TRUE) &&
+           (features.descriptorBindingStorageTexelBufferUpdateAfterBind == VK_TRUE);
+}
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_create_renderpass2
-// ---------------------------------------------------------------------------------------------------------------------
+}   // namespace
 
 VulkanKHRCreateRenderPass2Extension::VulkanKHRCreateRenderPass2Extension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(
@@ -157,10 +171,6 @@ void VulkanKHRCreateRenderPass2Extension::handleCoreFeaturesAndProperties(
     bindCoreFunctionPointer(m_device, dynamic_api::vkCmdEndRenderPass2KHR, "vkCmdEndRenderPass2");
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_EXT_tooling_info
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanEXTToolingInfoExtension::VulkanEXTToolingInfoExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_EXT_TOOLING_INFO_EXTENSION_NAME, kToolingExtensionEnabled, VK_API_VERSION_1_3)
 {}
@@ -180,10 +190,6 @@ void VulkanEXTToolingInfoExtension::handleCoreFeaturesAndProperties(
         m_device, dynamic_api::vkGetPhysicalDeviceToolPropertiesEXT, "vkGetPhysicalDeviceToolProperties"
     );
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_driver_properties
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanKHRDriverPropertiesExtension::VulkanKHRDriverPropertiesExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(
@@ -226,10 +232,6 @@ void VulkanKHRDriverPropertiesExtension::handleCoreFeaturesAndProperties(
         m_device->getOptionalExtensionPropertiesMutable().driverId = coreFeaturesAndProperties.properties12->driverID;
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_maintenance4
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanKHRMaintenance4Extension::VulkanKHRMaintenance4Extension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_KHR_MAINTENANCE_4_EXTENSION_NAME, kVulkanExtensionEnabled, VK_API_VERSION_1_3)
@@ -304,10 +306,6 @@ void VulkanKHRMaintenance4Extension::handleCoreFeaturesAndProperties(
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_maintenance5
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanKHRMaintenance5Extension::VulkanKHRMaintenance5Extension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_KHR_MAINTENANCE_5_EXTENSION_NAME, kVulkanExtensionEnabled, VK_API_VERSION_1_4)
     , m_features(
@@ -357,10 +355,6 @@ void VulkanKHRMaintenance5Extension::handleCoreFeaturesAndProperties(
         bindCoreFunctionPointer(m_device, dynamic_api::vkGetImageSubresourceLayout2KHR, "vkGetImageSubresourceLayout2");
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_maintenance6
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanKHRMaintenance6Extension::VulkanKHRMaintenance6Extension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_KHR_MAINTENANCE_6_EXTENSION_NAME, kVulkanExtensionEnabled, VK_API_VERSION_1_4)
@@ -412,10 +406,6 @@ void VulkanKHRMaintenance6Extension::handleCoreFeaturesAndProperties(
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_maintenance7
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanKHRMaintenance7Extension::VulkanKHRMaintenance7Extension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_KHR_MAINTENANCE_7_EXTENSION_NAME, kVulkanExtensionEnabled)
     , m_features(
@@ -452,10 +442,6 @@ void VulkanKHRMaintenance7Extension::preCreateDevice(VkDeviceCreateInfo& deviceC
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_maintenance9
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanKHRMaintenance9Extension::VulkanKHRMaintenance9Extension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_KHR_MAINTENANCE_9_EXTENSION_NAME, kVulkanExtensionEnabled)
     , m_features(
@@ -491,10 +477,6 @@ void VulkanKHRMaintenance9Extension::preCreateDevice(VkDeviceCreateInfo& deviceC
         addToPNext(deviceCreateInfo, m_features);
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_shader_atomic_int64
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanKHRShaderAtomicInt64Extension::VulkanKHRShaderAtomicInt64Extension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(
@@ -551,10 +533,6 @@ void VulkanKHRShaderAtomicInt64Extension::handleCoreFeaturesAndProperties(
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_EXT_shader_image_atomic_int64
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanEXTShaderImageAtomicInt64Extension::VulkanEXTShaderImageAtomicInt64Extension(
     VulkanDevice* const inDevice
 ) noexcept
@@ -596,10 +574,6 @@ void VulkanEXTShaderImageAtomicInt64Extension::preCreateDevice(VkDeviceCreateInf
         addToPNext(deviceCreateInfo, m_features);
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_EXT_scalar_block_layout
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanEXTScalarBlockLayoutExtension::VulkanEXTScalarBlockLayoutExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(
@@ -657,10 +631,6 @@ void VulkanEXTScalarBlockLayoutExtension::handleCoreFeaturesAndProperties(
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_EXT_shader_viewport_index_layer
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanEXTShaderViewportIndexLayerExtension::VulkanEXTShaderViewportIndexLayerExtension(
     VulkanDevice* const inDevice
 ) noexcept
@@ -681,10 +651,6 @@ void VulkanEXTShaderViewportIndexLayerExtension::handleCoreFeaturesAndProperties
                            (coreFeaturesAndProperties.features12->shaderOutputLayer == VK_TRUE) &&
                            (coreFeaturesAndProperties.features12->shaderOutputViewportIndex == VK_TRUE);
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_separate_depth_stencil_layouts
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanKHRSeparateDepthStencilLayoutsExtension::VulkanKHRSeparateDepthStencilLayoutsExtension(
     VulkanDevice* const inDevice
@@ -742,10 +708,6 @@ void VulkanKHRSeparateDepthStencilLayoutsExtension::handleCoreFeaturesAndPropert
         extensionFlags.hasSeparateDepthStencilLayouts = 1u;
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_synchronization2
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanKHRSynchronization2Extension::VulkanKHRSynchronization2Extension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(
@@ -807,10 +769,6 @@ void VulkanKHRSynchronization2Extension::handleCoreFeaturesAndProperties(
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_multiview
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanKHRMultiviewExtension::VulkanKHRMultiviewExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_KHR_MULTIVIEW_EXTENSION_NAME, kVulkanExtensionEnabled, VK_API_VERSION_1_1)
     , m_features(
@@ -855,10 +813,6 @@ void VulkanKHRMultiviewExtension::handleCoreFeaturesAndProperties(
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_EXT_descriptor_indexing
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanEXTDescriptorIndexingExtension::VulkanEXTDescriptorIndexingExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(
           inDevice,
@@ -887,10 +841,7 @@ void VulkanEXTDescriptorIndexingExtension::postPhysicalDeviceFeatures(
     OptionalVulkanDeviceExtensions& extensionFlags
 ) noexcept
 {
-    m_requirementsPassed = (m_features.runtimeDescriptorArray == VK_TRUE) &&
-                           (m_features.descriptorBindingPartiallyBound == VK_TRUE) &&
-                           (m_features.descriptorBindingUpdateUnusedWhilePending == VK_TRUE) &&
-                           (m_features.descriptorBindingVariableDescriptorCount == VK_TRUE);
+    m_requirementsPassed = hasBindlessDescriptorIndexingFeatures(m_features);
     if (m_requirementsPassed)
     {
         extensionFlags.hasEXTDescriptorIndexing = 1u;
@@ -909,22 +860,14 @@ void VulkanEXTDescriptorIndexingExtension::handleCoreFeaturesAndProperties(
     const VulkanCoreFeaturesAndProperties& coreFeaturesAndProperties, OptionalVulkanDeviceExtensions& extensionFlags
 ) noexcept
 {
-    const bool supported =
-        (coreFeaturesAndProperties.features12 != nullptr) &&
-        (coreFeaturesAndProperties.features12->runtimeDescriptorArray == VK_TRUE) &&
-        (coreFeaturesAndProperties.features12->descriptorBindingPartiallyBound == VK_TRUE) &&
-        (coreFeaturesAndProperties.features12->descriptorBindingUpdateUnusedWhilePending == VK_TRUE) &&
-        (coreFeaturesAndProperties.features12->descriptorBindingVariableDescriptorCount == VK_TRUE);
+    const bool supported = (coreFeaturesAndProperties.features12 != nullptr) &&
+                           hasBindlessDescriptorIndexingFeatures(*coreFeaturesAndProperties.features12);
     m_requirementsPassed = supported;
     if (supported)
     {
         extensionFlags.hasEXTDescriptorIndexing = 1u;
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_fragment_shading_rate
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanKHRFragmentShadingRateExtension::VulkanKHRFragmentShadingRateExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME, kVulkanExtensionEnabled)
@@ -1003,10 +946,6 @@ void VulkanKHRFragmentShadingRateExtension::preCreateDevice(VkDeviceCreateInfo& 
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_EXT_fragment_density_map
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanEXTFragmentDensityMapExtension::VulkanEXTFragmentDensityMapExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME, kVulkanExtensionEnabled)
     , m_fallbackFeatures(
@@ -1082,10 +1021,6 @@ void VulkanEXTFragmentDensityMapExtension::preCreateDevice(VkDeviceCreateInfo& d
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_EXT_fragment_density_map2
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanEXTFragmentDensityMap2Extension::VulkanEXTFragmentDensityMap2Extension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_EXT_FRAGMENT_DENSITY_MAP_2_EXTENSION_NAME, kVulkanExtensionEnabled)
     , m_fallbackFeatures(
@@ -1138,10 +1073,6 @@ void VulkanEXTFragmentDensityMap2Extension::preCreateDevice(VkDeviceCreateInfo& 
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_fragment_shader_barycentric
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanKHRFragmentShaderBarycentricExtension::VulkanKHRFragmentShaderBarycentricExtension(
     VulkanDevice* const inDevice
@@ -1201,10 +1132,6 @@ void VulkanKHRFragmentShaderBarycentricExtension::preCreateDevice(VkDeviceCreate
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_EXT_host_query_reset
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanEXTHostQueryResetExtension::VulkanEXTHostQueryResetExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(
           inDevice, VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME, kVulkanExtensionEnabled, VK_API_VERSION_1_2
@@ -1260,10 +1187,6 @@ void VulkanEXTHostQueryResetExtension::handleCoreFeaturesAndProperties(
         bindCoreFunctionPointer(m_device, dynamic_api::vkResetQueryPoolEXT, "vkResetQueryPool");
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_EXT_subgroup_size_control
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanEXTSubgroupSizeControlExtension::VulkanEXTSubgroupSizeControlExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(
@@ -1353,10 +1276,6 @@ void VulkanEXTSubgroupSizeControlExtension::handleCoreFeaturesAndProperties(
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_calibrated_timestamps & VK_EXT_calibrated_timestamps
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanKHRCalibratedTimestampsExtension::VulkanKHRCalibratedTimestampsExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME, kVulkanExtensionEnabled)
@@ -1458,10 +1377,6 @@ void VulkanEXTCalibratedTimestampsExtension::postPhysicalDeviceFeatures(
         extensionFlags.hasEXTCalibratedTimestamps = 1u;
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_16bit_storage & VK_KHR_shader_float16_int8
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanKHR16BitStorageExtension::VulkanKHR16BitStorageExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_KHR_16BIT_STORAGE_EXTENSION_NAME, kVulkanExtensionEnabled, VK_API_VERSION_1_1)
@@ -1573,10 +1488,6 @@ void VulkanKHRShaderFloat16Int8Extension::handleCoreFeaturesAndProperties(
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_depth_stencil_resolve
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanKHRDepthStencilResolveExtension::VulkanKHRDepthStencilResolveExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(
           inDevice, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME, kVulkanExtensionEnabled, VK_API_VERSION_1_2
@@ -1597,10 +1508,6 @@ void VulkanKHRDepthStencilResolveExtension::handleCoreFeaturesAndProperties(
     static_cast<void>(coreFeaturesAndProperties);
     extensionFlags.hasKHRDepthStencilResolve = 1u;
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_EXT_image_robustness
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanEXTImageRobustnessExtension::VulkanEXTImageRobustnessExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(
@@ -1657,10 +1564,6 @@ void VulkanEXTImageRobustnessExtension::handleCoreFeaturesAndProperties(
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_EXT_pipeline_creation_cache_control
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanEXTPipelineCreationCacheControlExtension::VulkanEXTPipelineCreationCacheControlExtension(
     VulkanDevice* const inDevice
 ) noexcept
@@ -1715,10 +1618,6 @@ void VulkanEXTPipelineCreationCacheControlExtension::handleCoreFeaturesAndProper
         extensionFlags.hasEXTPipelineCreationCacheControl = 1u;
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_sampler_ycbcr_conversion
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanKHRSamplerYcbcrConversionExtension::VulkanKHRSamplerYcbcrConversionExtension(
     VulkanDevice* const inDevice
@@ -1775,10 +1674,6 @@ void VulkanKHRSamplerYcbcrConversionExtension::handleCoreFeaturesAndProperties(
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_timeline_semaphore
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanKHRTimelineSemaphoreExtension::VulkanKHRTimelineSemaphoreExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(
           inDevice, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, kVulkanExtensionEnabled, VK_API_VERSION_1_2
@@ -1834,10 +1729,6 @@ void VulkanKHRTimelineSemaphoreExtension::handleCoreFeaturesAndProperties(
         bindCoreFunctionPointer(m_device, dynamic_api::vkSignalSemaphoreKHR, "vkSignalSemaphore");
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_EXT_mesh_shader
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanEXTMeshShaderExtension::VulkanEXTMeshShaderExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_EXT_MESH_SHADER_EXTENSION_NAME, kVulkanExtensionEnabled)
@@ -1915,10 +1806,6 @@ void VulkanEXTMeshShaderExtension::preCreateDevice(VkDeviceCreateInfo& deviceCre
     addToPNext(deviceCreateInfo, m_features);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_dynamic_rendering
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanKHRDynamicRenderingExtension::VulkanKHRDynamicRenderingExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(
           inDevice, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, kVulkanExtensionEnabled, VK_API_VERSION_1_3
@@ -1973,10 +1860,6 @@ void VulkanKHRDynamicRenderingExtension::handleCoreFeaturesAndProperties(
         bindCoreFunctionPointer(m_device, dynamic_api::vkCmdEndRenderingKHR, "vkCmdEndRendering");
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_EXT_extended_dynamic_state (1, 2, 3) & VK_EXT_vertex_input_dynamic_state
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanEXTExtendedDynamicStateExtension::VulkanEXTExtendedDynamicStateExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(
@@ -2207,10 +2090,6 @@ void VulkanEXTVertexInputDynamicStateExtension::preCreateDevice(VkDeviceCreateIn
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_EXT_texture_compression_astc_hdr
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanEXTTextureCompressionASTCHDRExtension::VulkanEXTTextureCompressionASTCHDRExtension(
     VulkanDevice* const inDevice
 ) noexcept
@@ -2271,10 +2150,6 @@ void VulkanEXTTextureCompressionASTCHDRExtension::handleCoreFeaturesAndPropertie
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_buffer_device_address
-// ---------------------------------------------------------------------------------------------------------------------
-
 VulkanKHRBufferDeviceAddressExtension::VulkanKHRBufferDeviceAddressExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(
           inDevice, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME, kVulkanExtensionEnabled, VK_API_VERSION_1_2
@@ -2328,10 +2203,6 @@ void VulkanKHRBufferDeviceAddressExtension::handleCoreFeaturesAndProperties(
         bindCoreFunctionPointer(m_device, dynamic_api::vkGetBufferDeviceAddressKHR, "vkGetBufferDeviceAddress");
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_KHR_acceleration_structure, VK_KHR_ray_tracing_pipeline, VK_KHR_ray_query
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanKHRAccelerationStructureExtension::VulkanKHRAccelerationStructureExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, kVulkanExtensionEnabled)
@@ -2516,10 +2387,6 @@ void VulkanKHRRayQueryExtension::preCreateDevice(VkDeviceCreateInfo& deviceCreat
         addToPNext(deviceCreateInfo, m_features);
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// VK_NV_device_diagnostics_config
-// ---------------------------------------------------------------------------------------------------------------------
 
 VulkanNVDeviceDiagnosticConfigExtension::VulkanNVDeviceDiagnosticConfigExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME, kVulkanExtensionEnabled)
