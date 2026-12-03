@@ -145,6 +145,7 @@ void recordPassRange(
 {
     const RDGPassExecutionContext execContext{ .cmdList = cmdList, .resources = resolver, .jobContext = jobContext };
     const RDGSplitTransition* const splits = graph.splitTransitions;
+    rhi::sync::RenderQuery* const* const timestamps = graph.passTimestampQueries;
     gp::UInt32 nextSplitEnd = findFirstSplitEnd(graph, beginOrder);
     gp::UInt32 nextSplitBegin = findFirstSplitBegin(graph, beginOrder);
 
@@ -178,7 +179,15 @@ void recordPassRange(
                 GP_PROFILE_SCOPE_N("RDG::Pass");
                 GP_PROFILE_ZONE_TEXT(pass.name.baseCString(), std::strlen(pass.name.baseCString()));
                 GP_RHI_BREADCRUMB_EVENT_F(cmdList, "RDGPass", "%s", pass.name);
+                if (timestamps != nullptr)
+                {
+                    cmdList.endRenderQuery(timestamps[2u * orderIndex]);
+                }
                 pass.executeFn(execContext, pass.payload);
+                if (timestamps != nullptr)
+                {
+                    cmdList.endRenderQuery(timestamps[2u * orderIndex + 1u]);
+                }
             }
             if (opensRenderPass && !isNextMerged)
             {
