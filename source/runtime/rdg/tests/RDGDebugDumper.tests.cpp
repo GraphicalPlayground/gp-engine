@@ -16,6 +16,7 @@
 #include "memory/allocators/LinearAllocator.hpp"
 #include "modules/ModuleManager.hpp"
 #include "RDGBuilder.hpp"
+#include "RDGGraphSnapshot.hpp"
 #include "RDGResourcePool.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
@@ -263,6 +264,107 @@ TEST_F(RDGDebugDumperTest, DumpsStyledDotValidTimelineAndLifetimesAndTagsPassesW
 #endif
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
         << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+TEST_F(RDGDebugDumperTest, SnapshotCopiesLivePassesInOrderThenCulledWithTheirAccesses)
+{
+    const RDGTextureHandle history = m_builder.createTexture(
+        "History",
+        rhi::resource::TextureCreateDesc::create2D("History", 16, 16, rhi::PixelFormat::R8G8B8A8_UNorm)
+            .setFlags(rhi::resource::TextureCreateFlags::RenderTargetable)
+    );
+    const RDGBufferHandle particles = createBuffer("Particles");
+    const RDGBufferHandle unused = createBuffer("Unused");
+    RDGPooledTextureHandle extracted{};
+    m_builder.queueTextureExtraction(history, &extracted);
+
+    // Declared culled-first, so the snapshot has to reorder it behind the live passes.
+    static_cast<void>(m_builder.addPass<EmptyPassData>(
+        "DeadWork",
+        RDGPassFlags::Compute,
+        [unused](RDGPassBuilder& builder, EmptyPassData&) -> void
+    {
+        EXPECT_TRUE(builder.writeBuffer(unused, rhi::sync::ResourceAccess::UAVCompute));
+    },
+        [](const RDGPassExecutionContext&, const EmptyPassData&) -> void
+    {
+    }
+    ));
+    static_cast<void>(m_builder.addPass<EmptyPassData>(
+        "Scene",
+        RDGPassFlags::Raster,
+        [history](RDGPassBuilder& builder, EmptyPassData&) -> void
+    {
+        EXPECT_TRUE(builder.writeRenderTarget(
+            0u, history, rhi::command::RenderTargetLoadAction::Clear, rhi::command::RenderTargetStoreAction::Store
+        ));
+    },
+        [](const RDGPassExecutionContext&, const EmptyPassData&) -> void
+    {
+    }
+    ));
+    static_cast<void>(m_builder.addPass<EmptyPassData>(
+        "SimulateParticles",
+        RDGPassFlags::AsyncCompute | RDGPassFlags::NeverCull,
+        [particles](RDGPassBuilder& builder, EmptyPassData&) -> void
+    {
+        EXPECT_TRUE(builder.writeBuffer(particles, rhi::sync::ResourceAccess::UAVCompute));
+    },
+        [](const RDGPassExecutionContext&, const EmptyPassData&) -> void
+    {
+    }
+    ));
+
+    rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+    ASSERT_EQ(m_builder.compile(m_pool, cmdList).status, RDGCompileStatus::Success);
+
+    RDGGraphSnapshot snapshot{};
+    RDGDebugDumper::captureSnapshot(m_builder, 7u, snapshot);
+    ASSERT_TRUE(m_builder.execute(cmdList, nullptr));
+    EXPECT_EQ(snapshot.frameIndex, 7u);
+    EXPECT_EQ(snapshot.livePassCount, 2u);
+    ASSERT_EQ(snapshot.passes.size(), 3u);
+    EXPECT_EQ(snapshot.accesses.size(), 3u);
+    for (gp::UInt32 index = 0u; index < snapshot.livePassCount; ++index)
+    {
+        EXPECT_TRUE(snapshot.passes[index].isLive());
+        EXPECT_EQ(snapshot.passes[index].compiledOrder, index);
+    }
+
+    // Both live passes move a resource into a new state, so the barriers were copied before execution cleared them.
+    EXPECT_GT(snapshot.passes[0].barrierCount + snapshot.passes[1].barrierCount, 0u);
+
+    const RDGSnapshotPass& dead = snapshot.passes[2];
+    EXPECT_STREQ(dead.name.baseCString(), "DeadWork");
+    EXPECT_FALSE(dead.isLive());
+
+    for (const RDGSnapshotPass& pass: snapshot.passes)
+    {
+        ASSERT_EQ(pass.accessCount, 1u);
+        const RDGSnapshotAccess& access = snapshot.accesses[pass.accessOffset];
+        EXPECT_TRUE(access.isWrite);
+        if (gp::StringView(pass.name.baseCString()) == gp::StringView("Scene"))
+        {
+            EXPECT_STREQ(access.resourceName.baseCString(), "History");
+            EXPECT_EQ(access.resourceKind, RDGResourceKind::Texture);
+            EXPECT_EQ(access.lifetime, RDGResourceLifetime::Extracted);
+            EXPECT_EQ(access.access, rhi::sync::ResourceAccess::RTV);
+            EXPECT_FALSE(pass.isAsyncCompute);
+        }
+        else if (gp::StringView(pass.name.baseCString()) == gp::StringView("SimulateParticles"))
+        {
+            EXPECT_STREQ(access.resourceName.baseCString(), "Particles");
+            EXPECT_EQ(access.resourceKind, RDGResourceKind::Buffer);
+            EXPECT_EQ(access.access, rhi::sync::ResourceAccess::UAVCompute);
+            EXPECT_TRUE(pass.isAsyncCompute);
+        }
+    }
+
+    // A second capture (here after execution) replaces the first instead of appending to it.
+    RDGDebugDumper::captureSnapshot(m_builder, 8u, snapshot);
+    EXPECT_EQ(snapshot.frameIndex, 8u);
+    EXPECT_EQ(snapshot.passes.size(), 3u);
+    EXPECT_EQ(snapshot.accesses.size(), 3u);
 }
 
 TEST(RDGDebugDumperCommandTest, ConsoleCommandRequestsOneDump)
