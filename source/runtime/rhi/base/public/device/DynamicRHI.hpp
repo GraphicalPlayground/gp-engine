@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "allocators/TransientResourceAllocator.hpp"
 #include "commands/CommandEnums.hpp"   // IWYU pragma: keep
 #include "commands/CommandForward.hpp"
 #include "commands/ICommandContext.hpp"
@@ -20,6 +21,7 @@
 #include "maths/color/Color.hpp"
 #include "maths/color/LinearColor.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"    // IWYU pragma: keep
+#include "memory/pointers/UniquePtr.hpp"
 #include "pipeline/BlendState.hpp"              // IWYU pragma: keep
 #include "pipeline/BlendStateDesc.hpp"
 #include "pipeline/BoundShaderState.hpp"        // IWYU pragma: keep
@@ -589,6 +591,14 @@ public:
     /// @param[in] name Diagnostic fence name.
     /// @return Owning `sync::GPUFenceRef`.
     [[nodiscard]] virtual sync::GPUFenceRef createGPUFence(gp::Name name) noexcept = 0;
+
+    /// @brief Creates an allocator that places transient textures in aliasable heaps.
+    /// @details Backends with placed resources return one and set `RHIGlobals::supportsTransientResourceAliasing`;
+    ///          the default returns null and callers fall back to committed resources.
+    /// @note The caller owns the allocator and must release every texture it created before destroying it.
+    /// @return New allocator, or null when the backend has no placed resources.
+    [[nodiscard]] virtual gp::UniquePtr<allocator::IRHITransientResourceAllocator>
+        createTransientResourceAllocator() noexcept;
 
     /// @brief Creates a CPU-readable staging buffer for GPU readback.
     /// @return Owning `resource::StagingBufferRef`.

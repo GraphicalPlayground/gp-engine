@@ -493,6 +493,11 @@ void DynamicRHI::getSupportedResolution(gp::UInt32& inOutWidth, gp::UInt32& inOu
     static_cast<void>(inOutHeight);
 }
 
+gp::UniquePtr<allocator::IRHITransientResourceAllocator> DynamicRHI::createTransientResourceAllocator() noexcept
+{
+    return gp::UniquePtr<allocator::IRHITransientResourceAllocator>{};
+}
+
 resource::StagingBufferRef DynamicRHI::createStagingBuffer() noexcept
 {
     return resource::StagingBufferRef(new GenericStagingBuffer());
