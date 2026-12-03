@@ -12,7 +12,14 @@ struct ImGuiContext;
 struct ImDrawData;
 struct ImTextureData;
 struct ImGuiStyle;
+struct ImVec2;
+struct ImVec4;
+struct ImFont;
+struct ImFontAtlas;
 enum ImGuiKey : int;
+typedef int ImGuiSliderFlags;      // Identical redeclaration of the `imgui.h` typedef (legal C++).
+typedef int ImGuiColorEditFlags;   // Same.
+typedef unsigned int ImGuiID;      // Same.
 
 namespace gp::imgui
 {

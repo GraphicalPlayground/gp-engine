@@ -7,33 +7,11 @@
 #include "ImGuiLog.hpp"
 #include "ImGuiScopedContext.hpp"
 #include "memory/pointers/UniquePtr.hpp"
+#include "style/ImGuiDesign.hpp"
+#include "style/ImGuiTheme.hpp"
 
 namespace gp::imgui
 {
-
-namespace
-{
-
-/// @brief Applies one of the built-in ImGui color themes to the current context.
-/// @param[in] theme Theme to apply.
-void applyTheme(const ImGuiTheme theme) noexcept
-{
-    switch (theme)
-    {
-    case ImGuiTheme::Light:
-        ImGui::StyleColorsLight();
-        break;
-    case ImGuiTheme::Classic:
-        ImGui::StyleColorsClassic();
-        break;
-    case ImGuiTheme::Dark:
-    default:
-        ImGui::StyleColorsDark();
-        break;
-    }
-}
-
-}   // namespace
 
 ImGuiLayer::ImGuiLayer() noexcept = default;
 
@@ -69,12 +47,20 @@ bool ImGuiLayer::initialize(gp::hal::IWindow* const window, const ImGuiLayerDesc
     {
         io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     }
-    applyTheme(desc.theme);
+    applyTheme(desc.theme, ImGui::GetStyle());
+
+    // Explicit scalable font: the layer scales text through FontScaleDpi, which the pixel font renders blurry, and
+    // letting AddFontDefault() pick by heuristic asserts if the DPI scale later crosses its threshold.
+    if (addThemeFont(desc.theme, *io.Fonts) == nullptr)
+    {
+        io.Fonts->AddFontDefaultVector();
+    }
 
     // Platform first: the renderer reads nothing from it, but the platform publishes DisplaySize which the very first
     // frame needs. Any failure rolls back in reverse order so a half-initialized context never escapes.
     if (!m_platform.initialize(window, desc.platform))
     {
+        clearThemeFonts();
         ImGui::DestroyContext(context);
         return false;
     }
@@ -82,6 +68,7 @@ bool ImGuiLayer::initialize(gp::hal::IWindow* const window, const ImGuiLayerDesc
     if (!m_renderer.initialize(desc.renderer))
     {
         m_platform.shutdown();
+        clearThemeFonts();
         ImGui::DestroyContext(context);
         return false;
     }
@@ -113,6 +100,7 @@ void ImGuiLayer::shutdown() noexcept
         m_platform.shutdown();
     }
 
+    clearThemeFonts();   // Fonts die with the context's atlas.
     ImGui::DestroyContext(m_context);
     m_context = nullptr;
     m_referenceStyle.reset();

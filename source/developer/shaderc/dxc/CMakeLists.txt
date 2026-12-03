@@ -9,4 +9,6 @@ gpStartModule(shaderc/dxc)
 
   gpAddDependency(PUBLIC core)
   gpAddDependency(PUBLIC shaderc/base)
+
+  gpAddDependency(PRIVATE gp::thirdparty::dxc)
 gpEndModule()

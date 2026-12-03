@@ -11,12 +11,6 @@ on:
       - 'CMakeLists.txt'
   pull_request:
     branches: [ main ]
-    paths:
-      - 'source/**'
-      - 'thirdparty/**'
-      - 'toolchain/**'
-      - 'cmake/**'
-      - 'CMakeLists.txt'
   workflow_call:
     inputs:
       package-artifacts:
@@ -48,6 +42,7 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   setup-matrix:
@@ -57,6 +52,21 @@ jobs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       should_run: ${{ steps.set-matrix.outputs.should_run }}
     steps:
+      - name: Check Changed Build Paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            build:
+              - 'source/**'
+              - 'thirdparty/**'
+              - 'toolchain/**'
+              - 'cmake/**'
+              - 'CMakeLists.txt'
+              - '.github/workflows/build.yml'
+              - '.github/actions/setup-deps/**'
+
       - name: Parse Tags and Inputs
         id: set-matrix
         uses: actions/github-script@v8
@@ -64,11 +74,13 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
           INPUT_TARGET_OS: ${{ inputs.target-os }}
+          PR_BUILD_CHANGED: ${{ steps.filter.outputs.build }}
         with:
           script: |
             const eventName = process.env.EVENT_NAME;
             const commitMsg = (process.env.COMMIT_MESSAGE || '').toLowerCase();
             const inputOs = (process.env.INPUT_TARGET_OS || '').toLowerCase();
+            const prBuildChanged = process.env.PR_BUILD_CHANGED;
 
             const allOs = ['ubuntu-latest', 'windows-latest', 'macos-latest'];
             const osMap = {
@@ -80,7 +92,11 @@ jobs:
 
             let selectedOs = new Set(allOs);
 
-            if (eventName === 'push') {
+            if (eventName === 'pull_request') {
+              if (prBuildChanged !== 'true') {
+                selectedOs.clear();
+              }
+            } else if (eventName === 'push') {
               // Note: GitHub actions natively skips runs with [skip ci],
               // but we handle it here just in case native skip is bypassed.
               if (commitMsg.includes('[skip ci]')) {
@@ -152,16 +168,26 @@ jobs:
         with:
           key: ${{ matrix.os }}-${{ matrix.build-type }}
 
+      - name: Setup Sccache (Windows)
+        if: runner.os == 'Windows'
+        uses: hendrikmuhs/ccache-action@v1.2.23
+        with:
+          variant: sccache
+          key: ${{ matrix.os }}-${{ matrix.build-type }}-sccache
+          max-size: 2G
+
       - name: Cache CMake FetchContent
         uses: actions/cache@v5
         with:
-          path: ~/.cache/cmake_deps
-          key: ${{ runner.os }}-cmake-deps-v2-${{ hashFiles('**/CMakeLists.txt', '**/*.cmake', '**/*.patch') }}
+          path: ${{ runner.temp }}/cmake_deps
+          key: ${{ runner.os }}-cmake-deps-v3-${{ hashFiles('**/CMakeLists.txt', '**/*.cmake', '**/*.patch') }}
           restore-keys: |
-            ${{ runner.os }}-cmake-deps-v2-
+            ${{ runner.os }}-cmake-deps-v3-
 
       - name: Configure CMake
         shell: bash
+        env:
+          CMAKE_DEPS_DIR: ${{ runner.temp }}/cmake_deps
         run: |
           EXTRA_ARGS=()
           if [ "${{ runner.os }}" != "Windows" ]; then
@@ -175,9 +201,12 @@ jobs:
               "-DCCACHE_FOUND=OFF"
               "-DCCACHE=OFF"
               "-DSDL_CCACHE=OFF"
-              "-DCMAKE_C_COMPILER_LAUNCHER="
-              "-DCMAKE_CXX_COMPILER_LAUNCHER="
+              "-DCMAKE_C_COMPILER_LAUNCHER=sccache"
+              "-DCMAKE_CXX_COMPILER_LAUNCHER=sccache"
               "-DCMAKE_RC_COMPILER_LAUNCHER="
+              "-DCMAKE_POLICY_DEFAULT_CMP0141=NEW"
+              "-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded"
+              "-DCMAKE_LINKER=lld-link"
             )
           fi
 
@@ -186,7 +215,8 @@ jobs:
             "${EXTRA_ARGS[@]}" \
             -DCMAKE_BUILD_TYPE=${{ matrix.build-type }} \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-            -DFETCHCONTENT_BASE_DIR="$HOME/.cache/cmake_deps" \
+            -DFETCHCONTENT_BASE_DIR="$CMAKE_DEPS_DIR" \
+            -DGP_SKIP_SUBMODULE_UPDATE=ON \
             -DGPBT_RUNNING_IN_CI=TRUE \
             -DGPBT_TESTS_ENABLED=FALSE \
             -DGPBT_LOG_PREFIX_ENABLED=FALSE \
@@ -238,6 +268,7 @@ jobs:
         with:
           os: ${{ matrix.os }}
           build-dir: build
+          install-build-tools: 'false'
 
       - name: Download Build Tree
         uses: actions/download-artifact@v4
@@ -309,3 +340,25 @@ jobs:
           name: release-${{ matrix.os }}
           path: gp-engine-${{ matrix.os }}-${{ env.VERSION }}.*
           retention-days: 14
+
+  ci-gate:
+    name: CI Gate
+    needs: [setup-matrix, build, test]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify Build & Test Results
+        run: |
+          if [[ "${{ needs.setup-matrix.result }}" != "success" ]]; then
+            echo "Matrix setup failed: ${{ needs.setup-matrix.result }}"
+            exit 1
+          fi
+          if [[ "${{ needs.build.result }}" != "success" && "${{ needs.build.result }}" != "skipped" ]]; then
+            echo "Build failed: ${{ needs.build.result }}"
+            exit 1
+          fi
+          if [[ "${{ needs.test.result }}" != "success" && "${{ needs.test.result }}" != "skipped" ]]; then
+            echo "Test failed: ${{ needs.test.result }}"
+            exit 1
+          fi
+          echo "CI Gate passed (build=${{ needs.build.result }}, test=${{ needs.test.result }})."
