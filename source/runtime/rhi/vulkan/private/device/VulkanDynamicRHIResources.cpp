@@ -524,6 +524,19 @@ bool VulkanDynamicRHI::getRenderQueryResult(
     return getVulkanRenderQueryResult(renderQuery, outResult, wait, timestampPeriod);
 }
 
+bool VulkanDynamicRHI::getRenderQueryRawResult(
+    sync::RenderQuery* const renderQuery, gp::UInt64& outResult, const bool wait, const gp::UInt32 gpuIndex
+) noexcept
+{
+    static_cast<void>(gpuIndex);
+    return getVulkanRenderQueryRawResult(renderQuery, outResult, wait);
+}
+
+gp::Float64 VulkanDynamicRHI::getTimestampPeriodNanoseconds() const noexcept
+{
+    return (m_device != nullptr) ? static_cast<gp::Float64>(m_device->getLimits().timestampPeriod) : 1.0;
+}
+
 void VulkanDynamicRHI::writeGPUFenceTopOfPipe(command::CommandListBase& cmdList, sync::GPUFence* const fence) noexcept
 {
     if (m_contextProvider == nullptr)
