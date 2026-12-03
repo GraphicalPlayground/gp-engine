@@ -25,6 +25,7 @@
 #include "RDGResourceResolver.hpp"
 #include "resources/Texture.hpp"
 #include "resources/TextureCreateDesc.hpp"
+#include "sync/RenderQuery.hpp"
 #include "validation/ValidationRHI.hpp"
 #include "validation/ValidationTypes.hpp"
 #include <gtest/gtest.h>
@@ -276,6 +277,77 @@ TEST_P(RDGExecuteVulkanTest, ClearComputeAndCopyFrameReadsBackExpectedPixels)
 
     expectUniformColor(sceneReadback.get(), gp::math::Color(255u, 0u, 0u, 255u));
     expectUniformColor(postReadback.get(), gp::math::Color(0u, 255u, 0u, 255u));
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+    EXPECT_EQ(m_vulkanErrors.m_errorCount, 0u) << m_vulkanErrors.m_lastMessage.data();
+}
+
+TEST_P(RDGExecuteVulkanTest, PassTimestampQueriesBracketEachPassInExecutionOrder)
+{
+    rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+    rhi::resource::TextureRef sceneReadback = createReadbackTarget("SceneReadback");
+    ASSERT_TRUE(sceneReadback.isValid());
+
+    const RDGTextureHandle scene =
+        m_builder.createTexture("SceneColor", makeColorDesc(gp::math::LinearColor(1.0f, 0.0f, 0.0f, 1.0f)));
+    const RDGTextureHandle sceneOut = m_builder.importExternalTexture(
+        "SceneReadback", sceneReadback.get(), ResourceAccess::CopySrc, ResourceAccess::CopySrc
+    );
+    // Raster pass: its timestamps land inside the render pass.
+    static_cast<void>(m_builder.addPass<EmptyPassData>(
+        "SceneClear",
+        RDGPassFlags::Raster,
+        [scene](RDGPassBuilder& builder, EmptyPassData&) -> void
+    {
+        EXPECT_TRUE(
+            builder.writeRenderTarget(0u, scene, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store)
+        );
+    },
+        [](const RDGPassExecutionContext&, const EmptyPassData&) -> void
+    {
+    }
+    ));
+    static_cast<void>(m_builder.addPass<EmptyPassData>(
+        "Readback",
+        RDGPassFlags::Copy | RDGPassFlags::Readback,
+        [scene, sceneOut](RDGPassBuilder& builder, EmptyPassData&) -> void
+    {
+        EXPECT_TRUE(builder.readTexture(scene, ResourceAccess::CopySrc));
+        EXPECT_TRUE(builder.writeTexture(sceneOut, ResourceAccess::CopyDest));
+    },
+        [scene, sceneOut](const RDGPassExecutionContext& ctx, const EmptyPassData&) -> void
+    {
+        ctx.cmdList.copyTexture(
+            ctx.resources.getTexture(scene), ctx.resources.getTexture(sceneOut), rhi::command::CopyTextureInfo{}
+        );
+    }
+    ));
+    ASSERT_EQ(m_builder.compile(m_pool, cmdList).status, RDGCompileStatus::Success);
+    ASSERT_EQ(m_builder.getCompiledGraph().livePassCount, 2u);
+
+    constexpr gp::UInt32 kQueryCount = 4u;
+    rhi::sync::RenderQueryRef queries[kQueryCount]{};
+    rhi::sync::RenderQuery* queryPointers[kQueryCount]{};
+    for (gp::UInt32 i = 0u; i < kQueryCount; ++i)
+    {
+        queries[i] = rhi::getDynamicRHI()->createRenderQuery(rhi::sync::RenderQueryType::AbsoluteTime);
+        ASSERT_TRUE(queries[i].isValid());
+        queryPointers[i] = queries[i].get();
+    }
+    m_builder.setPassTimestampQueries(queryPointers);
+    ASSERT_TRUE(m_builder.execute(cmdList));
+    cmdList.blockUntilGPUIdle();
+
+    // Before/after pairs of both passes, written in execution order on one queue: the times never go backwards.
+    gp::UInt64 previousMicroseconds = 0ULL;
+    for (gp::UInt32 i = 0u; i < kQueryCount; ++i)
+    {
+        gp::UInt64 microseconds = 0ULL;
+        ASSERT_TRUE(rhi::getDynamicRHI()->getRenderQueryResult(queryPointers[i], microseconds, true)) << i;
+        EXPECT_GE(microseconds, previousMicroseconds) << i;
+        previousMicroseconds = microseconds;
+    }
+    EXPECT_GT(previousMicroseconds, 0ULL);
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
         << rhi::validation::getLastValidationFailureMessage().data();
     EXPECT_EQ(m_vulkanErrors.m_errorCount, 0u) << m_vulkanErrors.m_lastMessage.data();
