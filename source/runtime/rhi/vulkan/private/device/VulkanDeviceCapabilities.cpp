@@ -314,6 +314,7 @@ void populateRHIGlobalsFromDevice(
     outGlobals.supportsDualSrcBlending = (coreFeatures.dualSrcBlend == VK_TRUE);
     outGlobals.supportsMultiDrawIndirect = (coreFeatures.multiDrawIndirect == VK_TRUE);
     outGlobals.supportsSplitBarriers = (extFlags.hasKHRSynchronization2 != 0u);
+    outGlobals.supportsTransientResourceAliasing = true;
 
     outGlobals.supportsTimestampQueries = (limits.timestampPeriod > 0.0f);
     outGlobals.supportsOcclusionQueries = true;
