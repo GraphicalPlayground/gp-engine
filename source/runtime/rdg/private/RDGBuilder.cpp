@@ -362,6 +362,8 @@ RDGCompileResult RDGBuilder::compile(RDGResourcePool& pool, rhi::command::Comman
     {
         result.mergedPassCount = m_compiledGraph.mergedPassCount;
         result.asyncComputePassCount = m_compiledGraph.asyncComputePassCount;
+        result.transientRequestedBytes = m_compiledGraph.transientRequestedBytes;
+        result.transientAliasedBytes = m_compiledGraph.transientAliasedBytes;
         m_executablePool = &pool;
     }
     return result;

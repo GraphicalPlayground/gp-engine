@@ -212,17 +212,21 @@ public:
 
     /// @section Execution
 
-    /// @brief Serially records the fully compiled graph into `cmdList`.
+    /// @brief Records the fully compiled graph, serially into `cmdList` or in parallel batches on `jobSystem`.
     /// @details Walks live passes in compiled order. For each pass it records the prologue `Transition` (begin + end on
     ///          the single queue), opens a render pass around `Raster` passes using the bound `renderPassInfo`, invokes
     ///          the execute callback with an `RDGResourceResolver`, then destroys a non-trivial payload. Afterwards it
     ///          records the epilogue transition and hands extracted resources to the pool, writing each
-    ///          `extractionTarget`.
+    ///          `extractionTarget`. With a job system and `r.RDG.ParallelExecute`, contiguous batches of passes are
+    ///          recorded concurrently into pooled deferred lists and submitted in compiled order, producing the same
+    ///          command stream as serial recording.
     /// @note Requires a successful `compile(pool, cmdList)` since the last setup change; executes at most once per
     ///       compile. Recorded transitions are owned by the command list from then on.
-    /// @param[in,out] cmdList Immediate command list receiving every pass's commands.
+    /// @param[in,out] cmdList Immediate command list receiving (or submitting) every pass's commands.
+    /// @param[in] jobSystem Job system for parallel recording (`nullptr`: record serially on the calling thread).
     /// @return True if the graph was executed; false if it was not fully compiled or was already executed.
-    [[nodiscard]] bool execute(rhi::command::CommandListImmediate& cmdList) noexcept;
+    [[nodiscard]] bool
+        execute(rhi::command::CommandListImmediate& cmdList, gp::thread::JobSystem* jobSystem = nullptr) noexcept;
 
     /// @brief Returns the tables produced by the last successful `compile()` (empty otherwise).
     /// @return Compiled graph view; valid until `endGraph()`.
