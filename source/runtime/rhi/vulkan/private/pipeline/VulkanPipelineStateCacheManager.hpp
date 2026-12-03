@@ -50,11 +50,13 @@ public:
     /// @param[in] deferredDeletionQueue Queue that releases pipelines and layouts; null destroys them immediately.
     /// @param[in] renderPassManager Render pass manager; required unless the device renders dynamically. May be null.
     /// @param[in] lruSettings Pipeline LRU configuration.
+    /// @param[in] bindlessManager Heap appended to every pipeline layout; may be null.
     VulkanPipelineStateCacheManager(
         VulkanDevice& device,
         VulkanDeferredDeletionQueue* deferredDeletionQueue,
         VulkanRenderPassManager* renderPassManager,
-        const VulkanPipelineLRUSettings& lruSettings = getVulkanPipelineLRUSettings()
+        const VulkanPipelineLRUSettings& lruSettings = getVulkanPipelineLRUSettings(),
+        const VulkanBindlessDescriptorManager* bindlessManager = nullptr
     ) noexcept;
 
     /// @brief Destroys the caches, every pipeline layout and the global pipeline cache.
@@ -271,6 +273,9 @@ private:
 
     /// @brief Render pass manager; null with dynamic rendering only.
     VulkanRenderPassManager* m_renderPassManager{ nullptr };
+
+    /// @brief Heap appended to every pipeline layout; may be null.
+    const VulkanBindlessDescriptorManager* m_bindlessManager{ nullptr };
 
     /// @brief Pipeline LRU configuration.
     VulkanPipelineLRUSettings m_lruSettings{};
