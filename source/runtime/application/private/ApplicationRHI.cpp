@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "Application.hpp"
+#include "commands/CommandListExecutor.hpp"
 #include "containers/strings/FixedString.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
@@ -55,6 +56,20 @@ bool Application::initializeRHIInternal() noexcept
 
     rhi::rhiPostInit();
     m_ownsRHIInitialization = true;
+    // Stopped by `rhiExit()`.
+    if (m_desc.dedicatedRHIThread)
+    {
+        if (rhi::command::getCommandListExecutor().startRHIThread())
+        {
+            GP_LOG_INFO(LogApplication, "RHI thread started: commands are translated off the render thread.");
+        }
+        else
+        {
+            GP_LOG_WARNING(
+                LogApplication, "Could not start the RHI thread; commands are translated on the render thread."
+            );
+        }
+    }
 
     rhi::DynamicRHI* const activeRHI = rhi::getDynamicRHI();
     GP_LOG_INFO(
