@@ -3,6 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "DeferredRenderer.hpp"
+#include "commands/CommandListExecutor.hpp"
+#include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"   // IWYU pragma: keep
 #include "core/ClearValueBinding.hpp"
 #include "DeferredRendererInternal.hpp"
@@ -291,10 +293,20 @@ bool DeferredRenderer::ensurePipelines() noexcept
     m_clampPointSampler = rhi->createSamplerState(SamplerStateDesc(
         SamplerFilter::Point, SamplerAddressMode::Clamp, SamplerAddressMode::Clamp, SamplerAddressMode::Clamp
     ));
-    if (!m_vertexDeclaration.isValid() || !m_opaqueBlend.isValid() || !m_rasterizerStates[0].isValid() ||
-        !m_rasterizerStates[1].isValid() || !m_shadowRasterizerState.isValid() || !m_depthWriteState.isValid() ||
-        !m_depthEqualState.isValid() || !m_depthDisabledState.isValid() || !m_materialSampler.isValid() ||
-        !m_clampLinearSampler.isValid() || !m_clampPointSampler.isValid())
+    constexpr gp::UInt32 kDrawDataStride = static_cast<gp::UInt32>(sizeof(SceneDrawData));
+    m_drawDataBuffer = gp::rhi::command::getImmediateCommandList().createBuffer(
+        gp::rhi::resource::BufferCreateDesc::create(
+            "SceneDrawData",
+            kMaxSceneDraws * kDrawDataStride,
+            kDrawDataStride,
+            gp::rhi::resource::BufferUsageFlags::Static | gp::rhi::resource::BufferUsageFlags::StructuredBuffer |
+                gp::rhi::resource::BufferUsageFlags::ShaderResource
+        )
+    );
+    if (!m_drawDataBuffer.isValid() || !m_vertexDeclaration.isValid() || !m_opaqueBlend.isValid() ||
+        !m_rasterizerStates[0].isValid() || !m_rasterizerStates[1].isValid() || !m_shadowRasterizerState.isValid() ||
+        !m_depthWriteState.isValid() || !m_depthEqualState.isValid() || !m_depthDisabledState.isValid() ||
+        !m_materialSampler.isValid() || !m_clampLinearSampler.isValid() || !m_clampPointSampler.isValid())
     {
         GP_LOG_ERROR(LogRenderer, "DeferredRenderer: failed to create fixed-function states.");
         releasePipelines();
@@ -502,6 +514,7 @@ void DeferredRenderer::releasePipelines() noexcept
     m_materialSampler.reset();
     m_clampLinearSampler.reset();
     m_clampPointSampler.reset();
+    m_drawDataBuffer.reset();
 }
 
 void DeferredRenderer::addFrameSetup(

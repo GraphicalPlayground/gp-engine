@@ -16,6 +16,7 @@
 #include "RDGForward.hpp"
 #include "RDGHandle.hpp"
 #include "Renderer.hpp"
+#include "resources/Buffer.hpp"   // IWYU pragma: keep
 #include "resources/TextureEnums.hpp"
 #include "RHIPixelFormat.hpp"
 #include "SceneTextures.hpp"
@@ -425,6 +426,9 @@ private:
 
     /// @brief Point clamp-to-edge sampler for shadow-map and depth sampling.
     gp::rhi::pipeline::SamplerStateRef m_clampPointSampler{};
+
+    /// @brief Per-draw `SceneDrawData` records, rewritten every frame by the `UploadDrawData` pass.
+    gp::rhi::resource::BufferRef m_drawDataBuffer{};
 
     /// @brief Shadow-cascade depth pipeline.
     gp::rdg::PipelineHandle m_shadowPipeline{};
