@@ -326,11 +326,54 @@ void loadMaterials(
             }
         }
 
+        renderMaterial.metallicFactor = material.pbrData.metallicFactor;
+        renderMaterial.roughnessFactor = material.pbrData.roughnessFactor;
+        if (material.pbrData.metallicRoughnessTexture.has_value())
+        {
+            const fastgltf::Texture& texture = asset.textures[material.pbrData.metallicRoughnessTexture->textureIndex];
+            if (texture.imageIndex.has_value())
+            {
+                renderMaterial.metallicRoughnessTextureIndex = imageToTexture[*texture.imageIndex];
+            }
+        }
+
         renderMaterial.alphaCutoff = (material.alphaMode == fastgltf::AlphaMode::Mask) ? material.alphaCutoff : 0.0f;
         outScene.materials.pushBack(renderMaterial);
     }
 
     outScene.materials.pushBack(RenderMaterial{});
+}
+
+/// @brief Creates the GPU vertex and index buffers of one mesh.
+/// @param[in] vertices Interleaved vertices.
+/// @param[in] indices Triangle-list indices.
+/// @param[in,out] outMesh Mesh whose `vertexCount` / `indexCount` are set; receives the buffers.
+/// @return True if both buffers were created.
+[[nodiscard]] bool uploadMeshBuffers(
+    const gp::Vector<renderer::SceneVertex>& vertices, const gp::Vector<gp::UInt32>& indices, RenderMesh& outMesh
+) noexcept
+{
+    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
+
+    gp::rhi::resource::ResourceArrayUploadView vertexUpload(
+        vertices.data(), static_cast<gp::UInt32>(vertices.size() * sizeof(renderer::SceneVertex))
+    );
+    gp::rhi::resource::BufferCreateDesc vertexDesc =
+        gp::rhi::resource::BufferCreateDesc::createVertex<renderer::SceneVertex>(
+            "GltfVertexBuffer", outMesh.vertexCount
+        );
+    vertexDesc.setInitActionResourceArray(&vertexUpload);
+    outMesh.vertexBuffer = cmdList.createBuffer(vertexDesc);
+
+    gp::rhi::resource::ResourceArrayUploadView indexUpload(
+        indices.data(), static_cast<gp::UInt32>(indices.size() * sizeof(gp::UInt32))
+    );
+    gp::rhi::resource::BufferCreateDesc indexDesc =
+        gp::rhi::resource::BufferCreateDesc::createIndex<gp::UInt32>("GltfIndexBuffer", outMesh.indexCount);
+    indexDesc.setInitActionResourceArray(&indexUpload);
+    outMesh.indexBuffer = cmdList.createBuffer(indexDesc);
+
+    return outMesh.vertexBuffer.isValid() && outMesh.indexBuffer.isValid();
 }
 
 /// @brief Uploads one triangle primitive as a `RenderMesh`.
@@ -355,15 +398,15 @@ void loadMaterials(
     }
 
     const fastgltf::Accessor& positionAccessor = asset.accessors[positionAttribute->accessorIndex];
-    gp::Vector<MeshVertex> vertices{};
-    vertices.resize(static_cast<gp::USize>(positionAccessor.count), MeshVertex{});
+    gp::Vector<renderer::SceneVertex> vertices{};
+    vertices.resize(static_cast<gp::USize>(positionAccessor.count), renderer::SceneVertex{});
 
     fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec3>(
         asset,
         positionAccessor,
         [&vertices, &outLocalBounds](const fastgltf::math::fvec3 position, const std::size_t index) -> void
     {
-        MeshVertex& vertex = vertices[index];
+        renderer::SceneVertex& vertex = vertices[index];
         vertex.position[0] = position.x();
         vertex.position[1] = position.y();
         vertex.position[2] = position.z();
@@ -427,25 +470,7 @@ void loadMaterials(
     outMesh.materialIndex =
         primitive.materialIndex.has_value() ? static_cast<gp::UInt32>(*primitive.materialIndex) : defaultMaterialIndex;
 
-    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
-
-    gp::rhi::resource::ResourceArrayUploadView vertexUpload(
-        vertices.data(), static_cast<gp::UInt32>(vertices.size() * sizeof(MeshVertex))
-    );
-    gp::rhi::resource::BufferCreateDesc vertexDesc =
-        gp::rhi::resource::BufferCreateDesc::createVertex<MeshVertex>("GltfVertexBuffer", outMesh.vertexCount);
-    vertexDesc.setInitActionResourceArray(&vertexUpload);
-    outMesh.vertexBuffer = cmdList.createBuffer(vertexDesc);
-
-    gp::rhi::resource::ResourceArrayUploadView indexUpload(
-        indices.data(), static_cast<gp::UInt32>(indices.size() * sizeof(gp::UInt32))
-    );
-    gp::rhi::resource::BufferCreateDesc indexDesc =
-        gp::rhi::resource::BufferCreateDesc::createIndex<gp::UInt32>("GltfIndexBuffer", outMesh.indexCount);
-    indexDesc.setInitActionResourceArray(&indexUpload);
-    outMesh.indexBuffer = cmdList.createBuffer(indexDesc);
-
-    return outMesh.vertexBuffer.isValid() && outMesh.indexBuffer.isValid();
+    return uploadMeshBuffers(vertices, indices, outMesh);
 }
 
 /// @brief Copies a fastgltf column-major matrix into an `OrbitMat4` (also column-major).
@@ -638,6 +663,97 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
         radius,
         kFitRadius
     );
+    return true;
+}
+
+bool loadDemoScene(RenderScene& outScene) noexcept
+{
+    outScene.reset();
+
+    // Unit cube with 4 vertices per face, so each face keeps its own flat normal.
+    constexpr gp::Float32 kFaceNormals[6u][3u] = {
+        {  0.0f,  0.0f,  1.0f },
+        {  0.0f,  0.0f, -1.0f },
+        {  1.0f,  0.0f,  0.0f },
+        { -1.0f,  0.0f,  0.0f },
+        {  0.0f,  1.0f,  0.0f },
+        {  0.0f, -1.0f,  0.0f }
+    };
+    gp::Vector<renderer::SceneVertex> vertices{};
+    gp::Vector<gp::UInt32> indices{};
+    vertices.reserve(24u);
+    indices.reserve(36u);
+    for (const gp::Float32(&normal)[3u]: kFaceNormals)
+    {
+        // Two tangent axes spanning the face: `u` is any axis perpendicular to `normal`, `v = normal x u`.
+        const gp::Float32 u[3] = { normal[1] + normal[2], normal[0], 0.0f };
+        const gp::Float32 v[3] = { normal[1] * u[2] - normal[2] * u[1],
+                                   normal[2] * u[0] - normal[0] * u[2],
+                                   normal[0] * u[1] - normal[1] * u[0] };
+        constexpr gp::Float32 kCorners[4u][2u] = {
+            { -0.5f, -0.5f },
+            {  0.5f, -0.5f },
+            {  0.5f,  0.5f },
+            { -0.5f,  0.5f }
+        };
+        const gp::UInt32 base = static_cast<gp::UInt32>(vertices.size());
+        for (const gp::Float32(&corner)[2u]: kCorners)
+        {
+            renderer::SceneVertex vertex{};
+            for (gp::UInt32 axis = 0u; axis < 3u; ++axis)
+            {
+                vertex.position[axis] = normal[axis] * 0.5f + u[axis] * corner[0] + v[axis] * corner[1];
+                vertex.normal[axis] = normal[axis];
+            }
+            vertex.uv[0] = corner[0] + 0.5f;
+            vertex.uv[1] = corner[1] + 0.5f;
+            vertices.pushBack(vertex);
+        }
+        const gp::UInt32 quad[6u] = { base, base + 1u, base + 2u, base, base + 2u, base + 3u };
+        for (const gp::UInt32 index: quad)
+        {
+            indices.pushBack(index);
+        }
+    }
+
+    const gp::UInt8 whitePixel[4] = { 255u, 255u, 255u, 255u };
+    outScene.textures.pushBack(createTextureRGBA8("DemoWhiteTexture", 1u, 1u, whitePixel));
+
+    // One cube mesh per material: a glossy coral dielectric and a rough grey floor slab.
+    RenderMaterial cubeMaterial{};
+    cubeMaterial.baseColorFactor[0] = 0.90f;
+    cubeMaterial.baseColorFactor[1] = 0.32f;
+    cubeMaterial.baseColorFactor[2] = 0.25f;
+    cubeMaterial.metallicFactor = 0.0f;
+    cubeMaterial.roughnessFactor = 0.35f;
+    RenderMaterial floorMaterial{};
+    floorMaterial.baseColorFactor[0] = 0.55f;
+    floorMaterial.baseColorFactor[1] = 0.56f;
+    floorMaterial.baseColorFactor[2] = 0.60f;
+    floorMaterial.metallicFactor = 0.0f;
+    floorMaterial.roughnessFactor = 0.85f;
+    outScene.materials.pushBack(cubeMaterial);
+    outScene.materials.pushBack(floorMaterial);
+
+    for (gp::UInt32 material = 0u; material < 2u; ++material)
+    {
+        RenderMesh mesh{};
+        mesh.vertexCount = static_cast<gp::UInt32>(vertices.size());
+        mesh.indexCount = static_cast<gp::UInt32>(indices.size());
+        mesh.materialIndex = material;
+        if (!uploadMeshBuffers(vertices, indices, mesh))
+        {
+            outScene.reset();
+            return false;
+        }
+        outScene.meshes.pushBack(std::move(mesh));
+    }
+
+    // Instance 0 is the spinning cube (its transform is animated by the host), instance 1 the floor slab.
+    outScene.instanceMeshIndices.pushBack(0u);
+    outScene.worldTransforms.pushBack(makeRotationY(0.0f));
+    outScene.instanceMeshIndices.pushBack(1u);
+    outScene.worldTransforms.pushBack(makeTranslationScale(0.0f, -1.05f, 0.0f, 3.8f, 0.08f, 3.8f));
     return true;
 }
 
