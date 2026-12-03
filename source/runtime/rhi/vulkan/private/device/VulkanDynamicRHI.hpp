@@ -761,6 +761,9 @@ private:
     /// @brief Cache of immutable descriptor sets.
     gp::UniquePtr<VulkanDescriptorSetCache> m_descriptorSetCache{};
 
+    /// @brief Global bindless descriptor heap; disabled on devices without descriptor indexing.
+    gp::UniquePtr<VulkanBindlessDescriptorManager> m_bindlessManager{};
+
     /// @brief Render passes and framebuffers.
     gp::UniquePtr<VulkanRenderPassManager> m_renderPassManager{};
 

@@ -13,6 +13,7 @@
 #include "contexts/VulkanImmediatePayloadSubmitter.hpp"
 #include "contexts/VulkanUploadContext.hpp"
 #include "CoreMinimal.hpp"
+#include "descriptors/VulkanBindlessDescriptorManager.hpp"
 #include "descriptors/VulkanDescriptorPoolsManager.hpp"
 #include "descriptors/VulkanDescriptorSetCache.hpp"
 #include "device/VulkanDevice.hpp"
@@ -649,16 +650,24 @@ bool VulkanDynamicRHI::initServices() noexcept
     m_descriptorPoolsManager = gp::makeUnique<VulkanDescriptorPoolsManager>();
     m_descriptorPoolsManager->init(*m_device);
     m_descriptorSetCache = gp::makeUnique<VulkanDescriptorSetCache>(*m_device);
+    m_bindlessManager = gp::makeUnique<VulkanBindlessDescriptorManager>(*m_device, m_deferredDeletionQueue.get());
+    // Every consumer checks `isEnabled()`, so a device without descriptor indexing just keeps a disabled heap.
+    static_cast<void>(m_bindlessManager->initialize());
 
     const bool useDynamicRendering =
         getVulkanAllowDynamicRendering() && (m_device->getOptionalExtensions().hasKHRDynamicRendering != 0u);
     m_renderPassManager = gp::makeUnique<VulkanRenderPassManager>(
         *m_device, m_deferredDeletionQueue.get(), makeVulkanRenderTargetCaps(*m_device), useDynamicRendering
     );
-    m_samplerCache = gp::makeUnique<VulkanSamplerStateCache>(*m_device, m_deferredDeletionQueue.get());
+    m_samplerCache =
+        gp::makeUnique<VulkanSamplerStateCache>(*m_device, m_deferredDeletionQueue.get(), m_bindlessManager.get());
     m_shaderFactory = gp::makeUnique<VulkanShaderFactory>();
     m_pipelineCache = gp::makeUnique<VulkanPipelineStateCacheManager>(
-        *m_device, m_deferredDeletionQueue.get(), m_renderPassManager.get(), getVulkanPipelineLRUSettings()
+        *m_device,
+        m_deferredDeletionQueue.get(),
+        m_renderPassManager.get(),
+        getVulkanPipelineLRUSettings(),
+        m_bindlessManager.get()
     );
     m_tempBlockAllocator = gp::makeUnique<VulkanTempBlockAllocator>(
         *m_memoryManager,
@@ -687,6 +696,8 @@ bool VulkanDynamicRHI::initServices() noexcept
     m_resourceServices.contextProvider = m_contextProvider.get();
     m_resourceServices.tempBlockAllocator = m_tempBlockAllocator.get();
     m_resourceServices.renderPassManager = m_renderPassManager.get();
+    m_resourceServices.bindlessManager = m_bindlessManager.get();
+    m_descriptorDefaults.bindlessManager = m_bindlessManager.get();
 
     m_viewportServices.resourceServices = m_resourceServices;
     m_viewportServices.fenceManager = m_fenceManager.get();
@@ -864,6 +875,8 @@ void VulkanDynamicRHI::releaseAll() noexcept
         m_memoryManager->setDeferredDeletionQueue(nullptr);
     }
     m_deferredDeletionQueue.reset();
+    // After the queue: its last flush recycles the heap slots of resources released during shutdown.
+    m_bindlessManager.reset();
     if (m_memoryManager != nullptr)
     {
         m_memoryManager->deinit();
