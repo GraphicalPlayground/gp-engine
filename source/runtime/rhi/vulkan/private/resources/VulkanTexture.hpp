@@ -70,6 +70,21 @@ public:
         const VulkanResourceServices& services, const resource::TextureCreateDesc& createDesc, VkImage externalImage
     ) noexcept;
 
+    /// @brief Creates the image and binds it at `memoryOffset` of `memory`, which the texture does not own.
+    /// @details Used by `VulkanTransientResourceAllocator` for aliased transient heaps. No initial transition is
+    ///          recorded: the image stays `UNDEFINED` until its first `ResourceAccess::Discard` transition. On release
+    ///          only the image and views are destroyed; the heap memory stays with the allocator.
+    /// @param[in] services Device, memory and context services.
+    /// @param[in] createDesc Creation description.
+    /// @param[in] memory Heap memory to bind into.
+    /// @param[in] memoryOffset Byte offset inside `memory`; must satisfy the image's alignment.
+    VulkanTexture(
+        const VulkanResourceServices& services,
+        const resource::TextureCreateDesc& createDesc,
+        VkDeviceMemory memory,
+        VkDeviceSize memoryOffset
+    ) noexcept;
+
     /// @copydoc resource::Texture::getNativeResource()
     /// @note Returns the `VkImage`, or the readback `VkBuffer` of a `CPUReadback` texture.
     [[nodiscard]] virtual void* getNativeResource() const noexcept override;

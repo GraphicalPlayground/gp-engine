@@ -155,6 +155,55 @@ VulkanTexture::VulkanTexture(
 }
 
 VulkanTexture::VulkanTexture(
+    const VulkanResourceServices& services,
+    const resource::TextureCreateDesc& createDesc,
+    const VkDeviceMemory memory,
+    const VkDeviceSize memoryOffset
+) noexcept
+    : resource::Texture(createDesc)
+    , m_services(services)
+{
+    GP_CHECKF(m_services.isValid(), "VulkanTexture requires a device, a memory manager and a staging manager.");
+    GP_CHECKF(memory != VK_NULL_HANDLE, "Placing a texture in null memory.");
+
+    const resource::TextureDesc& desc = getDesc();
+    m_statCategory = getVulkanTextureStatCategory(desc);
+
+    if (!generateVulkanImageCreateInfo(
+            *m_services.device, desc, false, false, m_imageCreateInfo, m_viewFormat, m_storageFormat
+        ))
+    {
+        GP_LOG_ERROR(LogVulkanRHI, "Placed texture '{}' does not fit the device limits.", createDesc.debugName);
+        return;
+    }
+
+    m_imageUsageFlags = m_imageCreateInfo.imageCreateInfo.usage;
+    m_tiling = m_imageCreateInfo.imageCreateInfo.tiling;
+    const VkDevice deviceHandle = m_services.device->getHandle();
+    if (vkCreateImage(deviceHandle, &m_imageCreateInfo.imageCreateInfo, GP_VULKAN_CPU_ALLOCATOR, &m_image) !=
+        VK_SUCCESS)
+    {
+        GP_LOG_ERROR(LogVulkanRHI, "vkCreateImage failed for placed texture '{}'.", createDesc.debugName);
+        m_image = VK_NULL_HANDLE;
+        return;
+    }
+    vkGetImageMemoryRequirements(deviceHandle, m_image, &m_memoryRequirements);
+    if (vkBindImageMemory(deviceHandle, m_image, memory, memoryOffset) != VK_SUCCESS)
+    {
+        GP_LOG_ERROR(LogVulkanRHI, "vkBindImageMemory failed for placed texture '{}'.", createDesc.debugName);
+        vkDestroyImage(deviceHandle, m_image, GP_VULKAN_CPU_ALLOCATOR);
+        m_image = VK_NULL_HANDLE;
+        return;
+    }
+
+    // m_allocation stays empty: releaseStorage() then destroys the image without freeing the heap.
+    m_ownerType = VulkanImageOwnerType::LocalOwner;
+    m_fullAspectMask = getVkImageAspectFlags(m_viewFormat, true, true);
+    m_partialAspectMask = getVkImageAspectFlags(m_viewFormat, false, true);
+    createViews();
+}
+
+VulkanTexture::VulkanTexture(
     const VulkanResourceServices& services, const resource::TextureCreateDesc& createDesc
 ) noexcept
     : resource::Texture(createDesc)
