@@ -126,7 +126,11 @@ void CommandListImmediate::beginFrame() noexcept
 
 void CommandListImmediate::endFrame() noexcept
 {
-    immediateFlush(ImmediateFlushType::FlushRHIThreadFlushResources, SubmitFlags::EndFrame);
+    // With an RHI thread the frame is only dispatched; the executor holds the render thread one frame ahead at most.
+    const ImmediateFlushType flushType = getCommandListExecutor().isRHIThreadRunning()
+                                             ? ImmediateFlushType::DispatchToRHIThread
+                                             : ImmediateFlushType::FlushRHIThreadFlushResources;
+    immediateFlush(flushType, SubmitFlags::DeleteResources | SubmitFlags::EndFrame);
     getCommandListExecutor().latchBypass();
 }
 
