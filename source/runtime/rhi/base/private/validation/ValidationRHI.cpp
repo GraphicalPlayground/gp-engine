@@ -839,6 +839,18 @@ bool ValidationRHI::getRenderQueryResult(
     return m_rhi->getRenderQueryResult(renderQuery, outResult, wait, gpuIndex);
 }
 
+bool ValidationRHI::getRenderQueryRawResult(
+    sync::RenderQuery* const renderQuery, gp::UInt64& outResult, const bool wait, const gp::UInt32 gpuIndex
+) noexcept
+{
+    return m_rhi->getRenderQueryRawResult(renderQuery, outResult, wait, gpuIndex);
+}
+
+gp::Float64 ValidationRHI::getTimestampPeriodNanoseconds() const noexcept
+{
+    return m_rhi->getTimestampPeriodNanoseconds();
+}
+
 void ValidationRHI::writeGPUFenceTopOfPipe(command::CommandListBase& cmdList, sync::GPUFence* const fence) noexcept
 {
     m_rhi->writeGPUFenceTopOfPipe(cmdList, fence);

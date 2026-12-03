@@ -389,6 +389,14 @@ public:
         sync::RenderQuery* renderQuery, gp::UInt64& outResult, bool wait, gp::UInt32 gpuIndex = 0u
     ) noexcept override;
 
+    /// @copydoc DynamicRHI::getRenderQueryRawResult()
+    [[nodiscard]] virtual bool getRenderQueryRawResult(
+        sync::RenderQuery* renderQuery, gp::UInt64& outResult, bool wait, gp::UInt32 gpuIndex = 0u
+    ) noexcept override;
+
+    /// @copydoc DynamicRHI::getTimestampPeriodNanoseconds()
+    [[nodiscard]] virtual gp::Float64 getTimestampPeriodNanoseconds() const noexcept override;
+
     /// @copydoc DynamicRHI::writeGPUFenceTopOfPipe()
     virtual void writeGPUFenceTopOfPipe(command::CommandListBase& cmdList, sync::GPUFence* fence) noexcept override;
 
