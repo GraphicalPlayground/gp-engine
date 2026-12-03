@@ -94,7 +94,10 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     DeferredRenderer* const renderer = addRenderer();
     ASSERT_NE(renderer, nullptr);
     renderer->getRendererSettings() = DeferredRendererSettings{ 64u, 48u };
-    EXPECT_EQ(m_host.getPassRegistry().getPassCount(gp::rdg::RDGHost::makeFeatureId(kFeatureName)), 1u);
+    EXPECT_EQ(
+        m_host.getPassRegistry().getPassCount(gp::rdg::RDGHost::makeFeatureId(kFeatureName)),
+        DeferredRenderer::kFeatureStageCount
+    );
 
     // `beginFrame()` runs the feature's callback; inspect the graph before the host compiles it for real.
     gp::rdg::RDGBuilder& builder = m_host.beginFrame();
@@ -231,7 +234,10 @@ TEST_P(RDGDeferredSliceTest, HotReloadKeepsSettingsAndKeepsRendering)
     ASSERT_NE(after, nullptr);
     EXPECT_EQ(after->getRendererSettings().renderWidth, 96u);
     EXPECT_EQ(after->getRendererSettings().renderHeight, 64u);
-    EXPECT_EQ(m_host.getPassRegistry().getPassCount(gp::rdg::RDGHost::makeFeatureId(kFeatureName)), 1u);
+    EXPECT_EQ(
+        m_host.getPassRegistry().getPassCount(gp::rdg::RDGHost::makeFeatureId(kFeatureName)),
+        DeferredRenderer::kFeatureStageCount
+    );
 
     EXPECT_TRUE(m_host.renderFrame(nullptr, nullptr, nullptr, m_hasViewport));
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
