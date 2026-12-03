@@ -14,10 +14,12 @@
 #include "presentation/Viewport.hpp"
 #include "RDGBase.hpp"
 #include "RDGBuilder.hpp"
+#include "RDGGraphSnapshot.hpp"
 #include "RDGResourcePool.hpp"
 #include "resources/RuntimePSOCache.hpp"
 #include "resources/RuntimeShaderRegistry.hpp"
 #include "resources/Texture.hpp"   // IWYU pragma: keep
+#include "sync/RenderQuery.hpp"
 #include "threading/jobs/JobSystemForward.hpp"
 
 namespace gp::rdg
@@ -224,6 +226,22 @@ public:
         return m_frameIndex;
     }
 
+    /// @brief Turns the per-frame copy of the compiled graph on or off (off by default: it costs a walk of the graph).
+    /// @details While on, and when the RHI supports timestamp queries, each live pass is also timed on the GPU and
+    ///          the snapshot carries the durations (`RDGSnapshotPass::gpuMilliseconds`).
+    /// @param[in] isEnabled True to capture every successfully compiled frame into `getGraphSnapshot()`.
+    void setGraphSnapshotEnabled(const bool isEnabled) noexcept
+    {
+        m_isGraphSnapshotEnabled = isEnabled;
+    }
+
+    /// @brief Returns the last captured graph (empty until a frame compiles with capture enabled).
+    /// @return Snapshot of the most recent captured frame.
+    [[nodiscard]] const RDGGraphSnapshot& getGraphSnapshot() const noexcept
+    {
+        return m_graphSnapshot;
+    }
+
     /// @brief Returns frame arena `slot` (`frameIndex % kMaxFramesInFlight`).
     /// @param[in] slot Arena slot in `[0, kMaxFramesInFlight)`.
     /// @return Frame arena.
@@ -234,6 +252,35 @@ public:
     [[nodiscard]] gp::UInt32 getLeasedArenaPageCount() const noexcept;
 
 private:
+    /// @brief Timestamp queries of one frame's live passes, waiting for the GPU to finish that frame.
+    struct PassTimingFrame
+    {
+        /// @brief Owned queries, two per live pass (before, after); grows to the largest graph seen.
+        gp::Vector<rhi::sync::RenderQueryRef> queries{};
+
+        /// @brief Raw view of `queries` handed to `RDGBuilder::setPassTimestampQueries()`.
+        gp::Vector<rhi::sync::RenderQuery*> queryPointers{};
+
+        /// @brief Live pass names in execution order.
+        gp::Vector<gp::Name> passNames{};
+
+        /// @brief True from submission until the results were read.
+        bool isPending{ false };
+    };
+
+    /// @brief GPU duration of one pass of the last resolved frame.
+    struct PassTiming
+    {
+        gp::Name name{};
+        gp::Float32 milliseconds{ 0.0f };
+    };
+
+    /// @brief Reads every finished frame's timestamps, then arms this frame's queries on the builder.
+    /// @details Runs after compile and snapshot capture. Frames are read oldest first without waiting, so the GPU
+    ///          is never stalled; a frame still in flight keeps its queries and the current frame goes untimed.
+    /// @return The frame slot whose queries were armed, or `nullptr` when this frame is not timed.
+    [[nodiscard]] PassTimingFrame* armPassTimings() noexcept;
+
     /// @brief Settings blob kept for a feature across its reload.
     struct FeatureSettings
     {
@@ -266,7 +313,11 @@ private:
     rhi::presentation::ViewportRef m_viewport{};
     rhi::resource::TextureRef m_backBuffer{};
     RDGTextureHandle m_backBufferHandle{};
+    RDGGraphSnapshot m_graphSnapshot{};
+    PassTimingFrame m_passTimingFrames[kMaxFramesInFlight]{};
+    gp::Vector<PassTiming> m_passTimings{};
     gp::UInt64 m_frameIndex{ 0ULL };
+    bool m_isGraphSnapshotEnabled{ false };
     bool m_isInitialized{ false };
     bool m_isInFrame{ false };
 };

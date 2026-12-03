@@ -6,6 +6,7 @@
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "device/DynamicRHI.hpp"
+#include "device/RHIGlobals.hpp"
 #include "diagnostics/AssertionMacros.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
 #include "logging/LogMacros.hpp"
@@ -75,6 +76,11 @@ void RDGHost::shutdown() noexcept
         // Pooled resources and the swapchain may still be referenced by in-flight GPU work.
         rhi::command::getImmediateCommandList().blockUntilGPUIdle();
     }
+    for (PassTimingFrame& timingFrame: m_passTimingFrames)
+    {
+        timingFrame = {};
+    }
+    m_passTimings.clear();
     m_passRegistry.reset();
     m_featureSettings.clear();
     m_psoCache.reset();
@@ -131,8 +137,20 @@ bool RDGHost::endFrame(gp::thread::JobSystem* const jobSystem, const bool presen
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
     // An empty frame is valid: the imported backbuffer stays `Present` and is presented as is.
     const RDGCompileStatus status = m_builder.compile(m_resourcePool, cmdList).status;
+    // Before `execute()`, which consumes each pass's barrier list.
+    PassTimingFrame* timingFrame = nullptr;
+    if (status == RDGCompileStatus::Success && m_isGraphSnapshotEnabled)
+    {
+        RDGDebugDumper::captureSnapshot(m_builder, m_frameIndex, m_graphSnapshot);
+        timingFrame = armPassTimings();
+    }
     const bool executed = status == RDGCompileStatus::EmptyGraph ||
                           (status == RDGCompileStatus::Success && m_builder.execute(cmdList, jobSystem));
+    if (timingFrame != nullptr)
+    {
+        // Unexecuted queries never complete; reading them would wait forever.
+        timingFrame->isPending = executed;
+    }
     // `r.RDG.Dump`: the compiled graph stays readable until `endGraph()`.
     if (status == RDGCompileStatus::Success && RDGDebugDumper::consumeDumpRequest())
     {
@@ -156,6 +174,95 @@ bool RDGHost::endFrame(gp::thread::JobSystem* const jobSystem, const bool presen
     m_isInFrame = false;
     ++m_frameIndex;
     return executed;
+}
+
+RDGHost::PassTimingFrame* RDGHost::armPassTimings() noexcept
+{
+    rhi::DynamicRHI* const rhi = rhi::getDynamicRHI();
+    if (rhi == nullptr || !rhi::getRHIGlobals().supportsTimestampQueries)
+    {
+        return nullptr;
+    }
+
+    // Oldest first, so `m_passTimings` ends up holding the newest finished frame. Slot `age == kMaxFramesInFlight`
+    // is this frame's own slot, last used `kMaxFramesInFlight` frames ago.
+    for (gp::UInt32 age = kMaxFramesInFlight; age > 0u; --age)
+    {
+        PassTimingFrame& frame = m_passTimingFrames[(m_frameIndex + kMaxFramesInFlight - age) % kMaxFramesInFlight];
+        if (!frame.isPending)
+        {
+            continue;
+        }
+        bool isReady = true;
+        for (gp::USize i = 0u; i < frame.passNames.size() && isReady; ++i)
+        {
+            gp::UInt64 beginMicroseconds = 0ULL;
+            gp::UInt64 endMicroseconds = 0ULL;
+            isReady = rhi->getRenderQueryResult(frame.queryPointers[2u * i], beginMicroseconds, false) &&
+                      rhi->getRenderQueryResult(frame.queryPointers[2u * i + 1u], endMicroseconds, false);
+        }
+        if (!isReady)
+        {
+            continue;
+        }
+        m_passTimings.clear();
+        for (gp::USize i = 0u; i < frame.passNames.size(); ++i)
+        {
+            gp::UInt64 beginMicroseconds = 0ULL;
+            gp::UInt64 endMicroseconds = 0ULL;
+            static_cast<void>(rhi->getRenderQueryResult(frame.queryPointers[2u * i], beginMicroseconds, false));
+            static_cast<void>(rhi->getRenderQueryResult(frame.queryPointers[2u * i + 1u], endMicroseconds, false));
+            // shortcut: the RHI converts timestamps to whole microseconds, so sub-microsecond passes read 0; return
+            // raw ticks from the RHI if passes that small need measuring.
+            const gp::UInt64 elapsed = endMicroseconds > beginMicroseconds ? endMicroseconds - beginMicroseconds : 0ULL;
+            m_passTimings.pushBack(
+                PassTiming{ .name = frame.passNames[i], .milliseconds = static_cast<gp::Float32>(elapsed) / 1000.0f }
+            );
+        }
+        frame.isPending = false;
+    }
+
+    for (gp::UInt32 i = 0u; i < m_graphSnapshot.livePassCount; ++i)
+    {
+        RDGSnapshotPass& pass = m_graphSnapshot.passes[i];
+        for (const PassTiming& timing: m_passTimings)
+        {
+            if (timing.name == pass.name)
+            {
+                pass.gpuMilliseconds = timing.milliseconds;
+                break;
+            }
+        }
+    }
+
+    PassTimingFrame& frame = m_passTimingFrames[m_frameIndex % kMaxFramesInFlight];
+    if (frame.isPending)
+    {
+        return nullptr;
+    }
+    const gp::UInt32 queryCount = 2u * m_graphSnapshot.livePassCount;
+    while (frame.queries.size() < queryCount)
+    {
+        rhi::sync::RenderQueryRef query = rhi->createRenderQuery(rhi::sync::RenderQueryType::AbsoluteTime);
+        if (!query.isValid())
+        {
+            return nullptr;
+        }
+        frame.queries.pushBack(static_cast<rhi::sync::RenderQueryRef&&>(query));
+    }
+    frame.queryPointers.clear();
+    for (gp::UInt32 i = 0u; i < queryCount; ++i)
+    {
+        frame.queryPointers.pushBack(frame.queries[i].get());
+    }
+    // The snapshot lists live passes first, in execution order: the same order `execute()` times them in.
+    frame.passNames.clear();
+    for (gp::UInt32 i = 0u; i < m_graphSnapshot.livePassCount; ++i)
+    {
+        frame.passNames.pushBack(m_graphSnapshot.passes[i].name);
+    }
+    m_builder.setPassTimestampQueries(frame.queryPointers.data());
+    return &frame;
 }
 
 bool RDGHost::renderFrame(
