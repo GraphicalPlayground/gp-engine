@@ -12,6 +12,7 @@
 #include "memory/Memory.hpp"
 #include "sync/Transition.hpp"
 #include <new>   // IWYU pragma: keep
+#include <utility>
 
 namespace gp::rhi::command
 {
@@ -692,6 +693,41 @@ void CommandListBase::transitionInternal(
     }
 
     static_cast<void>(switchPipeline(previousPipeline));
+}
+
+void CommandListBase::moveRecordingTo(CommandListBase& target) noexcept
+{
+    GP_CHECKF(target.m_root == nullptr && !target.m_isExecuting, "moveRecordingTo() needs an idle, empty target.");
+    GP_CHECKF(target.m_isImmediate == m_isImmediate, "moveRecordingTo() target must pick the same contexts.");
+
+    // Swap arenas: the packets keep their pages, this list gets the target's empty ones.
+    gp::memory::PagedLinearAllocator emptyArena(std::move(target.m_memManager));
+    target.m_memManager = std::move(m_memManager);
+    m_memManager = std::move(emptyArena);
+
+    target.m_root = m_root;
+    target.m_commandLink = (m_commandLink == &m_root) ? &target.m_root : m_commandLink;
+    target.m_numCommands = m_numCommands;
+    target.m_parameterAllocatorHead = m_parameterAllocatorHead;
+    target.m_initialPipeline = m_initialPipeline;
+    target.m_activePipeline = m_initialPipeline;
+    target.m_activePipelines = m_activePipelines;
+    target.m_persistentState.initialGPUMask = m_persistentState.initialGPUMask;
+    target.m_persistentState.currentGPUMask = m_persistentState.initialGPUMask;
+#if GP_WITH_RHI_BREADCRUMBS
+    target.m_breadcrumbAllocatorRefs = std::move(m_breadcrumbAllocatorRefs);
+    m_breadcrumbAllocatorRefs.clear();
+    for (const sync::PipelineStage stage: { sync::PipelineStage::Graphics, sync::PipelineStage::AsyncCompute })
+    {
+        target.m_gpuBreadcrumbs[stage].list = m_gpuBreadcrumbs[stage].list;
+        m_gpuBreadcrumbs[stage].list = diagnostics::BreadcrumbList{};
+    }
+#endif
+
+    m_root = nullptr;
+    m_parameterAllocatorHead = nullptr;
+    detachContexts();
+    reset();
 }
 
 void CommandListBase::detachContexts() noexcept
