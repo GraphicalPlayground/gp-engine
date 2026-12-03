@@ -15,20 +15,20 @@
 namespace gp::editor
 {
 
-/// @brief One GPU-resident draw-ready mesh (a single glTF primitive): its own vertex and `UInt32` index buffers.
+/// @brief One draw-ready mesh (a single glTF primitive): a range of the scene's shared vertex and index buffers.
 struct RenderMesh
 {
-    /// @brief Vertex buffer of `renderer::SceneVertex` records.
-    gp::rhi::resource::BufferRef vertexBuffer{};
-
-    /// @brief Triangle-list index buffer (`UInt32`).
-    gp::rhi::resource::BufferRef indexBuffer{};
-
-    /// @brief Number of vertices in `vertexBuffer`.
+    /// @brief Number of vertices of the mesh.
     gp::UInt32 vertexCount{ 0u };
 
-    /// @brief Number of indices in `indexBuffer` (multiple of 3).
+    /// @brief Number of indices of the mesh (multiple of 3).
     gp::UInt32 indexCount{ 0u };
+
+    /// @brief First index of the mesh in `RenderScene::indexBuffer`.
+    gp::UInt32 firstIndex{ 0u };
+
+    /// @brief First vertex of the mesh in `RenderScene::vertexBuffer`; its indices are relative to it.
+    gp::Int32 baseVertex{ 0 };
 
     /// @brief Index into `RenderScene::materials`.
     gp::UInt32 materialIndex{ 0u };
@@ -98,6 +98,8 @@ struct RenderScene
     /// @brief Releases every GPU resource and empties all arrays.
     void reset() noexcept
     {
+        vertexBuffer.reset();
+        indexBuffer.reset();
         meshes.clear();
         materials.clear();
         textures.clear();
@@ -112,7 +114,13 @@ struct RenderScene
         return instanceMeshIndices.isEmpty();
     }
 
-    /// @brief GPU meshes, one per source primitive.
+    /// @brief Vertex buffer of every mesh (`renderer::SceneVertex`), shared so a pass draws them all in one call.
+    gp::rhi::resource::BufferRef vertexBuffer{};
+
+    /// @brief Triangle-list index buffer (`UInt32`) of every mesh.
+    gp::rhi::resource::BufferRef indexBuffer{};
+
+    /// @brief Meshes, one per source primitive, each a range of `vertexBuffer` / `indexBuffer`.
     gp::Vector<RenderMesh> meshes{};
 
     /// @brief Materials referenced by `RenderMesh::materialIndex`.
