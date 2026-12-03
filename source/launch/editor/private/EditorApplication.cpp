@@ -6,6 +6,8 @@
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
 #include "console/IConsoleManager.hpp"
+#include "core/ResourceDeletionQueue.hpp"
+#include "device/DeviceEnums.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
 #include "EditorLog.hpp"
@@ -21,6 +23,8 @@
 #include "SceneTextures.hpp"
 #include "vfs/VirtualFileSystem.hpp"
 #include "window/IWindow.hpp"
+#include <cmath>
+#include <cstring>
 
 namespace gp::editor
 {
@@ -36,6 +40,16 @@ constexpr gp::StringView kSceneViewFeature = "EditorSceneView";
 
 /// @brief Pass-registry feature name of the deferred renderer.
 constexpr gp::StringView kDeferredFeature = "DeferredRenderer";
+
+/// @brief Checks whether the editor can render: an initialized, non-null Vulkan RHI (the `shaderc` target it wires).
+/// @return True when shaders can be compiled and drawn.
+[[nodiscard]] bool canRenderScene() noexcept
+{
+    const gp::rhi::DynamicRHI* const rhi = gp::rhi::getDynamicRHI();
+    return gp::rhi::hasValidDynamicRHI() && gp::rhi::getRHIGlobals().isRHIInitialized &&
+           !gp::rhi::getRHIGlobals().usingNullRHI && rhi != nullptr &&
+           rhi->getInterfaceType() == gp::rhi::InterfaceType::Vulkan;
+}
 
 /// @brief The overlay pass carries no data: ImGui's draw data is global.
 struct OverlayPassData
@@ -55,27 +69,37 @@ bool EditorApplication::onInitialize() noexcept
     //            `cache://`, `temp://`) are already mounted by `Application::initializeInternal()`.
     logStartupReport();
 
-    gp::thread::JobSystem* const jobSystem = getJobSystem().isInitialized() ? &getJobSystem() : nullptr;
-    if (!m_renderer.initialize(getModuleManager(), jobSystem))
+    rdg::RDGHost& host = getRDGHost();
+    if (host.isInitialized() && canRenderScene())
     {
-        return false;
+        gp::thread::JobSystem* const jobSystem = getJobSystem().isInitialized() ? &getJobSystem() : nullptr;
+        if (!m_shaders.initialize(host, getModuleManager(), jobSystem) ||
+            !m_overlay.initialize(host, m_shaders.getGizmoVertexShader(), m_shaders.getGizmoPixelShader()))
+        {
+            return false;
+        }
+        m_deferredRenderer.getRendererSettings().shaders = m_shaders.getDeferredShaders();
+    }
+    else
+    {
+        GP_LOG_INFO(LogEditor, "Scene rendering skipped (RHI inactive, NullRHI, or not Vulkan).");
     }
 
-    // Callbacks run in registration order: the view target must be on the blackboard before the deferred renderer.
-    rdg::RDGHost& host = getRDGHost();
+    // Callbacks run in registration order: the view must be on the blackboard before the deferred renderer.
     if (host.isInitialized())
     {
         host.getPassRegistry().registerPass(rdg::RDGHost::makeFeatureId(kSceneViewFeature), &publishSceneView, this);
         m_deferredRenderer.registerPasses(host, rdg::RDGHost::makeFeatureId(kDeferredFeature));
     }
 
-    if (m_renderer.isReady())
+    if (m_overlay.isReady())
     {
-        // Non-fatal: a missing or broken asset leaves the scene empty and the cube demo on screen.
+        // Non-fatal: a missing or broken asset falls back to the cube demo.
         const gp::StringView sceneUri = CommandLine::getValue("scene", kDefaultSceneUri);
         if (!loadGltfScene(sceneUri, m_renderScene))
         {
             GP_LOG_WARNING(LogEditor, "glTF scene '{}' not loaded; showing the cube demo.", sceneUri);
+            m_isDemoScene = loadDemoScene(m_renderScene);
         }
 
         (void)m_ui.initialize(getMainWindow(), getConsoleManager());
@@ -101,7 +125,7 @@ void EditorApplication::onUpdate(const gp::time::FrameTimeStats& timeStats) noex
     // UI first so capture flags reflect this frame's hover/focus, and so early returns never leave a frame open.
     const gp::rhi::DynamicRHI* const activeRHI = getDynamicRHI();
     // Sized from the Viewport panel of the last UI frame, before this frame's UI samples it.
-    m_renderer.updateSceneTarget(m_ui.getViewportPixelWidth(), m_ui.getViewportPixelHeight());
+    m_overlay.updateSceneTarget(m_ui.getViewportPixelWidth(), m_ui.getViewportPixelHeight());
 
     gp::hal::IWindow* const mainWindow = getMainWindow();
     const gp::hal::Extent2D framebufferSize =
@@ -113,8 +137,11 @@ void EditorApplication::onUpdate(const gp::time::FrameTimeStats& timeStats) noex
     uiFrame.rhiName = (activeRHI != nullptr) ? activeRHI->getName() : gp::StringView("None");
     uiFrame.viewportWidth = framebufferSize.width;
     uiFrame.viewportHeight = framebufferSize.height;
-    uiFrame.sceneTexture = m_renderer.getSceneTexture();
+    uiFrame.sceneTexture = m_overlay.getSceneTexture();
+    uiFrame.renderGraph = &getRDGHost().getGraphSnapshot();
     m_ui.update(uiFrame);
+    // Copy the compiled graph only while the Render Graph panel can show it.
+    getRDGHost().setGraphSnapshotEnabled(m_ui.isRenderGraphPanelVisible());
 
     // The Viewport panel is an ImGui window, so ImGui always "wants" input over it: hand it back to the scene there.
     // Without the UI both sizes stay 0 and the scene renders straight into the swapchain.
@@ -154,18 +181,16 @@ void EditorApplication::onUpdate(const gp::time::FrameTimeStats& timeStats) noex
     updateSandboxDemos(*this, timeStats, isKeyboardCaptured);
 }
 
-void EditorApplication::onRender([[maybe_unused]] const gp::time::FrameTimeStats& timeStats) noexcept
+void EditorApplication::onRender(const gp::time::FrameTimeStats& timeStats) noexcept
 {
     GP_PROFILE_SCOPE_NC_ACTIVE(
         "EditorApplication::OnRender", GP_U32_COLOR_BLUE, profiling::ProfilingControl::isZonesEnabled()
     );
 
-    m_renderer.updateHotReload();
-
-    // The deferred targets (and the scene depth the forward pass loads) must match the color target they end in.
+    // The deferred targets (and the scene depth the gizmo pass loads) must match the color target they end in.
     gp::UInt32 targetWidth = 0u;
     gp::UInt32 targetHeight = 0u;
-    if (const gp::rhi::resource::Texture* const sceneTexture = m_renderer.getSceneTexture())
+    if (const gp::rhi::resource::Texture* const sceneTexture = m_overlay.getSceneTexture())
     {
         targetWidth = sceneTexture->getSizeX();
         targetHeight = sceneTexture->getSizeY();
@@ -182,6 +207,100 @@ void EditorApplication::onRender([[maybe_unused]] const gp::time::FrameTimeStats
         settings.renderWidth = targetWidth;
         settings.renderHeight = targetHeight;
     }
+    const gp::Float32 clampedDelta = (timeStats.unscaledDeltaTime > 0.0001f && timeStats.unscaledDeltaTime < 0.1f)
+                                         ? timeStats.unscaledDeltaTime
+                                         : (1.0f / 60.0f);
+    buildSceneView(clampedDelta);
+}
+
+void EditorApplication::buildSceneView(const gp::Float32 deltaSeconds) noexcept
+{
+    const renderer::DeferredRendererSettings& settings = m_deferredRenderer.getRendererSettings();
+    const gp::Float32 aspectRatio = static_cast<gp::Float32>(settings.renderWidth) /
+                                    static_cast<gp::Float32>((settings.renderHeight > 0u) ? settings.renderHeight : 1u);
+    const gp::Float32 time = m_scene.elapsedTime;
+    if (m_isDemoScene)
+    {
+        m_renderScene.worldTransforms[0] = makeRotationY(time * 0.35f);
+    }
+
+    renderer::SceneRenderView& view = m_sceneView;
+    const OrbitMat4 viewProjection = m_scene.camera.buildViewProjection(aspectRatio, view.cameraPosition);
+    OrbitMat4 inverseViewProjection{};
+    static_cast<void>(invertMat4(viewProjection, inverseViewProjection));
+    std::memcpy(view.viewProjection, viewProjection.m, sizeof(view.viewProjection));
+    std::memcpy(view.inverseViewProjection, inverseViewProjection.m, sizeof(view.inverseViewProjection));
+    if (m_hasPrevViewProjection)
+    {
+        std::memcpy(view.prevViewProjection, m_prevViewProjection.m, sizeof(view.prevViewProjection));
+    }
+    else
+    {
+        std::memcpy(view.prevViewProjection, viewProjection.m, sizeof(view.prevViewProjection));
+    }
+    view.hasPrevViewProjection = m_hasPrevViewProjection;
+    view.nearPlane = 0.1f;
+    view.farPlane = 100.0f;
+    view.deltaTime = deltaSeconds;
+    view.frameIndex = m_renderFrameIndex++;
+    m_prevViewProjection = viewProjection;
+    m_hasPrevViewProjection = true;
+    view.sunDirection[0] = 0.40f;
+    view.sunDirection[1] = 0.80f;
+    view.sunDirection[2] = 0.45f;
+    const gp::Float32 sunLength = std::sqrt(0.40f * 0.40f + 0.80f * 0.80f + 0.45f * 0.45f);
+    for (gp::Float32& component: view.sunDirection)
+    {
+        component /= sunLength;
+    }
+    view.sunIntensity = 2.0f;
+    view.ambientIntensity = 1.0f;
+    view.isWireframe = m_scene.isWireframe;
+    view.visualization = m_scene.bufferVisualization;
+
+    // One warm point light orbiting the origin, marked by the gizmo pass.
+    m_sceneLights.clear();
+    renderer::ScenePointLight light{};
+    light.position[0] = 1.5f * std::cos(time * 0.9f);
+    light.position[1] = 1.25f + 0.35f * std::sin(time * 1.4f);
+    light.position[2] = 1.5f * std::sin(time * 0.9f);
+    light.radius = 6.0f;
+    light.color[0] = 1.0f;
+    light.color[1] = 0.80f;
+    light.color[2] = 0.55f;
+    light.intensity = 10.0f;
+    m_sceneLights.pushBack(light);
+
+    // Flatten instances into draws: one linear walk, every lookup an index into a contiguous array.
+    const bool hasPrevTransforms = m_prevWorldTransforms.size() == m_renderScene.worldTransforms.size();
+    m_sceneDraws.clear();
+    m_sceneDraws.reserve(m_renderScene.instanceMeshIndices.size());
+    for (gp::USize instance = 0u; instance < m_renderScene.instanceMeshIndices.size(); ++instance)
+    {
+        const RenderMesh& mesh = m_renderScene.meshes[m_renderScene.instanceMeshIndices[instance]];
+        const RenderMaterial& material = m_renderScene.materials[mesh.materialIndex];
+        renderer::SceneMeshDraw draw{};
+        draw.vertexBuffer = mesh.vertexBuffer.get();
+        draw.indexBuffer = mesh.indexBuffer.get();
+        draw.vertexCount = mesh.vertexCount;
+        draw.indexCount = mesh.indexCount;
+        draw.baseColorTexture = m_renderScene.textures[material.baseColorTextureIndex].get();
+        draw.metallicRoughnessTexture = m_renderScene.textures[material.metallicRoughnessTextureIndex].get();
+        std::memcpy(draw.worldTransform, m_renderScene.worldTransforms[instance].m, sizeof(draw.worldTransform));
+        if (hasPrevTransforms)
+        {
+            std::memcpy(draw.prevWorldTransform, m_prevWorldTransforms[instance].m, sizeof(draw.prevWorldTransform));
+            draw.hasPrevWorldTransform = true;
+        }
+        std::memcpy(draw.baseColorFactor, material.baseColorFactor, sizeof(draw.baseColorFactor));
+        draw.metallicFactor = material.metallicFactor;
+        draw.roughnessFactor = material.roughnessFactor;
+        draw.alphaCutoff = material.alphaCutoff;
+        m_sceneDraws.pushBack(draw);
+    }
+    m_prevWorldTransforms = m_renderScene.worldTransforms;
+    view.draws = gp::ConstVectorView<renderer::SceneMeshDraw>(m_sceneDraws.data(), m_sceneDraws.size());
+    view.lights = gp::ConstVectorView<renderer::ScenePointLight>(m_sceneLights.data(), m_sceneLights.size());
 }
 
 void EditorApplication::onBuildRDG(
@@ -193,9 +312,7 @@ void EditorApplication::onBuildRDG(
     const renderer::SceneTextures* const sceneTextures = builder.getBlackboard().tryGet<renderer::SceneTextures>();
     if (sceneTextures != nullptr)
     {
-        m_renderer.addForwardPass(
-            builder, sceneTextures->sceneColor, sceneTextures->sceneDepth, m_scene, m_renderScene
-        );
+        m_overlay.addGizmoPass(builder, sceneTextures->sceneColor, sceneTextures->sceneDepth, m_sceneView);
     }
 
     if (!m_ui.isInitialized() || !backBuffer.isValid())
@@ -240,8 +357,13 @@ void EditorApplication::publishSceneView(
     rdg::RDGBuilder& builder, [[maybe_unused]] const rdg::RDGTextureHandle backBuffer, void* const userData
 ) noexcept
 {
-    gp::rhi::resource::Texture* const sceneTexture =
-        static_cast<EditorApplication*>(userData)->m_renderer.getSceneTexture();
+    EditorApplication& application = *static_cast<EditorApplication*>(userData);
+    if (application.m_overlay.isReady())
+    {
+        builder.getBlackboard().create<renderer::SceneRenderView>() = application.m_sceneView;
+    }
+
+    gp::rhi::resource::Texture* const sceneTexture = application.m_overlay.getSceneTexture();
     if (sceneTexture == nullptr)
     {
         return;
@@ -266,14 +388,30 @@ void EditorApplication::onShutdown() noexcept
     rdg::RDGHost& host = getRDGHost();
     if (host.isInitialized())
     {
-        static_cast<void>(host.getPassRegistry().unregisterFeature(rdg::RDGHost::makeFeatureId(kDeferredFeature)));
+        const rdg::RDGFeatureId deferredFeature = rdg::RDGHost::makeFeatureId(kDeferredFeature);
+        m_deferredRenderer.unregisterPasses(host, deferredFeature);
+        static_cast<void>(host.getPassRegistry().unregisterFeature(deferredFeature));
         static_cast<void>(host.getPassRegistry().unregisterFeature(rdg::RDGHost::makeFeatureId(kSceneViewFeature)));
     }
 
-    // ImGui and the glTF scene own RHI textures and buffers: release them before the renderer flushes the queues.
+    // Everything below owns RHI objects: release them all, then drain the GPU and flush the deletion queues once.
+    const bool isRHIAlive = gp::rhi::hasValidDynamicRHI() && gp::rhi::getRHIGlobals().isRHIInitialized;
+    if (isRHIAlive)
+    {
+        gp::rhi::command::getImmediateCommandList().blockUntilGPUIdle(true);
+    }
+    m_overlay.shutdown();
+    m_shaders.shutdown();
     m_ui.shutdown();
+    m_sceneDraws.clear();
+    m_sceneLights.clear();
+    m_sceneView = renderer::SceneRenderView{};
     m_renderScene.reset();
-    m_renderer.shutdown();
+    if (isRHIAlive)
+    {
+        gp::rhi::command::getImmediateCommandList().blockUntilGPUIdle(true);
+        gp::rhi::resource::ResourceDeletionQueue::flushPendingDeletes(true);
+    }
     GP_LOG_INFO(LogEditor, "Application shut down cleanly.");
 }
 
