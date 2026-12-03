@@ -437,7 +437,7 @@ void EditorUI::buildDefaultDockLayout(const gp::UInt32 dockspaceId) noexcept
 
 void EditorUI::drawOutlinerPanel() noexcept
 {
-    /// @brief One row of the sandbox hierarchy (the objects `CubeRenderer` actually draws).
+    /// @brief One row of the sandbox hierarchy (the objects `ForwardSceneRenderer` actually draws).
     struct OutlinerItem
     {
         const char* label;
