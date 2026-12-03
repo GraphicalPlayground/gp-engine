@@ -26,42 +26,119 @@ namespace
 {
 
 /// @brief `$Globals` of `SceneGeometry.hlsli` (shadow cascades, depth pre-pass, and G-buffer vertex stages).
-struct SceneDrawGlobals
+struct SceneViewGlobals
 {
-    gp::Float32 mvp[16];
-    gp::Float32 model[16];
-    gp::Float32 baseColorFactor[4];
-    gp::Float32 materialParams[4];
-    gp::Float32 emissiveOcclusion[4];
+    gp::Float32 viewProj[16];
 };
 
 /// @brief `$Globals` of `Velocity.hlsl`.
-struct VelocityDrawGlobals
+struct VelocityViewGlobals
 {
-    gp::Float32 jitteredMVP[16];
-    gp::Float32 currUnjitteredMVP[16];
-    gp::Float32 prevUnjitteredMVP[16];
-    gp::Float32 alphaParams[4];
+    gp::Float32 jitteredViewProj[16];
+    gp::Float32 currUnjitteredViewProj[16];
+    gp::Float32 prevUnjitteredViewProj[16];
 };
+
+/// @brief Resource index of `gDrawData` in the vertex stages: second descriptor of the set, after `$Globals`.
+/// @note Resource indices count descriptors in binding order within a stage's set; they are not binding numbers.
+constexpr gp::UInt32 kDrawDataIndex = 1u;
+
+/// @brief Resource index of `gMaterialSampler` in the pixel stages, the only descriptor of their set (binding 2).
+constexpr gp::UInt32 kMaterialSamplerIndex = 0u;
 
 /// @brief Pass data of the screen-space velocity pass.
 struct VelocityPassData
 {
     PassResources resources{};
     const SceneRenderView* view{ nullptr };
-    gp::Float32 jitteredViewProj[16]{};
-    gp::Float32 currUnjitteredViewProj[16]{};
-    gp::Float32 prevUnjitteredViewProj[16]{};
+    VelocityViewGlobals globals{};
     PipelineHandle pipeline{};
     ShaderAssetHandle vertexShader{};
     ShaderAssetHandle pixelShader{};
     gp::rhi::pipeline::SamplerState* sampler{ nullptr };
     RDGBufferHandle indirectArgs{};
+    RDGSRVHandle drawData{};
     gp::UInt32 width{ 0u };
     gp::UInt32 height{ 0u };
 };
 
-/// @brief Records per-object screen-space velocity draws against the pre-pass depth buffer.
+/// @brief Records every draw of `view` against the bound pipeline.
+/// @details When all draws share one vertex and one index buffer, the culled draws go out as a single multi-draw
+///          indirect call; otherwise each takes its own indirect record. Draws past `kMaxCulledDraws` are not culled
+///          and draw directly. In every path the draw's first instance is its draw index, which the vertex stage reads
+///          back as `BaseInstance` to fetch its `SceneDrawData`.
+/// @param[in,out] cmdList Command list inside the pass's render pass.
+/// @param[in] view Shaded view.
+/// @param[in] indirectArgs Culled `DrawIndexedIndirectParameters`; null draws everything directly.
+/// @param[in] indirectBaseSlot First record of this pass's view in `indirectArgs`.
+void submitSceneDraws(
+    gp::rhi::command::CommandList& cmdList,
+    const SceneRenderView& view,
+    gp::rhi::resource::Buffer* const indirectArgs,
+    const gp::UInt32 indirectBaseSlot
+) noexcept
+{
+    const gp::UInt32 drawCount = getSceneDrawCount(view);
+    if (drawCount == 0u)
+    {
+        return;
+    }
+    constexpr gp::UInt32 kIndirectStride =
+        static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndexedIndirectParameters));
+    const gp::UInt32 culledCount = (indirectArgs == nullptr) ? 0u
+                                   : (drawCount < DeferredRenderer::kMaxCulledDraws)
+                                       ? drawCount
+                                       : DeferredRenderer::kMaxCulledDraws;
+
+    const SceneMeshDraw& firstDraw = view.draws[0];
+    bool sharesGeometry = true;
+    for (gp::UInt32 drawIndex = 1u; drawIndex < drawCount && sharesGeometry; ++drawIndex)
+    {
+        const SceneMeshDraw& draw = view.draws[drawIndex];
+        sharesGeometry = (draw.vertexBuffer == firstDraw.vertexBuffer) && (draw.indexBuffer == firstDraw.indexBuffer);
+    }
+
+    gp::UInt32 nextDraw = 0u;
+    if (sharesGeometry)
+    {
+        cmdList.setStreamSource(0u, firstDraw.vertexBuffer, 0u);
+        if (culledCount > 0u)
+        {
+            cmdList.multiDrawIndexedPrimitiveIndirect(
+                firstDraw.indexBuffer, indirectArgs, indirectBaseSlot * kIndirectStride, nullptr, 0u, culledCount
+            );
+            nextDraw = culledCount;
+        }
+    }
+    for (gp::UInt32 drawIndex = nextDraw; drawIndex < drawCount; ++drawIndex)
+    {
+        const SceneMeshDraw& draw = view.draws[drawIndex];
+        if (!sharesGeometry)
+        {
+            cmdList.setStreamSource(0u, draw.vertexBuffer, 0u);
+        }
+        if (drawIndex < culledCount)
+        {
+            cmdList.drawIndexedPrimitiveIndirect(
+                draw.indexBuffer, indirectArgs, (indirectBaseSlot + drawIndex) * kIndirectStride
+            );
+        }
+        else
+        {
+            cmdList.drawIndexedPrimitive(
+                draw.indexBuffer,
+                draw.baseVertex,
+                drawIndex,
+                draw.vertexCount,
+                draw.firstIndex,
+                draw.indexCount / 3u,
+                1u
+            );
+        }
+    }
+}
+
+/// @brief Records the screen-space velocity draws against the pre-pass depth buffer.
 void drawSceneVelocity(const RDGPassExecutionContext& ctx, const VelocityPassData& data) noexcept
 {
     gp::rhi::command::CommandList& cmdList = ctx.cmdList;
@@ -71,7 +148,7 @@ void drawSceneVelocity(const RDGPassExecutionContext& ctx, const VelocityPassDat
         data.resources.shaders->getShaderAs<gp::rhi::shader::VertexShader>(data.vertexShader);
     gp::rhi::shader::PixelShader* const pixelShader =
         data.resources.shaders->getShaderAs<gp::rhi::shader::PixelShader>(data.pixelShader);
-    if (pipeline == nullptr || vertexShader == nullptr || pixelShader == nullptr)
+    if (pipeline == nullptr || vertexShader == nullptr || pixelShader == nullptr || !data.drawData.isValid())
     {
         return;
     }
@@ -81,48 +158,18 @@ void drawSceneVelocity(const RDGPassExecutionContext& ctx, const VelocityPassDat
     );
     cmdList.setGraphicsPipelineState(pipeline, 0u, true);
 
-    gp::rhi::resource::Buffer* const indirectArgsBuffer =
-        data.indirectArgs.isValid() ? ctx.resources.getBuffer(data.indirectArgs) : nullptr;
-    constexpr gp::UInt32 kIndirectStride =
-        static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndexedIndirectParameters));
+    gp::rhi::shader::BatchedShaderParameters& vertexParams = cmdList.getScratchShaderParameters();
+    vertexParams.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(data.globals)), &data.globals);
+    vertexParams.setShaderResourceViewParameter(kDrawDataIndex, ctx.resources.getSRV(data.drawData));
+    cmdList.setBatchedShaderParameters(vertexShader, vertexParams);
 
-    for (gp::USize drawIndex = 0u; drawIndex < data.view->draws.size(); ++drawIndex)
-    {
-        const SceneMeshDraw& draw = data.view->draws[drawIndex];
-        VelocityDrawGlobals globals{};
-        multiplyColumnMajor(data.jitteredViewProj, draw.worldTransform, globals.jitteredMVP);
-        multiplyColumnMajor(data.currUnjitteredViewProj, draw.worldTransform, globals.currUnjitteredMVP);
-        if (draw.hasPrevWorldTransform)
-        {
-            multiplyColumnMajor(data.prevUnjitteredViewProj, draw.prevWorldTransform, globals.prevUnjitteredMVP);
-        }
-        else
-        {
-            multiplyColumnMajor(data.prevUnjitteredViewProj, draw.worldTransform, globals.prevUnjitteredMVP);
-        }
-        globals.alphaParams[0] = draw.baseColorFactor[3];
-        globals.alphaParams[1] = draw.alphaCutoff;
+    gp::rhi::shader::BatchedShaderParameters& pixelParams = cmdList.getScratchShaderParameters();
+    pixelParams.setShaderSampler(kMaterialSamplerIndex, data.sampler);
+    cmdList.setBatchedShaderParameters(pixelShader, pixelParams);
 
-        gp::rhi::shader::BatchedShaderParameters& vertexParams = cmdList.getScratchShaderParameters();
-        vertexParams.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
-        cmdList.setBatchedShaderParameters(vertexShader, vertexParams);
-
-        gp::rhi::shader::BatchedShaderParameters& pixelParams = cmdList.getScratchShaderParameters();
-        pixelParams.setShaderTexture(0u, draw.baseColorTexture);
-        pixelParams.setShaderSampler(1u, data.sampler);
-        cmdList.setBatchedShaderParameters(pixelShader, pixelParams);
-
-        cmdList.setStreamSource(0u, draw.vertexBuffer, 0u);
-        if (indirectArgsBuffer != nullptr && drawIndex < DeferredRenderer::kMaxCulledDraws)
-        {
-            const gp::UInt32 argOffset = static_cast<gp::UInt32>(drawIndex) * kIndirectStride;
-            cmdList.drawIndexedPrimitiveIndirect(draw.indexBuffer, indirectArgsBuffer, argOffset);
-        }
-        else
-        {
-            cmdList.drawIndexedPrimitive(draw.indexBuffer, 0, 0u, draw.vertexCount, 0u, draw.indexCount / 3u, 1u);
-        }
-    }
+    submitSceneDraws(
+        cmdList, *data.view, data.indirectArgs.isValid() ? ctx.resources.getBuffer(data.indirectArgs) : nullptr, 0u
+    );
 }
 
 }   // namespace
@@ -136,7 +183,7 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
         data.resources.shaders->getShaderAs<gp::rhi::shader::VertexShader>(data.vertexShader);
     gp::rhi::shader::PixelShader* const pixelShader =
         data.resources.shaders->getShaderAs<gp::rhi::shader::PixelShader>(data.pixelShader);
-    if (pipeline == nullptr || vertexShader == nullptr || pixelShader == nullptr)
+    if (pipeline == nullptr || vertexShader == nullptr || pixelShader == nullptr || !data.drawData.isValid())
     {
         return;
     }
@@ -146,54 +193,35 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
     );
     cmdList.setGraphicsPipelineState(pipeline, 0u, true);
 
-    gp::rhi::resource::Buffer* const indirectArgsBuffer =
-        data.indirectArgs.isValid() ? ctx.resources.getBuffer(data.indirectArgs) : nullptr;
-    constexpr gp::UInt32 kIndirectStride =
-        static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndexedIndirectParameters));
+    SceneViewGlobals globals{};
+    std::memcpy(globals.viewProj, data.viewProjection, sizeof(globals.viewProj));
+    gp::rhi::shader::BatchedShaderParameters& vertexParams = cmdList.getScratchShaderParameters();
+    vertexParams.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
+    vertexParams.setShaderResourceViewParameter(kDrawDataIndex, ctx.resources.getSRV(data.drawData));
+    cmdList.setBatchedShaderParameters(vertexShader, vertexParams);
 
-    for (gp::USize drawIndex = 0u; drawIndex < data.view->draws.size(); ++drawIndex)
+    gp::rhi::shader::BatchedShaderParameters& pixelParams = cmdList.getScratchShaderParameters();
+    pixelParams.setShaderSampler(kMaterialSamplerIndex, data.sampler);
+    cmdList.setBatchedShaderParameters(pixelShader, pixelParams);
+
+    submitSceneDraws(
+        cmdList,
+        *data.view,
+        data.indirectArgs.isValid() ? ctx.resources.getBuffer(data.indirectArgs) : nullptr,
+        data.indirectBaseSlot
+    );
+}
+
+RDGSRVHandle readSceneDrawData(RDGPassBuilder& passBuilder, const RDGBufferHandle drawData) noexcept
+{
+    if (!drawData.isValid())
     {
-        const SceneMeshDraw& draw = data.view->draws[drawIndex];
-        SceneDrawGlobals globals{};
-        multiplyColumnMajor(data.viewProjection, draw.worldTransform, globals.mvp);
-        std::memcpy(globals.model, draw.worldTransform, sizeof(globals.model));
-        std::memcpy(globals.baseColorFactor, draw.baseColorFactor, sizeof(globals.baseColorFactor));
-        globals.materialParams[0] = draw.metallicFactor;
-        globals.materialParams[1] = draw.roughnessFactor;
-        globals.materialParams[2] = draw.alphaCutoff;
-        globals.materialParams[3] = draw.normalScale;
-        globals.emissiveOcclusion[0] = draw.emissiveFactor[0];
-        globals.emissiveOcclusion[1] = draw.emissiveFactor[1];
-        globals.emissiveOcclusion[2] = draw.emissiveFactor[2];
-        globals.emissiveOcclusion[3] = draw.occlusionStrength;
-
-        gp::rhi::shader::BatchedShaderParameters& vertexParams = cmdList.getScratchShaderParameters();
-        vertexParams.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
-        cmdList.setBatchedShaderParameters(vertexShader, vertexParams);
-
-        gp::rhi::shader::BatchedShaderParameters& pixelParams = cmdList.getScratchShaderParameters();
-        pixelParams.setShaderTexture(0u, draw.baseColorTexture);
-        pixelParams.setShaderSampler(1u, data.sampler);
-        if (data.bindsMetallicRoughness)
-        {
-            pixelParams.setShaderTexture(2u, draw.metallicRoughnessTexture);
-            pixelParams.setShaderTexture(3u, draw.normalTexture);
-            pixelParams.setShaderTexture(4u, draw.occlusionTexture);
-            pixelParams.setShaderTexture(5u, draw.emissiveTexture);
-        }
-        cmdList.setBatchedShaderParameters(pixelShader, pixelParams);
-
-        cmdList.setStreamSource(0u, draw.vertexBuffer, 0u);
-        if (indirectArgsBuffer != nullptr && drawIndex < DeferredRenderer::kMaxCulledDraws)
-        {
-            const gp::UInt32 argOffset = (data.indirectBaseSlot + static_cast<gp::UInt32>(drawIndex)) * kIndirectStride;
-            cmdList.drawIndexedPrimitiveIndirect(draw.indexBuffer, indirectArgsBuffer, argOffset);
-        }
-        else
-        {
-            cmdList.drawIndexedPrimitive(draw.indexBuffer, 0, 0u, draw.vertexCount, 0u, draw.indexCount / 3u, 1u);
-        }
+        return RDGSRVHandle{};
     }
+    static_cast<void>(passBuilder.readBuffer(drawData, ResourceAccess::SRVGraphicsNonPixel));
+    return passBuilder.createSRV(
+        drawData, makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(SceneDrawData)), kMaxSceneDraws)
+    );
 }
 
 }   // namespace gp::renderer::deferred
@@ -217,7 +245,9 @@ void DeferredRenderer::addGeometryPasses(
     const gp::UInt32 fill = viewData.fill;
     const gp::Float32(&jitteredVP)[16] = viewData.jitteredViewProj;
     const gp::Float32(&prevUnjitteredVP)[16] = viewData.prevUnjitteredViewProj;
-    const RDGBufferHandle indirectDrawArgs = builder.getBlackboard().get<CullingData>().indirectDrawArgs;
+    const CullingData& culling = builder.getBlackboard().get<CullingData>();
+    const RDGBufferHandle indirectDrawArgs = culling.indirectDrawArgs;
+    const RDGBufferHandle drawData = culling.drawData;
 
     const gp::rhi::resource::TextureDesc depthDesc =
         TextureCreateDesc::create2D(
@@ -255,7 +285,9 @@ void DeferredRenderer::addGeometryPasses(
     static_cast<void>(builder.addPass<GeometryPassData>(
         "DepthPrePass",
         RDGPassFlags::Raster,
-        [sceneDepth, indirectDrawArgs, &depthPassData](RDGPassBuilder& passBuilder, GeometryPassData& passData) -> void
+        [sceneDepth, indirectDrawArgs, drawData, &depthPassData](
+            RDGPassBuilder& passBuilder, GeometryPassData& passData
+        ) -> void
     {
         static_cast<void>(passBuilder.useIndirectArgsBuffer(indirectDrawArgs));
         static_cast<void>(passBuilder.writeDepthStencil(
@@ -267,6 +299,7 @@ void DeferredRenderer::addGeometryPasses(
             gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop
         ));
         passData = depthPassData;
+        passData.drawData = readSceneDrawData(passBuilder, drawData);
     },
         [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
     {
@@ -282,11 +315,10 @@ void DeferredRenderer::addGeometryPasses(
     gbufferPassData.pipeline = renderer.m_gbufferPipelines[fill];
     gbufferPassData.vertexShader = settings.shaders.gbufferVS;
     gbufferPassData.pixelShader = settings.shaders.gbufferPS;
-    gbufferPassData.bindsMetallicRoughness = true;
     static_cast<void>(builder.addPass<GeometryPassData>(
         "GBuffer",
         RDGPassFlags::Raster,
-        [sceneDepth, gbufferA, gbufferB, gbufferC, gbufferD, indirectDrawArgs, &gbufferPassData](
+        [sceneDepth, gbufferA, gbufferB, gbufferC, gbufferD, indirectDrawArgs, drawData, &gbufferPassData](
             RDGPassBuilder& passBuilder, GeometryPassData& passData
         ) -> void
     {
@@ -312,6 +344,7 @@ void DeferredRenderer::addGeometryPasses(
             gp::rhi::resource::ExclusiveDepthStencil::kDepthReadStencilNop
         ));
         passData = gbufferPassData;
+        passData.drawData = readSceneDrawData(passBuilder, drawData);
     },
         [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
     {
@@ -325,14 +358,19 @@ void DeferredRenderer::addGeometryPasses(
     VelocityPassData velocityData{};
     velocityData.resources = passResources;
     velocityData.view = shadedView;
-    std::memcpy(velocityData.jitteredViewProj, jitteredVP, sizeof(velocityData.jitteredViewProj));
+    VelocityViewGlobals& velocityGlobals = velocityData.globals;
+    std::memcpy(velocityGlobals.jitteredViewProj, jitteredVP, sizeof(velocityGlobals.jitteredViewProj));
     if (shadedView != nullptr)
     {
         std::memcpy(
-            velocityData.currUnjitteredViewProj, shadedView->viewProjection, sizeof(velocityData.currUnjitteredViewProj)
+            velocityGlobals.currUnjitteredViewProj,
+            shadedView->viewProjection,
+            sizeof(velocityGlobals.currUnjitteredViewProj)
         );
     }
-    std::memcpy(velocityData.prevUnjitteredViewProj, prevUnjitteredVP, sizeof(velocityData.prevUnjitteredViewProj));
+    std::memcpy(
+        velocityGlobals.prevUnjitteredViewProj, prevUnjitteredVP, sizeof(velocityGlobals.prevUnjitteredViewProj)
+    );
     velocityData.pipeline = renderer.m_velocityPipelines[fill];
     velocityData.vertexShader = settings.shaders.velocityVS;
     velocityData.pixelShader = settings.shaders.velocityPS;
@@ -343,7 +381,7 @@ void DeferredRenderer::addGeometryPasses(
     static_cast<void>(builder.addPass<VelocityPassData>(
         "Velocity",
         RDGPassFlags::Raster,
-        [sceneDepth, velocityBuffer, indirectDrawArgs, &velocityData](
+        [sceneDepth, velocityBuffer, indirectDrawArgs, drawData, &velocityData](
             RDGPassBuilder& passBuilder, VelocityPassData& passData
         ) -> void
     {
@@ -360,6 +398,7 @@ void DeferredRenderer::addGeometryPasses(
             gp::rhi::resource::ExclusiveDepthStencil::kDepthReadStencilNop
         ));
         passData = velocityData;
+        passData.drawData = readSceneDrawData(passBuilder, drawData);
     },
         [](const RDGPassExecutionContext& ctx, const VelocityPassData& passData) -> void
     {
