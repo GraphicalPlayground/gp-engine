@@ -16,8 +16,8 @@ struct RenderScene;
 /// @details Pipeline, run once at startup with no offline cooking:
 ///          1. The file and every external buffer / image it references are read through `gp::vfs`
 ///             (relative URIs resolve against the glTF's own VFS directory); `fastgltf` never touches the disk.
-///          2. Every triangle primitive becomes one `RenderMesh` (interleaved `renderer::SceneVertex` + `UInt32`
-///          indices).
+///          2. Every triangle primitive becomes one `RenderMesh`: a range of the scene's single shared vertex
+///             (`renderer::SceneVertex`) and `UInt32` index buffer, so the renderer can draw them in one call.
 ///          3. Images are decoded to RGBA8 with `stb_image` and uploaded as single-mip textures.
 ///          4. The default scene's node tree is flattened into world matrices, then rescaled and recentered so the
 ///             whole scene fits the editor's origin-centered orbit camera.

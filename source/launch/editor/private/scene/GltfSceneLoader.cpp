@@ -378,36 +378,65 @@ void loadMaterials(
     outScene.materials.pushBack(RenderMaterial{});
 }
 
-/// @brief Creates the GPU vertex and index buffers of one mesh.
-/// @param[in] vertices Interleaved vertices.
-/// @param[in] indices Triangle-list indices.
-/// @param[in,out] outMesh Mesh whose `vertexCount` / `indexCount` are set; receives the buffers.
-/// @return True if both buffers were created.
-[[nodiscard]] bool uploadMeshBuffers(
-    const gp::Vector<renderer::SceneVertex>& vertices, const gp::Vector<gp::UInt32>& indices, RenderMesh& outMesh
+/// @brief CPU copy of the whole scene's geometry, uploaded once into the shared buffers of `RenderScene`.
+struct SceneGeometryStaging
+{
+    gp::Vector<renderer::SceneVertex> vertices{};
+    gp::Vector<gp::UInt32> indices{};
+};
+
+/// @brief Appends one mesh to the scene geometry and records where it landed.
+/// @param[in] vertices Interleaved vertices of the mesh.
+/// @param[in] indices Triangle-list indices of the mesh; the first `ioMesh.indexCount` are kept.
+/// @param[in,out] ioMesh Mesh with `indexCount` set; receives `firstIndex` / `baseVertex`.
+/// @param[in,out] ioStaging Scene geometry to append to.
+void appendMeshGeometry(
+    const gp::Vector<renderer::SceneVertex>& vertices,
+    const gp::Vector<gp::UInt32>& indices,
+    RenderMesh& ioMesh,
+    SceneGeometryStaging& ioStaging
 ) noexcept
+{
+    ioMesh.baseVertex = static_cast<gp::Int32>(ioStaging.vertices.size());
+    ioMesh.firstIndex = static_cast<gp::UInt32>(ioStaging.indices.size());
+    for (const renderer::SceneVertex& vertex: vertices)
+    {
+        ioStaging.vertices.pushBack(vertex);
+    }
+    for (gp::UInt32 i = 0u; i < ioMesh.indexCount; ++i)
+    {
+        ioStaging.indices.pushBack(indices[i]);
+    }
+}
+
+/// @brief Creates the shared GPU vertex and index buffers of the scene.
+/// @param[in] staging Geometry of every mesh; must not be empty.
+/// @param[in,out] ioScene Scene receiving `vertexBuffer` / `indexBuffer`.
+/// @return True if both buffers were created.
+[[nodiscard]] bool uploadSceneGeometry(const SceneGeometryStaging& staging, RenderScene& ioScene) noexcept
 {
     gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
 
     gp::rhi::resource::ResourceArrayUploadView vertexUpload(
-        vertices.data(), static_cast<gp::UInt32>(vertices.size() * sizeof(renderer::SceneVertex))
+        staging.vertices.data(), static_cast<gp::UInt32>(staging.vertices.size() * sizeof(renderer::SceneVertex))
     );
     gp::rhi::resource::BufferCreateDesc vertexDesc =
         gp::rhi::resource::BufferCreateDesc::createVertex<renderer::SceneVertex>(
-            "GltfVertexBuffer", outMesh.vertexCount
+            "SceneVertexBuffer", static_cast<gp::UInt32>(staging.vertices.size())
         );
     vertexDesc.setInitActionResourceArray(&vertexUpload);
-    outMesh.vertexBuffer = cmdList.createBuffer(vertexDesc);
+    ioScene.vertexBuffer = cmdList.createBuffer(vertexDesc);
 
     gp::rhi::resource::ResourceArrayUploadView indexUpload(
-        indices.data(), static_cast<gp::UInt32>(indices.size() * sizeof(gp::UInt32))
+        staging.indices.data(), static_cast<gp::UInt32>(staging.indices.size() * sizeof(gp::UInt32))
     );
-    gp::rhi::resource::BufferCreateDesc indexDesc =
-        gp::rhi::resource::BufferCreateDesc::createIndex<gp::UInt32>("GltfIndexBuffer", outMesh.indexCount);
+    gp::rhi::resource::BufferCreateDesc indexDesc = gp::rhi::resource::BufferCreateDesc::createIndex<gp::UInt32>(
+        "SceneIndexBuffer", static_cast<gp::UInt32>(staging.indices.size())
+    );
     indexDesc.setInitActionResourceArray(&indexUpload);
-    outMesh.indexBuffer = cmdList.createBuffer(indexDesc);
+    ioScene.indexBuffer = cmdList.createBuffer(indexDesc);
 
-    return outMesh.vertexBuffer.isValid() && outMesh.indexBuffer.isValid();
+    return ioScene.vertexBuffer.isValid() && ioScene.indexBuffer.isValid();
 }
 
 /// @brief Synthesizes smooth per-vertex tangents and handedness (`w`) from positions, normals, UVs and triangle
@@ -546,19 +575,21 @@ void generateVertexTangents(
     }
 }
 
-/// @brief Uploads one triangle primitive as a `RenderMesh`.
+/// @brief Loads one triangle primitive as a `RenderMesh` and appends its geometry to the scene's.
 /// @param[in] asset Parsed asset with resolved buffers.
 /// @param[in] primitive Source primitive (must be a triangle list with `POSITION`).
 /// @param[in] defaultMaterialIndex Material used when the primitive has none.
-/// @param[out] outMesh Receives the GPU buffers and counts.
+/// @param[out] outMesh Receives the counts and the mesh's range of the scene geometry.
 /// @param[out] outLocalBounds Receives the primitive's mesh-space bounds.
-/// @return True if the buffers were created.
+/// @param[in,out] ioStaging Scene geometry the primitive is appended to.
+/// @return True if the primitive had drawable triangles.
 [[nodiscard]] bool loadPrimitive(
     const fastgltf::Asset& asset,
     const fastgltf::Primitive& primitive,
     const gp::UInt32 defaultMaterialIndex,
     RenderMesh& outMesh,
-    Aabb& outLocalBounds
+    Aabb& outLocalBounds,
+    SceneGeometryStaging& ioStaging
 ) noexcept
 {
     const auto positionAttribute = primitive.findAttribute("POSITION");
@@ -670,7 +701,8 @@ void generateVertexTangents(
         outMesh.localBoundsRadius = std::sqrt(hx * hx + hy * hy + hz * hz);
     }
 
-    return uploadMeshBuffers(vertices, indices, outMesh);
+    appendMeshGeometry(vertices, indices, outMesh, ioStaging);
+    return true;
 }
 
 /// @brief Copies a fastgltf column-major matrix into a row-major `gp::math::Matrix4x4F`.
@@ -772,6 +804,7 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
     gp::Vector<gp::UInt32> meshFirstPrimitive{};
     gp::Vector<gp::UInt32> meshPrimitiveCount{};
     gp::Vector<Aabb> primitiveBounds{};
+    SceneGeometryStaging geometry{};
     meshFirstPrimitive.resize(static_cast<gp::USize>(asset.meshes.size()), 0u);
     meshPrimitiveCount.resize(static_cast<gp::USize>(asset.meshes.size()), 0u);
     for (gp::USize meshIndex = 0u; meshIndex < asset.meshes.size(); ++meshIndex)
@@ -786,11 +819,9 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
 
             RenderMesh mesh{};
             Aabb localBounds{};
-            if (!loadPrimitive(asset, primitive, defaultMaterialIndex, mesh, localBounds))
+            if (!loadPrimitive(asset, primitive, defaultMaterialIndex, mesh, localBounds, geometry))
             {
-                GP_LOG_WARNING(
-                    LogEditor, "glTF: skipped a primitive of mesh {} (missing data or upload failure).", meshIndex
-                );
+                GP_LOG_WARNING(LogEditor, "glTF: skipped a primitive of mesh {} (missing data).", meshIndex);
                 continue;
             }
             outScene.meshes.pushBack(std::move(mesh));
@@ -832,6 +863,12 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
     if (outScene.isEmpty() || !worldBounds.isValid())
     {
         GP_LOG_ERROR(LogEditor, "glTF: '{}' has no drawable triangle geometry in its default scene.", vfsUri);
+        outScene.reset();
+        return false;
+    }
+    if (!uploadSceneGeometry(geometry, outScene))
+    {
+        GP_LOG_ERROR(LogEditor, "glTF: failed to upload the geometry of '{}'.", vfsUri);
         outScene.reset();
         return false;
     }
@@ -943,21 +980,25 @@ bool loadDemoScene(RenderScene& outScene) noexcept
     outScene.materials.pushBack(cubeMaterial);
     outScene.materials.pushBack(floorMaterial);
 
+    // Both meshes draw the same cube geometry with a different material.
+    SceneGeometryStaging geometry{};
+    RenderMesh cubeMesh{};
+    cubeMesh.vertexCount = static_cast<gp::UInt32>(vertices.size());
+    cubeMesh.indexCount = static_cast<gp::UInt32>(indices.size());
+    cubeMesh.localBoundsCenter[0] = 0.0f;
+    cubeMesh.localBoundsCenter[1] = 0.0f;
+    cubeMesh.localBoundsCenter[2] = 0.0f;
+    cubeMesh.localBoundsRadius = 0.8660254f;
+    appendMeshGeometry(vertices, indices, cubeMesh, geometry);
+    if (!uploadSceneGeometry(geometry, outScene))
+    {
+        outScene.reset();
+        return false;
+    }
     for (gp::UInt32 material = 0u; material < 2u; ++material)
     {
-        RenderMesh mesh{};
-        mesh.vertexCount = static_cast<gp::UInt32>(vertices.size());
-        mesh.indexCount = static_cast<gp::UInt32>(indices.size());
+        RenderMesh mesh = cubeMesh;
         mesh.materialIndex = material;
-        mesh.localBoundsCenter[0] = 0.0f;
-        mesh.localBoundsCenter[1] = 0.0f;
-        mesh.localBoundsCenter[2] = 0.0f;
-        mesh.localBoundsRadius = 0.8660254f;
-        if (!uploadMeshBuffers(vertices, indices, mesh))
-        {
-            outScene.reset();
-            return false;
-        }
         outScene.meshes.pushBack(std::move(mesh));
     }
 
