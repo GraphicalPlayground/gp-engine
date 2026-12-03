@@ -10,6 +10,8 @@
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "memory/pointers/UniquePtr.hpp"
 #include "RDGBase.hpp"
+#include "resources/Buffer.hpp"
+#include "resources/BufferDesc.hpp"
 #include "resources/Texture.hpp"
 #include "resources/TextureDesc.hpp"
 #include "sync/TransitionDesc.hpp"
@@ -70,10 +72,11 @@ struct RDGTransientPlacement
     RDGTransientPlacement* outPlacements
 ) noexcept;
 
-/// @brief Persistent cache of placed transient textures and the RHI heaps behind them.
-/// @details Owned by `RDGResourcePool`. A placed texture is keyed by descriptor and placement, so a stable graph
-///          reuses the same RHI texture every frame and only the aliasing barriers change hands. Each entry is handed
-///          out at most once per compile; a second node with the same key gets its own RHI texture over the same
+/// @brief Persistent cache of placed transient textures and buffers, and the RHI heaps behind them.
+/// @details Owned by `RDGResourcePool`. A placed resource is keyed by descriptor and placement, so a stable graph
+///          reuses the same RHI resource every frame and only the aliasing barriers change hands. Textures and buffers
+///          share the heaps. Each entry is handed out at most once per compile; a second node with the same key gets
+///          its own RHI resource over the same
 ///          bytes, and the acquire names the first one as an overlap.
 class GP_RDG_API RDGTransientAllocator final
 {
@@ -122,6 +125,13 @@ public:
     [[nodiscard]] bool
         getRequirements(const rhi::resource::TextureDesc& desc, RDGTransientInterval& inOutInterval) noexcept;
 
+    /// @brief Fills `inOutInterval.size` and `.alignment` for a buffer of descriptor `desc`.
+    /// @param[in] desc Buffer descriptor.
+    /// @param[in,out] inOutInterval Interval whose footprint is written.
+    /// @return False if the backend cannot place the buffer (CPU-written buffers never can).
+    [[nodiscard]] bool
+        getRequirements(const rhi::resource::BufferDesc& desc, RDGTransientInterval& inOutInterval) noexcept;
+
     /// @brief Returns the cached placed texture for `desc` at `placement`, creating it on a miss.
     /// @param[in] desc Texture descriptor.
     /// @param[in] name Debug name used when a texture is created.
@@ -139,6 +149,24 @@ public:
     /// @param[in] entry Entry index.
     /// @return Texture pointer.
     [[nodiscard]] rhi::resource::Texture* getTexture(gp::UInt32 entry) const noexcept;
+
+    /// @brief Returns the cached placed buffer for `desc` at `placement`, creating it on a miss.
+    /// @param[in] desc Buffer descriptor.
+    /// @param[in] name Debug name used when a buffer is created.
+    /// @param[in] placement Heap and offset chosen by `packTransientIntervals()`.
+    /// @param[in] requirements Size and alignment of the buffer.
+    /// @return Entry index, or `kInvalidEntry` if the backend rejected the placement.
+    [[nodiscard]] gp::UInt32 acquireBuffer(
+        const rhi::resource::BufferDesc& desc,
+        gp::StringView name,
+        const RDGTransientPlacement& placement,
+        const RDGTransientInterval& requirements
+    ) noexcept;
+
+    /// @brief Returns the RHI buffer of `entry`.
+    /// @param[in] entry Entry index.
+    /// @return Buffer pointer (null for a texture entry).
+    [[nodiscard]] rhi::resource::Buffer* getBuffer(gp::UInt32 entry) const noexcept;
 
     /// @brief Returns the placement of `entry`.
     /// @param[in] entry Entry index.
@@ -164,7 +192,7 @@ public:
     /// @param[in] entry Entry discarded.
     void markDiscarded(gp::UInt32 entry) noexcept;
 
-    /// @brief Returns the number of cached placed textures.
+    /// @brief Returns the number of cached placed resources (textures and buffers).
     /// @return Entry count.
     [[nodiscard]] gp::UInt32 getPlacedTextureCount() const noexcept;
 
@@ -173,11 +201,31 @@ public:
     [[nodiscard]] gp::UInt32 getHeapCount() const noexcept;
 
 private:
-    /// @brief One placed texture and the key it was created for.
+    struct Entry;
+
+    /// @brief Claims the entry created for `key` at `placement` that this compile has not handed out yet.
+    /// @param[in] key Entry carrying the descriptor to match (`desc` or `bufferDesc`).
+    /// @param[in] isBuffer True to match buffer entries on `bufferDesc`, false for texture entries on `desc`.
+    /// @param[in] placement Heap and offset.
+    /// @return Entry index, or `kInvalidEntry` on a miss.
+    [[nodiscard]] gp::UInt32
+        claimCachedEntry(const Entry& key, bool isBuffer, const RDGTransientPlacement& placement) noexcept;
+
+    /// @brief Stores a freshly created entry, marked as handed out this compile.
+    /// @param[in,out] entry Entry with its resource set; moved from.
+    /// @param[in] placement Heap and offset.
+    /// @param[in] requirements Size and alignment.
+    /// @return Entry index.
+    [[nodiscard]] gp::UInt32
+        pushEntry(Entry&& entry, const RDGTransientPlacement& placement, const RDGTransientInterval& requirements);
+
+    /// @brief One placed texture or buffer and the key it was created for (exactly one of the references is set).
     struct Entry
     {
         rhi::resource::TextureDesc desc{};
         rhi::resource::TextureRef texture{};
+        rhi::resource::BufferDesc bufferDesc{};
+        rhi::resource::BufferRef buffer{};
         RDGTransientPlacement placement{};
         gp::UInt64 size{ 0u };
         gp::UInt64 alignment{ 1u };

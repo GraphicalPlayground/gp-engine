@@ -7,6 +7,7 @@
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
 #include "RDGCompiler.hpp"
+#include "resources/BufferCreateDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include <new>   // IWYU pragma: keep
 
@@ -169,7 +170,7 @@ gp::UInt32 RDGTransientAllocator::endFrame() noexcept
 
 void RDGTransientAllocator::shutdown() noexcept
 {
-    // Textures first: they must be released before the heap memory they are bound to.
+    // Resources first: they must be released before the heap memory they are bound to.
     m_entries.clear();
     m_rhiAllocator.reset();
 }
@@ -208,7 +209,7 @@ bool RDGTransientAllocator::getRequirements(
 {
     for (const Entry& entry: m_entries)
     {
-        if (entry.desc == desc)
+        if (entry.texture.isValid() && entry.desc == desc)
         {
             inOutInterval.size = entry.size;
             inOutInterval.alignment = entry.alignment;
@@ -235,29 +236,69 @@ gp::UInt32 RDGTransientAllocator::acquireTexture(
     const RDGTransientInterval& requirements
 ) noexcept
 {
+    Entry entry{};
+    entry.desc = desc;
+    const gp::UInt32 cached = claimCachedEntry(entry, false, placement);
+    if (cached != kInvalidEntry)
+    {
+        return cached;
+    }
+    const rhi::resource::TextureCreateDesc createDesc(desc, rhi::sync::ResourceAccess::Unknown, name);
+    entry.texture = m_rhiAllocator->createTexture(createDesc, placement.heapIndex, placement.offset);
+    if (!entry.texture.isValid())
+    {
+        return kInvalidEntry;
+    }
+    return pushEntry(std::move(entry), placement, requirements);
+}
+
+gp::UInt32 RDGTransientAllocator::acquireBuffer(
+    const rhi::resource::BufferDesc& desc,
+    const gp::StringView name,
+    const RDGTransientPlacement& placement,
+    const RDGTransientInterval& requirements
+) noexcept
+{
+    Entry entry{};
+    entry.bufferDesc = desc;
+    const gp::UInt32 cached = claimCachedEntry(entry, true, placement);
+    if (cached != kInvalidEntry)
+    {
+        return cached;
+    }
+    const rhi::resource::BufferCreateDesc createDesc(name, desc);
+    entry.buffer = m_rhiAllocator->createBuffer(createDesc, placement.heapIndex, placement.offset);
+    if (!entry.buffer.isValid())
+    {
+        return kInvalidEntry;
+    }
+    return pushEntry(std::move(entry), placement, requirements);
+}
+
+gp::UInt32 RDGTransientAllocator::claimCachedEntry(
+    const Entry& key, const bool isBuffer, const RDGTransientPlacement& placement
+) noexcept
+{
     for (gp::UInt32 i = 0u; i < static_cast<gp::UInt32>(m_entries.size()); ++i)
     {
         Entry& entry = m_entries[i];
+        const bool isSameKey = isBuffer ? (entry.buffer.isValid() && entry.bufferDesc == key.bufferDesc)
+                                        : (entry.texture.isValid() && entry.desc == key.desc);
         if (entry.compileSerial != m_compileSerial && entry.placement.heapIndex == placement.heapIndex &&
-            entry.placement.offset == placement.offset && entry.desc == desc)
+            entry.placement.offset == placement.offset && isSameKey)
         {
             entry.compileSerial = m_compileSerial;
             entry.lastUsedFrame = m_currentFrame;
             return i;
         }
     }
+    return kInvalidEntry;
+}
 
-    const rhi::resource::TextureCreateDesc createDesc(desc, rhi::sync::ResourceAccess::Unknown, name);
-    rhi::resource::TextureRef texture =
-        m_rhiAllocator->createTexture(createDesc, placement.heapIndex, placement.offset);
-    if (!texture.isValid())
-    {
-        return kInvalidEntry;
-    }
-
-    Entry entry{};
-    entry.desc = desc;
-    entry.texture = std::move(texture);
+gp::UInt32 RDGTransientAllocator::pushEntry(
+    Entry&& entry, const RDGTransientPlacement& placement, const RDGTransientInterval& requirements
+)
+{
     entry.placement = placement;
     entry.size = requirements.size;
     entry.alignment = requirements.alignment;
@@ -270,6 +311,36 @@ gp::UInt32 RDGTransientAllocator::acquireTexture(
 rhi::resource::Texture* RDGTransientAllocator::getTexture(const gp::UInt32 entry) const noexcept
 {
     return m_entries[entry].texture.get();
+}
+
+rhi::resource::Buffer* RDGTransientAllocator::getBuffer(const gp::UInt32 entry) const noexcept
+{
+    return m_entries[entry].buffer.get();
+}
+
+bool RDGTransientAllocator::getRequirements(
+    const rhi::resource::BufferDesc& desc, RDGTransientInterval& inOutInterval
+) noexcept
+{
+    for (const Entry& entry: m_entries)
+    {
+        if (entry.buffer.isValid() && entry.bufferDesc == desc)
+        {
+            inOutInterval.size = entry.size;
+            inOutInterval.alignment = entry.alignment;
+            return true;
+        }
+    }
+    if (!m_rhiAllocator.isValid())
+    {
+        return false;
+    }
+    const rhi::resource::BufferCreateDesc createDesc("TransientProbe", desc);
+    const rhi::allocator::TransientAllocationRequirements requirements =
+        m_rhiAllocator->getBufferRequirements(createDesc);
+    inOutInterval.size = requirements.size;
+    inOutInterval.alignment = requirements.alignment;
+    return requirements.size != 0u;
 }
 
 RDGTransientPlacement RDGTransientAllocator::getPlacement(const gp::UInt32 entry) const noexcept
@@ -309,12 +380,19 @@ rhi::sync::TransientAliasingInfo
         if (i != entry && other.hasDiscarded && other.placement.heapIndex == acquired.placement.heapIndex &&
             areBytesOverlapping(acquired.placement.offset, acquired.size, other.placement.offset, other.size))
         {
-            ::new (overlaps + written++) rhi::sync::TransientAliasingOverlap(other.texture.get());
+            if (other.texture.isValid())
+            {
+                ::new (overlaps + written++) rhi::sync::TransientAliasingOverlap(other.texture.get());
+            }
+            else
+            {
+                ::new (overlaps + written++) rhi::sync::TransientAliasingOverlap(other.buffer.get());
+            }
         }
     }
-    return rhi::sync::TransientAliasingInfo::acquire(
-        acquired.texture.get(), gp::ConstVectorView<rhi::sync::TransientAliasingOverlap>(overlaps, overlapCount)
-    );
+    const gp::ConstVectorView<rhi::sync::TransientAliasingOverlap> overlapView(overlaps, overlapCount);
+    return acquired.texture.isValid() ? rhi::sync::TransientAliasingInfo::acquire(acquired.texture.get(), overlapView)
+                                      : rhi::sync::TransientAliasingInfo::acquire(acquired.buffer.get(), overlapView);
 }
 
 void RDGTransientAllocator::markDiscarded(const gp::UInt32 entry) noexcept
