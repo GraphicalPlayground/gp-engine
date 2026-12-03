@@ -730,11 +730,14 @@ TEST(SetTest, SelfAliasingInsert_ElementFromOwnStorageAcrossRehash)
     EXPECT_EQ(set.growthLeft(), 0u);
 
     // Aliasing view into an existing slot's SSO buffer while triggering growth on a distinct slice
+    // (prefixSlice dangles once rehash frees the old slot array)
     const gp::String& existingElem = *set.begin();
+    const gp::String expectedPrefix(existingElem.data(), existingElem.size() - 1u);
     const gp::StringView prefixSlice(existingElem.data(), existingElem.size() - 1u);
     const gp::Set<gp::String>::InsertResult inserted = set.insert(prefixSlice);
     ASSERT_TRUE(inserted.second);
-    EXPECT_EQ(*inserted.first, prefixSlice);
+    ASSERT_NE(inserted.first, set.end());
+    EXPECT_EQ(*inserted.first, expectedPrefix);
     EXPECT_EQ(set.size(), maxBeforeGrow + 1u);
 }
 
