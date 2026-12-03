@@ -3,9 +3,10 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "threading/jobs/JobSystem.hpp"
+#include "maths/base/Bitwise.hpp"
 #include "memory/allocators/FiberScratchAllocator.hpp"
 #include "memory/Memory.hpp"
-#include "platforms/base/system/Time.hpp"
+#include "platforms/base/system/Futex.hpp"
 #include "threading/Fences.hpp"
 #include "threading/jobs/ParallelFor.hpp"
 #include "threading/sync/JobWaitNode.hpp"
@@ -242,10 +243,11 @@ JobSystemResult JobSystem::initialize(const JobSystemDesc& desc) noexcept
     m_largeFiberCount = desc.largeFiberCount;
     m_spinIterationsBeforeYield = desc.spinIterationsBeforeYield;
     m_yieldIterationsBeforeSleep = desc.yieldIterationsBeforeSleep;
-    m_idleSleepNanoseconds = (desc.idleSleepNanoseconds == 0ULL) ? 50'000ULL : desc.idleSleepNanoseconds;
+    m_idleSleepNanoseconds =
+        (desc.idleSleepNanoseconds == 0ULL) ? gp::platform::kInfiniteFutexTimeoutNs : desc.idleSleepNanoseconds;
 
     m_sleepingWorkerMask.store(0ULL, gp::MemoryOrder::Relaxed);
-    m_workAvailableEpoch.store(0ULL, gp::MemoryOrder::Relaxed);
+    m_workAvailableEpoch.store(0u, gp::MemoryOrder::Relaxed);
     m_shouldShutdown.store(0u, gp::MemoryOrder::Relaxed);
     m_totalJobsDispatched.store(0ULL, gp::MemoryOrder::Relaxed);
     m_totalJobsExecuted.store(0ULL, gp::MemoryOrder::Relaxed);
@@ -755,38 +757,31 @@ void JobSystem::wakeSleepingWorkers(const gp::UInt32 maxWorkersToWake) noexcept
         return;
     }
 
-    m_workAvailableEpoch.fetchAdd(1ULL, gp::MemoryOrder::Release);
-
-    gp::UInt64 mask = m_sleepingWorkerMask.load(gp::MemoryOrder::Acquire);
+    // Seq-cst pairs with the parking worker's fence: either it sees the new epoch and stays awake, or this load sees
+    // its sleeping bit and wakes it. A worker between the two still cannot sleep: the futex re-compares the epoch.
+    m_workAvailableEpoch.fetchAdd(1u, gp::MemoryOrder::SeqCst);
+    const gp::UInt64 mask = m_sleepingWorkerMask.load(gp::MemoryOrder::SeqCst);
     if (mask == 0ULL) [[likely]]
     {
         return;
     }
 
-    if (maxWorkersToWake >= m_workerThreadCount)
+    const gp::UInt32 sleeping = static_cast<gp::UInt32>(gp::math::countBits(mask));
+    if (maxWorkersToWake >= sleeping)
     {
-        (void)m_sleepingWorkerMask.exchange(0ULL, gp::MemoryOrder::AcqRel);
+        gp::platform::Futex::wakeAll(m_workAvailableEpoch);
         return;
     }
-
-    gp::UInt32 woken = 0u;
-    while (mask != 0ULL && woken < maxWorkersToWake)
+    for (gp::UInt32 i = 0u; i < maxWorkersToWake; ++i)
     {
-        // Isolate and clear the lowest set bit to wake one sleeping worker.
-        const gp::UInt64 lowestBit = mask & (~mask + 1ULL);
-        const gp::UInt64 prev = m_sleepingWorkerMask.fetchAnd(~lowestBit, gp::MemoryOrder::AcqRel);
-        if ((prev & lowestBit) != 0ULL)
-        {
-            ++woken;
-        }
-        mask = prev & ~lowestBit;
+        gp::platform::Futex::wakeOne(m_workAvailableEpoch);
     }
 }
 
 void JobSystem::wakeAllWorkers() noexcept
 {
-    m_workAvailableEpoch.fetchAdd(1ULL, gp::MemoryOrder::Release);
-    (void)m_sleepingWorkerMask.exchange(0ULL, gp::MemoryOrder::AcqRel);
+    m_workAvailableEpoch.fetchAdd(1u, gp::MemoryOrder::SeqCst);
+    gp::platform::Futex::wakeAll(m_workAvailableEpoch);
 }
 
 bool JobSystem::hasAnyPendingWorkApprox() const noexcept
@@ -1426,7 +1421,7 @@ void JobSystem::workerThreadLoop(WorkerSlot& slot) noexcept
         }
         else
         {
-            const gp::UInt64 observedEpoch = m_workAvailableEpoch.load(gp::MemoryOrder::Acquire);
+            const gp::UInt32 observedEpoch = m_workAvailableEpoch.load(gp::MemoryOrder::Acquire);
             m_sleepingWorkerMask.fetchOr(workerBit, gp::MemoryOrder::AcqRel);
             atomicThreadFence(gp::MemoryOrder::SeqCst);
 
@@ -1438,10 +1433,8 @@ void JobSystem::workerThreadLoop(WorkerSlot& slot) noexcept
                 continue;
             }
 
-            if ((m_sleepingWorkerMask.load(gp::MemoryOrder::Acquire) & workerBit) != 0ULL)
-            {
-                gp::platform::Time::sleepNanoseconds(m_idleSleepNanoseconds);
-            }
+            // Returns at once if any publication advanced the epoch since `observedEpoch` (no lost wakeup).
+            (void)gp::platform::Futex::waitOnAddress(m_workAvailableEpoch, observedEpoch, m_idleSleepNanoseconds);
 
             m_sleepingWorkerMask.fetchAnd(~workerBit, gp::MemoryOrder::Release);
         }
