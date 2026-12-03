@@ -528,6 +528,18 @@ sync::RenderQueryPoolRef
     return sync::RenderQueryPoolRef(new DefaultRenderQueryPool(queryType, this, numQueries));
 }
 
+bool DynamicRHI::getRenderQueryRawResult(
+    sync::RenderQuery* const renderQuery, gp::UInt64& outResult, const bool wait, const gp::UInt32 gpuIndex
+) noexcept
+{
+    return getRenderQueryResult(renderQuery, outResult, wait, gpuIndex);
+}
+
+gp::Float64 DynamicRHI::getTimestampPeriodNanoseconds() const noexcept
+{
+    return 1000.0;
+}
+
 void DynamicRHI::writeGPUFenceTopOfPipe(command::CommandListBase& cmdList, sync::GPUFence* const fence) noexcept
 {
     if (cmdList.isBottomOfPipe())

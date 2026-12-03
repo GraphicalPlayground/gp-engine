@@ -640,6 +640,22 @@ public:
         sync::RenderQuery* renderQuery, gp::UInt64& outResult, bool wait, gp::UInt32 gpuIndex = 0u
     ) noexcept = 0;
 
+    /// @brief Reads the raw, backend-native result of `renderQuery` (for timestamps, unscaled GPU clock ticks).
+    /// @details Preserves sub-microsecond resolution for cross-queue GPU timeline views; convert tick deltas to
+    ///          nanoseconds using `getTimestampPeriodNanoseconds()`. Defaults to `getRenderQueryResult()`.
+    /// @param[in] renderQuery Target query.
+    /// @param[out] outResult Receives raw tick count (or occlusion sample count).
+    /// @param[in] wait True to block until available.
+    /// @param[in] gpuIndex Multi-GPU node index (`0` default).
+    /// @return True when available.
+    [[nodiscard]] virtual bool getRenderQueryRawResult(
+        sync::RenderQuery* renderQuery, gp::UInt64& outResult, bool wait, gp::UInt32 gpuIndex = 0u
+    ) noexcept;
+
+    /// @brief Returns the duration of one raw GPU timestamp tick in nanoseconds.
+    /// @return Nanoseconds per tick (defaults to `1000.0`, i.e., microsecond ticks).
+    [[nodiscard]] virtual gp::Float64 getTimestampPeriodNanoseconds() const noexcept;
+
     /// @brief Hook invoked at the top of the pipe when a `writeGPUFence` command is recorded.
     /// @param[in,out] cmdList Active command list.
     /// @param[in] fence Target GPU fence.
