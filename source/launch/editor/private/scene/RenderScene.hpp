@@ -9,7 +9,7 @@
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/Texture.hpp"               // IWYU pragma: keep
-#include "SandboxScene.hpp"
+#include "SandboxScene.hpp"                    // IWYU pragma: keep
 #include "SceneRenderView.hpp"                 // IWYU pragma: keep
 
 namespace gp::editor
@@ -32,9 +32,16 @@ struct RenderMesh
 
     /// @brief Index into `RenderScene::materials`.
     gp::UInt32 materialIndex{ 0u };
+
+    /// @brief Object-space bounding sphere center derived from vertex positions.
+    gp::Float32 localBoundsCenter[3]{ 0.0f, 0.0f, 0.0f };
+
+    /// @brief Object-space bounding sphere radius enclosing all vertices.
+    gp::Float32 localBoundsRadius{ 0.0f };
 };
 
-/// @brief Minimal glTF metallic-roughness material: base color, metallic / roughness, and the alpha-mask cutoff.
+/// @brief glTF metallic-roughness PBR material: base color, metallic/roughness, normal, occlusion, emissive, alpha
+/// mask.
 struct RenderMaterial
 {
     /// @brief Linear RGBA multiplier applied to the base color texture.
@@ -52,6 +59,25 @@ struct RenderMaterial
     /// @brief Index into `RenderScene::textures` of the metallic (B) / roughness (G) texture (white when absent).
     gp::UInt32 metallicRoughnessTextureIndex{ 0u };
 
+    /// @brief Index into `RenderScene::textures` of the tangent-space normal map (`kFlatNormalTextureIndex` when
+    /// absent).
+    gp::UInt32 normalTextureIndex{ 1u };
+
+    /// @brief Tangent-space normal X/Y scale (glTF default `1`).
+    gp::Float32 normalScale{ 1.0f };
+
+    /// @brief Index into `RenderScene::textures` of the baked AO texture in R (`kWhiteTextureIndex` when absent).
+    gp::UInt32 occlusionTextureIndex{ 0u };
+
+    /// @brief Baked ambient occlusion strength in `[0, 1]` (glTF default `1`).
+    gp::Float32 occlusionStrength{ 1.0f };
+
+    /// @brief Linear RGB emissive factor (already scaled by `KHR_materials_emissive_strength`).
+    gp::Float32 emissiveFactor[3]{ 0.0f, 0.0f, 0.0f };
+
+    /// @brief Index into `RenderScene::textures` of the emissive texture (`kWhiteTextureIndex` when absent).
+    gp::UInt32 emissiveTextureIndex{ 0u };
+
     /// @brief Alpha below which fragments are discarded (`0` = opaque / blend materials, nothing is clipped).
     gp::Float32 alphaCutoff{ 0.0f };
 };
@@ -65,6 +91,9 @@ struct RenderScene
 {
     /// @brief Slot of the 1x1 white texture every loader inserts first, used by untextured materials.
     static constexpr gp::UInt32 kWhiteTextureIndex = 0u;
+
+    /// @brief Slot of the 1x1 flat tangent-space normal texture `(128, 128, 255, 255)` inserted second.
+    static constexpr gp::UInt32 kFlatNormalTextureIndex = 1u;
 
     /// @brief Releases every GPU resource and empties all arrays.
     void reset() noexcept
@@ -92,8 +121,8 @@ struct RenderScene
     /// @brief Shader-readable textures referenced by the `RenderMaterial` texture indices.
     gp::Vector<gp::rhi::resource::TextureRef> textures{};
 
-    /// @brief Column-major world matrix of each instance.
-    gp::Vector<OrbitMat4> worldTransforms{};
+    /// @brief Row-major world transform matrix of each instance.
+    gp::Vector<gp::math::Matrix4x4F> worldTransforms{};
 
     /// @brief Mesh drawn by each instance, parallel to `worldTransforms`.
     gp::Vector<gp::UInt32> instanceMeshIndices{};
