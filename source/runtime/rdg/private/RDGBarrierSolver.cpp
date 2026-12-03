@@ -11,6 +11,7 @@
 #include "RDGPass.hpp"
 #include "RDGResourcePool.hpp"
 #include "RDGResources.hpp"
+#include "RDGTransientAllocator.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "SubresourceStateTracker.hpp"
@@ -384,6 +385,85 @@ struct TrackerArray final
     return RDGCompileStatus::Success;
 }
 
+/// @brief Packs every aliasable transient texture onto the transient heaps and binds the placed RHI textures.
+/// @details A texture is aliasable when a live pass uses it, it is `Transient` (not extracted), has no declared final
+///          state, and no async compute pass touches it. Its lifetime runs from its first pass to `discardOrder`, the
+///          graphics pass (or epilogue) whose prologue discards it. Textures that fit no heap, or that the backend
+///          rejects, stay unbound and fall back to committed pooled textures in `leasePhysicalResources()`.
+/// @note shortcut: async-touched textures are pinned to committed memory instead of extending their lifetime to the
+///       whole frame on the heap; switch once async-heavy frames show it costs real VRAM.
+[[nodiscard]] RDGCompileStatus placeTransientTextures(
+    const RDGStageBInput& input,
+    RDGTransientAllocator& allocator,
+    gp::memory::IAllocator& arena,
+    const bool* const isUsed,
+    const bool* const isAsyncTouched,
+    const gp::UInt32* const firstOrder,
+    const gp::UInt32* const discardOrder
+) noexcept
+{
+    const auto isAliasable = [&input, isUsed, isAsyncTouched](const gp::UInt32 index) -> bool
+    {
+        const RDGTextureNode& node = input.textures[index];
+        return isUsed[index] && !isAsyncTouched[index] && node.lifetime == RDGResourceLifetime::Transient &&
+               node.physicalTexture == nullptr && node.finalAccess == rhi::sync::ResourceAccess::Unknown;
+    };
+
+    gp::UInt32 candidateCount = 0u;
+    for (gp::UInt32 i = 0u; i < input.textureCount; ++i)
+    {
+        candidateCount += isAliasable(i) ? 1u : 0u;
+    }
+    gp::UInt32* candidates = nullptr;
+    RDGTransientInterval* intervals = nullptr;
+    RDGTransientPlacement* placements = nullptr;
+    if (!allocateArray(arena, candidateCount, candidates) || !allocateArray(arena, candidateCount, intervals) ||
+        !allocateArray(arena, candidateCount, placements))
+    {
+        return RDGCompileStatus::OutOfMemory;
+    }
+
+    gp::UInt32 count = 0u;
+    for (gp::UInt32 i = 0u; i < input.textureCount; ++i)
+    {
+        if (!isAliasable(i))
+        {
+            continue;
+        }
+        RDGTransientInterval interval{ .firstOrder = firstOrder[i], .lastOrder = discardOrder[i] };
+        if (allocator.getRequirements(input.textures[i].desc, interval))
+        {
+            candidates[count] = i;
+            ::new (intervals + count) RDGTransientInterval(interval);
+            ++count;
+        }
+    }
+    if (!packTransientIntervals(
+            gp::ConstVectorView<RDGTransientInterval>(intervals, count), allocator.getHeapSize(), arena, placements
+        ))
+    {
+        return RDGCompileStatus::OutOfMemory;
+    }
+
+    for (gp::UInt32 c = 0u; c < count; ++c)
+    {
+        if (placements[c].heapIndex == kInvalidTransientHeap)
+        {
+            continue;
+        }
+        RDGTextureNode& node = input.textures[candidates[c]];
+        const gp::UInt32 entry = allocator.acquireTexture(node.desc, node.name.baseView(), placements[c], intervals[c]);
+        if (entry == RDGTransientAllocator::kInvalidEntry)
+        {
+            continue;
+        }
+        node.physicalTexture = allocator.getTexture(entry);
+        node.transientEntry = entry;
+        node.initialAccess = rhi::sync::ResourceAccess::Discard;
+    }
+    return RDGCompileStatus::Success;
+}
+
 /// @brief Creates the physical SRV/UAV of every view node whose parent resource is physically resolved.
 [[nodiscard]] RDGCompileStatus
     createPhysicalViews(const RDGStageBInput& input, rhi::command::CommandListBase& cmdList) noexcept
@@ -493,12 +573,13 @@ void retireTransition(
     const rhi::sync::PipelineStage dstPipeline,
     rhi::sync::Transition*& outTransition,
     gp::ConstVectorView<rhi::sync::TransitionInfo>& outInfos,
-    gp::UInt32& inOutTransitionCount
+    gp::UInt32& inOutTransitionCount,
+    const gp::ConstVectorView<rhi::sync::TransientAliasingInfo> aliasingInfos = {}
 ) noexcept
 {
     outInfos = gp::ConstVectorView<rhi::sync::TransitionInfo>(infos, count);
     const rhi::sync::TransitionCreateInfo createInfo(
-        srcPipeline, dstPipeline, rhi::sync::TransitionCreateFlags::None, outInfos
+        srcPipeline, dstPipeline, rhi::sync::TransitionCreateFlags::None, outInfos, aliasingInfos
     );
     outTransition = rhi::sync::TransitionController::create(createInfo);
     if (outTransition == nullptr)
@@ -509,10 +590,14 @@ void retireTransition(
     return RDGCompileStatus::Success;
 }
 
+/// @brief Scratch batch of transient acquire/discard entries riding on a prologue or the epilogue.
+using AliasingInfoScratch = ArenaScratch<rhi::sync::TransientAliasingInfo>;
+
 /// @brief Copies the scratch batch into an exact arena slice and creates its single-queue `Transition` on `pipeline`
-///        (none when empty).
+///        (none when both the batch and `aliasScratch` are empty).
 [[nodiscard]] RDGCompileStatus commitBatch(
     TransitionInfoScratch& scratch,
+    AliasingInfoScratch& aliasScratch,
     gp::memory::IAllocator& arena,
     const rhi::sync::PipelineStage pipeline,
     rhi::sync::Transition*& outTransition,
@@ -522,19 +607,21 @@ void retireTransition(
 {
     outTransition = nullptr;
     outInfos = {};
-    if (scratch.hasFailed())
+    if (scratch.hasFailed() || aliasScratch.hasFailed())
     {
         return RDGCompileStatus::OutOfMemory;
     }
 
     const gp::UInt32 count = scratch.getCount();
-    if (count == 0u)
+    const gp::UInt32 aliasCount = aliasScratch.getCount();
+    if (count == 0u && aliasCount == 0u)
     {
         return RDGCompileStatus::Success;
     }
 
     rhi::sync::TransitionInfo* const infos = allocateInfoSlice(arena, count);
-    if (infos == nullptr)
+    rhi::sync::TransientAliasingInfo* aliasInfos = nullptr;
+    if ((count != 0u && infos == nullptr) || !allocateArray(arena, aliasCount, aliasInfos))
     {
         return RDGCompileStatus::OutOfMemory;
     }
@@ -542,8 +629,22 @@ void retireTransition(
     {
         ::new (infos + i) rhi::sync::TransitionInfo(scratch.getData()[i]);
     }
+    for (gp::UInt32 i = 0u; i < aliasCount; ++i)
+    {
+        ::new (aliasInfos + i) rhi::sync::TransientAliasingInfo(aliasScratch.getData()[i]);
+    }
     scratch.clear();
-    return createBatchTransition(infos, count, pipeline, pipeline, outTransition, outInfos, inOutTransitionCount);
+    aliasScratch.clear();
+    return createBatchTransition(
+        infos,
+        count,
+        pipeline,
+        pipeline,
+        outTransition,
+        outInfos,
+        inOutTransitionCount,
+        gp::ConstVectorView<rhi::sync::TransientAliasingInfo>(aliasInfos, aliasCount)
+    );
 }
 
 /// @brief Turns the consumer's deferred entries into one split `Transition` per distinct begin pass.
@@ -796,6 +897,8 @@ RDGCompileStatus compileGraphStageB(
     graph.epilogueTransitionInfos = {};
     graph.mergedPassCount = 0u;
     graph.asyncComputePassCount = 0u;
+    graph.transientRequestedBytes = 0u;
+    graph.transientAliasedBytes = 0u;
     for (gp::UInt32 i = 0u; i < input.passCount; ++i)
     {
         input.passes[i].prologueTransitionInfos = {};
@@ -828,6 +931,30 @@ RDGCompileStatus compileGraphStageB(
         ::new (pendingReads + slot) PendingRead{};
     }
 
+    // Texture lifetimes in compiled order drive transient aliasing: acquire at the first pass, discard at
+    // `discardOrder`, the first graphics pass after the last use (or the epilogue).
+    gp::UInt32* firstOrder = nullptr;
+    gp::UInt32* lastOrder = nullptr;
+    gp::UInt32* discardOrder = nullptr;
+    gp::UInt32* nextHomeOrder = nullptr;
+    bool* isAsyncTouched = nullptr;
+    bool* hasAliasingOps = nullptr;
+    if (!allocateArray(frameArena, input.textureCount, firstOrder) ||
+        !allocateArray(frameArena, input.textureCount, lastOrder) ||
+        !allocateArray(frameArena, input.textureCount, discardOrder) ||
+        !allocateArray(frameArena, input.textureCount, isAsyncTouched) ||
+        !allocateArray(frameArena, graph.livePassCount + 1u, nextHomeOrder) ||
+        !allocateArray(frameArena, graph.livePassCount + 1u, hasAliasingOps))
+    {
+        return RDGCompileStatus::OutOfMemory;
+    }
+    for (gp::UInt32 i = 0u; i < input.textureCount; ++i)
+    {
+        firstOrder[i] = kInvalidPassOrder;
+        lastOrder[i] = 0u;
+        isAsyncTouched[i] = false;
+    }
+
     // Only resources touched by a live pass get physical memory, views, and state tracking.
     gp::UInt32 totalReadCount = 0u;
     for (gp::UInt32 order = 0u; order < graph.livePassCount; ++order)
@@ -835,17 +962,88 @@ RDGCompileStatus compileGraphStageB(
         const RDGPassNode& pass = input.passes[graph.passOrder[order]];
         readBase[graph.passOrder[order]] = totalReadCount;
         totalReadCount += static_cast<gp::UInt32>(pass.reads.size());
-        for (const RDGResourceAccessEdge& edge: pass.reads)
+        const auto markUsed = [&](const RDGResourceAccessEdge& edge) -> void
         {
             isUsed[getResourceSlot(input, edge)] = true;
+            if (edge.resourceKind == RDGResourceKind::Texture)
+            {
+                const gp::UInt32 index = edge.resourceIndex;
+                firstOrder[index] = (firstOrder[index] == kInvalidPassOrder) ? order : firstOrder[index];
+                lastOrder[index] = order;
+                isAsyncTouched[index] = isAsyncTouched[index] || pass.pipeline != kHomePipeline;
+            }
+        };
+        for (const RDGResourceAccessEdge& edge: pass.reads)
+        {
+            markUsed(edge);
         }
         for (const RDGResourceAccessEdge& edge: pass.writes)
         {
-            isUsed[getResourceSlot(input, edge)] = true;
+            markUsed(edge);
         }
     }
+    nextHomeOrder[graph.livePassCount] = graph.livePassCount;
+    for (gp::UInt32 order = graph.livePassCount; order-- > 0u;)
+    {
+        const bool isHome = input.passes[graph.passOrder[order]].pipeline == kHomePipeline;
+        nextHomeOrder[order] = isHome ? order : nextHomeOrder[order + 1u];
+        hasAliasingOps[order] = false;
+    }
+    hasAliasingOps[graph.livePassCount] = false;
+    for (gp::UInt32 i = 0u; i < input.textureCount; ++i)
+    {
+        discardOrder[i] = (firstOrder[i] == kInvalidPassOrder) ? kInvalidPassOrder : nextHomeOrder[lastOrder[i] + 1u];
+    }
 
-    RDGCompileStatus status = leasePhysicalResources(input, isUsed, pool, cmdList);
+    RDGTransientAllocator& transientAllocator = pool.getTransientAllocator();
+    RDGCompileStatus status = RDGCompileStatus::Success;
+    if (transientAllocator.beginCompile())
+    {
+        status = placeTransientTextures(
+            input, transientAllocator, frameArena, isUsed, isAsyncTouched, firstOrder, discardOrder
+        );
+        if (status != RDGCompileStatus::Success)
+        {
+            return status;
+        }
+    }
+    const auto isAliased = [&input, isUsed](const gp::UInt32 index) -> bool
+    {
+        return isUsed[index] && input.textures[index].transientEntry != RDGTransientAllocator::kInvalidEntry;
+    };
+
+    // Telemetry: one allocation per aliased texture versus the bytes their heaps actually span.
+    gp::UInt64* heapHighWater = nullptr;
+    const gp::UInt32 heapCount = transientAllocator.getHeapCount();
+    if (!allocateArray(frameArena, heapCount, heapHighWater))
+    {
+        return RDGCompileStatus::OutOfMemory;
+    }
+    for (gp::UInt32 heap = 0u; heap < heapCount; ++heap)
+    {
+        heapHighWater[heap] = 0u;
+    }
+    for (gp::UInt32 i = 0u; i < input.textureCount; ++i)
+    {
+        if (!isAliased(i))
+        {
+            continue;
+        }
+        const gp::UInt32 entry = input.textures[i].transientEntry;
+        const RDGTransientPlacement placement = transientAllocator.getPlacement(entry);
+        const gp::UInt64 end = placement.offset + transientAllocator.getSize(entry);
+        graph.transientRequestedBytes += transientAllocator.getSize(entry);
+        if (placement.heapIndex < heapCount && end > heapHighWater[placement.heapIndex])
+        {
+            heapHighWater[placement.heapIndex] = end;
+        }
+    }
+    for (gp::UInt32 heap = 0u; heap < heapCount; ++heap)
+    {
+        graph.transientAliasedBytes += heapHighWater[heap];
+    }
+
+    status = leasePhysicalResources(input, isUsed, pool, cmdList);
     if (status != RDGCompileStatus::Success)
     {
         return status;
@@ -916,6 +1114,7 @@ RDGCompileStatus compileGraphStageB(
     }
 
     TransitionInfoScratch scratch(frameArena);
+    AliasingInfoScratch aliasScratch(frameArena);
     ArenaScratch<SplitEntry> splitScratch(frameArena);
     ArenaScratch<RDGSplitTransition> splits(frameArena);
     DiffEmitContext emitContext{};
@@ -935,11 +1134,61 @@ RDGCompileStatus compileGraphStageB(
         ));
     };
 
+    // Discards ride on the prologue at `discardOrder`, acquires on the prologue of the first use. Packing keeps the
+    // next occupant of the same bytes strictly after the discard, so every overlap has finished discarding.
+    const auto emitAliasingOps = [&](const gp::UInt32 order) -> RDGCompileStatus
+    {
+        const bool previousAllowSplit = emitContext.allowSamePipelineSplit;
+        emitContext.allowSamePipelineSplit = false;
+        for (gp::UInt32 i = 0u; i < input.textureCount; ++i)
+        {
+            if (!isAliased(i) || discardOrder[i] != order)
+            {
+                continue;
+            }
+            emitContext.target = describeSlot(input, i).target;
+            static_cast<void>(trackers.data[i].transition(
+                rhi::sync::SubresourceRange{},
+                rhi::sync::ResourceAccess::Discard,
+                kHomePipeline,
+                order,
+                RDGEdgeFlags::NoUAVBarrier,
+                &emitDiff,
+                &emitContext
+            ));
+            aliasScratch.push(rhi::sync::TransientAliasingInfo::discard(input.textures[i].physicalTexture));
+            transientAllocator.markDiscarded(input.textures[i].transientEntry);
+        }
+        emitContext.allowSamePipelineSplit = previousAllowSplit;
+
+        for (gp::UInt32 i = 0u; i < input.textureCount; ++i)
+        {
+            if (!isAliased(i) || firstOrder[i] != order)
+            {
+                continue;
+            }
+            const rhi::sync::TransientAliasingInfo acquire =
+                transientAllocator.buildAcquire(input.textures[i].transientEntry, frameArena);
+            if (acquire.resource == nullptr)
+            {
+                return RDGCompileStatus::OutOfMemory;
+            }
+            aliasScratch.push(acquire);
+        }
+        hasAliasingOps[order] = aliasScratch.getCount() != 0u;
+        return RDGCompileStatus::Success;
+    };
+
     for (gp::UInt32 order = 0u; order < graph.livePassCount; ++order)
     {
         const gp::UInt32 passIndex = graph.passOrder[order];
         RDGPassNode& pass = input.passes[passIndex];
         emitContext.consumerOrder = order;
+        status = emitAliasingOps(order);
+        if (status != RDGCompileStatus::Success)
+        {
+            return status;
+        }
         for (gp::UInt32 i = 0u; i < static_cast<gp::UInt32>(pass.reads.size()); ++i)
         {
             solveEdge(pass.reads[i], coalescedReads[readBase[passIndex] + i], pass.pipeline, order);
@@ -950,6 +1199,7 @@ RDGCompileStatus compileGraphStageB(
         }
         status = commitBatch(
             scratch,
+            aliasScratch,
             frameArena,
             pass.pipeline,
             pass.prologueTransition,
@@ -974,9 +1224,15 @@ RDGCompileStatus compileGraphStageB(
     // resources so the pool can record one state. Queue crossings become splits ending before the epilogue.
     emitContext.consumerOrder = graph.livePassCount;
     emitContext.allowSamePipelineSplit = false;
+    status = emitAliasingOps(graph.livePassCount);
+    if (status != RDGCompileStatus::Success)
+    {
+        return status;
+    }
     for (gp::UInt32 slot = 0u; slot < slotCount; ++slot)
     {
-        if (!isUsed[slot])
+        // Aliased textures end discarded on graphics; they have no pool lease to update.
+        if (!isUsed[slot] || (slot < input.textureCount && isAliased(slot)))
         {
             continue;
         }
@@ -1078,7 +1334,8 @@ RDGCompileStatus compileGraphStageB(
     for (gp::UInt32 order = 1u; order < graph.livePassCount; ++order)
     {
         RDGPassNode& pass = input.passes[graph.passOrder[order]];
-        const bool hasBoundaryBarrier = hasSplitBoundary[order] || !isAttachmentSelfBarrierOnly(pass);
+        const bool hasBoundaryBarrier =
+            hasSplitBoundary[order] || hasAliasingOps[order] || !isAttachmentSelfBarrierOnly(pass);
         if (canMergeRasterPasses(input.passes[graph.passOrder[order - 1u]], pass, hasBoundaryBarrier))
         {
             outTransitionCount -= static_cast<gp::UInt32>(pass.prologueTransitionInfos.size());
@@ -1090,7 +1347,13 @@ RDGCompileStatus compileGraphStageB(
     }
 
     return commitBatch(
-        scratch, frameArena, kHomePipeline, graph.epilogueTransition, graph.epilogueTransitionInfos, outTransitionCount
+        scratch,
+        aliasScratch,
+        frameArena,
+        kHomePipeline,
+        graph.epilogueTransition,
+        graph.epilogueTransitionInfos,
+        outTransitionCount
     );
 }
 
