@@ -219,6 +219,7 @@ TEST(VulkanDeviceCapabilitiesTest, PopulateRHIGlobalsFromDeviceSetsLimitsWaveOps
     coreProps.limits.maxComputeSharedMemorySize = 49152u;
     coreProps.limits.maxUniformBufferRange = 65536u;
     coreProps.limits.maxStorageBufferRange = 2147483648u;
+    coreProps.limits.maxBoundDescriptorSets = 32u;
     coreProps.limits.maxPerStageDescriptorSamplers = 1024u;
     coreProps.limits.maxPerStageDescriptorStorageBuffers = 32u;
     coreProps.limits.maxPerStageDescriptorStorageImages = 32u;
@@ -303,10 +304,9 @@ TEST(VulkanDeviceCapabilitiesTest, PopulateRHIGlobalsFromDeviceSetsLimitsWaveOps
     EXPECT_TRUE(globals.supportsAtomicUInt64);
     EXPECT_TRUE(globals.supportsMeshShadersTier0);
     EXPECT_TRUE(globals.supportsMeshShadersTier1);
-    // Hardware reports bindless, but the backend does not consume bindless parameters yet: active flags stay off.
     EXPECT_TRUE(globals.supportsBindless);
-    EXPECT_FALSE(globals.supportsBindlessResources);
-    EXPECT_FALSE(globals.supportsBindlessSamplers);
+    EXPECT_TRUE(globals.supportsBindlessResources);
+    EXPECT_TRUE(globals.supportsBindlessSamplers);
     EXPECT_TRUE(globals.rayTracing.supported);
     EXPECT_TRUE(globals.rayTracing.supportsInlineRayTracing);
     EXPECT_EQ(globals.rayTracing.scratchBufferAlignment, 512u);
