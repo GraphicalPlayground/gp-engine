@@ -3,10 +3,10 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "RDGResourcePool.hpp"
-#include "RDGTransientAllocator.hpp"
-#include "RDGWorkerCommandPool.hpp"
 #include "commands/CommandListBase.hpp"
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
+#include "RDGTransientAllocator.hpp"
+#include "RDGWorkerCommandPool.hpp"
 #include <utility>
 
 namespace gp::rdg
