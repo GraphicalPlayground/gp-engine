@@ -25,12 +25,19 @@ class Texture;
 
 }   // namespace gp::rhi::resource
 
+namespace gp::renderer
+{
+
+struct DeferredRendererSettings;
+
+}   // namespace gp::renderer
+
 namespace gp::editor
 {
 
 struct SandboxScene;
 
-/// @brief Per-frame inputs the editor UI reads (and, for `scene`, edits).
+/// @brief Per-frame inputs the editor UI reads (and, for `scene` and `rendererSettings`, edits).
 struct EditorUIFrame
 {
     /// @brief Frame timing metrics.
@@ -38,6 +45,9 @@ struct EditorUIFrame
 
     /// @brief Scene state edited by the Scene panel.
     SandboxScene* scene{ nullptr };
+
+    /// @brief Live deferred renderer settings edited by the Scene panel (may be `nullptr`).
+    gp::renderer::DeferredRendererSettings* rendererSettings{ nullptr };
 
     /// @brief Main window (VSync and window-mode readouts); may be `nullptr`.
     gp::hal::IWindow* mainWindow{ nullptr };
@@ -171,9 +181,10 @@ private:
     /// @brief Draws the Outliner panel: searchable scene hierarchy with a type column.
     void drawOutlinerPanel() noexcept;
 
-    /// @brief Draws the Scene details panel (camera, rendering, theme accent).
+    /// @brief Draws the Scene details panel (camera, rendering, post-processing, theme accent).
     /// @param[in,out] scene Scene state edited in place.
-    void drawScenePanel(SandboxScene& scene) noexcept;
+    /// @param[in,out] rendererSettings Live deferred renderer settings edited in place (may be `nullptr`).
+    void drawScenePanel(SandboxScene& scene, gp::renderer::DeferredRendererSettings* rendererSettings) noexcept;
 
     /// @brief Draws the Details showcase panel: engine math types edited with the `gp::imgui` property widgets.
     void drawDetailsPanel() noexcept;
