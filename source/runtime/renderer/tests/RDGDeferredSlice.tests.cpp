@@ -1,0 +1,161 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#include "DeferredRenderer.hpp"
+#include "hotreload/RDGPassRegistry.hpp"
+#include "RDGBuilder.hpp"
+#include "RDGHost.hpp"
+#include "RendererTestRHI.hpp"
+#include <gtest/gtest.h>
+
+namespace gp::renderer::tests
+{
+
+namespace
+{
+
+constexpr gp::StringView kFeatureName = "renderer/deferred";
+
+[[nodiscard]] gp::modules::IModule* createDeferredRenderer(
+    gp::memory::Malloc* const hostMalloc, gp::memory::Malloc** const outBoundShadowMalloc
+) noexcept
+{
+    if (outBoundShadowMalloc != nullptr)
+    {
+        *outBoundShadowMalloc = hostMalloc;
+    }
+    return new DeferredRenderer();
+}
+
+void destroyDeferredRenderer(gp::modules::IModule* const module) noexcept
+{
+    delete module;
+}
+
+/// @brief `DeferredRenderer` registered as a static feature module of an `RDGHost`, on the backend named by the
+///        parameter. The null backend presents to a headless swapchain; Vulkan runs without a viewport.
+class RDGDeferredSliceTest : public ::testing::TestWithParam<const char*>
+{
+protected:
+    ValidationRHIScope m_rhi{};
+    gp::rdg::RDGHost m_host;
+    bool m_hasViewport{ false };
+
+    virtual void SetUp() override
+    {
+        if (!m_rhi.initialize(GetParam()))
+        {
+            GTEST_SKIP() << GetParam() << " is unavailable on this host.";
+        }
+        m_hasViewport = gp::StringView(GetParam()) == rhi::kNullRHIModuleName;
+
+        gp::rdg::RDGHostDesc desc{};
+        desc.width = 320u;
+        desc.height = 180u;
+        desc.backBufferFormat = rhi::PixelFormat::B8G8R8A8_UNorm;
+        desc.createViewport = m_hasViewport;
+        ASSERT_TRUE(m_host.initialize(desc));
+        ASSERT_TRUE(m_rhi.getModuleManager().registerStaticModule(
+            kFeatureName, &createDeferredRenderer, &destroyDeferredRenderer
+        ));
+    }
+
+    virtual void TearDown() override
+    {
+        m_host.shutdown();
+        static_cast<void>(m_rhi.getModuleManager().unloadModule(kFeatureName, gp::modules::ModuleShutdownPhase::Exit));
+        m_rhi.shutdown();
+    }
+
+    [[nodiscard]] DeferredRenderer* addRenderer() noexcept
+    {
+        return static_cast<DeferredRenderer*>(m_host.addFeatureModule(m_rhi.getModuleManager(), kFeatureName));
+    }
+
+    [[nodiscard]] static gp::rdg::RDGPassHandle findPass(const gp::rdg::RDGBuilder& builder, const char* const name)
+    {
+        for (gp::UInt32 i = 0u; i < builder.getPassCount(); ++i)
+        {
+            const gp::rdg::RDGPassHandle pass = gp::rdg::RDGPassHandle::make(i, builder.getGraphEpoch());
+            if (builder.getPassNode(pass)->name == gp::Name(name))
+            {
+                return pass;
+            }
+        }
+        return {};
+    }
+};
+
+}   // namespace
+
+TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapchain)
+{
+    DeferredRenderer* const renderer = addRenderer();
+    ASSERT_NE(renderer, nullptr);
+    renderer->getRendererSettings() = DeferredRendererSettings{ 64u, 48u };
+    EXPECT_EQ(m_host.getPassRegistry().getPassCount(gp::rdg::RDGHost::makeFeatureId(kFeatureName)), 1u);
+
+    // `beginFrame()` runs the feature's callback; inspect the graph before the host compiles it for real.
+    gp::rdg::RDGBuilder& builder = m_host.beginFrame();
+    EXPECT_EQ(m_host.getBackBuffer().isValid(), m_hasViewport);
+    ASSERT_EQ(builder.getPassCount(), DeferredRenderer::kPassCount);
+    const gp::rdg::RDGCompileResult result = builder.compile();
+    ASSERT_EQ(result.status, gp::rdg::RDGCompileStatus::Success);
+    EXPECT_EQ(result.livePassCount, DeferredRenderer::kPassCount) << "The swapchain (or NeverCull) keeps every pass.";
+
+    const gp::rdg::RDGPassHandle depthPrePass = findPass(builder, "DepthPrePass");
+    const gp::rdg::RDGPassHandle gbuffer = findPass(builder, "GBuffer");
+    const gp::rdg::RDGPassHandle lightCull = findPass(builder, "LightCull");
+    const gp::rdg::RDGPassHandle lighting = findPass(builder, "DeferredLighting");
+    const gp::rdg::RDGPassHandle tonemap = findPass(builder, "Tonemap");
+    ASSERT_TRUE(depthPrePass.isValid() && gbuffer.isValid() && lightCull.isValid() && lighting.isValid());
+    ASSERT_TRUE(tonemap.isValid());
+
+    const gp::rdg::RDGCompiledGraph& graph = builder.getCompiledGraph();
+    EXPECT_EQ(graph.passOrder[0], depthPrePass.getIndex());
+    EXPECT_EQ(graph.passOrder[DeferredRenderer::kPassCount - 1u], tonemap.getIndex());
+    for (gp::UInt32 slot = 0u; slot < 3u; ++slot)
+    {
+        EXPECT_TRUE(builder.getPassNode(gbuffer)->colorTargets[slot].isValid()) << "G-buffer MRT slot " << slot;
+    }
+    EXPECT_NE(builder.getPassNode(lightCull)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
+    // The light cull only waits for depth, so it can overlap the G-buffer; lighting joins both.
+    EXPECT_FALSE(builder.getPassDependents(gbuffer).contains(lightCull.getIndex()));
+    EXPECT_FALSE(builder.getPassDependents(lightCull).contains(gbuffer.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(gbuffer).contains(lighting.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(lightCull).contains(lighting.getIndex()));
+
+    EXPECT_TRUE(m_host.endFrame(nullptr, m_hasViewport));
+    for (gp::UInt32 frame = 0u; frame < 3u; ++frame)
+    {
+        EXPECT_TRUE(m_host.renderFrame(nullptr, nullptr, nullptr, m_hasViewport)) << "frame " << frame;
+    }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+TEST_P(RDGDeferredSliceTest, HotReloadKeepsSettingsAndKeepsRendering)
+{
+    DeferredRenderer* const before = addRenderer();
+    ASSERT_NE(before, nullptr);
+    before->getRendererSettings() = DeferredRendererSettings{ 96u, 64u };
+    EXPECT_TRUE(m_host.renderFrame(nullptr, nullptr, nullptr, m_hasViewport));
+
+    DeferredRenderer* const after =
+        static_cast<DeferredRenderer*>(m_host.reloadFeatureModule(m_rhi.getModuleManager(), kFeatureName));
+    ASSERT_NE(after, nullptr);
+    EXPECT_EQ(after->getRendererSettings().renderWidth, 96u);
+    EXPECT_EQ(after->getRendererSettings().renderHeight, 64u);
+    EXPECT_EQ(m_host.getPassRegistry().getPassCount(gp::rdg::RDGHost::makeFeatureId(kFeatureName)), 1u);
+
+    EXPECT_TRUE(m_host.renderFrame(nullptr, nullptr, nullptr, m_hasViewport));
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Backends, RDGDeferredSliceTest, ::testing::Values(rhi::kNullRHIModuleName.data(), kVulkanRHIModuleName.data())
+);
+
+}   // namespace gp::renderer::tests
