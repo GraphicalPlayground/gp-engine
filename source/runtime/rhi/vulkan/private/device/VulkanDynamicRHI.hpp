@@ -263,6 +263,11 @@ public:
         command::CommandListBase& cmdList, gp::ConstVectorView<resource::ResourceReplaceInfo> infos
     ) noexcept override;
 
+    /// @copydoc DynamicRHI::createTransientResourceAllocator()
+    /// @note Returns a `VulkanTransientResourceAllocator` (128 MiB `VkDeviceMemory` heaps).
+    [[nodiscard]] virtual gp::UniquePtr<allocator::IRHITransientResourceAllocator>
+        createTransientResourceAllocator() noexcept override;
+
     /// @copydoc DynamicRHI::createStagingBuffer()
     [[nodiscard]] virtual resource::StagingBufferRef createStagingBuffer() noexcept override;
 
