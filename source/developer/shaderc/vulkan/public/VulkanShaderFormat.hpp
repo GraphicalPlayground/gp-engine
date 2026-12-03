@@ -30,6 +30,11 @@ public:
     /// @brief Destroys the Vulkan shader format backend.
     virtual ~VulkanShaderFormat() noexcept override = default;
 
+    /// @brief Descriptor set of the runtime bindless heap, right after the per-stage sets.
+    /// @details Shaders declare heap arrays with an explicit `[[vk::binding(b, 5)]]`; reflection and set patching
+    ///          leave that set alone, since the runtime owns its layout. Must match the runtime heap set index.
+    static constexpr gp::UInt32 kBindlessDescriptorSet = 5u;
+
     /// @brief Maps an RHI `ShaderFrequency` to its dedicated Vulkan descriptor set index (`shader_stage::Stage`).
     /// @param[in] frequency Pipeline stage frequency.
     /// @return Descriptor set index (`Vertex=0, Pixel=1, Geometry=2, Mesh=3, Amplification=4, Compute=0, RayGen=0..3`).
