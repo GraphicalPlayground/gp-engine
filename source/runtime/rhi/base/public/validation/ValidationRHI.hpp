@@ -362,6 +362,10 @@ public:
     /// @copydoc DynamicRHI::createGPUFence()
     [[nodiscard]] virtual sync::GPUFenceRef createGPUFence(gp::Name name) noexcept override;
 
+    /// @copydoc DynamicRHI::createTransientResourceAllocator()
+    [[nodiscard]] virtual gp::UniquePtr<allocator::IRHITransientResourceAllocator>
+        createTransientResourceAllocator() noexcept override;
+
     /// @copydoc DynamicRHI::createStagingBuffer()
     [[nodiscard]] virtual resource::StagingBufferRef createStagingBuffer() noexcept override;
 

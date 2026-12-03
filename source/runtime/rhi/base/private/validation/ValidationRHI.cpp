@@ -796,6 +796,11 @@ sync::GPUFenceRef ValidationRHI::createGPUFence(const gp::Name name) noexcept
     return m_rhi->createGPUFence(name);
 }
 
+gp::UniquePtr<allocator::IRHITransientResourceAllocator> ValidationRHI::createTransientResourceAllocator() noexcept
+{
+    return m_rhi->createTransientResourceAllocator();
+}
+
 resource::StagingBufferRef ValidationRHI::createStagingBuffer() noexcept
 {
     return m_rhi->createStagingBuffer();
