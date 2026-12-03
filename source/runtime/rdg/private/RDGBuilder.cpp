@@ -290,6 +290,23 @@ const RDGTextureNode* RDGBuilder::getTextureNode(const RDGTextureHandle texture)
     return isLiveHandle(texture, m_textures.count) ? &m_textures.data[texture.getIndex()] : nullptr;
 }
 
+RDGTextureHandle RDGBuilder::findTextureByName(const gp::Name name) const noexcept
+{
+    if (!isGraphActive() || name.isNone())
+    {
+        return RDGTextureHandle::invalid();
+    }
+    for (gp::UInt32 i = m_textures.count; i > 0u; --i)
+    {
+        const RDGTextureNode& node = m_textures.data[i - 1u];
+        if (node.name == name)
+        {
+            return node.handle;
+        }
+    }
+    return RDGTextureHandle::invalid();
+}
+
 const RDGBufferNode* RDGBuilder::getBufferNode(const RDGBufferHandle buffer) const noexcept
 {
     return isLiveHandle(buffer, m_buffers.count) ? &m_buffers.data[buffer.getIndex()] : nullptr;

@@ -263,6 +263,11 @@ public:
     /// @return Node pointer, or `nullptr` (with `GP_CHECKF` under validation) if stale or out of range.
     [[nodiscard]] const RDGTextureNode* getTextureNode(RDGTextureHandle texture) const noexcept;
 
+    /// @brief Finds the most recently registered texture in the active graph matching `name`.
+    /// @param[in] name Interned texture name to look up.
+    /// @return Matching texture handle, or invalid if `name` is empty, no graph is active, or not found.
+    [[nodiscard]] RDGTextureHandle findTextureByName(gp::Name name) const noexcept;
+
     /// @brief Resolves a buffer handle of the active graph to its node.
     /// @param[in] buffer Handle to resolve.
     /// @return Node pointer, or `nullptr` (with `GP_CHECKF` under validation) if stale or out of range.
