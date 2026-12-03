@@ -55,6 +55,18 @@ public:
         const resource::TextureCreateDesc& createDesc, gp::UInt32 heapIndex, gp::UInt64 offset
     ) noexcept override;
 
+    /// @copydoc IRHITransientResourceAllocator::getBufferRequirements()
+    /// @note Size and alignment are rounded up to `bufferImageGranularity`, so a buffer never shares a granularity
+    ///       page with an optimal-tiling image that is alive at the same time.
+    [[nodiscard]] virtual allocator::TransientAllocationRequirements
+        getBufferRequirements(const resource::BufferCreateDesc& createDesc) noexcept override;
+
+    /// @copydoc IRHITransientResourceAllocator::createBuffer()
+    /// @note Binds its own `VkBuffer` with `vkBindBufferMemory()`; the heap memory stays with the allocator.
+    [[nodiscard]] virtual resource::BufferRef createBuffer(
+        const resource::BufferCreateDesc& createDesc, gp::UInt32 heapIndex, gp::UInt64 offset
+    ) noexcept override;
+
 private:
     /// @brief Queries the memory requirements of the image `createDesc` describes.
     /// @param[in] createDesc Texture description.
@@ -68,6 +80,24 @@ private:
     /// @param[in] heapIndex Heap to fetch.
     /// @param[in] memoryTypeBits Memory types acceptable to the resource being placed.
     /// @return The heap memory, or `nullptr` if allocation failed or its memory type does not fit.
+    /// @brief Validates `[offset, offset + requirements.size)` against the heap and returns the heap to bind into.
+    /// @param[in] debugName Resource name for the error log.
+    /// @param[in] requirements Native requirements of the resource.
+    /// @param[in] heapIndex Heap index.
+    /// @param[in] offset Byte offset inside the heap.
+    /// @return Heap allocation, or null if the placement is invalid or memory ran out.
+    [[nodiscard]] VulkanDeviceMemoryAllocation* acquirePlacement(
+        gp::StringView debugName, const VkMemoryRequirements& requirements, gp::UInt32 heapIndex, gp::UInt64 offset
+    ) noexcept;
+
+    /// @brief Queries the native memory requirements of a placeable buffer through a throwaway `VkBuffer`.
+    /// @param[in] createDesc Buffer description.
+    /// @param[out] outRequirements Receives the requirements, granularity-rounded.
+    /// @return False if the buffer cannot be placed (CPU-written, reserved, acceleration structure or empty).
+    [[nodiscard]] bool queryBufferRequirements(
+        const resource::BufferCreateDesc& createDesc, VkMemoryRequirements& outRequirements
+    ) const noexcept;
+
     [[nodiscard]] VulkanDeviceMemoryAllocation* acquireHeap(gp::UInt32 heapIndex, gp::UInt32 memoryTypeBits) noexcept;
 
     VulkanResourceServices m_services{};

@@ -10,8 +10,11 @@
 #include "memory/VulkanDeferredDeletionQueue.hpp"
 #include "memory/VulkanDeviceMemory.hpp"
 #include "memory/VulkanMemoryManager.hpp"
+#include "resources/BufferCreateDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "resources/TextureEnums.hpp"
+#include "resources/VulkanBuffer.hpp"
+#include "resources/VulkanBufferUsage.hpp"
 #include "resources/VulkanTexture.hpp"
 #include "resources/VulkanTextureUsage.hpp"
 #include "sync/SyncEnums.hpp"
@@ -76,23 +79,7 @@ resource::TextureRef VulkanTransientResourceAllocator::createTexture(
     {
         return resource::TextureRef{};
     }
-
-    const bool isAligned = (requirements.alignment == 0u) || ((offset % requirements.alignment) == 0u);
-    if (!isAligned || (requirements.size > kDefaultHeapSize) || (offset > kDefaultHeapSize - requirements.size))
-    {
-        GP_LOG_ERROR(
-            LogVulkanRHI,
-            "Transient texture '{}' ({} bytes, alignment {}) does not fit at offset {} of a {}-byte heap.",
-            createDesc.debugName,
-            requirements.size,
-            requirements.alignment,
-            offset,
-            kDefaultHeapSize
-        );
-        return resource::TextureRef{};
-    }
-
-    VulkanDeviceMemoryAllocation* const heap = acquireHeap(heapIndex, requirements.memoryTypeBits);
+    VulkanDeviceMemoryAllocation* const heap = acquirePlacement(createDesc.debugName, requirements, heapIndex, offset);
     if (heap == nullptr)
     {
         return resource::TextureRef{};
@@ -108,6 +95,98 @@ resource::TextureRef VulkanTransientResourceAllocator::createTexture(
         return resource::TextureRef{};
     }
     return texture;
+}
+
+allocator::TransientAllocationRequirements
+    VulkanTransientResourceAllocator::getBufferRequirements(const resource::BufferCreateDesc& createDesc) noexcept
+{
+    VkMemoryRequirements requirements{};
+    if (!queryBufferRequirements(createDesc, requirements))
+    {
+        return allocator::TransientAllocationRequirements{};
+    }
+    return allocator::TransientAllocationRequirements{ requirements.size, requirements.alignment };
+}
+
+resource::BufferRef VulkanTransientResourceAllocator::createBuffer(
+    const resource::BufferCreateDesc& createDesc, const gp::UInt32 heapIndex, const gp::UInt64 offset
+) noexcept
+{
+    VkMemoryRequirements requirements{};
+    if (!queryBufferRequirements(createDesc, requirements))
+    {
+        return resource::BufferRef{};
+    }
+    VulkanDeviceMemoryAllocation* const heap = acquirePlacement(createDesc.debugName, requirements, heapIndex, offset);
+    if (heap == nullptr)
+    {
+        return resource::BufferRef{};
+    }
+
+    resource::BufferCreateDesc transientDesc = createDesc;
+    transientDesc.usage |= resource::BufferUsageFlags::Transient;
+    transientDesc.initialState = sync::ResourceAccess::Discard;
+
+    const resource::BufferRef buffer(new VulkanBuffer(m_services, transientDesc, heap->getHandle(), offset));
+    if (static_cast<const VulkanBuffer*>(buffer.get())->getHandle() == VK_NULL_HANDLE)
+    {
+        return resource::BufferRef{};
+    }
+    return buffer;
+}
+
+VulkanDeviceMemoryAllocation* VulkanTransientResourceAllocator::acquirePlacement(
+    const gp::StringView debugName,
+    const VkMemoryRequirements& requirements,
+    const gp::UInt32 heapIndex,
+    const gp::UInt64 offset
+) noexcept
+{
+    const bool isAligned = (requirements.alignment == 0u) || ((offset % requirements.alignment) == 0u);
+    if (!isAligned || (requirements.size > kDefaultHeapSize) || (offset > kDefaultHeapSize - requirements.size))
+    {
+        GP_LOG_ERROR(
+            LogVulkanRHI,
+            "Transient resource '{}' ({} bytes, alignment {}) does not fit at offset {} of a {}-byte heap.",
+            debugName,
+            requirements.size,
+            requirements.alignment,
+            offset,
+            kDefaultHeapSize
+        );
+        return nullptr;
+    }
+    return acquireHeap(heapIndex, requirements.memoryTypeBits);
+}
+
+bool VulkanTransientResourceAllocator::queryBufferRequirements(
+    const resource::BufferCreateDesc& createDesc, VkMemoryRequirements& outRequirements
+) const noexcept
+{
+    const resource::BufferUsageFlags unplaceable =
+        resource::BufferUsageFlags::AnyDynamic | resource::BufferUsageFlags::ReservedResource |
+        resource::BufferUsageFlags::AccelerationStructure | resource::BufferUsageFlags::KeepCPUAccessible;
+    if (createDesc.size == 0u || hasAnyBufferUsage(createDesc.usage, unplaceable))
+    {
+        return false;
+    }
+
+    const VkBufferUsageFlags usageFlags =
+        translateBufferUsageFlags(m_services.device->getOptionalExtensions(), createDesc.usage, false);
+    const VkBuffer probe = createVulkanBuffer(*m_services.device, gp::memory::align(createDesc.size, 4u), usageFlags);
+    if (probe == VK_NULL_HANDLE)
+    {
+        return false;
+    }
+    const VkDevice deviceHandle = m_services.device->getHandle();
+    vkGetBufferMemoryRequirements(deviceHandle, probe, &outRequirements);
+    vkDestroyBuffer(deviceHandle, probe, GP_VULKAN_CPU_ALLOCATOR);
+
+    // Whole granularity pages keep a live buffer and a live optimal image from ever sharing one.
+    const VkDeviceSize granularity = m_services.device->getLimits().bufferImageGranularity;
+    outRequirements.alignment = gp::memory::align(outRequirements.alignment, granularity);
+    outRequirements.size = gp::memory::align(outRequirements.size, granularity);
+    return true;
 }
 
 bool VulkanTransientResourceAllocator::queryImageRequirements(
