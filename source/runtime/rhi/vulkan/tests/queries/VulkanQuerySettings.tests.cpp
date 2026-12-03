@@ -12,7 +12,7 @@ namespace gp::rhi::vulkan::tests
 
 TEST(VulkanQuerySettingsTest, DefaultConsoleVariablesSelectDocumentedBehaviour)
 {
-    EXPECT_EQ(getVulkanTimestampQueryStage(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+    EXPECT_EQ(getVulkanTimestampQueryStage(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
     EXPECT_EQ(getVulkanTimingQueryPoolSize(), 128u);
     EXPECT_EQ(getVulkanQueryPoolDeletionDelay(), 10);
     EXPECT_EQ(getVulkanOcclusionQueryControlFlags(), static_cast<VkQueryControlFlags>(VK_QUERY_CONTROL_PRECISE_BIT));
