@@ -2,25 +2,19 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-// Vertex stage shared by shadow cascades, the depth pre-pass, and the G-buffer pass. Loose globals pack into `$Globals`
-// matching `SceneDrawGlobals` in `DeferredRenderer.cpp` byte-for-byte (`-Zpc`). Material constants ride to the pixel
-// stage in flat interpolants, so the pixel stages own no globals and their resources start at binding 0.
+// Vertex stage shared by shadow cascades, the depth pre-pass, and the G-buffer pass. `$Globals` holds only the pass
+// view-projection (`SceneViewGlobals` in `GeometryPasses.cpp`, `-Zpc`); everything per draw comes from `gDrawData`.
+// Material constants and heap slots ride to the pixel stage in flat interpolants, so the pixel stages own no globals
+// and only bind the material sampler.
 
 #pragma once
 
-float4x4 uMVP;
-float4x4 uModel;
-float4 uBaseColorFactor;
-float4 uMaterialParams;     // x: metallic, y: roughness, z: alpha cutoff, w: normal scale.
-float4 uEmissiveOcclusion;  // xyz: linear emissive factor * strength, w: occlusion strength.
+#include "SceneDrawData.hlsli"
 
-struct VSInput
-{
-    float3 inPosition : POSITION;
-    float3 inNormal   : NORMAL;
-    float2 inUV       : TEXCOORD0;
-    float4 inTangent  : TANGENT;
-};
+float4x4 uViewProj;
+
+// Binding 2: `$Globals` (0) and `gDrawData` (1) own the lower slots of the vertex stage, which sees this too.
+[[vk::binding(2)]] SamplerState gMaterialSampler;
 
 struct VSOutput
 {
@@ -31,18 +25,25 @@ struct VSOutput
     nointerpolation float4 materialParams       : TEXCOORD3;
     float4 worldTangent                         : TEXCOORD4;
     nointerpolation float4 emissiveOcclusion    : TEXCOORD5;
+    nointerpolation uint4 textures              : TEXCOORD6;
+    nointerpolation uint emissiveTexture        : TEXCOORD7;
 };
 
 VSOutput mainVS(VSInput input)
 {
+    const DrawData draw = gDrawData[input.drawIndex];
     VSOutput output;
-    output.position = mul(uMVP, float4(input.inPosition, 1.0f));
+    // `precise`: the velocity pass rebuilds this position and depth-tests it with `Equal`.
+    precise const float4 worldPosition = mul(draw.model, float4(input.inPosition, 1.0f));
+    output.position = mul(uViewProj, worldPosition);
     // Model matrix (not its inverse-transpose): exact for uniform scales used by glTF assets.
-    output.worldNormal = mul((float3x3)uModel, input.inNormal);
-    output.worldTangent = float4(mul((float3x3)uModel, input.inTangent.xyz), input.inTangent.w);
+    output.worldNormal = mul((float3x3)draw.model, input.inNormal);
+    output.worldTangent = float4(mul((float3x3)draw.model, input.inTangent.xyz), input.inTangent.w);
     output.uv = input.inUV;
-    output.baseColorFactor = uBaseColorFactor;
-    output.materialParams = uMaterialParams;
-    output.emissiveOcclusion = uEmissiveOcclusion;
+    output.baseColorFactor = draw.baseColorFactor;
+    output.materialParams = draw.materialParams;
+    output.emissiveOcclusion = draw.emissiveOcclusion;
+    output.textures = draw.textures;
+    output.emissiveTexture = draw.emissiveTexture.x;
     return output;
 }

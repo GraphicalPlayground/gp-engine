@@ -6,19 +6,14 @@
 // visible opaque geometry (depth test `Equal` against `SceneDepth`).
 
 #include "DeferredCommon.hlsli"
+#include "SceneDrawData.hlsli"
 
-float4x4 uJitteredMVP;
-float4x4 uCurrUnjitteredMVP;
-float4x4 uPrevUnjitteredMVP;
-float4 uAlphaParams;   // x: baseColor alpha factor, y: alpha cutoff, zw: unused.
+float4x4 uJitteredViewProj;
+float4x4 uCurrUnjitteredViewProj;
+float4x4 uPrevUnjitteredViewProj;
 
-struct VSInput
-{
-    float3 inPosition : POSITION;
-    float3 inNormal   : NORMAL;
-    float2 inUV       : TEXCOORD0;
-    float4 inTangent  : TANGENT;
-};
+// Binding 2: `$Globals` (0) and `gDrawData` (1) own the lower slots of the vertex stage, which sees this too.
+[[vk::binding(2)]] SamplerState gMaterialSampler;
 
 struct VSOutput
 {
@@ -27,28 +22,29 @@ struct VSOutput
     float4 prevClip                         : TEXCOORD1;
     float2 uv                               : TEXCOORD2;
     nointerpolation float2 alphaParams      : TEXCOORD3;
+    nointerpolation uint baseColorTexture   : TEXCOORD4;
 };
 
 VSOutput mainVS(VSInput input)
 {
+    const DrawData draw = gDrawData[input.drawIndex];
     VSOutput output;
-    const float4 localPos = float4(input.inPosition, 1.0f);
-    output.position = mul(uJitteredMVP, localPos);
-    output.currClip = mul(uCurrUnjitteredMVP, localPos);
-    output.prevClip = mul(uPrevUnjitteredMVP, localPos);
+    // Same expression as `SceneGeometry.hlsli`, so the `Equal` depth test matches the pre-pass bit for bit.
+    precise const float4 worldPosition = mul(draw.model, float4(input.inPosition, 1.0f));
+    output.position = mul(uJitteredViewProj, worldPosition);
+    output.currClip = mul(uCurrUnjitteredViewProj, worldPosition);
+    output.prevClip = mul(uPrevUnjitteredViewProj, mul(draw.prevModel, float4(input.inPosition, 1.0f)));
     output.uv = input.inUV;
-    output.alphaParams = uAlphaParams.xy;
+    output.alphaParams = float2(draw.baseColorFactor.a, draw.materialParams.z);
+    output.baseColorTexture = draw.textures.x;
     return output;
 }
-
-[[vk::binding(0)]] Texture2D gBaseColorTexture;
-[[vk::binding(1)]] SamplerState gMaterialSampler;
 
 float2 mainPS(VSOutput input) : SV_Target0
 {
     if (input.alphaParams.y > 0.0f)
     {
-        const float alpha = gBaseColorTexture.Sample(gMaterialSampler, input.uv).a * input.alphaParams.x;
+        const float alpha = sampleBindless(input.baseColorTexture, gMaterialSampler, input.uv).a * input.alphaParams.x;
         clip(alpha - input.alphaParams.y);
     }
 

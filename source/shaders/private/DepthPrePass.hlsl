@@ -7,11 +7,8 @@
 
 #include "SceneGeometry.hlsli"
 
-[[vk::binding(0)]] Texture2D gBaseColorTexture;
-[[vk::binding(1)]] SamplerState gMaterialSampler;
-
 void mainPS(VSOutput input)
 {
-    const float alpha = gBaseColorTexture.Sample(gMaterialSampler, input.uv).a * input.baseColorFactor.a;
+    const float alpha = sampleBindless(input.textures.x, gMaterialSampler, input.uv).a * input.baseColorFactor.a;
     clip(alpha - input.materialParams.z);
 }

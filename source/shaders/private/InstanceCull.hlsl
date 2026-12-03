@@ -24,30 +24,11 @@ float4 uFrustumPlanes[6];                       // Inward-pointing unit planes: 
 float4 uCullParams;                             // x: drawCount, y: enableFrustum, z: enableHZB, w: hzbMaxMip.
 float4 uHzbSize;                                // xy: HZB mip-0 width/height, zw: unused.
 float4 uDrawSpheres[GP_MAX_CULLED_DRAWS];       // xyz: world bounding sphere center, w: radius (<= 0 disables cull).
-uint4 uDrawIndexCounts[GP_MAX_CULLED_DRAWS / 4];
+uint4 uDrawRanges[GP_MAX_CULLED_DRAWS];         // x: index count, y: first index, z: base vertex (int bits), w: unused.
 
 [[vk::binding(1)]] Texture2D<float> gPrevHZB;
 [[vk::binding(2)]] SamplerState gPointClampSampler;
 [[vk::binding(3)]] RWStructuredBuffer<DrawIndexedIndirectArgs> gIndirectArgs;
-
-uint loadIndexCount(uint drawIndex)
-{
-    const uint4 packed = uDrawIndexCounts[drawIndex >> 2u];
-    const uint lane = drawIndex & 3u;
-    if (lane == 0u)
-    {
-        return packed.x;
-    }
-    if (lane == 1u)
-    {
-        return packed.y;
-    }
-    if (lane == 2u)
-    {
-        return packed.z;
-    }
-    return packed.w;
-}
 
 bool isSphereInMainFrustum(float3 center, float radius)
 {
@@ -155,7 +136,7 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
         return;
     }
 
-    const uint indexCount = loadIndexCount(drawIndex);
+    const uint4 range = uDrawRanges[drawIndex];
     const float4 sphere = uDrawSpheres[drawIndex];
     const float3 center = sphere.xyz;
     const float radius = sphere.w;
@@ -177,11 +158,11 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
     }
 
     DrawIndexedIndirectArgs mainArgs;
-    mainArgs.indexCountPerInstance = indexCount;
+    mainArgs.indexCountPerInstance = range.x;
     mainArgs.instanceCount = mainVisible ? 1u : 0u;
-    mainArgs.startIndexLocation = 0u;
-    mainArgs.baseVertexLocation = 0;
-    mainArgs.startInstanceLocation = 0u;
+    mainArgs.startIndexLocation = range.y;
+    mainArgs.baseVertexLocation = asint(range.z);
+    mainArgs.startInstanceLocation = drawIndex;   // Read back as `BaseInstance`: the draw's `gDrawData` slot.
     gIndirectArgs[drawIndex] = mainArgs;
 
     // Shadow cascade visibility (cascades 0..3).
@@ -195,11 +176,11 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
         }
 
         DrawIndexedIndirectArgs cascadeArgs;
-        cascadeArgs.indexCountPerInstance = indexCount;
+        cascadeArgs.indexCountPerInstance = range.x;
         cascadeArgs.instanceCount = cascadeVisible ? 1u : 0u;
-        cascadeArgs.startIndexLocation = 0u;
-        cascadeArgs.baseVertexLocation = 0;
-        cascadeArgs.startInstanceLocation = 0u;
+        cascadeArgs.startIndexLocation = range.y;
+        cascadeArgs.baseVertexLocation = asint(range.z);
+        cascadeArgs.startInstanceLocation = drawIndex;
         gIndirectArgs[(1u + c) * GP_MAX_CULLED_DRAWS + drawIndex] = cascadeArgs;
     }
 }
