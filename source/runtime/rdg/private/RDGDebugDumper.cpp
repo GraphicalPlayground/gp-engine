@@ -394,6 +394,7 @@ void RDGDebugDumper::captureSnapshot(
     out.frameIndex = frameIndex;
     out.livePassCount = graph.livePassCount;
     out.waveCount = graph.waveCount;
+    out.gpuFrameSpanMilliseconds = -1.0f;
     out.passes.clear();
     out.accesses.clear();
 
