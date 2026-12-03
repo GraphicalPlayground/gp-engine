@@ -21,6 +21,7 @@
 #include "RDGResourcePool.hpp"
 #include "RDGResourceResolver.hpp"
 #include "RDGTransientAllocator.hpp"
+#include "resources/BufferCreateDesc.hpp"
 #include "resources/Texture.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "validation/ValidationRHI.hpp"
@@ -419,7 +420,7 @@ TEST_F(RDGTransientAliasingVulkanTest, DisabledCVarFallsBackToCommittedTextures)
     expectUniformColor(readback.get(), gp::math::Color(0u, 255u, 0u, 255u));
 }
 
-TEST_F(RDGTransientAliasingVulkanTest, AsyncComputeTexturesStayAliveForTheWholeFrame)
+TEST_F(RDGTransientAliasingVulkanTest, AsyncComputeTexturesAliasAcrossTheForkJoinWindow)
 {
     setConsoleVariable("r.RDG.AsyncCompute", "1");
     if (!rhi::getRHIGlobals().supportsAsyncCompute)
@@ -429,8 +430,9 @@ TEST_F(RDGTransientAliasingVulkanTest, AsyncComputeTexturesStayAliveForTheWholeF
     rhi::resource::TextureRef readback = createReadbackTarget();
     ASSERT_TRUE(readback.isValid());
 
-    // Graphics-only `early` dies before the async pass runs; `async` is written on the compute queue, which may
-    // run ahead of or behind the graphics passes around it, so its bytes must not be handed to anyone this frame.
+    // `early` is last read on the compute queue and `async` is first written there. Both are placed: `async` is
+    // acquired on graphics at the fork (`Early`), and `early`, whose async reader may still run beside `Late`, keeps
+    // its bytes until the epilogue joins the queues.
     const RDGTextureHandle early = m_builder.createTexture("Early", makeTextureDesc());
     const RDGTextureHandle async = m_builder.createTexture("Async", makeTextureDesc());
     const RDGTextureHandle late = m_builder.createTexture("Late", makeTextureDesc());
@@ -452,14 +454,129 @@ TEST_F(RDGTransientAliasingVulkanTest, AsyncComputeTexturesStayAliveForTheWholeF
     const RDGCompileResult compiled = m_builder.compile(m_pool, rhi::command::getImmediateCommandList());
     ASSERT_EQ(compiled.status, RDGCompileStatus::Success);
     ASSERT_EQ(compiled.asyncComputePassCount, 1u);
-    EXPECT_EQ(m_builder.getTextureNode(early)->transientEntry, RDGTransientAllocator::kInvalidEntry)
-        << "Read by the async pass, so pinned like the texture it writes.";
-    EXPECT_EQ(m_builder.getTextureNode(async)->transientEntry, RDGTransientAllocator::kInvalidEntry);
-    EXPECT_NE(m_builder.getTextureNode(late)->transientEntry, RDGTransientAllocator::kInvalidEntry);
-    EXPECT_NE(m_builder.getTextureNode(result)->transientEntry, RDGTransientAllocator::kInvalidEntry);
+    const RDGTextureNode* const nodes[] = { m_builder.getTextureNode(early),
+                                            m_builder.getTextureNode(async),
+                                            m_builder.getTextureNode(late),
+                                            m_builder.getTextureNode(result) };
+    for (const RDGTextureNode* const node: nodes)
+    {
+        ASSERT_NE(node->transientEntry, RDGTransientAllocator::kInvalidEntry) << node->name.baseCString();
+    }
+    // `Late` runs while the async pass may still read `early` or write `async`: it must not share their bytes.
+    RDGTransientAllocator& allocator = m_pool.getTransientAllocator();
+    for (const gp::UInt32 asyncIndex: { 0u, 1u })
+    {
+        EXPECT_FALSE(areBytesOverlapping(
+            allocator.getPlacement(nodes[asyncIndex]->transientEntry),
+            allocator.getSize(nodes[asyncIndex]->transientEntry),
+            allocator.getPlacement(nodes[2]->transientEntry),
+            allocator.getSize(nodes[2]->transientEntry)
+        )) << nodes[asyncIndex]->name.baseCString();
+    }
 
     executeAndExpectClean();
     expectUniformColor(readback.get(), gp::math::Color(0u, 0u, 255u, 255u));
+}
+
+TEST_F(RDGTransientAliasingVulkanTest, TransientBuffersShareHeapBytesOnceTheirLifetimesEnd)
+{
+    // Chain of four buffers: pass `i` writes buffer `i` and reads buffer `i - 1`. Buffer 0 is discarded before pass 3
+    // acquires buffer 3, so first fit hands buffer 3 the bytes of buffer 0.
+    constexpr gp::UInt32 kBufferCount = 4u;
+    const rhi::resource::BufferDesc desc =
+        rhi::resource::BufferCreateDesc::createStructured("Chain", 4096u, 16u)
+            .addUsage(
+                rhi::resource::BufferUsageFlags::Static | rhi::resource::BufferUsageFlags::UnorderedAccess |
+                rhi::resource::BufferUsageFlags::ShaderResource
+            );
+    const rhi::view::ViewDesc uavDesc = rhi::view::ViewDesc::createBufferUAV()
+                                            .setType(rhi::view::BufferViewType::Structured)
+                                            .setStride(16u)
+                                            .setNumElements(256u)
+                                            .asViewDesc();
+    RDGBufferHandle buffers[kBufferCount]{};
+    for (gp::UInt32 i = 0u; i < kBufferCount; ++i)
+    {
+        buffers[i] = m_builder.createBuffer("Chain", desc);
+        const RDGUAVHandle uav = m_builder.createUAV(buffers[i], uavDesc);
+        const RDGBufferHandle written = buffers[i];
+        const RDGBufferHandle read = (i == 0u) ? RDGBufferHandle{} : buffers[i - 1u];
+        static_cast<void>(m_builder.addPass<EmptyPassData>(
+            "BufferStep",
+            RDGPassFlags::Compute | RDGPassFlags::NeverCull,
+            [written, read](RDGPassBuilder& builder, EmptyPassData&) -> void
+        {
+            EXPECT_TRUE(builder.writeBuffer(written, ResourceAccess::UAVCompute));
+            if (read.isValid())
+            {
+                EXPECT_TRUE(builder.readBuffer(read, ResourceAccess::SRVCompute));
+            }
+        },
+            [uav, i](const RDGPassExecutionContext& ctx, const EmptyPassData&) -> void
+        {
+            ctx.cmdList.clearUAVUint(ctx.resources.getUAV(uav), rhi::resource::UIntVector4(i, i, i, i));
+        }
+        ));
+    }
+
+    const RDGCompileResult result = m_builder.compile(m_pool, rhi::command::getImmediateCommandList());
+    ASSERT_EQ(result.status, RDGCompileStatus::Success);
+    RDGTransientAllocator& allocator = m_pool.getTransientAllocator();
+    gp::UInt32 entries[kBufferCount]{};
+    for (gp::UInt32 i = 0u; i < kBufferCount; ++i)
+    {
+        entries[i] = m_builder.getBufferNode(buffers[i])->transientEntry;
+        ASSERT_NE(entries[i], RDGTransientAllocator::kInvalidEntry) << "buffer " << i;
+    }
+    EXPECT_EQ(allocator.getPlacement(entries[0]).heapIndex, allocator.getPlacement(entries[3]).heapIndex);
+    EXPECT_EQ(allocator.getPlacement(entries[0]).offset, allocator.getPlacement(entries[3]).offset);
+    for (gp::UInt32 i = 0u; i + 1u < kBufferCount; ++i)
+    {
+        EXPECT_FALSE(areBytesOverlapping(
+            allocator.getPlacement(entries[i]),
+            allocator.getSize(entries[i]),
+            allocator.getPlacement(entries[i + 1u]),
+            allocator.getSize(entries[i + 1u])
+        )) << i;
+    }
+    executeAndExpectClean();
+}
+
+TEST_F(RDGTransientAliasingVulkanTest, AliasedFramesReplayOnTheRHIThread)
+{
+    rhi::command::CommandListExecutor& executor = rhi::command::getCommandListExecutor();
+    ASSERT_TRUE(executor.startRHIThread());
+    rhi::resource::TextureRef readback = createReadbackTarget();
+    ASSERT_TRUE(readback.isValid());
+    rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+
+    // Frames end with `endFrame()` only, as in the engine loop: frame N + 1 is compiled and recorded, reusing the
+    // transient heaps, while the RHI thread may still translate frame N.
+    constexpr gp::UInt32 kFrameCount = 4u;
+    for (gp::UInt32 frame = 0u; frame < kFrameCount; ++frame)
+    {
+        if (frame != 0u)
+        {
+            advanceFrame();
+        }
+        RDGTextureHandle chain[kChainLength]{};
+        buildChain(chain, readback.get());
+        ASSERT_EQ(m_builder.compile(m_pool, cmdList).status, RDGCompileStatus::Success);
+        ASSERT_TRUE(m_builder.execute(cmdList));
+        cmdList.endFrame();
+    }
+    EXPECT_TRUE(executor.isRHIThreadRunning());
+
+    // The readback flushes the RHI thread before it reads.
+    constexpr gp::UInt32 kLastIndex = kChainLength - 1u;
+    expectUniformColor(
+        readback.get(),
+        (kLastIndex % 2u == 0u) ? gp::math::Color(255u, 0u, 0u, 255u) : gp::math::Color(0u, 255u, 0u, 255u)
+    );
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+    EXPECT_EQ(m_vulkanErrors.m_errorCount, 0u) << m_vulkanErrors.m_lastMessage.data();
+    // TearDown's `rhiExit()` joins the thread.
 }
 
 }   // namespace gp::rdg::tests
