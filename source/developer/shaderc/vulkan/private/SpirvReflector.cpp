@@ -644,7 +644,7 @@ bool SpirvReflector::reflect(
         }
     }
 
-    outHeader.inOutMask = outReflection.computeInputLocationMask();
+    outHeader.inOutMask = outReflection.computeInOutLocationMask();
 
     // Propagate bindless usage flags into `VulkanShaderHeader::usageFlags`.
     if (hasShaderCompileFlag(compileFlags, ShaderCompileFlags::BindlessResources))
