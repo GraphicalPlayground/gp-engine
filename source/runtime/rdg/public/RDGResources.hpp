@@ -55,6 +55,10 @@ struct RDGTextureNode
 
     /// @brief Pool lease backing `physicalTexture` for transient/extracted nodes (invalid for external nodes).
     RDGPooledTextureHandle pooledHandle{};
+
+    /// @brief `RDGTransientAllocator` entry backing `physicalTexture` when the node is aliased on a shared heap
+    ///        (`0xFFFFFFFF` otherwise; such a node has no `pooledHandle`).
+    gp::UInt32 transientEntry{ 0xFFFFFFFFu };
 };
 
 /// @brief Frame-arena-allocated virtual buffer node registered during the RDG setup phase.
