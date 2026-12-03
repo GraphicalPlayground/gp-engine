@@ -10,6 +10,7 @@
 #include "RDGForward.hpp"   // IWYU pragma: export
 #include "RDGHandle.hpp"
 #include "sync/SyncEnums.hpp"
+#include "sync/SyncForward.hpp"   // IWYU pragma: keep
 #include "sync/TransitionDesc.hpp"
 #include "threading/jobs/JobSystemForward.hpp"
 
@@ -132,6 +133,10 @@ struct RDGCompiledGraph
 
     /// @brief Bytes the aliased transient textures actually span (per-heap high-water marks). Written by Stage B.
     gp::UInt64 transientAliasedBytes{ 0u };
+
+    /// @brief Timestamp queries `execute()` writes around each live pass: `2 * i` before and `2 * i + 1` after the
+    ///        `i`-th pass in execution order (`2 * livePassCount` entries), or `nullptr` for no timing.
+    rhi::sync::RenderQuery* const* passTimestampQueries{ nullptr };
 };
 
 /// @brief Diagnostic summary and status returned by `RDGBuilder::compile()`.
