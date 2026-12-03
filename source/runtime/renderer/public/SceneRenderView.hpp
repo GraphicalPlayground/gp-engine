@@ -39,16 +39,24 @@ struct SceneVertex
 struct SceneMeshDraw
 {
     /// @brief Vertex buffer of `SceneVertex` records.
+    /// @note When every draw shares one vertex and one index buffer, each geometry pass issues a single multi-draw
+    ///       indirect call; otherwise it falls back to one indirect draw per mesh.
     gp::rhi::resource::Buffer* vertexBuffer{ nullptr };
 
     /// @brief Triangle-list index buffer (`UInt32`).
     gp::rhi::resource::Buffer* indexBuffer{ nullptr };
 
-    /// @brief Vertex count of `vertexBuffer`.
+    /// @brief Vertex count of the mesh's range of `vertexBuffer`.
     gp::UInt32 vertexCount{ 0u };
 
-    /// @brief Index count of `indexBuffer` (multiple of 3).
+    /// @brief Index count of the mesh's range of `indexBuffer` (multiple of 3).
     gp::UInt32 indexCount{ 0u };
+
+    /// @brief First index of the mesh in `indexBuffer`.
+    gp::UInt32 firstIndex{ 0u };
+
+    /// @brief Value added to every index of the mesh: its first vertex in `vertexBuffer`.
+    gp::Int32 baseVertex{ 0 };
 
     /// @brief sRGB-encoded base color texture (a 1x1 white texture when untextured).
     gp::rhi::resource::Texture* baseColorTexture{ nullptr };
