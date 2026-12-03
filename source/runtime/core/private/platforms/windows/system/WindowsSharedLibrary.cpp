@@ -561,6 +561,18 @@ void* SharedLibrary::getHandle(const gp::StringView filename) noexcept
     return loadLibraryFromSearchPaths(filename);
 }
 
+bool SharedLibrary::isLoaded(const gp::StringView path) noexcept
+{
+    wchar_t widePath[detail::kWin32WidePathCapacity]{};
+    if (path.isEmpty() || !detail::toWin32WidePath(path, widePath, false))
+    {
+        return false;
+    }
+    // Query only: the reference count of an already-mapped image is left untouched.
+    HMODULE handle = nullptr;
+    return ::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, widePath, &handle) != 0;
+}
+
 void SharedLibrary::addDirectory(const gp::StringView directory) noexcept
 {
     GP_PROFILE_SCOPE_NC("WindowsSharedLibrary::addDirectory", GP_U32_COLOR_ORANGE);
