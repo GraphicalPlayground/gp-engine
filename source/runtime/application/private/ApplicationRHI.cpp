@@ -10,6 +10,8 @@
 #include "logging/LogMacros.hpp"
 #include "modules/ModuleEnums.hpp"
 #include "modules/ModuleManager.hpp"
+#include "platforms/base/system/Time.hpp"
+#include "window/IWindow.hpp"
 
 namespace gp
 {
@@ -83,6 +85,79 @@ void Application::shutdownRHIInternal() noexcept
     {
         (void)modules::ModuleManager::get().unloadModule(activeModuleName.view(), modules::ModuleShutdownPhase::Exit);
     }
+}
+
+bool Application::initializeRDGInternal() noexcept
+{
+    if (!isRHIInitialized())
+    {
+        return true;
+    }
+
+    rdg::RDGHostDesc hostDesc{};
+    if (m_mainWindow.isValid())
+    {
+        // The RHI reads the handle through a pointer, so it lives in a member rather than on this stack frame.
+        m_nativeWindowHandle = m_mainWindow->getNativeHandle();
+        const hal::Extent2D size = m_mainWindow->getFramebufferSize();
+        m_rdgViewportWidth = (size.width > 0u) ? size.width : 1u;
+        m_rdgViewportHeight = (size.height > 0u) ? size.height : 1u;
+        m_isRDGViewportFullscreen = m_mainWindow->isFullscreen();
+        hostDesc.windowHandle = &m_nativeWindowHandle;
+        hostDesc.width = m_rdgViewportWidth;
+        hostDesc.height = m_rdgViewportHeight;
+        hostDesc.isFullscreen = m_isRDGViewportFullscreen;
+    }
+    else
+    {
+        hostDesc.createViewport = false;
+    }
+
+    if (!m_rdgHost.initialize(hostDesc)) [[unlikely]]
+    {
+        GP_LOG_ERROR(LogApplication, "Failed to initialize the RDG host (swapchain or frame arenas).");
+        return false;
+    }
+
+    GP_LOG_INFO(
+        LogApplication,
+        "RDG Host Ready: {}x{} ({}).",
+        m_rdgViewportWidth,
+        m_rdgViewportHeight,
+        hostDesc.createViewport ? "swapchain" : "headless"
+    );
+    return true;
+}
+
+void Application::renderRDGFrameInternal(const ApplicationFrameContext& frameContext) noexcept
+{
+    // Shader swaps and swapchain resizes only happen between frames.
+    (void)m_rdgHost.tickHotReload(platform::Time::nowNanoseconds());
+
+    bool lockToVsync = false;
+    if (m_mainWindow.isValid())
+    {
+        const hal::Extent2D size = m_mainWindow->getFramebufferSize();
+        if (size.width == 0u || size.height == 0u)
+        {
+            return;
+        }
+
+        const bool isFullscreen = m_mainWindow->isFullscreen();
+        if (size.width != m_rdgViewportWidth || size.height != m_rdgViewportHeight ||
+            isFullscreen != m_isRDGViewportFullscreen)
+        {
+            m_rdgHost.resizeViewport(size.width, size.height, isFullscreen);
+            m_rdgViewportWidth = size.width;
+            m_rdgViewportHeight = size.height;
+            m_isRDGViewportFullscreen = isFullscreen;
+        }
+        lockToVsync = m_mainWindow->isVSyncEnabled();
+    }
+
+    rdg::RDGBuilder& builder = m_rdgHost.beginFrame();
+    onBuildRDG(builder, m_rdgHost.getBackBuffer(), frameContext);
+    (void)m_rdgHost.endFrame(m_jobSystem.isInitialized() ? &m_jobSystem : nullptr, true, lockToVsync);
 }
 
 }   // namespace gp
