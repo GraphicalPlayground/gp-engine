@@ -91,6 +91,10 @@ struct RDGBufferNode
 
     /// @brief Pool lease backing `physicalBuffer` for transient/extracted nodes (invalid for external nodes).
     RDGPooledBufferHandle pooledHandle{};
+
+    /// @brief `RDGTransientAllocator` entry backing `physicalBuffer` when the node is aliased on a shared heap
+    ///        (`0xFFFFFFFF` otherwise; such a node has no `pooledHandle`).
+    gp::UInt32 transientEntry{ 0xFFFFFFFFu };
 };
 
 /// @brief Frame-arena-allocated node wrapping an imported ray-tracing acceleration structure (BLAS or TLAS).
