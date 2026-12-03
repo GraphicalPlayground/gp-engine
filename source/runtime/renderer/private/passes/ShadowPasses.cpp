@@ -213,7 +213,9 @@ void DeferredRenderer::addShadowPasses(
     const SceneRenderView* const shadedView = viewData.view;
     const gp::Float32(&cascadeVP)[kShadowCascadeCount][16] = viewData.cascadeViewProj;
     const gp::UInt32 shadowMapSize = viewData.shadowMapSize;
-    const RDGBufferHandle indirectDrawArgs = builder.getBlackboard().get<CullingData>().indirectDrawArgs;
+    const CullingData& culling = builder.getBlackboard().get<CullingData>();
+    const RDGBufferHandle indirectDrawArgs = culling.indirectDrawArgs;
+    const RDGBufferHandle drawData = culling.drawData;
 
     ShadowData& shadows = builder.getBlackboard().create<ShadowData>();
     shadows.mapSize = shadowMapSize;
@@ -252,8 +254,9 @@ void DeferredRenderer::addShadowPasses(
         static_cast<void>(builder.addPass<GeometryPassData>(
             kShadowCascadeNames[c],
             RDGPassFlags::Raster,
-            [cascadeTarget, indirectDrawArgs, &shadowData](RDGPassBuilder& passBuilder, GeometryPassData& passData)
-                -> void
+            [cascadeTarget, indirectDrawArgs, drawData, &shadowData](
+                RDGPassBuilder& passBuilder, GeometryPassData& passData
+            ) -> void
         {
             static_cast<void>(passBuilder.useIndirectArgsBuffer(indirectDrawArgs));
             static_cast<void>(passBuilder.writeDepthStencil(
@@ -265,6 +268,7 @@ void DeferredRenderer::addShadowPasses(
                 gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop
             ));
             passData = shadowData;
+            passData.drawData = readSceneDrawData(passBuilder, drawData);
         },
             [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
         {
