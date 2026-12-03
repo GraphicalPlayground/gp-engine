@@ -9,8 +9,9 @@
 #include "core/ResourceForward.hpp"
 #include "CoreMinimal.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
+#include "memory/pointers/UniquePtr.hpp"
 #include "RDGBase.hpp"
-#include "RDGForward.hpp"                      // IWYU pragma: export
+#include "RDGForward.hpp"   // IWYU pragma: export
 #include "RDGHandle.hpp"
 #include "resources/Buffer.hpp"
 #include "resources/BufferCreateDesc.hpp"
@@ -22,6 +23,9 @@
 
 namespace gp::rdg
 {
+
+class RDGTransientAllocator;
+class RDGWorkerCommandPool;
 
 /// @brief Cumulative and live diagnostic telemetry reported by `RDGResourcePool`.
 struct RDGResourcePoolStats
@@ -491,6 +495,15 @@ public:
     /// @return Const reference to `m_bufferPool`.
     [[nodiscard]] const RDGBufferPool& getBufferPool() const noexcept;
 
+    /// @brief Returns the cache of placed transient textures that compile Stage B packs onto shared heaps.
+    /// @return Reference to the transient allocator.
+    [[nodiscard]] RDGTransientAllocator& getTransientAllocator() noexcept;
+
+    /// @brief Returns the per-worker deferred command list pools used by parallel execution.
+    /// @param[in] workerSlotCount Job-system worker slot count; the pools are rebuilt if it changes.
+    /// @return Reference to the worker command pool.
+    [[nodiscard]] RDGWorkerCommandPool& getWorkerCommandPool(gp::UInt32 workerSlotCount) noexcept;
+
     /// @brief Captures a snapshot of live and cumulative telemetry counters across both pools.
     /// @return Populated `RDGResourcePoolStats`.
     [[nodiscard]] RDGResourcePoolStats getStats() const noexcept;
@@ -498,6 +511,8 @@ public:
 private:
     RDGRenderTargetPool m_texturePool{};
     RDGBufferPool m_bufferPool{};
+    gp::UniquePtr<RDGTransientAllocator> m_transientAllocator{};
+    gp::UniquePtr<RDGWorkerCommandPool> m_workerCommandPool{};
 };
 
 }   // namespace gp::rdg

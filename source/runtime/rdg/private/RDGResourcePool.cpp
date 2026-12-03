@@ -3,6 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "RDGResourcePool.hpp"
+#include "RDGTransientAllocator.hpp"
+#include "RDGWorkerCommandPool.hpp"
 #include "commands/CommandListBase.hpp"
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include <utility>
@@ -551,6 +553,7 @@ gp::UInt64 RDGBufferPool::getEvictionCount() const noexcept
 RDGResourcePool::RDGResourcePool(const gp::UInt32 evictFrameAge) noexcept
     : m_texturePool(evictFrameAge)
     , m_bufferPool(evictFrameAge)
+    , m_transientAllocator(gp::makeUnique<RDGTransientAllocator>(evictFrameAge))
 {}
 
 RDGResourcePool::~RDGResourcePool() noexcept
@@ -562,23 +565,27 @@ void RDGResourcePool::beginFrame(const gp::UInt64 frameIndex) noexcept
 {
     m_texturePool.beginFrame(frameIndex);
     m_bufferPool.beginFrame(frameIndex);
+    m_transientAllocator->beginFrame(frameIndex);
 }
 
 gp::UInt32 RDGResourcePool::endFrame() noexcept
 {
-    return m_texturePool.endFrame() + m_bufferPool.endFrame();
+    return m_texturePool.endFrame() + m_bufferPool.endFrame() + m_transientAllocator->endFrame();
 }
 
 void RDGResourcePool::shutdown() noexcept
 {
     m_texturePool.shutdown();
     m_bufferPool.shutdown();
+    m_transientAllocator->shutdown();
+    m_workerCommandPool.reset();
 }
 
 void RDGResourcePool::setEvictFrameAge(const gp::UInt32 evictFrameAge) noexcept
 {
     m_texturePool.setEvictFrameAge(evictFrameAge);
     m_bufferPool.setEvictFrameAge(evictFrameAge);
+    m_transientAllocator->setEvictFrameAge(evictFrameAge);
 }
 
 rhi::resource::Texture* RDGResourcePool::acquireTexture(
@@ -655,6 +662,20 @@ RDGBufferPool& RDGResourcePool::getBufferPool() noexcept
 const RDGBufferPool& RDGResourcePool::getBufferPool() const noexcept
 {
     return m_bufferPool;
+}
+
+RDGTransientAllocator& RDGResourcePool::getTransientAllocator() noexcept
+{
+    return *m_transientAllocator;
+}
+
+RDGWorkerCommandPool& RDGResourcePool::getWorkerCommandPool(const gp::UInt32 workerSlotCount) noexcept
+{
+    if (!m_workerCommandPool.isValid() || m_workerCommandPool->getWorkerSlotCount() != workerSlotCount)
+    {
+        m_workerCommandPool = gp::makeUnique<RDGWorkerCommandPool>(workerSlotCount);
+    }
+    return *m_workerCommandPool;
 }
 
 RDGResourcePoolStats RDGResourcePool::getStats() const noexcept
