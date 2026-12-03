@@ -38,9 +38,8 @@ bool RDGHost::initialize(const RDGHostDesc& desc) noexcept
     }
     if (desc.createViewport)
     {
-        m_viewport = rhi->createViewport(
-            desc.windowHandle, desc.width, desc.height, desc.isFullscreen, desc.backBufferFormat
-        );
+        m_viewport =
+            rhi->createViewport(desc.windowHandle, desc.width, desc.height, desc.isFullscreen, desc.backBufferFormat);
         if (!m_viewport.isValid())
         {
             for (gp::memory::PagedLinearAllocator& arena: m_frameArenas)
@@ -223,9 +222,8 @@ RDGFeatureId RDGHost::makeFeatureId(const gp::StringView moduleName) noexcept
     return gp::hashing::Fnv1a64::hash(canonical.view().data(), canonical.view().size());
 }
 
-IRenderFeatureModule* RDGHost::addFeatureModule(
-    gp::modules::ModuleManager& moduleManager, const gp::StringView moduleName
-) noexcept
+IRenderFeatureModule*
+    RDGHost::addFeatureModule(gp::modules::ModuleManager& moduleManager, const gp::StringView moduleName) noexcept
 {
     GP_CHECKF(!m_isInFrame, "RDGHost::addFeatureModule() must run between frames.");
     IRenderFeatureModule* const module = IRenderFeatureModule::cast(moduleManager.loadModule(moduleName));
@@ -249,9 +247,8 @@ bool RDGHost::removeFeatureModule(gp::modules::ModuleManager& moduleManager, con
     return true;
 }
 
-IRenderFeatureModule* RDGHost::reloadFeatureModule(
-    gp::modules::ModuleManager& moduleManager, const gp::StringView moduleName
-) noexcept
+IRenderFeatureModule*
+    RDGHost::reloadFeatureModule(gp::modules::ModuleManager& moduleManager, const gp::StringView moduleName) noexcept
 {
     GP_CHECKF(!m_isInFrame, "RDGHost::reloadFeatureModule() must run between frames.");
     IRenderFeatureModule* const outgoing = IRenderFeatureModule::cast(moduleManager.getModule(moduleName));

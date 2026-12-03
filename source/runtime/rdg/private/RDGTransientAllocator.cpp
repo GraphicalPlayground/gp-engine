@@ -19,8 +19,7 @@ namespace
 gp::console::AutoConsoleVariable<gp::Int32> g_cvarRDGTransientAliasing(
     "r.RDG.TransientAliasing",
     1,
-    "0: back every transient RDG texture with its own committed pooled texture; 1: pack transient textures whose "
-    "lifetimes do not overlap onto shared heaps when the RHI supports placed resources.",
+    "0: back every transient RDG texture with its own committed pooled texture; 1: pack transient textures whose " "lifetimes do not overlap onto shared heaps when the RHI supports placed resources.",
     gp::console::ConsoleVarFlags::RenderThreadSafe
 );
 
@@ -31,9 +30,8 @@ gp::console::AutoConsoleVariable<gp::Int32> g_cvarRDGTransientAliasing(
 }
 
 /// @brief Checks whether two inclusive pass ranges share a pass.
-[[nodiscard]] constexpr bool areLifetimesOverlapping(
-    const RDGTransientInterval& lhs, const RDGTransientInterval& rhs
-) noexcept
+[[nodiscard]] constexpr bool
+    areLifetimesOverlapping(const RDGTransientInterval& lhs, const RDGTransientInterval& rhs) noexcept
 {
     return lhs.firstOrder <= rhs.lastOrder && rhs.firstOrder <= lhs.lastOrder;
 }
@@ -154,8 +152,9 @@ void RDGTransientAllocator::beginFrame(const gp::UInt64 frameIndex) noexcept
 
 gp::UInt32 RDGTransientAllocator::endFrame() noexcept
 {
-    // shortcut: an evicted texture's bytes are no longer named as an overlap by later acquires; safe because the eviction
-    // age (default 60 frames) far exceeds the frames the GPU may lag behind, revisit if it is ever set below that.
+    // shortcut: an evicted texture's bytes are no longer named as an overlap by later acquires; safe because the
+    // eviction age (default 60 frames) far exceeds the frames the GPU may lag behind, revisit if it is ever set below
+    // that.
     gp::UInt32 evicted = 0u;
     for (gp::USize i = m_entries.size(); i-- > 0u;)
     {
@@ -249,7 +248,8 @@ gp::UInt32 RDGTransientAllocator::acquireTexture(
     }
 
     const rhi::resource::TextureCreateDesc createDesc(desc, rhi::sync::ResourceAccess::Unknown, name);
-    rhi::resource::TextureRef texture = m_rhiAllocator->createTexture(createDesc, placement.heapIndex, placement.offset);
+    rhi::resource::TextureRef texture =
+        m_rhiAllocator->createTexture(createDesc, placement.heapIndex, placement.offset);
     if (!texture.isValid())
     {
         return kInvalidEntry;
@@ -282,19 +282,19 @@ gp::UInt64 RDGTransientAllocator::getSize(const gp::UInt32 entry) const noexcept
     return m_entries[entry].size;
 }
 
-rhi::sync::TransientAliasingInfo RDGTransientAllocator::buildAcquire(
-    const gp::UInt32 entry, gp::memory::IAllocator& arena
-) noexcept
+rhi::sync::TransientAliasingInfo
+    RDGTransientAllocator::buildAcquire(const gp::UInt32 entry, gp::memory::IAllocator& arena) noexcept
 {
     const Entry& acquired = m_entries[entry];
     gp::UInt32 overlapCount = 0u;
     for (gp::UInt32 i = 0u; i < static_cast<gp::UInt32>(m_entries.size()); ++i)
     {
         const Entry& other = m_entries[i];
-        overlapCount += (i != entry && other.hasDiscarded && other.placement.heapIndex == acquired.placement.heapIndex &&
-                         areBytesOverlapping(acquired.placement.offset, acquired.size, other.placement.offset, other.size))
-                            ? 1u
-                            : 0u;
+        overlapCount +=
+            (i != entry && other.hasDiscarded && other.placement.heapIndex == acquired.placement.heapIndex &&
+             areBytesOverlapping(acquired.placement.offset, acquired.size, other.placement.offset, other.size))
+                ? 1u
+                : 0u;
     }
 
     rhi::sync::TransientAliasingOverlap* overlaps = nullptr;

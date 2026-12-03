@@ -26,8 +26,7 @@ namespace
 gp::console::AutoConsoleVariable<gp::Int32> g_cvarRDGParallelExecute(
     "r.RDG.ParallelExecute",
     1,
-    "0: record every RDG pass on the calling thread; 1: record batches of passes on job-system workers into deferred "
-    "command lists, submitted in compiled order.",
+    "0: record every RDG pass on the calling thread; 1: record batches of passes on job-system workers into deferred " "command lists, submitted in compiled order.",
     gp::console::ConsoleVarFlags::RenderThreadSafe
 );
 
@@ -117,7 +116,8 @@ gp::UInt32 partitionRecordingBatches(
     const gp::UInt32 live = graph.livePassCount;
     const gp::UInt32 batchTarget = (targetBatchCount == 0u) ? 1u : targetBatchCount;
     const gp::UInt32 evenSize = (live + batchTarget - 1u) / batchTarget;
-    const gp::UInt32 batchSize = (evenSize > minPassesPerBatch) ? evenSize : (minPassesPerBatch == 0u ? 1u : minPassesPerBatch);
+    const gp::UInt32 batchSize =
+        (evenSize > minPassesPerBatch) ? evenSize : (minPassesPerBatch == 0u ? 1u : minPassesPerBatch);
 
     gp::UInt32 batchCount = 0u;
     for (gp::UInt32 order = 0u; order < live;)
@@ -167,8 +167,8 @@ void recordPassRange(
 
             const bool opensRenderPass = (pass.flags & RDGPassFlags::Raster) != RDGPassFlags::None &&
                                          (pass.flags & RDGPassFlags::SkipRenderPass) == RDGPassFlags::None;
-            const bool isNextMerged = orderIndex + 1u < graph.livePassCount &&
-                                      passes[graph.passOrder[orderIndex + 1u]].isMergedWithPrevious;
+            const bool isNextMerged =
+                orderIndex + 1u < graph.livePassCount && passes[graph.passOrder[orderIndex + 1u]].isMergedWithPrevious;
             if (opensRenderPass && !pass.isMergedWithPrevious)
             {
                 cmdList.beginRenderPass(pass.renderPassInfo, pass.name.baseCString());
