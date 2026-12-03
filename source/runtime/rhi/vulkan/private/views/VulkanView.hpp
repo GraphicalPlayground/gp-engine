@@ -27,10 +27,10 @@ namespace gp::rhi::vulkan
 ///          returns to `Null` while remembering that the view was initialized, so a rebuild after a resource rename
 ///          knows the old descriptor may still be read by in-flight work.
 ///
-///          Each view also reserves a slot in the bindless descriptor heap for its descriptor type. Until the
-///          bindless descriptor manager exists the slot is never allocated and `getBindlessHandle()` stays invalid;
-///          descriptor sets are written from the native state instead.
-/// @note Not thread-safe except `getOrCreateTypedBufferView()`: views are built and rebuilt on the RHI timeline.
+///          Each view with a descriptor type also reserves a slot in the bindless descriptor heap, held for the whole
+///          life of the view; every `initAs*()` rewrites that slot. Without a live heap `getBindlessHandle()` stays
+///          invalid and only descriptor sets read the view.
+/// @note Not thread-safe: views are built and rebuilt on the RHI timeline.
 class GP_RHI_VULKAN_API VulkanView
 {
 public:
@@ -81,11 +81,10 @@ public:
     /// @return Acceleration structure state.
     [[nodiscard]] const VulkanAccelerationStructureView& getAccelerationStructureView() const noexcept;
 
-    /// @brief Returns the typed buffer view state, creating the `VkBufferView` on first use when needed.
-    /// @details Bindless descriptors are built from the buffer address and need no `VkBufferView`, so bindless
-    ///          views only create it when a descriptor-set pipeline binds them.
-    /// @note Asserts that the kind is `TypedBuffer`. Thread-safe: parallel translation contexts may bind the same
-    ///       view concurrently.
+    /// @brief Returns the typed buffer view state.
+    /// @details The `VkBufferView` is created by `initAsTypedBufferView()`, since both descriptor sets and the
+    ///          bindless heap store it.
+    /// @note Asserts that the kind is `TypedBuffer`.
     /// @return Texel buffer view state with a valid `view` handle (unless creation failed).
     [[nodiscard]] const VulkanTypedBufferView& getOrCreateTypedBufferView() noexcept;
 
