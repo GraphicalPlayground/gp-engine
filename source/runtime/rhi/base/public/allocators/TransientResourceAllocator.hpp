@@ -21,7 +21,7 @@ struct TransientAllocationRequirements
     gp::UInt64 alignment{ 1u };
 };
 
-/// @brief Places frame-transient textures at caller-chosen offsets inside large, reusable memory heaps.
+/// @brief Places frame-transient textures and buffers at caller-chosen offsets inside large, reusable memory heaps.
 /// @details This is the backend half of transient memory aliasing. The render graph decides placement: it packs
 ///          resources whose lifetimes do not overlap onto the same heap bytes, then asks the allocator to create each
 ///          one at `(heapIndex, offset)`. The allocator only owns the heaps (created lazily, `getHeapSize()` bytes
@@ -67,6 +67,24 @@ public:
     [[nodiscard]] virtual resource::TextureRef createTexture(
         const resource::TextureCreateDesc& createDesc, gp::UInt32 heapIndex, gp::UInt64 offset
     ) noexcept = 0;
+
+    /// @brief Computes how many bytes, at which alignment, a buffer would take inside a heap.
+    /// @details Heaps are device-local, so CPU-written (`AnyDynamic`) buffers are never placeable. A backend
+    ///          without placed buffers keeps this default and every transient buffer stays committed.
+    /// @param[in] createDesc Buffer description.
+    /// @return Size and alignment; a zero size means the buffer cannot be placed.
+    [[nodiscard]] virtual TransientAllocationRequirements
+        getBufferRequirements(const resource::BufferCreateDesc& createDesc) noexcept;
+
+    /// @brief Creates a buffer bound to `[offset, offset + size)` of heap `heapIndex`, creating heaps up to it.
+    /// @details Same contract as `createTexture()`: the buffer is flagged `BufferUsageFlags::Transient` and its first
+    ///          use is an aliasing acquire plus a transition out of `ResourceAccess::Discard`.
+    /// @param[in] createDesc Buffer description.
+    /// @param[in] heapIndex Heap to place the buffer in.
+    /// @param[in] offset Byte offset inside the heap; must honour `getBufferRequirements().alignment`.
+    /// @return The buffer, or an empty reference if the placement is invalid or memory ran out.
+    [[nodiscard]] virtual resource::BufferRef
+        createBuffer(const resource::BufferCreateDesc& createDesc, gp::UInt32 heapIndex, gp::UInt64 offset) noexcept;
 };
 
 }   // namespace gp::rhi::allocator
