@@ -126,6 +126,12 @@ struct RDGCompiledGraph
 
     /// @brief Number of live passes scheduled on `PipelineStage::AsyncCompute`. Written by compile Stage B.
     gp::UInt32 asyncComputePassCount{ 0u };
+
+    /// @brief Bytes the aliased transient textures would take with one allocation each. Written by compile Stage B.
+    gp::UInt64 transientRequestedBytes{ 0u };
+
+    /// @brief Bytes the aliased transient textures actually span (per-heap high-water marks). Written by Stage B.
+    gp::UInt64 transientAliasedBytes{ 0u };
 };
 
 /// @brief Diagnostic summary and status returned by `RDGBuilder::compile()`.
@@ -154,6 +160,12 @@ struct RDGCompileResult
 
     /// @brief Number of live passes running on the async compute queue (0 when async compute is disabled).
     gp::UInt32 asyncComputePassCount{ 0u };
+
+    /// @brief Bytes the aliased transient textures would take unaliased (0 when `r.RDG.TransientAliasing` is off).
+    gp::UInt64 transientRequestedBytes{ 0u };
+
+    /// @brief Bytes the aliased transient textures span on their heaps; the saving is `requested - aliased`.
+    gp::UInt64 transientAliasedBytes{ 0u };
 
     /// @brief Checks whether compilation succeeded cleanly (`Success` or `EmptyGraph`).
     /// @return True if no fatal compilation error occurred, false otherwise.
