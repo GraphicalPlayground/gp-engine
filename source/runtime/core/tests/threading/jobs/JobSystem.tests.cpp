@@ -432,4 +432,32 @@ TEST(JobSystemParkingTest, ParkedWorkersNeverMissAWakeAcross10kDispatches)
     jobSystem.shutdown();
 }
 
+TEST(JobSystemFiberPoolTest, HighContentionAcquireAndReleaseNeverFailsFreeListPush)
+{
+    JobSystem jobSystem{};
+    JobSystemDesc desc{};
+    desc.workerThreadCount = 8u;
+    desc.standardFiberCount = 16u;
+    desc.largeFiberCount = 4u;
+    ASSERT_EQ(jobSystem.initialize(desc), JobSystemResult::Success);
+
+    Atomic<gp::UInt32> counter{ 0u };
+    const ParallelForFunction work =
+        [](const gp::UInt32 start, const gp::UInt32 count, void* const userData, const JobContext&) noexcept -> void
+    {
+        static_cast<void>(start);
+        static_cast<Atomic<gp::UInt32>*>(userData)->fetchAdd(count, gp::MemoryOrder::Relaxed);
+    };
+
+    constexpr gp::UInt32 kRounds = 400u;
+    constexpr gp::UInt32 kItemsPerRound = 64u;
+    for (gp::UInt32 round = 0u; round < kRounds; ++round)
+    {
+        ASSERT_EQ(jobSystem.parallelFor(kItemsPerRound, 1u, work, &counter), JobSystemResult::Success);
+    }
+    EXPECT_EQ(counter.load(gp::MemoryOrder::Acquire), kRounds * kItemsPerRound);
+
+    jobSystem.shutdown();
+}
+
 }   // namespace gp::thread::tests
