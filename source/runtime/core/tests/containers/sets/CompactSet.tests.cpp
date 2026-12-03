@@ -3,9 +3,9 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "containers/sets/CompactSet.hpp"
-#include "containers/arrays/Vector.hpp"
-#include "containers/strings/FixedString.hpp"
-#include "containers/strings/String.hpp"
+#include "containers/arrays/Vector.hpp"         // IWYU pragma: keep
+#include "containers/strings/FixedString.hpp"   // IWYU pragma: keep
+#include "containers/strings/String.hpp"        // IWYU pragma: keep
 #include "memory/allocators/LinearAllocator.hpp"
 #include "memory/allocators/ThreadScratchAllocator.hpp"
 #include <gtest/gtest.h>
