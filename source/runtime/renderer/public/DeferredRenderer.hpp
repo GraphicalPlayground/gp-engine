@@ -105,7 +105,16 @@ struct DeferredRendererShaders
     /// @brief Buffer visualization pixel shader, drawn with `tonemapVS` (optional: invalid keeps the lit output).
     gp::rdg::ShaderAssetHandle bufferVisualizationPS{};
 
-    /// @brief Checks whether every required stage has a handle (`bufferVisualizationPS` is optional).
+    /// @brief Single-pass 5-mip conservative Hi-Z pyramid builder compute shader.
+    gp::rdg::ShaderAssetHandle buildHzbCS{};
+
+    /// @brief GPU frustum + Hi-Z instance culling compute shader producing indirect draw arguments.
+    gp::rdg::ShaderAssetHandle instanceCullCS{};
+
+    /// @brief Live RDG texture inspector pixel shader, drawn with `tonemapVS` (optional).
+    gp::rdg::ShaderAssetHandle debugInspectPS{};
+
+    /// @brief Checks whether every required stage has a handle (`bufferVisualizationPS` and `debugInspectPS` optional).
     /// @return True when the renderer can build all its pipelines.
     [[nodiscard]] bool isComplete() const noexcept
     {
@@ -113,7 +122,8 @@ struct DeferredRendererShaders
                velocityVS.isValid() && velocityPS.isValid() && skyIBLCS.isValid() && lightCullCS.isValid() &&
                ssaoCS.isValid() && ssaoBlurCS.isValid() && lightingCS.isValid() && taaCS.isValid() &&
                histogramClearCS.isValid() && histogramCS.isValid() && autoExposureCS.isValid() &&
-               bloomDownsampleCS.isValid() && bloomUpsampleCS.isValid() && tonemapVS.isValid() && tonemapPS.isValid();
+               bloomDownsampleCS.isValid() && bloomUpsampleCS.isValid() && buildHzbCS.isValid() &&
+               instanceCullCS.isValid() && tonemapVS.isValid() && tonemapPS.isValid();
     }
 };
 
@@ -158,11 +168,27 @@ struct DeferredRendererSettings
     /// @brief Temporal eye-adaptation rate (higher values adapt faster).
     gp::Float32 autoExposureSpeed{ 2.5f };
 
+    /// @brief True to evaluate directional cascaded shadow maps in lighting.
+    bool enableShadows{ true };
+
     /// @brief True to enable Halton camera jitter and temporal accumulation in TAA.
     bool enableTAA{ true };
 
+    /// @brief True to apply screen-space ambient occlusion to indirect lighting.
+    bool enableSSAO{ true };
+
+    /// @brief True to composite additive bloom before tonemapping.
+    bool enableBloom{ true };
+
     /// @brief True to modulate tonemap exposure using the GPU luminance histogram.
     bool enableAutoExposure{ true };
+
+    /// @brief True to cull draws against the camera and shadow cascade frustums on the GPU.
+    bool enableGPUCulling{ true };
+
+    /// @brief True to test bounding spheres against the previous frame's Hi-Z depth pyramid (requires
+    /// `enableGPUCulling`).
+    bool enableHZBOcclusion{ true };
 
     /// @brief Shaders to draw with (all invalid: the passes record clears instead of shading).
     DeferredRendererShaders shaders{};
@@ -198,14 +224,20 @@ class GP_RENDERER_API DeferredRenderer final : public gp::rdg::IRenderFeatureMod
 {
 public:
     /// @brief Layout version of `DeferredRendererSettings`; bump it whenever the struct changes.
-    static constexpr gp::UInt32 kSettingsVersion = 4u;
+    static constexpr gp::UInt32 kSettingsVersion = 6u;
 
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = 4u;
 
-    /// @brief Number of passes added per frame (`4 CSM + SkyIBL + Depth + GBuffer + Velocity + LightCull + 2 SSAO +
-    ///        Lighting + TAA + 3 AutoExposure + 2 Bloom + Tonemap`).
-    static constexpr gp::UInt32 kPassCount = 19u;
+    /// @brief Maximum opaque draws handled by the GPU indirect culling pass (`GP_MAX_CULLED_DRAWS`).
+    static constexpr gp::UInt32 kMaxCulledDraws = 256u;
+
+    /// @brief Mip levels generated in a single compute dispatch by `BuildHZB`.
+    static constexpr gp::UInt32 kHzbMipCount = 5u;
+
+    /// @brief Number of passes added per frame (`InstanceCull + SkyIBL + 4 CSM + Depth + BuildHZB + GBuffer +
+    ///        Velocity + LightCull + 2 SSAO + Lighting + TAA + 3 AutoExposure + 2 Bloom + Tonemap`).
+    static constexpr gp::UInt32 kPassCount = 21u;
 
 public:
     /// @brief Default constructor.
@@ -255,9 +287,8 @@ public:
     static void buildGraph(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
 
 private:
-    /// @brief Fullscreen output pipelines at once: (tonemap, buffer visualization) x (backbuffer, editor viewport,
-    ///        headless, spare) target formats.
-    static constexpr gp::UInt32 kMaxOutputPipelines = 8u;
+    /// @brief Fullscreen output pipelines at once: (tonemap, buffer visualization, debug inspect) x target formats.
+    static constexpr gp::UInt32 kMaxOutputPipelines = 12u;
 
     /// @brief Fullscreen pipeline writing one output format with one pixel shader.
     struct OutputPipeline
@@ -345,6 +376,12 @@ private:
     /// @brief Screen-space velocity pipelines, solid (`[0]`) and wireframe (`[1]`).
     gp::rdg::PipelineHandle m_velocityPipelines[2]{};
 
+    /// @brief GPU instance frustum + Hi-Z culling compute pipeline.
+    gp::rdg::PipelineHandle m_instanceCullPipeline{};
+
+    /// @brief 5-mip conservative Hi-Z pyramid builder compute pipeline.
+    gp::rdg::PipelineHandle m_buildHzbPipeline{};
+
     /// @brief Procedural sky and prefiltered IBL compute pipeline.
     gp::rdg::PipelineHandle m_skyIBLPipeline{};
 
@@ -401,6 +438,18 @@ private:
 
     /// @brief Extraction slot populated when the active frame's auto-exposure pass executes.
     gp::rdg::RDGPooledBufferHandle m_pendingExposureHistory{};
+
+    /// @brief Extracted 5-mip Hi-Z depth pyramid from the previous frame.
+    gp::rdg::RDGPooledTextureHandle m_hzbHistory{};
+
+    /// @brief Extraction slot populated when the active frame's `BuildHZB` pass executes.
+    gp::rdg::RDGPooledTextureHandle m_pendingHzbHistory{};
+
+    /// @brief Mip-0 width in texels of `m_hzbHistory`.
+    gp::UInt32 m_hzbHistoryWidth{ 0u };
+
+    /// @brief Mip-0 height in texels of `m_hzbHistory`.
+    gp::UInt32 m_hzbHistoryHeight{ 0u };
 };
 
 }   // namespace gp::renderer
