@@ -16,8 +16,7 @@ namespace
 gp::console::AutoConsoleVariable<gp::Int32> g_cvarRDGAsyncCompute(
     "r.RDG.AsyncCompute",
     1,
-    "0: run every RDG pass on the graphics queue; 1: run passes flagged AsyncCompute on the async compute queue when "
-    "the RHI supports it.",
+    "0: run every RDG pass on the graphics queue; 1: run passes flagged AsyncCompute on the async compute queue when " "the RHI supports it.",
     gp::console::ConsoleVarFlags::RenderThreadSafe
 );
 
