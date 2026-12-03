@@ -30,8 +30,11 @@ public:
     /// @brief Binds the cache to its device.
     /// @param[in] device Logical device that owns the samplers.
     /// @param[in] deferredDeletionQueue Queue that releases sampler handles; `nullptr` destroys them immediately.
+    /// @param[in] bindlessManager Heap giving each sampler a slot; may be null.
     explicit VulkanSamplerStateCache(
-        VulkanDevice& device, VulkanDeferredDeletionQueue* deferredDeletionQueue = nullptr
+        VulkanDevice& device,
+        VulkanDeferredDeletionQueue* deferredDeletionQueue = nullptr,
+        VulkanBindlessDescriptorManager* bindlessManager = nullptr
     ) noexcept;
 
     /// @brief Drops every cached reference.
@@ -71,6 +74,9 @@ private:
 
     /// @brief Queue that releases sampler handles.
     VulkanDeferredDeletionQueue* m_deferredDeletionQueue{ nullptr };
+
+    /// @brief Heap giving each sampler a slot; may be null.
+    VulkanBindlessDescriptorManager* m_bindlessManager{ nullptr };
 
     /// @brief Guards `m_entries`.
     mutable gp::thread::Mutex m_mutex{};

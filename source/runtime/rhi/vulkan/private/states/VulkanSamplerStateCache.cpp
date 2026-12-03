@@ -16,10 +16,13 @@ namespace gp::rhi::vulkan
 {
 
 VulkanSamplerStateCache::VulkanSamplerStateCache(
-    VulkanDevice& device, VulkanDeferredDeletionQueue* const deferredDeletionQueue
+    VulkanDevice& device,
+    VulkanDeferredDeletionQueue* const deferredDeletionQueue,
+    VulkanBindlessDescriptorManager* const bindlessManager
 ) noexcept
     : m_device(device)
     , m_deferredDeletionQueue(deferredDeletionQueue)
+    , m_bindlessManager(bindlessManager)
 {}
 
 VulkanSamplerStateCache::~VulkanSamplerStateCache() noexcept
@@ -44,7 +47,7 @@ pipeline::SamplerStateRef VulkanSamplerStateCache::findOrCreate(const pipeline::
     }
 
     gp::RefCountedPtr<VulkanSamplerState> sampler(
-        new VulkanSamplerState(m_device, createInfo, m_deferredDeletionQueue)
+        new VulkanSamplerState(m_device, createInfo, m_deferredDeletionQueue, false, m_bindlessManager)
     );
     m_entries.emplaceBack(Entry{ createInfoHash, sampler });
     return pipeline::SamplerStateRef(sampler);
