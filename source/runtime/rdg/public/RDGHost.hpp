@@ -268,11 +268,13 @@ private:
         bool isPending{ false };
     };
 
-    /// @brief GPU duration of one pass of the last resolved frame.
+    /// @brief GPU duration and timeline span of one pass of the last resolved frame.
     struct PassTiming
     {
         gp::Name name{};
         gp::Float32 milliseconds{ 0.0f };
+        gp::Float32 beginMilliseconds{ -1.0f };
+        gp::Float32 endMilliseconds{ -1.0f };
     };
 
     /// @brief Reads every finished frame's timestamps, then arms this frame's queries on the builder.
@@ -316,6 +318,7 @@ private:
     RDGGraphSnapshot m_graphSnapshot{};
     PassTimingFrame m_passTimingFrames[kMaxFramesInFlight]{};
     gp::Vector<PassTiming> m_passTimings{};
+    gp::Float32 m_gpuFrameSpanMs{ -1.0f };
     gp::UInt64 m_frameIndex{ 0ULL };
     bool m_isGraphSnapshotEnabled{ false };
     bool m_isInitialized{ false };

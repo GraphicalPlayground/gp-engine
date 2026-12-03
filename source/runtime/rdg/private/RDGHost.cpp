@@ -81,6 +81,7 @@ void RDGHost::shutdown() noexcept
         timingFrame = {};
     }
     m_passTimings.clear();
+    m_gpuFrameSpanMs = -1.0f;
     m_passRegistry.reset();
     m_featureSettings.clear();
     m_psoCache.reset();
@@ -184,6 +185,8 @@ RDGHost::PassTimingFrame* RDGHost::armPassTimings() noexcept
         return nullptr;
     }
 
+    const gp::Float64 tickToMs = rhi->getTimestampPeriodNanoseconds() * 1.0e-6;
+
     // Oldest first, so `m_passTimings` ends up holding the newest finished frame. Slot `age == kMaxFramesInFlight`
     // is this frame's own slot, last used `kMaxFramesInFlight` frames ago.
     for (gp::UInt32 age = kMaxFramesInFlight; age > 0u; --age)
@@ -194,34 +197,61 @@ RDGHost::PassTimingFrame* RDGHost::armPassTimings() noexcept
             continue;
         }
         bool isReady = true;
+        gp::UInt64 minBeginTick = ~0ULL;
+        gp::UInt64 maxEndTick = 0ULL;
         for (gp::USize i = 0u; i < frame.passNames.size() && isReady; ++i)
         {
-            gp::UInt64 beginMicroseconds = 0ULL;
-            gp::UInt64 endMicroseconds = 0ULL;
-            isReady = rhi->getRenderQueryResult(frame.queryPointers[2u * i], beginMicroseconds, false) &&
-                      rhi->getRenderQueryResult(frame.queryPointers[2u * i + 1u], endMicroseconds, false);
+            gp::UInt64 beginTick = 0ULL;
+            gp::UInt64 endTick = 0ULL;
+            isReady = rhi->getRenderQueryRawResult(frame.queryPointers[2u * i], beginTick, false) &&
+                      rhi->getRenderQueryRawResult(frame.queryPointers[2u * i + 1u], endTick, false);
+            if (isReady)
+            {
+                if (beginTick < minBeginTick)
+                {
+                    minBeginTick = beginTick;
+                }
+                if (endTick > maxEndTick)
+                {
+                    maxEndTick = endTick;
+                }
+            }
         }
         if (!isReady)
         {
             continue;
         }
         m_passTimings.clear();
-        for (gp::USize i = 0u; i < frame.passNames.size(); ++i)
+        if (frame.passNames.isEmpty() || minBeginTick == ~0ULL)
         {
-            gp::UInt64 beginMicroseconds = 0ULL;
-            gp::UInt64 endMicroseconds = 0ULL;
-            static_cast<void>(rhi->getRenderQueryResult(frame.queryPointers[2u * i], beginMicroseconds, false));
-            static_cast<void>(rhi->getRenderQueryResult(frame.queryPointers[2u * i + 1u], endMicroseconds, false));
-            // shortcut: the RHI converts timestamps to whole microseconds, so sub-microsecond passes read 0; return
-            // raw ticks from the RHI if passes that small need measuring.
-            const gp::UInt64 elapsed = endMicroseconds > beginMicroseconds ? endMicroseconds - beginMicroseconds : 0ULL;
-            m_passTimings.pushBack(
-                PassTiming{ .name = frame.passNames[i], .milliseconds = static_cast<gp::Float32>(elapsed) / 1000.0f }
-            );
+            m_gpuFrameSpanMs = -1.0f;
+        }
+        else
+        {
+            const gp::UInt64 spanTicks = maxEndTick > minBeginTick ? maxEndTick - minBeginTick : 0ULL;
+            m_gpuFrameSpanMs = static_cast<gp::Float32>(static_cast<gp::Float64>(spanTicks) * tickToMs);
+            for (gp::USize i = 0u; i < frame.passNames.size(); ++i)
+            {
+                gp::UInt64 beginTick = 0ULL;
+                gp::UInt64 endTick = 0ULL;
+                static_cast<void>(rhi->getRenderQueryRawResult(frame.queryPointers[2u * i], beginTick, false));
+                static_cast<void>(rhi->getRenderQueryRawResult(frame.queryPointers[2u * i + 1u], endTick, false));
+                const gp::UInt64 beginOffset = beginTick > minBeginTick ? beginTick - minBeginTick : 0ULL;
+                const gp::UInt64 endOffset = endTick > minBeginTick ? endTick - minBeginTick : beginOffset;
+                const gp::UInt64 elapsed = endTick > beginTick ? endTick - beginTick : 0ULL;
+                m_passTimings.pushBack(
+                    PassTiming{
+                      .name = frame.passNames[i],
+                      .milliseconds = static_cast<gp::Float32>(static_cast<gp::Float64>(elapsed) * tickToMs),
+                      .beginMilliseconds = static_cast<gp::Float32>(static_cast<gp::Float64>(beginOffset) * tickToMs),
+                      .endMilliseconds = static_cast<gp::Float32>(static_cast<gp::Float64>(endOffset) * tickToMs) }
+                );
+            }
         }
         frame.isPending = false;
     }
 
+    m_graphSnapshot.gpuFrameSpanMilliseconds = m_gpuFrameSpanMs;
     for (gp::UInt32 i = 0u; i < m_graphSnapshot.livePassCount; ++i)
     {
         RDGSnapshotPass& pass = m_graphSnapshot.passes[i];
@@ -230,6 +260,8 @@ RDGHost::PassTimingFrame* RDGHost::armPassTimings() noexcept
             if (timing.name == pass.name)
             {
                 pass.gpuMilliseconds = timing.milliseconds;
+                pass.gpuBeginMilliseconds = timing.beginMilliseconds;
+                pass.gpuEndMilliseconds = timing.endMilliseconds;
                 break;
             }
         }
