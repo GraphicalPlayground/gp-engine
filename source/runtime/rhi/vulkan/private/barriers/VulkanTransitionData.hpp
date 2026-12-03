@@ -41,6 +41,11 @@ struct GP_RHI_VULKAN_API VulkanTransitionData
 
     /// @brief Copy of the per-resource transitions.
     gp::Vector<sync::TransitionInfo> transitionInfos{};
+
+    /// @brief True when the transition acquires transient memory that overlaps earlier resources.
+    /// @details The end half then carries a global memory barrier making every prior write to the shared bytes
+    ///          visible before the new occupant's first (`UNDEFINED`-layout) use.
+    bool hasAliasingAcquire{ false };
 };
 
 /// @brief Returns the byte size of the payload appended to every `sync::Transition`.
