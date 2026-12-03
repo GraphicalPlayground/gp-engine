@@ -300,8 +300,10 @@ void convertTransitionToBarriersImpl(
         }
         else if (texture != nullptr)
         {
+            // Depth-only formats (D32, D16) have no stencil plane: "all planes" must not name one.
             const VkImageAspectFlags aspectFlags =
-                isDepthStencil ? getDepthStencilAspectMask(info.planeSlice) : texture->fullAspectMask;
+                isDepthStencil ? (getDepthStencilAspectMask(info.planeSlice) & texture->fullAspectMask)
+                               : texture->fullAspectMask;
 
             ImageBarrierType& imageBarrier = outBarriers.imageBarriers.emplaceBack();
             imageBarrier = ImageBarrierType{};
