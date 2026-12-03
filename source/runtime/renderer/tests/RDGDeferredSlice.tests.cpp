@@ -104,33 +104,100 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     ASSERT_EQ(result.status, gp::rdg::RDGCompileStatus::Success);
     EXPECT_EQ(result.livePassCount, DeferredRenderer::kPassCount) << "The swapchain (or NeverCull) keeps every pass.";
 
+    const gp::rdg::RDGPassHandle shadow0 = findPass(builder, "ShadowCascade0");
+    const gp::rdg::RDGPassHandle shadow1 = findPass(builder, "ShadowCascade1");
+    const gp::rdg::RDGPassHandle shadow2 = findPass(builder, "ShadowCascade2");
+    const gp::rdg::RDGPassHandle shadow3 = findPass(builder, "ShadowCascade3");
+    const gp::rdg::RDGPassHandle skyIBL = findPass(builder, "SkyIBL");
     const gp::rdg::RDGPassHandle depthPrePass = findPass(builder, "DepthPrePass");
     const gp::rdg::RDGPassHandle gbuffer = findPass(builder, "GBuffer");
+    const gp::rdg::RDGPassHandle velocity = findPass(builder, "Velocity");
     const gp::rdg::RDGPassHandle lightCull = findPass(builder, "LightCull");
+    const gp::rdg::RDGPassHandle ssao = findPass(builder, "SSAO");
+    const gp::rdg::RDGPassHandle ssaoBlur = findPass(builder, "SSAOBlur");
     const gp::rdg::RDGPassHandle lighting = findPass(builder, "DeferredLighting");
+    const gp::rdg::RDGPassHandle taa = findPass(builder, "TAA");
+    const gp::rdg::RDGPassHandle histClear = findPass(builder, "LuminanceHistogramClear");
+    const gp::rdg::RDGPassHandle hist = findPass(builder, "LuminanceHistogram");
+    const gp::rdg::RDGPassHandle autoExposure = findPass(builder, "AutoExposure");
+    const gp::rdg::RDGPassHandle bloomDown = findPass(builder, "BloomDownsample");
+    const gp::rdg::RDGPassHandle bloomUp = findPass(builder, "BloomUpsample");
     const gp::rdg::RDGPassHandle tonemap = findPass(builder, "Tonemap");
-    ASSERT_TRUE(depthPrePass.isValid() && gbuffer.isValid() && lightCull.isValid() && lighting.isValid());
-    ASSERT_TRUE(tonemap.isValid());
+    ASSERT_TRUE(shadow0.isValid() && shadow1.isValid() && shadow2.isValid() && shadow3.isValid());
+    ASSERT_TRUE(skyIBL.isValid() && depthPrePass.isValid() && gbuffer.isValid() && velocity.isValid());
+    ASSERT_TRUE(lightCull.isValid() && ssao.isValid() && ssaoBlur.isValid() && lighting.isValid());
+    ASSERT_TRUE(taa.isValid() && histClear.isValid() && hist.isValid() && autoExposure.isValid());
+    ASSERT_TRUE(bloomDown.isValid() && bloomUp.isValid() && tonemap.isValid());
 
     const gp::rdg::RDGCompiledGraph& graph = builder.getCompiledGraph();
-    EXPECT_EQ(graph.passOrder[0], depthPrePass.getIndex());
     EXPECT_EQ(graph.passOrder[DeferredRenderer::kPassCount - 1u], tonemap.getIndex());
     for (gp::UInt32 slot = 0u; slot < 3u; ++slot)
     {
         EXPECT_TRUE(builder.getPassNode(gbuffer)->colorTargets[slot].isValid()) << "G-buffer MRT slot " << slot;
     }
+
+    // Feature 1: All four shadow cascades are independent Wave-0 views feeding DeferredLighting.
+    for (const gp::rdg::RDGPassHandle cascade: { shadow0, shadow1, shadow2, shadow3 })
+    {
+        EXPECT_EQ(builder.getPassNode(cascade)->waveLevel, 0u);
+        EXPECT_TRUE(builder.getPassDependents(cascade).contains(lighting.getIndex()));
+    }
+
+    // Feature 2: Velocity runs after DepthPrePass and feeds TAA alongside DeferredLighting.
+    EXPECT_TRUE(builder.getPassDependents(depthPrePass).contains(velocity.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(velocity).contains(taa.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(lighting).contains(taa.getIndex()));
+
+    // Feature 3: Async SkyIBL + SSAO -> SSAOBlur feed DeferredLighting; LightCull overlaps GBuffer.
+    EXPECT_NE(builder.getPassNode(skyIBL)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
     EXPECT_NE(builder.getPassNode(lightCull)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
-    // The light cull only waits for depth, so it can overlap the G-buffer; lighting joins both.
+    EXPECT_NE(builder.getPassNode(ssao)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
+    EXPECT_NE(builder.getPassNode(ssaoBlur)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
     EXPECT_FALSE(builder.getPassDependents(gbuffer).contains(lightCull.getIndex()));
     EXPECT_FALSE(builder.getPassDependents(lightCull).contains(gbuffer.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(skyIBL).contains(lighting.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(ssao).contains(ssaoBlur.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(ssaoBlur).contains(lighting.getIndex()));
     EXPECT_TRUE(builder.getPassDependents(gbuffer).contains(lighting.getIndex()));
     EXPECT_TRUE(builder.getPassDependents(lightCull).contains(lighting.getIndex()));
 
+    // Feature 4: Async histogram + auto-exposure overlap graphics bloom; all join into Tonemap.
+    EXPECT_NE(builder.getPassNode(histClear)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
+    EXPECT_NE(builder.getPassNode(hist)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
+    EXPECT_NE(
+        builder.getPassNode(autoExposure)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None
+    );
+    EXPECT_TRUE(builder.getPassDependents(histClear).contains(hist.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(taa).contains(hist.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(hist).contains(autoExposure.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(autoExposure).contains(tonemap.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(taa).contains(bloomDown.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(bloomDown).contains(bloomUp.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(bloomUp).contains(tonemap.getIndex()));
+
+    // Frame 0 executes and extracts TAA + exposure histories; frames 1..3 re-import and rotate them.
     EXPECT_TRUE(m_host.endFrame(nullptr, m_hasViewport));
     for (gp::UInt32 frame = 0u; frame < 3u; ++frame)
     {
         EXPECT_TRUE(m_host.renderFrame(nullptr, nullptr, nullptr, m_hasViewport)) << "frame " << frame;
     }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+TEST_P(RDGDeferredSliceTest, ResolutionChangeInvalidatesAndRebuildsTaaHistory)
+{
+    DeferredRenderer* const renderer = addRenderer();
+    ASSERT_NE(renderer, nullptr);
+    renderer->getRendererSettings() = DeferredRendererSettings{ 64u, 48u };
+    EXPECT_TRUE(m_host.renderFrame(nullptr, nullptr, nullptr, m_hasViewport));
+    EXPECT_TRUE(m_host.renderFrame(nullptr, nullptr, nullptr, m_hasViewport));
+
+    // Resize triggers history release and clean re-extraction at the new extent.
+    renderer->getRendererSettings().renderWidth = 96u;
+    renderer->getRendererSettings().renderHeight = 64u;
+    EXPECT_TRUE(m_host.renderFrame(nullptr, nullptr, nullptr, m_hasViewport));
+    EXPECT_TRUE(m_host.renderFrame(nullptr, nullptr, nullptr, m_hasViewport));
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
         << rhi::validation::getLastValidationFailureMessage().data();
 }
