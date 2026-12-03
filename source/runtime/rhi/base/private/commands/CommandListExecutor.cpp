@@ -6,7 +6,13 @@
 #include "commands/CommandListBase.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "core/ResourceDeletionQueue.hpp"
+#include "device/DeviceTypes.hpp"
 #include "device/DynamicRHI.hpp"
+#include "platforms/base/system/Futex.hpp"
+#include "platforms/base/system/Thread.hpp"
+#include "threading/Atomic.hpp"
+#include "threading/roles/ThreadRole.hpp"
+#include "threading/roles/ThreadRoleEnums.hpp"
 #include <utility>
 
 namespace gp::rhi::command
@@ -14,6 +20,9 @@ namespace gp::rhi::command
 
 namespace
 {
+
+/// @brief Per thread: the batch list the RHI thread is replaying, returned by `getImmediateCommandList()` there.
+thread_local CommandListImmediate* g_replayingList = nullptr;
 
 void appendUniqueContext(gp::Vector<IComputeContext*>& outContexts, IComputeContext* const ctx) noexcept
 {
@@ -33,6 +42,220 @@ void appendUniqueContext(gp::Vector<IComputeContext*>& outContexts, IComputeCont
 
 }   // namespace
 
+/// @brief One dispatched `submit()`: the packets moved out of the immediate list plus what the RHI thread needs to
+///        finish it exactly as an inline `submit()` would.
+struct RHIThreadBatch
+{
+    /// @brief Replay target owning the moved packets; an immediate list so lambdas get `CommandListImmediate&`.
+    CommandListImmediate commands{};
+
+    /// @brief Deferred command lists replayed after `commands`.
+    gp::Vector<CommandListBase*> additionalLists{};
+
+    /// @brief Resources released before the dispatch; deleting only these keeps resources the render thread drops
+    ///        later, while later packets may still reference them, alive until their own batch.
+    gp::Vector<resource::Resource*> resourcesToDelete{};
+
+    /// @brief Frame metadata latched on the render thread when `flags` has `SubmitFlags::EndFrame`.
+    EndFrameArgs endFrameArgs{};
+
+    /// @brief Flags of the dispatched `submit()`.
+    SubmitFlags flags{ SubmitFlags::None };
+};
+
+struct CommandListExecutor::RHIThreadState
+{
+    /// @brief Batch ring; slot `i % kMaxQueuedBatches` holds dispatch `i`.
+    RHIThreadBatch batches[kMaxQueuedBatches]{};
+
+    /// @brief Batches dispatched; written by the render thread only.
+    gp::thread::Atomic<gp::UInt32> dispatchedBatchCount{ 0u };
+
+    /// @brief Batches replayed; written by the RHI thread only, waited on by the render thread.
+    gp::thread::Atomic<gp::UInt32> retiredBatchCount{ 0u };
+
+    /// @brief Bumped on every dispatch and on stop; the RHI thread parks on it, so no wake-up is ever missed.
+    gp::thread::Atomic<gp::UInt32> wakeGeneration{ 0u };
+
+    /// @brief Non-zero once `stopRHIThread()` asked the thread to exit.
+    gp::thread::Atomic<gp::UInt32> isStopRequested{ 0u };
+
+    /// @brief Dispatch count right after the last `SubmitFlags::EndFrame` batch; render thread only.
+    gp::UInt32 lastFrameEndBatch{ 0u };
+
+    /// @brief The RHI OS thread.
+    gp::platform::Thread thread{};
+};
+
+CommandListExecutor::CommandListExecutor() noexcept = default;
+
+CommandListExecutor::~CommandListExecutor() noexcept
+{
+    stopRHIThread();
+}
+
+CommandListImmediate& CommandListExecutor::getImmediateCommandList() noexcept
+{
+    return (g_replayingList != nullptr) ? *g_replayingList : m_commandListImmediate;
+}
+
+bool CommandListExecutor::startRHIThread() noexcept
+{
+    if (isRHIThreadRunning())
+    {
+        return true;
+    }
+    if (m_bypass)
+    {
+        return false;
+    }
+
+    m_rhiThread = gp::makeUnique<RHIThreadState>();
+    gp::platform::ThreadDesc desc{};
+    desc.name = "GP_RHIThread";
+    desc.entry = &CommandListExecutor::rhiThreadMain;
+    desc.userData = this;
+    if (m_rhiThread->thread.start(desc) != gp::platform::ThreadResult::Success)
+    {
+        m_rhiThread.reset();
+        return false;
+    }
+    return true;
+}
+
+void CommandListExecutor::stopRHIThread() noexcept
+{
+    if (!isRHIThreadRunning())
+    {
+        return;
+    }
+
+    // Packets still in the immediate list replay inline later, after every batch dispatched before them.
+    waitForRHIThread();
+    m_rhiThread->isStopRequested.store(1u, gp::memory::MemoryOrder::Release);
+    static_cast<void>(m_rhiThread->wakeGeneration.fetchAdd(1u, gp::memory::MemoryOrder::Release));
+    gp::platform::Futex::wakeAll(m_rhiThread->wakeGeneration);
+    static_cast<void>(m_rhiThread->thread.join());
+    m_rhiThread.reset();
+}
+
+void CommandListExecutor::waitForRHIThread() noexcept
+{
+    if (isRHIThreadRunning())
+    {
+        waitForRetiredBatches(m_rhiThread->dispatchedBatchCount.load(gp::memory::MemoryOrder::Relaxed));
+    }
+}
+
+void CommandListExecutor::waitForRetiredBatches(const gp::UInt32 target) noexcept
+{
+    for (;;)
+    {
+        const gp::UInt32 retired = m_rhiThread->retiredBatchCount.load(gp::memory::MemoryOrder::Acquire);
+        if (static_cast<gp::Int32>(retired - target) >= 0)
+        {
+            return;
+        }
+        static_cast<void>(gp::platform::Futex::waitOnAddress(m_rhiThread->retiredBatchCount, retired));
+    }
+}
+
+void CommandListExecutor::dispatchToRHIThread(
+    const gp::ConstVectorView<CommandListBase*> additionalCommandLists, const SubmitFlags submitFlags
+) noexcept
+{
+    RHIThreadState& state = *m_rhiThread;
+    const gp::UInt32 index = state.dispatchedBatchCount.load(gp::memory::MemoryOrder::Relaxed);
+    // The slot is free once the batch dispatched `kMaxQueuedBatches` earlier has retired.
+    waitForRetiredBatches(index + 1u - kMaxQueuedBatches);
+
+    RHIThreadBatch& batch = state.batches[index % kMaxQueuedBatches];
+    m_commandListImmediate.moveRecordingTo(batch.commands);
+    batch.additionalLists.clear();
+    for (CommandListBase* const cmdList: additionalCommandLists)
+    {
+        batch.additionalLists.pushBack(cmdList);
+    }
+    batch.flags = submitFlags;
+    batch.resourcesToDelete.clear();
+    if ((submitFlags & SubmitFlags::DeleteResources) != SubmitFlags::None)
+    {
+        resource::ResourceDeletionQueue::gatherResourcesToDelete(
+            batch.resourcesToDelete, resource::ResourceDeletionQueue::shouldIncludeExtendedLifetimeResources()
+        );
+    }
+    DynamicRHI* const rhi = getDynamicRHI();
+    if ((submitFlags & SubmitFlags::EndFrame) != SubmitFlags::None && rhi != nullptr)
+    {
+        batch.endFrameArgs = rhi->latchEndFrameArgs();
+    }
+
+    state.dispatchedBatchCount.store(index + 1u, gp::memory::MemoryOrder::Release);
+    static_cast<void>(state.wakeGeneration.fetchAdd(1u, gp::memory::MemoryOrder::Release));
+    gp::platform::Futex::wakeOne(state.wakeGeneration);
+
+    if ((submitFlags & SubmitFlags::FlushRHIThread) != SubmitFlags::None)
+    {
+        waitForRetiredBatches(index + 1u);
+    }
+    if ((submitFlags & SubmitFlags::EndFrame) != SubmitFlags::None)
+    {
+        // Frame N may record only once frame N - 1 is translated: one frame of latency, no more.
+        waitForRetiredBatches(state.lastFrameEndBatch);
+        state.lastFrameEndBatch = index + 1u;
+    }
+}
+
+gp::UInt32 CommandListExecutor::rhiThreadMain(void* const userData) noexcept
+{
+    CommandListExecutor& executor = *static_cast<CommandListExecutor*>(userData);
+    RHIThreadState& state = *executor.m_rhiThread;
+    const bool ownsRole =
+        thread::ThreadRoleRegistry::attachCurrentThread(thread::NamedThread::RHI) == thread::ThreadRoleResult::Success;
+
+    gp::UInt32 retired = state.retiredBatchCount.load(gp::memory::MemoryOrder::Relaxed);
+    for (;;)
+    {
+        // Read the generation before the checks: a dispatch or stop after them changes it, and the wait returns.
+        const gp::UInt32 generation = state.wakeGeneration.load(gp::memory::MemoryOrder::Acquire);
+        if (state.dispatchedBatchCount.load(gp::memory::MemoryOrder::Acquire) != retired)
+        {
+            RHIThreadBatch& batch = state.batches[retired % kMaxQueuedBatches];
+            const bool hasEndFrame = (batch.flags & SubmitFlags::EndFrame) != SubmitFlags::None;
+            g_replayingList = &batch.commands;
+            executor.submitInternal(
+                batch.commands,
+                gp::ConstVectorView<CommandListBase*>(batch.additionalLists.data(), batch.additionalLists.size()),
+                batch.flags,
+                &batch.resourcesToDelete,
+                hasEndFrame ? &batch.endFrameArgs : nullptr
+            );
+            // Commands enqueued by end-of-frame work land in the batch list; replay them before the slot is reused.
+            if (batch.commands.hasCommands())
+            {
+                executor.submitInternal(batch.commands, {}, SubmitFlags::SubmitToGPU, nullptr, nullptr);
+            }
+            g_replayingList = nullptr;
+
+            ++retired;
+            state.retiredBatchCount.store(retired, gp::memory::MemoryOrder::Release);
+            gp::platform::Futex::wakeAll(state.retiredBatchCount);
+            continue;
+        }
+        if (state.isStopRequested.load(gp::memory::MemoryOrder::Acquire) != 0u)
+        {
+            break;
+        }
+        static_cast<void>(gp::platform::Futex::waitOnAddress(state.wakeGeneration, generation));
+    }
+
+    if (ownsRole)
+    {
+        static_cast<void>(thread::ThreadRoleRegistry::detachCurrentThread(thread::NamedThread::RHI));
+    }
+    return 0u;
+}
+
 void CommandListExecutor::latchBypass() noexcept
 {
     if (m_bypass == m_bypassRequested)
@@ -44,6 +267,8 @@ void CommandListExecutor::latchBypass() noexcept
     {
         submit({}, SubmitFlags::SubmitToGPU);
     }
+    // Bypass replays on the calling thread: nothing may still be in flight on the RHI thread.
+    waitForRHIThread();
     m_bypass = m_bypassRequested;
 }
 
@@ -61,6 +286,53 @@ void CommandListExecutor::executeList(CommandListBase& cmdList) noexcept
 
 void CommandListExecutor::submit(
     const gp::ConstVectorView<CommandListBase*> additionalCommandLists, const SubmitFlags submitFlags
+) noexcept
+{
+    GP_CHECKF(g_replayingList == nullptr, "submit() called from a command the RHI thread is replaying.");
+#if GP_WITH_RHI_BREADCRUMBS
+    // Parent deferred lists' breadcrumb sub-trees on the recording side, before the packets leave the immediate list.
+    for (CommandListBase* const cmdList: additionalCommandLists)
+    {
+        if (cmdList != nullptr && cmdList->hasCommands() && cmdList->m_breadcrumbAllocator.isValid() &&
+            cmdList->m_unattachedSubTreeRoots.first != nullptr)
+        {
+            m_commandListImmediate.attachBreadcrumbSubTree(
+                *cmdList->m_breadcrumbAllocator, cmdList->m_unattachedSubTreeRoots
+            );
+        }
+    }
+#endif
+
+    if (isRHIThreadRunning() && !m_bypass)
+    {
+        dispatchToRHIThread(additionalCommandLists, submitFlags);
+    }
+    else
+    {
+        submitInternal(m_commandListImmediate, additionalCommandLists, submitFlags, nullptr, nullptr);
+    }
+
+    if ((submitFlags & SubmitFlags::EnableBypass) != SubmitFlags::None)
+    {
+        waitForRHIThread();
+        m_bypassRequested = true;
+        m_bypass = true;
+    }
+    else if ((submitFlags & SubmitFlags::DisableBypass) != SubmitFlags::None)
+    {
+        m_bypassRequested = false;
+        m_bypass = false;
+    }
+
+    ++m_submitCount;
+}
+
+void CommandListExecutor::submitInternal(
+    CommandListBase& primary,
+    const gp::ConstVectorView<CommandListBase*> additionalCommandLists,
+    const SubmitFlags submitFlags,
+    gp::Vector<resource::Resource*>* const resourcesToDelete,
+    const EndFrameArgs* const endFrameArgs
 ) noexcept
 {
     FinalizeContextsArgs finalizeArgs{};
@@ -85,21 +357,21 @@ void CommandListExecutor::submit(
     };
 #endif
 
-    if (m_commandListImmediate.hasCommands())
+    if (primary.hasCommands())
     {
 #if GP_WITH_RHI_BREADCRUMBS
-        captureBreadcrumbs(m_commandListImmediate);
+        captureBreadcrumbs(primary);
 #endif
-        executeList(m_commandListImmediate);
+        executeList(primary);
         executedImmediate = true;
     }
 #if GP_WITH_RHI_BREADCRUMBS
-    else if (m_commandListImmediate.m_activePipelines != sync::PipelineStage::None)
+    else if (primary.m_activePipelines != sync::PipelineStage::None)
     {
-        captureBreadcrumbs(m_commandListImmediate);
-        m_commandListImmediate.m_breadcrumbAllocatorRefs.clear();
-        m_commandListImmediate.m_breadcrumbAllocator.reset();
-        for (CommandListBase::GPUBreadcrumbPipelineState& gpuState: m_commandListImmediate.m_gpuBreadcrumbs)
+        captureBreadcrumbs(primary);
+        primary.m_breadcrumbAllocatorRefs.clear();
+        primary.m_breadcrumbAllocator.reset();
+        for (CommandListBase::GPUBreadcrumbPipelineState& gpuState: primary.m_gpuBreadcrumbs)
         {
             gpuState.list = diagnostics::BreadcrumbList{};
         }
@@ -107,13 +379,13 @@ void CommandListExecutor::submit(
 #endif
 
     // Gather active contexts from the immediate list in both queued and bypass modes.
-    if (executedImmediate || m_commandListImmediate.m_activePipelines != sync::PipelineStage::None)
+    if (executedImmediate || primary.m_activePipelines != sync::PipelineStage::None)
     {
-        for (IComputeContext* const ctx: m_commandListImmediate.m_contexts)
+        for (IComputeContext* const ctx: primary.m_contexts)
         {
             appendUniqueContext(finalizeArgs.contexts, ctx);
         }
-        m_commandListImmediate.detachContexts();
+        primary.detachContexts();
     }
 
     for (CommandListBase* const cmdList: additionalCommandLists)
@@ -121,12 +393,6 @@ void CommandListExecutor::submit(
         if (cmdList != nullptr && cmdList->hasCommands())
         {
 #if GP_WITH_RHI_BREADCRUMBS
-            if (cmdList->m_breadcrumbAllocator.isValid() && cmdList->m_unattachedSubTreeRoots.first != nullptr)
-            {
-                m_commandListImmediate.attachBreadcrumbSubTree(
-                    *cmdList->m_breadcrumbAllocator, cmdList->m_unattachedSubTreeRoots
-                );
-            }
             captureBreadcrumbs(*cmdList);
 #endif
             executeList(*cmdList);
@@ -179,8 +445,18 @@ void CommandListExecutor::submit(
 
     if ((submitFlags & SubmitFlags::DeleteResources) != SubmitFlags::None)
     {
-        const bool includeExtended = resource::ResourceDeletionQueue::shouldIncludeExtendedLifetimeResources();
-        resource::ResourceDeletionQueue::flushPendingDeletes(includeExtended);
+        if (resourcesToDelete != nullptr)
+        {
+            resource::ResourceDeletionQueue::deleteResources(
+                gp::ConstVectorView<resource::Resource*>(resourcesToDelete->data(), resourcesToDelete->size())
+            );
+            resourcesToDelete->clear();
+        }
+        else
+        {
+            const bool includeExtended = resource::ResourceDeletionQueue::shouldIncludeExtendedLifetimeResources();
+            resource::ResourceDeletionQueue::flushPendingDeletes(includeExtended);
+        }
         if (rhi != nullptr)
         {
             rhi->processDeleteQueue();
@@ -189,21 +465,15 @@ void CommandListExecutor::submit(
 
     if ((submitFlags & SubmitFlags::EndFrame) != SubmitFlags::None && rhi != nullptr)
     {
-        rhi->endFrameRenderThread();
+        if (endFrameArgs != nullptr)
+        {
+            rhi->endFrame(*endFrameArgs);
+        }
+        else
+        {
+            rhi->endFrameRenderThread();
+        }
     }
-
-    if ((submitFlags & SubmitFlags::EnableBypass) != SubmitFlags::None)
-    {
-        m_bypassRequested = true;
-        m_bypass = true;
-    }
-    else if ((submitFlags & SubmitFlags::DisableBypass) != SubmitFlags::None)
-    {
-        m_bypassRequested = false;
-        m_bypass = false;
-    }
-
-    ++m_submitCount;
 }
 
 void CommandListExecutor::immediateFlush(const ImmediateFlushType type, const SubmitFlags submitFlags) noexcept
@@ -232,6 +502,7 @@ void CommandListExecutor::immediateFlush(const ImmediateFlushType type, const Su
 
 void CommandListExecutor::reset() noexcept
 {
+    stopRHIThread();
     m_commandListImmediate.reset();
     m_commandListImmediate.detachContexts();
     m_commandListImmediate.m_activePipeline = sync::PipelineStage::Graphics;
