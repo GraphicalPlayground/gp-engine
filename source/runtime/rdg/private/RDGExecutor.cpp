@@ -5,36 +5,16 @@
 #include "commands/CommandListImmediate.hpp"
 #include "diagnostics/Assert.hpp"   // IWYU pragma: keep
 #include "RDGBuilder.hpp"
+#include "RDGParallelExecutor.hpp"
 #include "RDGResourcePool.hpp"
 #include "RDGResourceResolver.hpp"
 #include "RDGTypes.hpp"
-#include "sync/Transition.hpp"
-#include "threading/jobs/JobSystemTypes.hpp"
+#include "RDGWorkerCommandPool.hpp"
+#include "sync/Transition.hpp"   // IWYU pragma: keep
+#include "threading/jobs/JobSystem.hpp"
 
 namespace gp::rdg
 {
-
-namespace
-{
-
-/// @brief Records a compiled single-queue transition and hands its ownership to the command list.
-/// @details Begin and end are recorded back to back (split barriers go through `RDGSplitTransition` instead); the
-///          command list marks both halves when it executes, which frees the transition. Clearing the slot stops
-///          `endGraph()` from retiring it a second time.
-/// @param[in,out] cmdList Command list receiving the barrier.
-/// @param[in,out] transition Compiled transition slot; reset to `nullptr`.
-void recordTransition(rhi::command::CommandListImmediate& cmdList, rhi::sync::Transition*& transition) noexcept
-{
-    if (transition == nullptr)
-    {
-        return;
-    }
-    cmdList.beginTransition(transition);
-    cmdList.endTransition(transition);
-    transition = nullptr;
-}
-
-}   // namespace
 
 rhi::resource::Texture* RDGResourceResolver::getTexture(const RDGTextureHandle texture) const noexcept
 {
@@ -67,7 +47,7 @@ rhi::view::UnorderedAccessView* RDGResourceResolver::getUAV(const RDGUAVHandle u
     return (node != nullptr) ? node->physicalUAV : nullptr;
 }
 
-bool RDGBuilder::execute(rhi::command::CommandListImmediate& cmdList) noexcept
+bool RDGBuilder::execute(rhi::command::CommandListImmediate& cmdList, gp::thread::JobSystem* const jobSystem) noexcept
 {
     GP_CHECKF(m_recordingPass == nullptr, "RDGBuilder::execute() called from inside a pass setup callback.");
     if (m_executablePool == nullptr || m_recordingPass != nullptr)
@@ -79,72 +59,31 @@ bool RDGBuilder::execute(rhi::command::CommandListImmediate& cmdList) noexcept
     m_executablePool = nullptr;
 
     const RDGResourceResolver resolver(*this);
-    const gp::thread::JobContext jobContext{};
-    const RDGPassExecutionContext execContext{ .cmdList = cmdList, .resources = resolver, .jobContext = jobContext };
-
-    // Splits are sorted by end order; `splitBeginOrder` walks them by begin order. Each half is recorded on its own
-    // queue, so a queue-crossing split signals on the producer's queue (fork) and waits on the consumer's (join).
-    RDGSplitTransition* const splits = m_compiledGraph.splitTransitions;
-    const gp::UInt32* const splitBeginOrder = m_compiledGraph.splitBeginOrder;
-    const gp::UInt32 splitCount = m_compiledGraph.splitTransitionCount;
-    gp::UInt32 nextSplitEnd = 0u;
-    gp::UInt32 nextSplitBegin = 0u;
-    const auto endSplitsBefore = [&cmdList, splits, splitCount, &nextSplitEnd](const gp::UInt32 orderIndex) -> void
+    beginSplitsBeforeFirstPass(cmdList, m_compiledGraph);
+    bool recordedInParallel = false;
+    if (jobSystem != nullptr && jobSystem->isInitialized())
     {
-        for (; nextSplitEnd < splitCount && splits[nextSplitEnd].endBeforeOrder == orderIndex; ++nextSplitEnd)
-        {
-            // The begin half was recorded earlier; once both are recorded the command list owns the transition.
-            const rhi::command::CommandListScopedPipeline scope(cmdList, splits[nextSplitEnd].dstPipeline);
-            cmdList.endTransition(splits[nextSplitEnd].transition);
-            splits[nextSplitEnd].transition = nullptr;
-        }
-    };
-    const auto beginSplitsAfter =
-        [&cmdList, splits, splitBeginOrder, splitCount, &nextSplitBegin](const gp::UInt32 orderIndex) -> void
-    {
-        for (; nextSplitBegin < splitCount && splits[splitBeginOrder[nextSplitBegin]].beginAfterOrder == orderIndex;
-             ++nextSplitBegin)
-        {
-            const RDGSplitTransition& split = splits[splitBeginOrder[nextSplitBegin]];
-            const rhi::command::CommandListScopedPipeline scope(cmdList, split.srcPipeline);
-            cmdList.beginTransition(split.transition);
-        }
-    };
-
-    beginSplitsAfter(kInvalidPassOrder);
-    for (gp::UInt32 orderIndex = 0u; orderIndex < m_compiledGraph.livePassCount; ++orderIndex)
-    {
-        RDGPassNode& pass = m_passes.data[m_compiledGraph.passOrder[orderIndex]];
-        endSplitsBefore(orderIndex);
-        const rhi::command::CommandListScopedPipeline passScope(cmdList, pass.pipeline);
-        recordTransition(cmdList, pass.prologueTransition);
-        pass.prologueTransitionInfos = {};
-
-        const bool opensRenderPass = (pass.flags & RDGPassFlags::Raster) != RDGPassFlags::None &&
-                                     (pass.flags & RDGPassFlags::SkipRenderPass) == RDGPassFlags::None;
-        const bool isNextMerged = orderIndex + 1u < m_compiledGraph.livePassCount &&
-                                  m_passes.data[m_compiledGraph.passOrder[orderIndex + 1u]].isMergedWithPrevious;
-        if (opensRenderPass && !pass.isMergedWithPrevious)
-        {
-            cmdList.beginRenderPass(pass.renderPassInfo, pass.name.baseCString());
-        }
-        pass.executeFn(execContext, pass.payload);
-        if (opensRenderPass && !isNextMerged)
-        {
-            cmdList.endRenderPass();
-        }
-
-        beginSplitsAfter(orderIndex);
-
-        if (pass.destroyPayloadFn != nullptr)
-        {
-            pass.destroyPayloadFn(pass.payload);
-            pass.destroyPayloadFn = nullptr;
-        }
+        RDGWorkerCommandPool& workerPool = pool.getWorkerCommandPool(jobSystem->getTotalWorkerSlotCount());
+        workerPool.beginFrame(m_frameIndex);
+        recordedInParallel = recordPassesInParallel(
+            cmdList, jobSystem, workerPool, m_passes.data, m_compiledGraph, resolver, *m_frameArena
+        );
     }
-
-    endSplitsBefore(m_compiledGraph.livePassCount);
-    recordTransition(cmdList, m_compiledGraph.epilogueTransition);
+    if (!recordedInParallel)
+    {
+        const gp::thread::JobContext jobContext{};
+        recordPassRange(
+            cmdList, m_passes.data, m_compiledGraph, resolver, jobContext, 0u, m_compiledGraph.livePassCount
+        );
+    }
+    endSplitsBeforeEpilogue(cmdList, m_compiledGraph);
+    releaseRecordedSplits(m_compiledGraph);
+    if (m_compiledGraph.epilogueTransition != nullptr)
+    {
+        cmdList.beginTransition(m_compiledGraph.epilogueTransition);
+        cmdList.endTransition(m_compiledGraph.epilogueTransition);
+        m_compiledGraph.epilogueTransition = nullptr;
+    }
     m_compiledGraph.epilogueTransitionInfos = {};
 
     // Compile already recorded each pooled end state; extraction pins the lease so later frames keep the contents.
