@@ -18,8 +18,11 @@
 #include "maths/color/Color.hpp"
 #include "maths/vector/Vector4.hpp"
 #include "memory/pointers/UniquePtr.hpp"
+#include "resources/Buffer.hpp"   // IWYU pragma: keep
+#include "resources/BufferCreateDesc.hpp"
 #include "resources/Texture.hpp"
 #include "resources/TextureCreateDesc.hpp"
+#include "resources/VulkanBuffer.hpp"
 #include "sync/SyncEnums.hpp"
 #include "sync/Transition.hpp"
 #include "sync/TransitionDesc.hpp"
@@ -242,6 +245,80 @@ TEST_F(VulkanTransientResourceAllocatorTest, AliasedTexturesShareBytesAndHandOve
     cmdList.blockUntilGPUIdle(true);
     EXPECT_EQ(m_vulkanErrors.m_errorCount, 0u) << m_vulkanErrors.m_lastMessage.data();
     EXPECT_EQ(validation::getValidationFailureCount(), 0u);
+}
+
+TEST_F(VulkanTransientResourceAllocatorTest, PlacesDeviceLocalBuffersBesideTexturesAndRejectsCpuWrittenOnes)
+{
+    const resource::BufferCreateDesc desc =
+        resource::BufferCreateDesc::createStructured("TransientBuffer", 4096u, 16u)
+            .addUsage(resource::BufferUsageFlags::Static | resource::BufferUsageFlags::UnorderedAccess);
+    const allocator::TransientAllocationRequirements requirements = m_allocator->getBufferRequirements(desc);
+    ASSERT_GE(requirements.size, 4096u);
+    EXPECT_EQ(requirements.size % requirements.alignment, 0u) << "Whole granularity pages.";
+
+    // Heaps are device-local: a CPU-written buffer must stay committed.
+    resource::BufferCreateDesc dynamicDesc = desc;
+    dynamicDesc.addUsage(resource::BufferUsageFlags::Dynamic);
+    EXPECT_EQ(m_allocator->getBufferRequirements(dynamicDesc).size, 0u);
+    EXPECT_FALSE(m_allocator->createBuffer(dynamicDesc, 0u, 0u).isValid());
+    EXPECT_FALSE(m_allocator->createBuffer(desc, 0u, 1u).isValid()) << "Misaligned offset.";
+    m_vulkanErrors.m_errorCount = 0u;   // The rejected placement logs an expected error.
+
+    const resource::BufferRef first = m_allocator->createBuffer(desc, 0u, 0u);
+    const resource::BufferRef second = m_allocator->createBuffer(desc, 0u, 0u);
+    ASSERT_TRUE(first.isValid());
+    ASSERT_TRUE(second.isValid());
+    EXPECT_NE(
+        static_cast<const VulkanBuffer*>(first.get())->getHandle(),
+        static_cast<const VulkanBuffer*>(second.get())->getHandle()
+    );
+    EXPECT_NE(static_cast<const VulkanBuffer*>(first.get())->getHandle(), static_cast<VkBuffer>(VK_NULL_HANDLE));
+
+    // A texture alive at the same time sits right after the buffer bytes in the same heap.
+    const resource::TextureCreateDesc textureDesc = makeDesc("TransientNeighbor");
+    const gp::UInt64 textureAlignment = m_allocator->getTextureRequirements(textureDesc).alignment;
+    const gp::UInt64 textureOffset = (requirements.size + textureAlignment - 1u) / textureAlignment * textureAlignment;
+    const resource::TextureRef neighbor = m_allocator->createTexture(textureDesc, 0u, textureOffset);
+    ASSERT_TRUE(neighbor.isValid());
+    EXPECT_EQ(m_allocator->getHeapCount(), 1u);
+
+    command::CommandListImmediate& cmdList = command::getImmediateCommandList();
+    const view::ViewDesc uavDesc = view::ViewDesc::createBufferUAV()
+                                       .setType(view::BufferViewType::Structured)
+                                       .setStride(16u)
+                                       .setNumElements(256u)
+                                       .asViewDesc();
+    const view::UnorderedAccessViewRef firstUAV = cmdList.createUnorderedAccessView(first.get(), uavDesc);
+    const view::UnorderedAccessViewRef secondUAV = cmdList.createUnorderedAccessView(second.get(), uavDesc);
+    ASSERT_TRUE(firstUAV.isValid());
+    ASSERT_TRUE(secondUAV.isValid());
+
+    // Same hand-over as textures: acquire, write, discard; the next occupant's acquire names the first as overlap.
+    const sync::TransientAliasingInfo acquireFirst = sync::TransientAliasingInfo::acquire(first.get());
+    recordTransition(
+        sync::TransitionInfo(first.get(), sync::ResourceAccess::Discard, sync::ResourceAccess::UAVCompute),
+        gp::ConstVectorView<sync::TransientAliasingInfo>(&acquireFirst, 1u)
+    );
+    cmdList.clearUAVUint(firstUAV.get(), resource::UIntVector4(1u, 1u, 1u, 1u));
+    const sync::TransientAliasingInfo discardFirst = sync::TransientAliasingInfo::discard(first.get());
+    recordTransition(
+        sync::TransitionInfo(first.get(), sync::ResourceAccess::UAVCompute, sync::ResourceAccess::Discard),
+        gp::ConstVectorView<sync::TransientAliasingInfo>(&discardFirst, 1u)
+    );
+    const sync::TransientAliasingOverlap overlap(first.get());
+    const sync::TransientAliasingInfo acquireSecond = sync::TransientAliasingInfo::acquire(
+        second.get(), gp::ConstVectorView<sync::TransientAliasingOverlap>(&overlap, 1u)
+    );
+    recordTransition(
+        sync::TransitionInfo(second.get(), sync::ResourceAccess::Discard, sync::ResourceAccess::UAVCompute),
+        gp::ConstVectorView<sync::TransientAliasingInfo>(&acquireSecond, 1u)
+    );
+    cmdList.clearUAVUint(secondUAV.get(), resource::UIntVector4(2u, 2u, 2u, 2u));
+    cmdList.immediateFlush(command::ImmediateFlushType::FlushRHIThread);
+    cmdList.blockUntilGPUIdle();
+
+    EXPECT_EQ(validation::getValidationFailureCount(), 0u) << validation::getLastValidationFailureMessage().data();
+    EXPECT_EQ(m_vulkanErrors.m_errorCount, 0u) << m_vulkanErrors.m_lastMessage.data();
 }
 
 }   // namespace gp::rhi::vulkan::tests
