@@ -58,6 +58,20 @@ public:
     /// @param[in] createDesc Creation description.
     VulkanBuffer(const VulkanResourceServices& services, const resource::BufferCreateDesc& createDesc) noexcept;
 
+    /// @brief Creates a placed `VkBuffer` bound at `memoryOffset` of `memory`, which the buffer does not own.
+    /// @details Used by `VulkanTransientResourceAllocator` for aliased transient heaps. On release only the
+    ///          `VkBuffer` is destroyed; the heap memory stays with the allocator.
+    /// @param[in] services Device, memory and context services; copied into the buffer.
+    /// @param[in] createDesc Creation description; must be device-local only (no `AnyDynamic`) and non-empty.
+    /// @param[in] memory Heap memory to bind into.
+    /// @param[in] memoryOffset Byte offset inside `memory`, aligned to the buffer's requirements.
+    VulkanBuffer(
+        const VulkanResourceServices& services,
+        const resource::BufferCreateDesc& createDesc,
+        VkDeviceMemory memory,
+        VkDeviceSize memoryOffset
+    ) noexcept;
+
     /// @brief Returns the native buffer holding the data (the pool buffer for sub-allocated buffers).
     /// @return Buffer handle, or `VK_NULL_HANDLE` when no memory is bound.
     [[nodiscard]] VkBuffer getHandle() const noexcept
