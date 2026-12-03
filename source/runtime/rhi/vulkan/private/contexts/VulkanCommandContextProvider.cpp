@@ -91,10 +91,11 @@ void VulkanCommandContextProvider::submitAndBlockUntilGPUIdle(command::CommandLi
         m_activeUploadContext = nullptr;
     }
     // Callers enqueue their copy as a lambda right before this; replay it into the context first, or the wait below
-    // covers only earlier work and the copy lands in the next submission.
+    // covers only earlier work and the copy lands in the next submission. A full RHI-thread flush, because the wait
+    // below drives the default context from this thread.
     if (!cmdList.isBottomOfPipe())
     {
-        cmdList.immediateFlush(command::ImmediateFlushType::DispatchToRHIThread);
+        cmdList.immediateFlush(command::ImmediateFlushType::FlushRHIThread);
     }
     static_cast<void>(getVulkanContext(cmdList).flushCommands(VulkanFlushFlags::WaitForCompletion));
 }
