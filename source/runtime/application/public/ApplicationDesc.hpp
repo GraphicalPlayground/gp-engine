@@ -88,6 +88,11 @@ public:
     ///        own those roles.
     bool singleThreadedRenderAndRHI{ true };
 
+    /// @brief If true (`-rhithread`), command translation runs on a dedicated `NamedThread::RHI` OS thread
+    ///        (`CommandListExecutor::startRHIThread()`), so the render thread records frame N+1 while frame N is
+    ///        translated. The main loop thread then does not claim `NamedThread::RHI`.
+    bool dedicatedRHIThread{ false };
+
     /// @brief If true, initializes `gp::log::Logger::instance()` during startup and shuts it down on exit (can be
     ///        overridden by `-no-log` on the command line).
     bool enableLogging{ true };
