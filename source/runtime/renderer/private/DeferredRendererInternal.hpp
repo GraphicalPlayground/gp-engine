@@ -106,10 +106,10 @@ struct GeometryPassData
     ShaderAssetHandle pixelShader{};
     gp::rhi::pipeline::SamplerState* sampler{ nullptr };
     RDGBufferHandle indirectArgs{};
+    RDGSRVHandle drawData{};
     gp::UInt32 indirectBaseSlot{ 0u };
     gp::UInt32 width{ 0u };
     gp::UInt32 height{ 0u };
-    bool bindsMetallicRoughness{ false };
 };
 
 /// @brief Per-frame view contract published by `addFrameSetup`, read by every other stage.
@@ -174,9 +174,38 @@ struct CullingData
     GP_RDG_BLACKBOARD_STRUCT(CullingData);
 
     /// @brief `DrawIndexedIndirectParameters`: main view at `[0, kMaxCulledDraws)`, cascade `c` at
-    ///        `[(1 + c) * kMaxCulledDraws, ...)`.
+    ///        `[(1 + c) * kMaxCulledDraws, ...)`. Each record's `startInstanceLocation` is its draw index.
     RDGBufferHandle indirectDrawArgs{};
+
+    /// @brief `SceneDrawData` of every draw this frame, indexed by draw index.
+    RDGBufferHandle drawData{};
 };
+
+/// @brief Upper bound of draws per frame (`SceneDrawData` records); draws past it are not rendered.
+/// @note shortcut: fixed capacity, grow the buffer on demand once scenes exceed it.
+inline constexpr gp::UInt32 kMaxSceneDraws = 4096u;
+
+/// @brief One `DrawData` record of `SceneDrawData.hlsli` (std430): what a geometry pass reads per draw.
+struct SceneDrawData
+{
+    gp::Float32 model[16];
+    gp::Float32 prevModel[16];
+    gp::Float32 baseColorFactor[4];
+    gp::Float32 materialParams[4];      ///< x: metallic, y: roughness, z: alpha cutoff, w: normal scale.
+    gp::Float32 emissiveOcclusion[4];   ///< xyz: emissive factor, w: occlusion strength.
+    gp::UInt32 textures[4];             ///< Bindless slots: base color, metallic-roughness, normal, occlusion.
+    gp::UInt32 emissiveTexture[4];      ///< x: bindless slot of the emissive texture.
+};
+
+static_assert(sizeof(SceneDrawData) == 208u, "SceneDrawData must match the HLSL DrawData std430 layout.");
+
+/// @brief Returns the number of draws a frame renders: `view.draws` clamped to `kMaxSceneDraws`.
+/// @param[in] view Shaded view.
+/// @return Draw count.
+[[nodiscard]] inline gp::UInt32 getSceneDrawCount(const SceneRenderView& view) noexcept
+{
+    return (view.draws.size() < kMaxSceneDraws) ? static_cast<gp::UInt32>(view.draws.size()) : kMaxSceneDraws;
+}
 
 /// @brief Returns the number of groups covering `pixels` for a group edge of `groupSize`.
 [[nodiscard]] constexpr gp::UInt32 getGroupCount(const gp::UInt32 pixels, const gp::UInt32 groupSize) noexcept
@@ -234,6 +263,12 @@ void computeShadowCascades(
 /// @param[in] ctx Execution context of the pass.
 /// @param[in] data Pass data built at setup.
 void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassData& data) noexcept;
+
+/// @brief Declares a vertex-stage read of the per-draw records and returns their structured-buffer view.
+/// @param[in,out] passBuilder Builder of the reading raster pass.
+/// @param[in] drawData `CullingData::drawData`; may be invalid when the frame has no shaded view.
+/// @return View over every `SceneDrawData` record, or an invalid handle when `drawData` is invalid.
+[[nodiscard]] RDGSRVHandle readSceneDrawData(RDGPassBuilder& passBuilder, RDGBufferHandle drawData) noexcept;
 
 /// @brief Describes a UAV over mip 0 of a 2D texture.
 /// @return View description.
