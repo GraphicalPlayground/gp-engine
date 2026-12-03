@@ -17,6 +17,7 @@ struct VSInput
     float3 inPosition : POSITION;
     float3 inNormal   : NORMAL;
     float2 inUV       : TEXCOORD0;
+    float4 inTangent  : TANGENT;
 };
 
 struct VSOutput
