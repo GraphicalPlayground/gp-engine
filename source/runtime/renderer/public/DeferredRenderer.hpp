@@ -7,14 +7,119 @@
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
+#include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
+#include "pipeline/BlendState.hpp"             // IWYU pragma: keep
+#include "pipeline/DepthStencilState.hpp"      // IWYU pragma: keep
+#include "pipeline/RasterizerState.hpp"        // IWYU pragma: keep
+#include "pipeline/SamplerState.hpp"           // IWYU pragma: keep
+#include "pipeline/VertexDeclaration.hpp"      // IWYU pragma: keep
 #include "RDGForward.hpp"
 #include "RDGHandle.hpp"
 #include "Renderer.hpp"
+#include "resources/TextureEnums.hpp"
+#include "RHIPixelFormat.hpp"
 
 namespace gp::renderer
 {
 
+/// @brief `RuntimeShaderRegistry` entries the deferred passes draw with, registered by the host.
+/// @details The renderer never compiles shaders: `rdg` and `renderer` stay free of the shader compiler, so a
+/// development
+///          host compiles the sources below and registers the bytecode in `RDGHost::getShaderRegistry()`. Hot reloads
+///          swap the bytecode behind the same handles, and `RuntimePSOCache` rebuilds the dependent pipelines.
+///
+///          | Member                         | Source                    | Entry                     |
+///          | :----------------------------- | :------------------------ | :------------------------ |
+///          | `depthPrePassVS / PS`          | `DepthPrePass.hlsl`       | `mainVS` / `mainPS`       |
+///          | `gbufferVS / PS`               | `GBuffer.hlsl`            | `mainVS` / `mainPS`       |
+///          | `velocityVS / PS`              | `Velocity.hlsl`           | `mainVS` / `mainPS`       |
+///          | `skyIBLCS`                     | `SkyIBL.hlsl`             | `mainCS`                  |
+///          | `lightCullCS`                  | `LightCull.hlsl`          | `mainCS`                  |
+///          | `ssaoCS`                       | `SSAO.hlsl`               | `mainCS`                  |
+///          | `ssaoBlurCS`                   | `SSAOBlur.hlsl`           | `mainCS`                  |
+///          | `lightingCS`                   | `DeferredLighting.hlsl`   | `mainCS`                  |
+///          | `taaCS`                        | `TAA.hlsl`                | `mainCS`                  |
+///          | `histogramClearCS / CS`        | `LuminanceHistogram.hlsl` | `clearCS` / `mainCS`      |
+///          | `autoExposureCS`               | `AutoExposure.hlsl`       | `mainCS`                  |
+///          | `bloomDownsampleCS / Upsample` | `Bloom.hlsl`              | `downsampleCS` / `upsampleCS` |
+///          | `tonemapVS / PS`               | `Tonemap.hlsl`            | `mainVS` / `mainPS`       |
+struct DeferredRendererShaders
+{
+    /// @brief Depth pre-pass and shadow-cascade vertex shader.
+    gp::rdg::ShaderAssetHandle depthPrePassVS{};
+
+    /// @brief Depth pre-pass and shadow-cascade pixel shader (alpha-mask clip only).
+    gp::rdg::ShaderAssetHandle depthPrePassPS{};
+
+    /// @brief G-buffer vertex shader.
+    gp::rdg::ShaderAssetHandle gbufferVS{};
+
+    /// @brief G-buffer pixel shader (3 MRT).
+    gp::rdg::ShaderAssetHandle gbufferPS{};
+
+    /// @brief Per-object and camera screen-space velocity vertex shader.
+    gp::rdg::ShaderAssetHandle velocityVS{};
+
+    /// @brief Per-object and camera screen-space velocity pixel shader.
+    gp::rdg::ShaderAssetHandle velocityPS{};
+
+    /// @brief Procedural atmospheric sky and prefiltered IBL atlas compute shader.
+    gp::rdg::ShaderAssetHandle skyIBLCS{};
+
+    /// @brief Tiled light-culling compute shader.
+    gp::rdg::ShaderAssetHandle lightCullCS{};
+
+    /// @brief Screen-space ambient occlusion compute shader.
+    gp::rdg::ShaderAssetHandle ssaoCS{};
+
+    /// @brief Depth-aware bilateral SSAO blur compute shader.
+    gp::rdg::ShaderAssetHandle ssaoBlurCS{};
+
+    /// @brief Deferred PBR lighting compute shader (sun CSM, tiled point lights, IBL, SSAO).
+    gp::rdg::ShaderAssetHandle lightingCS{};
+
+    /// @brief Temporal anti-aliasing resolve compute shader.
+    gp::rdg::ShaderAssetHandle taaCS{};
+
+    /// @brief Luminance histogram zero-clear compute shader.
+    gp::rdg::ShaderAssetHandle histogramClearCS{};
+
+    /// @brief Log2-luminance histogram accumulation compute shader.
+    gp::rdg::ShaderAssetHandle histogramCS{};
+
+    /// @brief Histogram reduction and smooth eye-adaptation compute shader.
+    gp::rdg::ShaderAssetHandle autoExposureCS{};
+
+    /// @brief Karis-weighted soft-threshold bloom downsample compute shader.
+    gp::rdg::ShaderAssetHandle bloomDownsampleCS{};
+
+    /// @brief Tent-filter bloom upsample compute shader.
+    gp::rdg::ShaderAssetHandle bloomUpsampleCS{};
+
+    /// @brief Fullscreen-triangle vertex shader.
+    gp::rdg::ShaderAssetHandle tonemapVS{};
+
+    /// @brief Tonemap pixel shader (bloom composite, auto-exposure, ACES, sRGB encode).
+    gp::rdg::ShaderAssetHandle tonemapPS{};
+
+    /// @brief Buffer visualization pixel shader, drawn with `tonemapVS` (optional: invalid keeps the lit output).
+    gp::rdg::ShaderAssetHandle bufferVisualizationPS{};
+
+    /// @brief Checks whether every required stage has a handle (`bufferVisualizationPS` is optional).
+    /// @return True when the renderer can build all its pipelines.
+    [[nodiscard]] bool isComplete() const noexcept
+    {
+        return depthPrePassVS.isValid() && depthPrePassPS.isValid() && gbufferVS.isValid() && gbufferPS.isValid() &&
+               velocityVS.isValid() && velocityPS.isValid() && skyIBLCS.isValid() && lightCullCS.isValid() &&
+               ssaoCS.isValid() && ssaoBlurCS.isValid() && lightingCS.isValid() && taaCS.isValid() &&
+               histogramClearCS.isValid() && histogramCS.isValid() && autoExposureCS.isValid() &&
+               bloomDownsampleCS.isValid() && bloomUpsampleCS.isValid() && tonemapVS.isValid() && tonemapPS.isValid();
+    }
+};
+
 /// @brief POD configuration of `DeferredRenderer`, carried across hot-reloads by `RDGHost`.
+/// @details The shader handles live here on purpose: they are plain values into the host's persistent registry, so a
+///          reloaded renderer gets them back with the rest of the blob and rebuilds its pipelines on its own.
 struct DeferredRendererSettings
 {
     /// @brief Internal render width in pixels (the tonemap pass scales into the backbuffer).
@@ -22,6 +127,45 @@ struct DeferredRendererSettings
 
     /// @brief Internal render height in pixels.
     gp::UInt32 renderHeight{ 720u };
+
+    /// @brief Linear exposure multiplier (acts as EV bias when auto-exposure is active).
+    gp::Float32 exposure{ 1.0f };
+
+    /// @brief Edge resolution in texels of each directional shadow cascade.
+    gp::UInt32 shadowMapSize{ 1024u };
+
+    /// @brief Maximum world-space distance from the camera covered by the shadow cascades.
+    gp::Float32 shadowMaxDistance{ 35.0f };
+
+    /// @brief World-space hemisphere sampling radius for SSAO.
+    gp::Float32 ssaoRadius{ 0.5f };
+
+    /// @brief Occlusion contrast power applied to SSAO (`0` disables darkening).
+    gp::Float32 ssaoIntensity{ 1.25f };
+
+    /// @brief Linear HDR luminance knee threshold where bloom extraction begins.
+    gp::Float32 bloomThreshold{ 1.0f };
+
+    /// @brief Additive bloom strength composited before tonemapping (`0` disables bloom).
+    gp::Float32 bloomIntensity{ 0.20f };
+
+    /// @brief Minimum average scene luminance clamped by auto-exposure.
+    gp::Float32 autoExposureMinLuminance{ 0.12f };
+
+    /// @brief Maximum average scene luminance clamped by auto-exposure.
+    gp::Float32 autoExposureMaxLuminance{ 4.0f };
+
+    /// @brief Temporal eye-adaptation rate (higher values adapt faster).
+    gp::Float32 autoExposureSpeed{ 2.5f };
+
+    /// @brief True to enable Halton camera jitter and temporal accumulation in TAA.
+    bool enableTAA{ true };
+
+    /// @brief True to modulate tonemap exposure using the GPU luminance histogram.
+    bool enableAutoExposure{ true };
+
+    /// @brief Shaders to draw with (all invalid: the passes record clears instead of shading).
+    DeferredRendererShaders shaders{};
 };
 
 /// @brief Classic deferred shading pipeline, contributed to `RDGHost` as a hot-reloadable render feature.
@@ -35,22 +179,33 @@ struct DeferredRendererSettings
 ///          | `DeferredLighting` | Graphics       | G-buffer, depth, light grid   | `SceneColorHDR` (UAV)     |
 ///          | `Tonemap`          | Graphics       | `SceneColorHDR` (SRV)         | backbuffer (RTV)          |
 ///
+///          When the `SceneRenderView` asks for a `BufferVisualization` (and the shader exists), a
+///          `BufferVisualization` pass replaces `Tonemap`: it reads every intermediate above (G-buffer, depth, light
+///          grid, scene color) and draws one of them, or all six in a grid, into the same output.
+///
 ///          `LightCull` only depends on the depth pre-pass, so on a GPU with an async compute queue it overlaps the
 ///          G-buffer pass; RDG inserts the fork/join barriers. Every intermediate is transient and dies inside the
 ///          frame, so the aliasing solver can pack them. The tonemap writes the blackboard's `SceneViewOutput` target
 ///          when a host published one, else the backbuffer; headless (neither), it writes a transient `SceneColorLDR`
 ///          kept alive with `NeverCull`. `SceneTextures` (depth + final color) is published for passes composited
 ///          later.
-/// @note The passes record clears in place of shading until the shader pipeline lands; the graph shape, the resource
-///       states and the barriers are the production ones.
+///
+///          The passes shade when the settings carry a complete `DeferredRendererShaders` set and the host published a
+///          `SceneRenderView`; otherwise they keep the same graph shape and record clears (headless tests, NullRHI).
+/// @note Pipelines are registered in the host's `RuntimePSOCache` lazily on the render thread (inside `buildGraph`)
+///       and released by `unregisterPasses()`; pass bodies only resolve them, which is safe on recording workers.
 class GP_RENDERER_API DeferredRenderer final : public gp::rdg::IRenderFeatureModule
 {
 public:
     /// @brief Layout version of `DeferredRendererSettings`; bump it whenever the struct changes.
-    static constexpr gp::UInt32 kSettingsVersion = 1u;
+    static constexpr gp::UInt32 kSettingsVersion = 4u;
 
-    /// @brief Number of passes added per frame.
-    static constexpr gp::UInt32 kPassCount = 5u;
+    /// @brief Number of directional shadow cascades rendered per frame.
+    static constexpr gp::UInt32 kShadowCascadeCount = 4u;
+
+    /// @brief Number of passes added per frame (`4 CSM + SkyIBL + Depth + GBuffer + Velocity + LightCull + 2 SSAO +
+    ///        Lighting + TAA + 3 AutoExposure + 2 Bloom + Tonemap`).
+    static constexpr gp::UInt32 kPassCount = 19u;
 
 public:
     /// @brief Default constructor.
@@ -66,11 +221,15 @@ public:
 
 public:
     /// @copydoc gp::modules::IModule::supportsDynamicReloading()
-    /// @note Always true: the renderer keeps no GPU state of its own, only POD settings the host persists.
+    /// @note Always true: GPU objects are rebuilt from the POD settings, which the host persists.
     [[nodiscard]] virtual bool supportsDynamicReloading() const noexcept override;
 
     /// @copydoc gp::rdg::IRenderFeatureModule::registerPasses()
     virtual void registerPasses(gp::rdg::RDGHost& host, gp::rdg::RDGFeatureId feature) noexcept override;
+
+    /// @copydoc gp::rdg::IRenderFeatureModule::unregisterPasses()
+    /// @note Unregisters the pipelines from the host's PSO cache and drops the fixed-function states.
+    virtual void unregisterPasses(gp::rdg::RDGHost& host, gp::rdg::RDGFeatureId feature) noexcept override;
 
     /// @copydoc gp::rdg::IRenderFeatureModule::getSettingsVersion()
     [[nodiscard]] virtual gp::UInt32 getSettingsVersion() const noexcept override;
@@ -96,7 +255,152 @@ public:
     static void buildGraph(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
 
 private:
+    /// @brief Fullscreen output pipelines at once: (tonemap, buffer visualization) x (backbuffer, editor viewport,
+    ///        headless, spare) target formats.
+    static constexpr gp::UInt32 kMaxOutputPipelines = 8u;
+
+    /// @brief Fullscreen pipeline writing one output format with one pixel shader.
+    struct OutputPipeline
+    {
+        /// @brief Pixel shader (`tonemapPS` or `bufferVisualizationPS`).
+        gp::rdg::ShaderAssetHandle pixelShader{};
+
+        /// @brief Color target format.
+        gp::rhi::PixelFormat format{ gp::rhi::PixelFormat::Unknown };
+
+        /// @brief Pipeline-relevant color target flags (`SRGB`, `Shared`).
+        gp::rhi::resource::TextureCreateFlags flags{ gp::rhi::resource::TextureCreateFlags::None };
+
+        /// @brief Registered pipeline.
+        gp::rdg::PipelineHandle pipeline{};
+    };
+
+    /// @brief Creates the fixed-function states and registers every pipeline but the fullscreen output ones.
+    /// @details No-op when already built for the current shader set; rebuilds when the host changed the handles.
+    /// @return True when the pipelines exist for `m_settings.shaders`.
+    [[nodiscard]] bool ensurePipelines() noexcept;
+
+    /// @brief Returns the fullscreen pipeline drawing `pixelShader` into a color target, registering it on first use.
+    /// @param[in] format Color target format.
+    /// @param[in] flags Color target creation flags.
+    /// @param[in] pixelShader Pixel shader, paired with `tonemapVS`.
+    /// @return Pipeline handle, or an invalid handle when every slot is taken.
+    [[nodiscard]] gp::rdg::PipelineHandle findOrRegisterOutputPipeline(
+        gp::rhi::PixelFormat format, gp::rhi::resource::TextureCreateFlags flags, gp::rdg::ShaderAssetHandle pixelShader
+    ) noexcept;
+
+    /// @brief Unregisters every pipeline and releases the fixed-function states.
+    void releasePipelines() noexcept;
+
+    /// @brief Releases any extracted cross-frame history resources back to the host pool.
+    void releaseHistoryResources() noexcept;
+
     DeferredRendererSettings m_settings{};
+
+    /// @brief Host whose shader registry and PSO cache the pipelines live in (set by `registerPasses()`).
+    gp::rdg::RDGHost* m_host{ nullptr };
+
+    /// @brief Shader set the registered pipelines were built from.
+    DeferredRendererShaders m_builtShaders{};
+
+    /// @brief `SceneVertex` input layout.
+    gp::rhi::pipeline::VertexDeclarationRef m_vertexDeclaration{};
+
+    /// @brief Opaque blend state.
+    gp::rhi::pipeline::BlendStateRef m_opaqueBlend{};
+
+    /// @brief Solid (`[0]`) and wireframe (`[1]`) unculled rasterizer states.
+    gp::rhi::pipeline::RasterizerStateRef m_rasterizerStates[2]{};
+
+    /// @brief Depth-biased rasterizer state for directional shadow cascades.
+    gp::rhi::pipeline::RasterizerStateRef m_shadowRasterizerState{};
+
+    /// @brief Depth-writing `LessEqual` state of the pre-pass and shadow cascades.
+    gp::rhi::pipeline::DepthStencilStateRef m_depthWriteState{};
+
+    /// @brief Read-only `Equal` state of the G-buffer and velocity passes.
+    gp::rhi::pipeline::DepthStencilStateRef m_depthEqualState{};
+
+    /// @brief Depth-disabled state of the fullscreen output passes.
+    gp::rhi::pipeline::DepthStencilStateRef m_depthDisabledState{};
+
+    /// @brief Bilinear wrap sampler of the material textures.
+    gp::rhi::pipeline::SamplerStateRef m_materialSampler{};
+
+    /// @brief Bilinear clamp-to-edge sampler for IBL, TAA history, and bloom filtering.
+    gp::rhi::pipeline::SamplerStateRef m_clampLinearSampler{};
+
+    /// @brief Point clamp-to-edge sampler for shadow-map and depth sampling.
+    gp::rhi::pipeline::SamplerStateRef m_clampPointSampler{};
+
+    /// @brief Shadow-cascade depth pipeline.
+    gp::rdg::PipelineHandle m_shadowPipeline{};
+
+    /// @brief Depth pre-pass pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_depthPrePassPipelines[2]{};
+
+    /// @brief G-buffer pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_gbufferPipelines[2]{};
+
+    /// @brief Screen-space velocity pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_velocityPipelines[2]{};
+
+    /// @brief Procedural sky and prefiltered IBL compute pipeline.
+    gp::rdg::PipelineHandle m_skyIBLPipeline{};
+
+    /// @brief Light-cull compute pipeline.
+    gp::rdg::PipelineHandle m_lightCullPipeline{};
+
+    /// @brief SSAO compute pipeline.
+    gp::rdg::PipelineHandle m_ssaoPipeline{};
+
+    /// @brief Bilateral SSAO blur compute pipeline.
+    gp::rdg::PipelineHandle m_ssaoBlurPipeline{};
+
+    /// @brief Lighting compute pipeline.
+    gp::rdg::PipelineHandle m_lightingPipeline{};
+
+    /// @brief Temporal anti-aliasing compute pipeline.
+    gp::rdg::PipelineHandle m_taaPipeline{};
+
+    /// @brief Luminance histogram clear compute pipeline.
+    gp::rdg::PipelineHandle m_histogramClearPipeline{};
+
+    /// @brief Luminance histogram accumulation compute pipeline.
+    gp::rdg::PipelineHandle m_histogramPipeline{};
+
+    /// @brief Auto-exposure adaptation compute pipeline.
+    gp::rdg::PipelineHandle m_autoExposurePipeline{};
+
+    /// @brief Bloom downsample compute pipeline.
+    gp::rdg::PipelineHandle m_bloomDownsamplePipeline{};
+
+    /// @brief Bloom upsample compute pipeline.
+    gp::rdg::PipelineHandle m_bloomUpsamplePipeline{};
+
+    /// @brief Fullscreen output pipelines per (target format, pixel shader).
+    OutputPipeline m_outputPipelines[kMaxOutputPipelines]{};
+
+    /// @brief Live entries of `m_outputPipelines`.
+    gp::UInt32 m_outputPipelineCount{ 0u };
+
+    /// @brief Extracted HDR TAA color history from the previous frame.
+    gp::rdg::RDGPooledTextureHandle m_taaHistory{};
+
+    /// @brief Extraction slot populated when the active frame's TAA pass executes.
+    gp::rdg::RDGPooledTextureHandle m_pendingTaaHistory{};
+
+    /// @brief Width in pixels of `m_taaHistory`.
+    gp::UInt32 m_taaHistoryWidth{ 0u };
+
+    /// @brief Height in pixels of `m_taaHistory`.
+    gp::UInt32 m_taaHistoryHeight{ 0u };
+
+    /// @brief Extracted auto-exposure buffer from the previous frame.
+    gp::rdg::RDGPooledBufferHandle m_exposureHistory{};
+
+    /// @brief Extraction slot populated when the active frame's auto-exposure pass executes.
+    gp::rdg::RDGPooledBufferHandle m_pendingExposureHistory{};
 };
 
 }   // namespace gp::renderer
