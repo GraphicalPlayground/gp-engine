@@ -3,21 +3,25 @@
 // mailto:support AT graphical-playground DOT com
 
 /// @file CullingPasses.cpp
-/// @brief GPU-driven culling stage: `InstanceCull` (frustum + previous-frame Hi-Z occlusion -> indirect draw
-///        arguments) and `BuildHZB` (this frame's Hi-Z pyramid, extracted for the next frame's `InstanceCull`).
+/// @brief GPU-driven culling stage: `UploadDrawData` (per-draw records every geometry pass reads), `InstanceCull`
+///        (frustum + previous-frame Hi-Z occlusion -> indirect draw arguments) and `BuildHZB` (this frame's Hi-Z
+///        pyramid, extracted for the next frame's `InstanceCull`).
 /// @details Two stages share this TU because they share one cross-frame resource: `BuildHZB` must follow the depth
 ///          pre-pass, while `InstanceCull` must precede every raster pass, so they are registered on either side of
 ///          the geometry stage.
 
 #include "commands/CommandList.hpp"
 #include "commands/CommandTypes.hpp"
+#include "core/ResourceEnums.hpp"
 #include "DeferredRendererInternal.hpp"
 #include "RDGBuilder.hpp"
 #include "RDGHost.hpp"
 #include "RDGResourcePool.hpp"
 #include "RDGResourceResolver.hpp"
+#include "resources/Texture.hpp"
 #include "shaders/ComputeShader.hpp"
 #include "shaders/ShaderParameters.hpp"
+#include "views/DescriptorHandle.hpp"
 #include <cmath>
 #include <cstring>
 
@@ -42,7 +46,14 @@ struct InstanceCullGlobals
     gp::Float32 cullParams[4];
     gp::Float32 hzbSize[4];
     gp::Float32 drawSpheres[DeferredRenderer::kMaxCulledDraws][4];
-    gp::UInt32 drawIndexCounts[DeferredRenderer::kMaxCulledDraws / 4u][4];
+    gp::UInt32 drawRanges[DeferredRenderer::kMaxCulledDraws][4];   ///< Index count, first index, base vertex, unused.
+};
+
+/// @brief Pass data of the per-draw record upload.
+struct UploadDrawDataPassData
+{
+    const SceneRenderView* view{ nullptr };
+    RDGBufferHandle drawData{};
 };
 
 /// @brief Pass data of the GPU frustum + Hi-Z instance culling pass.
@@ -112,6 +123,50 @@ void extractFrustumPlanes(const gp::Float32 (&vp)[16], gp::Float32 (&outPlanes)[
             outPlanes[p][3] *= invLen;
         }
     }
+}
+
+/// @brief Returns the bindless heap slot of `texture`.
+/// @param[in] texture Material texture; may be null.
+/// @return Heap slot of its default view.
+[[nodiscard]] gp::UInt32 getBindlessSlot(const gp::rhi::resource::Texture* const texture) noexcept
+{
+    // shortcut: a missing texture reads slot 0 (whichever texture owns it); reserve a default slot if that shows.
+    if (texture == nullptr)
+    {
+        return 0u;
+    }
+    const gp::rhi::view::DescriptorHandle handle = texture->getDefaultBindlessHandle();
+    return handle.isValid() ? handle.getIndex() : 0u;
+}
+
+/// @brief Packs the per-draw record a geometry pass reads for `draw`.
+/// @param[in] draw Host draw.
+/// @param[out] outData Record to fill.
+void packSceneDrawData(const SceneMeshDraw& draw, SceneDrawData& outData) noexcept
+{
+    std::memcpy(outData.model, draw.worldTransform, sizeof(outData.model));
+    std::memcpy(
+        outData.prevModel,
+        draw.hasPrevWorldTransform ? draw.prevWorldTransform : draw.worldTransform,
+        sizeof(outData.prevModel)
+    );
+    std::memcpy(outData.baseColorFactor, draw.baseColorFactor, sizeof(outData.baseColorFactor));
+    outData.materialParams[0] = draw.metallicFactor;
+    outData.materialParams[1] = draw.roughnessFactor;
+    outData.materialParams[2] = draw.alphaCutoff;
+    outData.materialParams[3] = draw.normalScale;
+    outData.emissiveOcclusion[0] = draw.emissiveFactor[0];
+    outData.emissiveOcclusion[1] = draw.emissiveFactor[1];
+    outData.emissiveOcclusion[2] = draw.emissiveFactor[2];
+    outData.emissiveOcclusion[3] = draw.occlusionStrength;
+    outData.textures[0] = getBindlessSlot(draw.baseColorTexture);
+    outData.textures[1] = getBindlessSlot(draw.metallicRoughnessTexture);
+    outData.textures[2] = getBindlessSlot(draw.normalTexture);
+    outData.textures[3] = getBindlessSlot(draw.occlusionTexture);
+    outData.emissiveTexture[0] = getBindlessSlot(draw.emissiveTexture);
+    outData.emissiveTexture[1] = 0u;
+    outData.emissiveTexture[2] = 0u;
+    outData.emissiveTexture[3] = 0u;
 }
 
 }   // namespace
@@ -264,7 +319,9 @@ void DeferredRenderer::addCullingPasses(
             globals.drawSpheres[i][1] = draw.worldBoundsCenter[1];
             globals.drawSpheres[i][2] = draw.worldBoundsCenter[2];
             globals.drawSpheres[i][3] = draw.worldBoundsRadius;
-            globals.drawIndexCounts[i >> 2u][i & 3u] = draw.indexCount;
+            globals.drawRanges[i][0] = draw.indexCount;
+            globals.drawRanges[i][1] = draw.firstIndex;
+            globals.drawRanges[i][2] = static_cast<gp::UInt32>(draw.baseVertex);
         }
 
         ctx.cmdList.setComputePipelineState(pipeline);
@@ -278,7 +335,55 @@ void DeferredRenderer::addCullingPasses(
     }
     ));
 
-    builder.getBlackboard().create<CullingData>().indirectDrawArgs = indirectDrawArgs;
+    // Wave 0: per-draw records of every geometry pass, rewritten in place (staging copy, outside any render pass).
+    RDGBufferHandle drawData{};
+    if (shadedView != nullptr && renderer.m_drawDataBuffer.isValid())
+    {
+        drawData = builder.importExternalBuffer(
+            "SceneDrawData",
+            renderer.m_drawDataBuffer.get(),
+            ResourceAccess::SRVGraphicsNonPixel,
+            ResourceAccess::SRVGraphicsNonPixel
+        );
+        static_cast<void>(builder.addPass<UploadDrawDataPassData>(
+            "UploadDrawData",
+            RDGPassFlags::Copy,
+            [shadedView, drawData](RDGPassBuilder& passBuilder, UploadDrawDataPassData& passData) -> void
+        {
+            static_cast<void>(passBuilder.writeBuffer(drawData, ResourceAccess::CopyDest));
+            passData.view = shadedView;
+            passData.drawData = drawData;
+        },
+            [](const RDGPassExecutionContext& ctx, const UploadDrawDataPassData& passData) -> void
+        {
+            const gp::UInt32 drawCount = getSceneDrawCount(*passData.view);
+            gp::rhi::resource::Buffer* const buffer = ctx.resources.getBuffer(passData.drawData);
+            if (drawCount == 0u || buffer == nullptr)
+            {
+                return;
+            }
+            SceneDrawData* const records = static_cast<SceneDrawData*>(ctx.cmdList.lockBuffer(
+                buffer,
+                0u,
+                drawCount * static_cast<gp::UInt32>(sizeof(SceneDrawData)),
+                gp::rhi::resource::ResourceLockMode::WriteOnly
+            ));
+            if (records == nullptr)
+            {
+                return;
+            }
+            for (gp::UInt32 i = 0u; i < drawCount; ++i)
+            {
+                packSceneDrawData(passData.view->draws[i], records[i]);
+            }
+            ctx.cmdList.unlockBuffer(buffer);
+        }
+        ));
+    }
+
+    CullingData& culling = builder.getBlackboard().create<CullingData>();
+    culling.indirectDrawArgs = indirectDrawArgs;
+    culling.drawData = drawData;
 }
 
 void DeferredRenderer::addHZBPasses(
