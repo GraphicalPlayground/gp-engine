@@ -275,10 +275,12 @@ void EditorApplication::buildSceneView(const gp::Float32 deltaSeconds) noexcept
         const RenderMesh& mesh = m_renderScene.meshes[m_renderScene.instanceMeshIndices[instance]];
         const RenderMaterial& material = m_renderScene.materials[mesh.materialIndex];
         renderer::SceneMeshDraw draw{};
-        draw.vertexBuffer = mesh.vertexBuffer.get();
-        draw.indexBuffer = mesh.indexBuffer.get();
+        draw.vertexBuffer = m_renderScene.vertexBuffer.get();
+        draw.indexBuffer = m_renderScene.indexBuffer.get();
         draw.vertexCount = mesh.vertexCount;
         draw.indexCount = mesh.indexCount;
+        draw.firstIndex = mesh.firstIndex;
+        draw.baseVertex = mesh.baseVertex;
         draw.baseColorTexture = m_renderScene.textures[material.baseColorTextureIndex].get();
         draw.metallicRoughnessTexture = m_renderScene.textures[material.metallicRoughnessTextureIndex].get();
         draw.normalTexture = m_renderScene.textures[material.normalTextureIndex].get();
