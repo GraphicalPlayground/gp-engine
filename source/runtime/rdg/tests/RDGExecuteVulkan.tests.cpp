@@ -340,14 +340,22 @@ TEST_P(RDGExecuteVulkanTest, PassTimestampQueriesBracketEachPassInExecutionOrder
 
     // Before/after pairs of both passes, written in execution order on one queue: the times never go backwards.
     gp::UInt64 previousMicroseconds = 0ULL;
+    gp::UInt64 previousRawTicks = 0ULL;
+    EXPECT_GT(rhi::getDynamicRHI()->getTimestampPeriodNanoseconds(), 0.0);
     for (gp::UInt32 i = 0u; i < kQueryCount; ++i)
     {
         gp::UInt64 microseconds = 0ULL;
+        gp::UInt64 rawTicks = 0ULL;
         ASSERT_TRUE(rhi::getDynamicRHI()->getRenderQueryResult(queryPointers[i], microseconds, true)) << i;
+        ASSERT_TRUE(rhi::getDynamicRHI()->getRenderQueryRawResult(queryPointers[i], rawTicks, false)) << i;
         EXPECT_GE(microseconds, previousMicroseconds) << i;
+        EXPECT_GE(rawTicks, previousRawTicks) << i;
         previousMicroseconds = microseconds;
+        previousRawTicks = rawTicks;
     }
     EXPECT_GT(previousMicroseconds, 0ULL);
+    EXPECT_GT(previousRawTicks, 0ULL);
+    EXPECT_EQ(m_builder.findTextureByName("SceneColor"), scene);
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
         << rhi::validation::getLastValidationFailureMessage().data();
     EXPECT_EQ(m_vulkanErrors.m_errorCount, 0u) << m_vulkanErrors.m_lastMessage.data();
