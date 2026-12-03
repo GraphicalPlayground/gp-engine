@@ -181,9 +181,12 @@ bool EditorShaderLibrary::initialize(
     shaders.autoExposureCS = compileAndRegister("AutoExposure.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.bloomDownsampleCS = compileAndRegister("Bloom.hlsl", "downsampleCS", ShaderFrequency::Compute);
     shaders.bloomUpsampleCS = compileAndRegister("Bloom.hlsl", "upsampleCS", ShaderFrequency::Compute);
+    shaders.buildHzbCS = compileAndRegister("BuildHZB.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.instanceCullCS = compileAndRegister("InstanceCull.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.tonemapVS = compileAndRegister("Tonemap.hlsl", "mainVS", ShaderFrequency::Vertex);
     shaders.tonemapPS = compileAndRegister("Tonemap.hlsl", "mainPS", ShaderFrequency::Pixel);
     shaders.bufferVisualizationPS = compileAndRegister("BufferVisualization.hlsl", "mainPS", ShaderFrequency::Pixel);
+    shaders.debugInspectPS = compileAndRegister("DebugInspect.hlsl", "mainPS", ShaderFrequency::Pixel);
     m_gizmoVertexShader = compileAndRegister("EditorGizmo.hlsl", "mainVS", ShaderFrequency::Vertex);
     m_gizmoPixelShader = compileAndRegister("EditorGizmo.hlsl", "mainPS", ShaderFrequency::Pixel);
     if (!shaders.isComplete() || !m_gizmoVertexShader.isValid() || !m_gizmoPixelShader.isValid())
