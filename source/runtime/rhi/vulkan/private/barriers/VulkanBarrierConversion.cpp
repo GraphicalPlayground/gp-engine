@@ -352,6 +352,31 @@ void convertTransitionToBarriersImpl(
             GP_CHECKF(false, "Transition with no resource!");
         }
     }
+
+    // Aliasing acquire: the previous occupants of the heap bytes may have been written on any stage.
+    if (data.hasAliasingAcquire)
+    {
+        if (outBarriers.memoryBarriers.isEmpty())
+        {
+            MemoryBarrierType& newBarrier = outBarriers.memoryBarriers.emplaceBack();
+            zeroVulkanStruct(
+                newBarrier, kIsLegacyBarrier ? VK_STRUCTURE_TYPE_MEMORY_BARRIER : VK_STRUCTURE_TYPE_MEMORY_BARRIER_2
+            );
+        }
+        MemoryBarrierType& memoryBarrier = outBarriers.memoryBarriers[0];
+        memoryBarrier.srcAccessMask |= VK_ACCESS_MEMORY_WRITE_BIT;
+        memoryBarrier.dstAccessMask |= VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        if constexpr (kIsLegacyBarrier)
+        {
+            outBarriers.srcStageMask |= VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            outBarriers.dstStageMask |= VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        }
+        else
+        {
+            memoryBarrier.srcStageMask |= VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            memoryBarrier.dstStageMask |= VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        }
+    }
 }
 
 }   // namespace
