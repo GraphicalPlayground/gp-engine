@@ -97,8 +97,15 @@ public:
     [[nodiscard]] const ReflectedStageVariable* findStageInput(gp::UInt32 location) const noexcept;
 
     /// @brief Computes the 32-bit input location bitmask (bit `N` set when `stageInputs` declares location `N`).
-    /// @return Bitmask matching `VulkanShaderHeader::inOutMask` conventions.
+    /// @return Bitmask; the vertex-stage `VulkanShaderHeader::inOutMask` (see `computeInOutLocationMask()`).
     [[nodiscard]] gp::UInt32 computeInputLocationMask() const noexcept;
+
+    /// @brief Computes the `VulkanShaderHeader::inOutMask` of this stage.
+    /// @details The RHI reads the mask per stage: a vertex shader's is its attribute inputs (vertex input state), a
+    ///          pixel shader's is its render-target outputs (any attachment without a bit gets an empty color write
+    ///          mask). Every other stage reports its inputs.
+    /// @return `stageOutputs` location bitmask for `Pixel`, `computeInputLocationMask()` otherwise.
+    [[nodiscard]] gp::UInt32 computeInOutLocationMask() const noexcept;
 
     /// @brief Serializes this reflection block into a CRC-32-verified `'GPRF'` v1 binary buffer.
     /// @return Contiguous byte buffer.
