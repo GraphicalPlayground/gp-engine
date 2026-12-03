@@ -96,6 +96,10 @@ public:
     /// @copydoc resource::Texture::getTextureBaseRHI()
     [[nodiscard]] virtual void* getTextureBaseRHI() noexcept override;
 
+    /// @copydoc resource::Texture::getDefaultBindlessHandle()
+    /// @note Heap slot of the partial (sampling) view; a borrowing texture returns the slot of its source.
+    [[nodiscard]] virtual view::DescriptorHandle getDefaultBindlessHandle() const noexcept override;
+
     /// @brief Reports whether the texture has storage (an image or a readback buffer).
     /// @return False when creation failed.
     [[nodiscard]] bool isValid() const noexcept
@@ -345,6 +349,7 @@ private:
     VkImage m_image{ VK_NULL_HANDLE };
     VkImageView m_defaultView{ VK_NULL_HANDLE };
     VkImageView m_partialView{ VK_NULL_HANDLE };
+    view::DescriptorHandle m_defaultBindlessHandle{};
     VulkanImageCreateInfo m_imageCreateInfo{};
     VkMemoryRequirements m_memoryRequirements{};
     VulkanAllocation m_allocation{};

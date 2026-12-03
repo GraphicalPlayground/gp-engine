@@ -8,6 +8,7 @@
 #include "commands/CommandListBase.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "descriptors/VulkanBindlessDescriptorManager.hpp"
 #include "device/VulkanDevice.hpp"
 #include "diagnostics/AssertionMacros.hpp"
 #include "loader/VulkanCommandWrappers.hpp"
@@ -237,6 +238,10 @@ VulkanTexture::VulkanTexture(
 VulkanTexture::~VulkanTexture() noexcept
 {
     releaseStorage();
+    if (m_defaultBindlessHandle.isValid())
+    {
+        m_services.bindlessManager->free(m_defaultBindlessHandle);
+    }
 }
 
 void* VulkanTexture::getNativeResource() const noexcept
@@ -256,6 +261,15 @@ void* VulkanTexture::getNativeShaderResourceView() const noexcept
 void* VulkanTexture::getTextureBaseRHI() noexcept
 {
     return static_cast<void*>(this);
+}
+
+view::DescriptorHandle VulkanTexture::getDefaultBindlessHandle() const noexcept
+{
+    if ((m_ownerType == VulkanImageOwnerType::Borrowed) && m_aliasedSource.isValid())
+    {
+        return m_aliasedSource->getDefaultBindlessHandle();
+    }
+    return m_defaultBindlessHandle;
 }
 
 VkImageLayout VulkanTexture::getTrackedLayout() const noexcept
@@ -698,6 +712,24 @@ void VulkanTexture::createViews() noexcept
 
     m_defaultView = createView(m_fullAspectMask);
     m_partialView = (m_partialAspectMask != m_fullAspectMask) ? createView(m_partialAspectMask) : m_defaultView;
+
+    // The slot survives renames and realiasing: only the view written into it changes.
+    if ((m_services.bindlessManager == nullptr) || ((m_imageUsageFlags & VK_IMAGE_USAGE_SAMPLED_BIT) == 0u) ||
+        (m_partialView == VK_NULL_HANDLE))
+    {
+        return;
+    }
+    if (!m_defaultBindlessHandle.isValid())
+    {
+        m_defaultBindlessHandle = m_services.bindlessManager->allocate(view::DescriptorType::TextureSRV);
+    }
+    m_services.bindlessManager->updateImage(
+        m_defaultBindlessHandle,
+        m_partialView,
+        VulkanBindlessDescriptorManager::getImageLayout(
+            view::DescriptorType::TextureSRV, m_partialAspectMask, *m_services.device
+        )
+    );
 }
 
 void VulkanTexture::destroyViews() noexcept
