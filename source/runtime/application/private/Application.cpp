@@ -299,6 +299,12 @@ void Application::applyCommandLineOverrides() noexcept
     {
         m_desc.enableRHI = false;
     }
+
+    const Optional<bool> optRHIThread = CommandLine::tryGetBool("rhithread");
+    if (optRHIThread.hasValue())
+    {
+        m_desc.dedicatedRHIThread = *optRHIThread;
+    }
 }
 
 vfs::VfsError Application::initializeVirtualFileSystemInternal() noexcept
@@ -369,7 +375,7 @@ bool Application::attachThreadRolesInternal() noexcept
     if (m_desc.singleThreadedRenderAndRHI)
     {
         if (!tryAttachRole(thread::NamedThread::Render, m_ownsRenderThreadRole) ||
-            !tryAttachRole(thread::NamedThread::RHI, m_ownsRHIThreadRole))
+            (!m_desc.dedicatedRHIThread && !tryAttachRole(thread::NamedThread::RHI, m_ownsRHIThreadRole)))
         {
             detachThreadRolesInternal();
             return false;
