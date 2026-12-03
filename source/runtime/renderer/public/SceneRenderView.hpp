@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "containers/strings/Name.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "core/ResourceForward.hpp"
 #include "CoreMinimal.hpp"                   // IWYU pragma: keep
@@ -16,7 +17,7 @@ namespace gp::renderer
 /// @details The lights ride in the passes' `$Globals`, so the cap keeps the uniform block small and needs no upload.
 inline constexpr gp::UInt32 kMaxSceneLights = 32u;
 
-/// @brief Interleaved vertex record every scene mesh uses (`0`: position, `1`: normal, `2`: texcoord).
+/// @brief Interleaved vertex record every scene mesh uses (`0`: position, `1`: normal, `2`: texcoord, `3`: tangent).
 /// @details Matches `VSInput` in `SceneGeometry.hlsli`; the renderer builds its vertex declaration from this layout.
 struct SceneVertex
 {
@@ -28,6 +29,9 @@ struct SceneVertex
 
     /// @brief Texture coordinate.
     gp::Float32 uv[2];
+
+    /// @brief Object-space tangent (`xyz`) and bitangent handedness sign (`w`: `+1` or `-1`).
+    gp::Float32 tangent[4]{ 1.0f, 0.0f, 0.0f, 1.0f };
 };
 
 /// @brief One opaque indexed draw: GPU buffers, material and world transform.
@@ -52,6 +56,15 @@ struct SceneMeshDraw
     /// @brief glTF metallic (B) / roughness (G) texture (a 1x1 white texture when untextured).
     gp::rhi::resource::Texture* metallicRoughnessTexture{ nullptr };
 
+    /// @brief Linear tangent-space normal map (a 1x1 flat `(128, 128, 255)` texture when untextured).
+    gp::rhi::resource::Texture* normalTexture{ nullptr };
+
+    /// @brief Linear baked ambient occlusion texture in R (a 1x1 white texture when untextured).
+    gp::rhi::resource::Texture* occlusionTexture{ nullptr };
+
+    /// @brief sRGB-encoded emissive color texture (a 1x1 white texture when untextured).
+    gp::rhi::resource::Texture* emissiveTexture{ nullptr };
+
     /// @brief Column-major object-to-world matrix.
     gp::Float32 worldTransform[16]{};
 
@@ -64,14 +77,29 @@ struct SceneMeshDraw
     /// @brief Linear RGBA multiplier of the base color texture.
     gp::Float32 baseColorFactor[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
 
+    /// @brief Linear RGB emissive multiplier (already scaled by `KHR_materials_emissive_strength`).
+    gp::Float32 emissiveFactor[3]{ 0.0f, 0.0f, 0.0f };
+
     /// @brief Multiplier of the metallic channel.
     gp::Float32 metallicFactor{ 0.0f };
 
     /// @brief Multiplier of the roughness channel.
     gp::Float32 roughnessFactor{ 0.5f };
 
+    /// @brief Tangent-space normal map X/Y scale (glTF default `1`).
+    gp::Float32 normalScale{ 1.0f };
+
+    /// @brief Baked ambient occlusion strength in `[0, 1]` (glTF default `1`).
+    gp::Float32 occlusionStrength{ 1.0f };
+
     /// @brief Alpha below which texels are discarded (`0`: opaque).
     gp::Float32 alphaCutoff{ 0.0f };
+
+    /// @brief World-space bounding sphere center used by GPU frustum and Hi-Z culling.
+    gp::Float32 worldBoundsCenter[3]{ 0.0f, 0.0f, 0.0f };
+
+    /// @brief World-space bounding sphere radius (`<= 0` disables culling for this draw so it always renders).
+    gp::Float32 worldBoundsRadius{ 0.0f };
 };
 
 /// @brief One point light with a finite influence radius (the light-cull pass culls by that sphere).
@@ -118,6 +146,18 @@ enum class BufferVisualization : gp::UInt8
 
     /// @brief Light-cull result: lights per screen tile.
     LightTiles,
+
+    /// @brief Bilateral-filtered screen-space ambient occlusion.
+    SSAO,
+
+    /// @brief Per-pixel screen-space motion vectors (amplified RGB).
+    Velocity,
+
+    /// @brief Half-resolution bloom glow buffer (tonemapped).
+    Bloom,
+
+    /// @brief Directional sun shadow visibility across the four cascades.
+    ShadowMask,
 };
 
 /// @brief Number of buffers `BufferVisualization::Overview` shows.
@@ -175,6 +215,9 @@ struct SceneRenderView
 
     /// @brief Eye distance, in meters, the depth visualization maps to black.
     gp::Float32 visualizationDepthRange{ 15.0f };
+
+    /// @brief Optional RDG texture name to inspect fullscreen instead of tonemap/visualization (none = disabled).
+    gp::Name debugInspectTexture{};
 
     /// @brief Opaque draws.
     gp::ConstVectorView<SceneMeshDraw> draws{};
