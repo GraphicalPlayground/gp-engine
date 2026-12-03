@@ -27,11 +27,13 @@ public:
     /// @param[in] createInfo Translated create info, usually from `setupSamplerCreateInfo`.
     /// @param[in] deferredDeletionQueue Queue that releases the handle; `nullptr` destroys it immediately.
     /// @param[in] isImmutable True when the sampler is baked into descriptor set layouts as an immutable sampler.
+    /// @param[in] bindlessManager Heap giving the sampler a slot; `nullptr` leaves `getBindlessHandle()` invalid.
     VulkanSamplerState(
         VulkanDevice& device,
         const VkSamplerCreateInfo& createInfo,
         VulkanDeferredDeletionQueue* deferredDeletionQueue,
-        bool isImmutable = false
+        bool isImmutable = false,
+        VulkanBindlessDescriptorManager* bindlessManager = nullptr
     ) noexcept;
 
     /// @brief Translates an RHI sampler description into a `VkSamplerCreateInfo`.
@@ -88,7 +90,10 @@ private:
     /// @brief Process-unique identifier.
     gp::UInt32 m_samplerId{ 0u };
 
-    /// @brief Bindless slot; invalid until bindless descriptors exist.
+    /// @brief Heap owning `m_bindlessHandle`; may be null.
+    VulkanBindlessDescriptorManager* m_bindlessManager{ nullptr };
+
+    /// @brief Bindless slot; invalid without a live heap.
     view::DescriptorHandle m_bindlessHandle{};
 
     /// @brief True for immutable samplers baked into layouts.
