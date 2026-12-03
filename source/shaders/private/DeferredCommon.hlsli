@@ -21,6 +21,9 @@
 // Log2-luminance histogram bins used by auto-exposure.
 #define GP_HISTOGRAM_BIN_COUNT 256
 
+// Maximum opaque draws handled by the GPU indirect culling pass (main view + 4 shadow cascades).
+#define GP_MAX_CULLED_DRAWS 256
+
 static const float kPi = 3.14159265f;
 
 // Rec. 709 linear RGB relative luminance.

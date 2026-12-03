@@ -26,16 +26,17 @@ float4 uLightColorIntensity[GP_MAX_SCENE_LIGHTS];
 [[vk::binding(1)]] Texture2D<float4> gGBufferA;
 [[vk::binding(2)]] Texture2D<float4> gGBufferB;
 [[vk::binding(3)]] Texture2D<float4> gGBufferC;
-[[vk::binding(4)]] Texture2D<float> gSceneDepth;
-[[vk::binding(5)]] StructuredBuffer<uint> gLightGrid;
-[[vk::binding(6)]] Texture2D<float> gShadowCascade0;
-[[vk::binding(7)]] Texture2D<float> gShadowCascade1;
-[[vk::binding(8)]] Texture2D<float> gShadowCascade2;
-[[vk::binding(9)]] Texture2D<float> gShadowCascade3;
-[[vk::binding(10)]] Texture2D<float> gSSAO;
-[[vk::binding(11)]] Texture2D<float4> gSkyIBL;
-[[vk::binding(12)]] SamplerState gLinearClampSampler;
-[[vk::binding(13)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gSceneColor;
+[[vk::binding(4)]] Texture2D<float4> gGBufferD;
+[[vk::binding(5)]] Texture2D<float> gSceneDepth;
+[[vk::binding(6)]] StructuredBuffer<uint> gLightGrid;
+[[vk::binding(7)]] Texture2D<float> gShadowCascade0;
+[[vk::binding(8)]] Texture2D<float> gShadowCascade1;
+[[vk::binding(9)]] Texture2D<float> gShadowCascade2;
+[[vk::binding(10)]] Texture2D<float> gShadowCascade3;
+[[vk::binding(11)]] Texture2D<float> gSSAO;
+[[vk::binding(12)]] Texture2D<float4> gSkyIBL;
+[[vk::binding(13)]] SamplerState gLinearClampSampler;
+[[vk::binding(14)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gSceneColor;
 
 float distributionGGX(float NoH, float alpha)
 {
@@ -228,10 +229,13 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 dispatchId : SV_DispatchThreadID)
     const float3 encodedAlbedo = gGBufferA.Load(int3(pixel, 0)).rgb;
     const float3 albedo = encodedAlbedo * encodedAlbedo;
     const float3 N = normalize(gGBufferB.Load(int3(pixel, 0)).xyz * 2.0f - 1.0f);
-    const float2 metallicRoughness = gGBufferC.Load(int3(pixel, 0)).xy;
-    const float metallic = metallicRoughness.x;
-    const float roughness = metallicRoughness.y;
-    const float ao = gSSAO.Load(int3(pixel, 0));
+    const float3 gbufferC = gGBufferC.Load(int3(pixel, 0)).xyz;
+    const float metallic = gbufferC.x;
+    const float roughness = gbufferC.y;
+    const float bakedAO = gbufferC.z;
+    const float3 emissive = gGBufferD.Load(int3(pixel, 0)).rgb;
+    const float ssao = gSSAO.Load(int3(pixel, 0));
+    const float ao = ssao * bakedAO;
 
     const float3 worldPos = reconstructWorldPosition(pixel, targetSize, depth, uInvViewProj);
     const float3 toEye = uCameraPosition.xyz - worldPos;
@@ -275,7 +279,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 dispatchId : SV_DispatchThreadID)
     const float specAO = computeSpecularAO(NoV, ao, roughness);
 
     const float3 ambient = (kD * albedo * diffuseIrradiance * ao + envBRDF * specularRadiance * specAO) * uCameraPosition.w;
-    color += ambient;
+    color += ambient + emissive;
 
     gSceneColor[pixel] = float4(color, 1.0f);
 }
