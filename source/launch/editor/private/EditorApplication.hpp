@@ -20,7 +20,7 @@ namespace gp::editor
 /// @brief Sandbox editor host: wires HAL input, the editor UI and the RDG scene renderers into the frame loop.
 /// @details Owns no logic of its own beyond orchestration and input routing:
 ///          - `EditorUI` builds the ImGui frame and decides which input it captures;
-///          - `OrbitCamera` / `SandboxScene` hold the simulated state;
+///          - `ViewportCamera` / `SandboxScene` hold the simulated state;
 ///          - `RenderScene` holds the glTF scene loaded at startup (`-scene=<vfs uri>`, DamagedHelmet by default), or
 ///            the built-in cube demo when it fails to load;
 ///          - `EditorShaderLibrary` compiles the engine shaders into the RDG host's registry and hot-reloads them;
@@ -116,10 +116,10 @@ private:
     gp::Vector<renderer::ScenePointLight> m_sceneLights{};
 
     /// @brief Previous frame's unjittered view-projection matrix (for TAA velocity reprojection).
-    OrbitMat4 m_prevViewProjection{};
+    gp::math::Matrix4x4F m_prevViewProjection{};
 
     /// @brief Previous frame's per-instance world transforms (for moving-object motion vectors).
-    gp::Vector<OrbitMat4> m_prevWorldTransforms{};
+    gp::Vector<gp::math::Matrix4x4F> m_prevWorldTransforms{};
 
     /// @brief True once at least one frame has populated `m_prevViewProjection`.
     bool m_hasPrevViewProjection{ false };

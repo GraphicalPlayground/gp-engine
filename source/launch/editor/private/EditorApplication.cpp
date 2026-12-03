@@ -111,7 +111,7 @@ bool EditorApplication::onInitialize() noexcept
 
     GP_LOG_INFO(
         LogEditor,
-        "Controls: Arrow keys / Mouse left-drag orbit cube | Mouse wheel zoom | 'Space' wireframe | 'ESC'/'Q' exit | 'F1'/'`' console shell."
+        "Controls: RMB+Drag look | RMB+WASD/QE fly (Shift boost, Wheel speed) | MMB pan | LMB/Arrows orbit | Wheel zoom | 'F' reset | 'Space' wireframe | 'ESC' exit | 'F1'/'`' console."
     );
     return true;
 }
@@ -133,6 +133,7 @@ void EditorApplication::onUpdate(const gp::time::FrameTimeStats& timeStats) noex
     EditorUIFrame uiFrame{};
     uiFrame.timeStats = &timeStats;
     uiFrame.scene = &m_scene;
+    uiFrame.rendererSettings = &m_deferredRenderer.getRendererSettings();
     uiFrame.mainWindow = mainWindow;
     uiFrame.rhiName = (activeRHI != nullptr) ? activeRHI->getName() : gp::StringView("None");
     uiFrame.viewportWidth = framebufferSize.width;
@@ -150,10 +151,11 @@ void EditorApplication::onUpdate(const gp::time::FrameTimeStats& timeStats) noex
     const bool isKeyboardCaptured = m_ui.getLayer().wantsKeyboardCapture() && !m_ui.isViewportFocused();
     const gp::hal::input::IInputSystem& input = getInput();
 
-    // Edge-triggered and suppressed while a widget owns the keyboard (typing 'q'; Esc also closes the console).
+    // Edge-triggered and suppressed while a widget owns the keyboard; 'Q' does not quit while flying with RMB held.
+    const bool isRightMouseDown = input.getMouse().isButtonDown(gp::hal::input::MouseButton::Right);
     if (m_ui.consumeQuitRequest() ||
         (!isKeyboardCaptured && (input.wasScancodeJustPressed(gp::hal::input::Scancode::Escape) ||
-                                 input.wasScancodeJustPressed(gp::hal::input::Scancode::Q))))
+                                 (!isRightMouseDown && input.wasScancodeJustPressed(gp::hal::input::Scancode::Q)))))
     {
         GP_LOG_INFO(LogEditor, "Exit requested. Shutting down...");
         requestQuit();
@@ -221,23 +223,15 @@ void EditorApplication::buildSceneView(const gp::Float32 deltaSeconds) noexcept
     const gp::Float32 time = m_scene.elapsedTime;
     if (m_isDemoScene)
     {
-        m_renderScene.worldTransforms[0] = makeRotationY(time * 0.35f);
+        m_renderScene.worldTransforms[0] = gp::math::Matrix4x4F::rotationY(time * 0.35f);
     }
 
     renderer::SceneRenderView& view = m_sceneView;
-    const OrbitMat4 viewProjection = m_scene.camera.buildViewProjection(aspectRatio, view.cameraPosition);
-    OrbitMat4 inverseViewProjection{};
-    static_cast<void>(invertMat4(viewProjection, inverseViewProjection));
-    std::memcpy(view.viewProjection, viewProjection.m, sizeof(view.viewProjection));
-    std::memcpy(view.inverseViewProjection, inverseViewProjection.m, sizeof(view.inverseViewProjection));
-    if (m_hasPrevViewProjection)
-    {
-        std::memcpy(view.prevViewProjection, m_prevViewProjection.m, sizeof(view.prevViewProjection));
-    }
-    else
-    {
-        std::memcpy(view.prevViewProjection, viewProjection.m, sizeof(view.prevViewProjection));
-    }
+    const gp::math::Matrix4x4F viewProjection = m_scene.camera.buildViewProjection(aspectRatio, view.cameraPosition);
+    const gp::math::Matrix4x4F inverseViewProjection = viewProjection.inversed();
+    copyMatrixToColumnMajor(viewProjection, view.viewProjection);
+    copyMatrixToColumnMajor(inverseViewProjection, view.inverseViewProjection);
+    copyMatrixToColumnMajor(m_hasPrevViewProjection ? m_prevViewProjection : viewProjection, view.prevViewProjection);
     view.hasPrevViewProjection = m_hasPrevViewProjection;
     view.nearPlane = 0.1f;
     view.farPlane = 100.0f;
@@ -257,6 +251,7 @@ void EditorApplication::buildSceneView(const gp::Float32 deltaSeconds) noexcept
     view.ambientIntensity = 1.0f;
     view.isWireframe = m_scene.isWireframe;
     view.visualization = m_scene.bufferVisualization;
+    view.debugInspectTexture = m_scene.debugInspectTexture;
 
     // One warm point light orbiting the origin, marked by the gizmo pass.
     m_sceneLights.clear();
@@ -286,16 +281,34 @@ void EditorApplication::buildSceneView(const gp::Float32 deltaSeconds) noexcept
         draw.indexCount = mesh.indexCount;
         draw.baseColorTexture = m_renderScene.textures[material.baseColorTextureIndex].get();
         draw.metallicRoughnessTexture = m_renderScene.textures[material.metallicRoughnessTextureIndex].get();
-        std::memcpy(draw.worldTransform, m_renderScene.worldTransforms[instance].m, sizeof(draw.worldTransform));
+        draw.normalTexture = m_renderScene.textures[material.normalTextureIndex].get();
+        draw.occlusionTexture = m_renderScene.textures[material.occlusionTextureIndex].get();
+        draw.emissiveTexture = m_renderScene.textures[material.emissiveTextureIndex].get();
+        const gp::math::Matrix4x4F& worldMatrix = m_renderScene.worldTransforms[instance];
+        copyMatrixToColumnMajor(worldMatrix, draw.worldTransform);
         if (hasPrevTransforms)
         {
-            std::memcpy(draw.prevWorldTransform, m_prevWorldTransforms[instance].m, sizeof(draw.prevWorldTransform));
+            copyMatrixToColumnMajor(m_prevWorldTransforms[instance], draw.prevWorldTransform);
             draw.hasPrevWorldTransform = true;
         }
         std::memcpy(draw.baseColorFactor, material.baseColorFactor, sizeof(draw.baseColorFactor));
+        std::memcpy(draw.emissiveFactor, material.emissiveFactor, sizeof(draw.emissiveFactor));
         draw.metallicFactor = material.metallicFactor;
         draw.roughnessFactor = material.roughnessFactor;
+        draw.normalScale = material.normalScale;
+        draw.occlusionStrength = material.occlusionStrength;
         draw.alphaCutoff = material.alphaCutoff;
+        const gp::math::Vector3<gp::Float32> localCenter(
+            mesh.localBoundsCenter[0], mesh.localBoundsCenter[1], mesh.localBoundsCenter[2]
+        );
+        const gp::math::Vector3<gp::Float32> worldCenter = worldMatrix.transformPoint(localCenter);
+        draw.worldBoundsCenter[0] = worldCenter.x;
+        draw.worldBoundsCenter[1] = worldCenter.y;
+        draw.worldBoundsCenter[2] = worldCenter.z;
+        const gp::math::Vector3<gp::Float32> scale = worldMatrix.getScale();
+        const gp::Float32 maxScale =
+            (scale.x > scale.y) ? ((scale.x > scale.z) ? scale.x : scale.z) : ((scale.y > scale.z) ? scale.y : scale.z);
+        draw.worldBoundsRadius = mesh.localBoundsRadius * maxScale;
         m_sceneDraws.pushBack(draw);
     }
     m_prevWorldTransforms = m_renderScene.worldTransforms;
