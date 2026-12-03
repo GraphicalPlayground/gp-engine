@@ -21,7 +21,8 @@ class GP_SHADERC_VULKAN_API VulkanShaderFormat final : public IShaderFormat
 {
 public:
     /// @brief Current schema version folded into `ShaderCacheKey` digests for `VulkanSM6` artifacts.
-    static constexpr gp::UInt32 kFormatVersion = 2u;
+    /// @note 3: a pixel shader's `inOutMask` holds its render-target outputs, not its inputs.
+    static constexpr gp::UInt32 kFormatVersion = 3u;
 
     /// @brief Constructs the Vulkan shader format backend.
     VulkanShaderFormat() noexcept = default;
