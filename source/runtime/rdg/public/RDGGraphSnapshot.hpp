@@ -64,6 +64,14 @@ struct RDGSnapshotPass
     ///        behind the snapshot, matched by pass name), or a negative value when no timing is available.
     gp::Float32 gpuMilliseconds{ -1.0f };
 
+    /// @brief GPU start offset in milliseconds relative to the earliest pass start in the resolved frame, or negative
+    ///        when no timing is available.
+    gp::Float32 gpuBeginMilliseconds{ -1.0f };
+
+    /// @brief GPU end offset in milliseconds relative to the earliest pass start in the resolved frame, or negative
+    ///        when no timing is available.
+    gp::Float32 gpuEndMilliseconds{ -1.0f };
+
     /// @brief True when the pass ran on the async compute queue.
     bool isAsyncCompute{ false };
 
@@ -92,6 +100,10 @@ struct RDGGraphSnapshot
 
     /// @brief Number of dependency waves.
     gp::UInt32 waveCount{ 0u };
+
+    /// @brief Wall-clock GPU span from earliest pass begin to latest pass end in milliseconds, or negative when
+    ///        timestamps are unavailable.
+    gp::Float32 gpuFrameSpanMilliseconds{ -1.0f };
 
     /// @brief Passes: live in execution order, then culled.
     gp::Vector<RDGSnapshotPass> passes{};
