@@ -46,8 +46,8 @@ inline constexpr gp::UInt32 kDefaultSpinIterations = 256u;
 /// @brief Default number of `Thread::yieldExecution()` iterations executed by an idle worker before parking.
 inline constexpr gp::UInt32 kDefaultYieldIterations = 32u;
 
-/// @brief Default sub-millisecond sleep quantum (`100 us`) for parked idle workers ([ADR-0031], [ADR-0052]).
-inline constexpr gp::UInt64 kDefaultIdleSleepNanoseconds = 100'000ULL;
+/// @brief Default park timeout for idle workers: `0` parks on the work-epoch futex until work is published.
+inline constexpr gp::UInt64 kDefaultIdleSleepNanoseconds = 0ULL;
 
 /// @brief Maximum number of `parallelFor` batches dispatched in a single stack-resident wave.
 inline constexpr gp::UInt32 kMaxParallelForBatches = 256u;
