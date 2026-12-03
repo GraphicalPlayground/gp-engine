@@ -18,6 +18,7 @@
 #include "Renderer.hpp"
 #include "resources/TextureEnums.hpp"
 #include "RHIPixelFormat.hpp"
+#include "SceneTextures.hpp"
 
 namespace gp::renderer
 {
@@ -195,15 +196,30 @@ struct DeferredRendererSettings
 };
 
 /// @brief Classic deferred shading pipeline, contributed to `RDGHost` as a hot-reloadable render feature.
-/// @details Adds one graph per frame:
+/// @details Registers `kFeatureStageCount` graph-building callbacks, one per stage. Each stage lives in its own
+///          translation unit and talks to the others only through POD blackboard contracts:
+///
+///          | Stage (`private/...`)            | Passes                                         | Publishes          |
+///          | :------------------------------- | :--------------------------------------------- | :----------------- |
+///          | Frame setup (`DeferredRenderer`) | none: jitter, cascade matrices, pipelines       | `DeferredViewData` |
+///          | Culling (`passes/Culling`)       | `InstanceCull`                                 | `CullingData`      |
+///          | Shadow (`passes/Shadow`)         | `ShadowCascade0..3`                            | `ShadowData`       |
+///          | Geometry (`passes/Geometry`)     | `DepthPrePass`, `GBuffer`, `Velocity`          | `SceneTextures`    |
+///          | Hi-Z (`passes/Culling`)          | `BuildHZB` (next frame's occlusion)            |                    |
+///          | Lighting (`passes/Lighting`)     | `SkyIBL`, `LightCull`, `SSAO`, `SSAOBlur`, `DeferredLighting` |
+///          `LightingData` | | Post (`passes/PostProcess`)      | `TAA`, luminance histogram, `AutoExposure`, bloom |
+///          `PostProcessData` | | Output (`passes/DebugOutput`)    | `Tonemap`, `BufferVisualization`, or
+///          `DebugTextureInspect` | `SceneTextures::sceneColor` |
+///
+///          The core of the frame:
 ///
 ///          | Pass               | Queue          | Reads                         | Writes                    |
 ///          | :----------------- | :------------- | :---------------------------- | :------------------------ |
 ///          | `DepthPrePass`     | Graphics       |                               | `SceneDepth` (DSV)        |
-///          | `GBuffer`          | Graphics       | `SceneDepth` (DSV read)       | `GBufferA/B/C` (3 RTVs)   |
+///          | `GBuffer`          | Graphics       | `SceneDepth` (DSV read)       | `GBufferA/B/C/D` (4 RTVs) |
 ///          | `LightCull`        | Async compute  | `SceneDepth` (SRV)            | `LightGrid` (UAV)         |
 ///          | `DeferredLighting` | Graphics       | G-buffer, depth, light grid   | `SceneColorHDR` (UAV)     |
-///          | `Tonemap`          | Graphics       | `SceneColorHDR` (SRV)         | backbuffer (RTV)          |
+///          | `Tonemap`          | Graphics       | `SceneColorTAA` (SRV)         | backbuffer (RTV)          |
 ///
 ///          When the `SceneRenderView` asks for a `BufferVisualization` (and the shader exists), a
 ///          `BufferVisualization` pass replaces `Tonemap`: it reads every intermediate above (G-buffer, depth, light
@@ -227,7 +243,7 @@ public:
     static constexpr gp::UInt32 kSettingsVersion = 6u;
 
     /// @brief Number of directional shadow cascades rendered per frame.
-    static constexpr gp::UInt32 kShadowCascadeCount = 4u;
+    static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
 
     /// @brief Maximum opaque draws handled by the GPU indirect culling pass (`GP_MAX_CULLED_DRAWS`).
     static constexpr gp::UInt32 kMaxCulledDraws = 256u;
@@ -238,6 +254,9 @@ public:
     /// @brief Number of passes added per frame (`InstanceCull + SkyIBL + 4 CSM + Depth + BuildHZB + GBuffer +
     ///        Velocity + LightCull + 2 SSAO + Lighting + TAA + 3 AutoExposure + 2 Bloom + Tonemap`).
     static constexpr gp::UInt32 kPassCount = 21u;
+
+    /// @brief Number of graph-building callbacks registered in `RDGPassRegistry` (one per stage, see the class docs).
+    static constexpr gp::UInt32 kFeatureStageCount = 8u;
 
 public:
     /// @brief Default constructor.
@@ -280,13 +299,56 @@ public:
         return m_settings;
     }
 
-    /// @brief Adds the five deferred passes of one frame to `builder`.
+private:
+    /// @brief Stage 1 (`DeferredRenderer.cpp`): snapshots the settings, ensures the pipelines, and publishes
+    ///        `DeferredViewData` (jittered matrices, shadow cascade matrices).
+    /// @param[in,out] builder Builder with an active graph.
+    /// @param[in] backBuffer Imported swapchain backbuffer, or invalid when headless (unused).
+    /// @param[in] userData The `DeferredRenderer` instance.
+    static void
+        addFrameSetup(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
+
+    /// @brief Stage 2 (`passes/CullingPasses.cpp`): rotates the Hi-Z history and adds `InstanceCull`.
+    /// @copydetails addFrameSetup()
+    static void
+        addCullingPasses(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
+
+    /// @brief Stage 3 (`passes/ShadowPasses.cpp`): adds the four shadow cascade passes.
+    /// @copydetails addFrameSetup()
+    static void
+        addShadowPasses(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
+
+    /// @brief Stage 4 (`passes/GeometryPasses.cpp`): adds `DepthPrePass`, `GBuffer`, and `Velocity`.
+    /// @copydetails addFrameSetup()
+    static void
+        addGeometryPasses(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
+
+    /// @brief Stage 5 (`passes/CullingPasses.cpp`): adds `BuildHZB` and queues the pyramid for the next frame.
+    /// @copydetails addFrameSetup()
+    static void
+        addHZBPasses(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
+
+    /// @brief Stage 6 (`passes/LightingPasses.cpp`): adds `SkyIBL`, `LightCull`, `SSAO`, `SSAOBlur`, and
+    ///        `DeferredLighting`.
+    /// @copydetails addFrameSetup()
+    static void
+        addLightingPasses(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
+
+    /// @brief Stage 7 (`passes/PostProcessPasses.cpp`): rotates the TAA and exposure histories and adds TAA,
+    ///        auto-exposure, and bloom.
+    /// @copydetails addFrameSetup()
+    static void addPostProcessPasses(
+        gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData
+    ) noexcept;
+
+    /// @brief Stage 8 (`passes/DebugOutputPasses.cpp`): adds `Tonemap`, `BufferVisualization`, or
+    ///        `DebugTextureInspect` into the output target, and completes `SceneTextures`.
     /// @param[in,out] builder Builder with an active graph.
     /// @param[in] backBuffer Imported swapchain backbuffer, or invalid when headless (`SceneViewOutput` overrides it).
     /// @param[in] userData The `DeferredRenderer` instance.
-    static void buildGraph(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
+    static void
+        addOutputPasses(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
 
-private:
     /// @brief Fullscreen output pipelines at once: (tonemap, buffer visualization, debug inspect) x target formats.
     static constexpr gp::UInt32 kMaxOutputPipelines = 12u;
 
