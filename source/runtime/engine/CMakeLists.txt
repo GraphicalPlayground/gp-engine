@@ -5,5 +5,12 @@
 include(gp-build-tool)
 
 gpStartModule(engine)
+  gpEnableTests()
+
   gpAddDependency(PUBLIC core)
+  gpAddDependency(PUBLIC ecs)
+  gpAddDependency(PUBLIC asset)
+  gpAddDependency(PUBLIC rendercore)
+  gpAddDependency(PUBLIC renderer)
+  gpAddDependency(PUBLIC rdg)
 gpEndModule()
