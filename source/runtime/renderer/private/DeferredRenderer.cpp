@@ -3,25 +3,26 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "DeferredRenderer.hpp"
-#include "commands/CommandListExecutor.hpp"
-#include "commands/CommandListImmediate.hpp"
-#include "commands/CommandTypes.hpp"   // IWYU pragma: keep
+#include "commands/CommandListExecutor.hpp"    // IWYU pragma: keep
+#include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
+#include "commands/CommandTypes.hpp"           // IWYU pragma: keep
 #include "core/ClearValueBinding.hpp"
 #include "DeferredRendererInternal.hpp"
 #include "device/DynamicRHI.hpp"
 #include "hotreload/RDGPassRegistry.hpp"
+#include "maths/matrix/Matrix4x4.hpp"
 #include "pipeline/BlendStateDesc.hpp"
-#include "pipeline/BoundShaderState.hpp"
+#include "pipeline/BoundShaderState.hpp"   // IWYU pragma: keep
 #include "pipeline/DepthStencilStateDesc.hpp"
 #include "pipeline/GraphicsPipelineStateDesc.hpp"
 #include "pipeline/PipelineEnums.hpp"
 #include "pipeline/RasterizerStateDesc.hpp"
 #include "pipeline/SamplerStateDesc.hpp"
-#include "pipeline/VertexDeclarationDesc.hpp"
 #include "RDGBuilder.hpp"
 #include "RDGHost.hpp"
 #include "RDGResourcePool.hpp"
-#include "SceneRenderView.hpp"
+#include "RenderFrameInputs.hpp"
+#include "scene/RenderScene.hpp"
 #include <cmath>
 #include <cstring>
 
@@ -56,6 +57,85 @@ void makeJitterMatrix(const gp::Float32 ndcOffsetX, const gp::Float32 ndcOffsetY
     outMatrix[12] = ndcOffsetX;
     outMatrix[13] = ndcOffsetY;
     outMatrix[15] = 1.0f;
+}
+
+/// @brief Inverts a column-major 4x4 matrix.
+/// @param[in] matrix Matrix to invert.
+/// @param[out] outInverse Its inverse (identity when singular).
+void invertColumnMajor(const gp::Float32 (&matrix)[16], gp::Float32 (&outInverse)[16]) noexcept
+{
+    gp::math::Matrix4x4F rowMajor{};
+    for (gp::UInt32 row = 0u; row < 4u; ++row)
+    {
+        for (gp::UInt32 column = 0u; column < 4u; ++column)
+        {
+            rowMajor(row, column) = matrix[column * 4u + row];
+        }
+    }
+    const gp::math::Matrix4x4F inverse = rowMajor.inversed();
+    for (gp::UInt32 row = 0u; row < 4u; ++row)
+    {
+        for (gp::UInt32 column = 0u; column < 4u; ++column)
+        {
+            outInverse[column * 4u + row] = inverse(row, column);
+        }
+    }
+}
+
+/// @brief Resolves the host's frame inputs into the view the passes shade.
+/// @details The sun is the scene's first directional light; the first `kMaxSceneLights` point lights are shaded.
+/// @param[in] inputs Host inputs with a scene and resources.
+/// @param[in] gpuScene The renderer's GPU Scene.
+/// @param[out] outView View to fill.
+void resolveShadedView(const RenderFrameInputs& inputs, const GpuScene& gpuScene, ShadedView& outView) noexcept
+{
+    const RenderView& view = inputs.view;
+    multiplyColumnMajor(view.clipFromView, view.viewFromWorld, outView.viewProjection);
+    invertColumnMajor(outView.viewProjection, outView.inverseViewProjection);
+    std::memcpy(
+        outView.prevViewProjection,
+        view.hasPrevClipFromWorld ? view.prevClipFromWorld : outView.viewProjection,
+        sizeof(outView.prevViewProjection)
+    );
+    outView.hasPrevViewProjection = view.hasPrevClipFromWorld;
+    outView.nearPlane = view.nearPlane;
+    outView.farPlane = view.farPlane;
+    outView.deltaTime = view.deltaTime;
+    outView.frameIndex = view.frameIndex;
+    std::memcpy(outView.cameraPosition, view.cameraPosition, sizeof(outView.cameraPosition));
+    outView.ambientIntensity = view.ambientIntensity;
+    outView.isWireframe = view.isWireframe;
+    outView.visualization = view.visualization;
+    outView.visualizationDepthRange = view.visualizationDepthRange;
+    outView.debugInspectTexture = view.debugInspectTexture;
+
+    bool hasSun = false;
+    for (const GpuLight& light: inputs.scene->getLights())
+    {
+        if (light.type == GpuLightType::Directional && !hasSun)
+        {
+            hasSun = true;
+            for (gp::UInt32 axis = 0u; axis < 3u; ++axis)
+            {
+                outView.sunDirection[axis] = -light.direction[axis];
+            }
+            // shortcut: the sun's tint is dropped (the lighting pass takes one intensity); pass the color once
+            //           `DeferredLighting.hlsl` takes one.
+            const gp::Float32 maxRG = (light.color[0] > light.color[1]) ? light.color[0] : light.color[1];
+            outView.sunIntensity = (maxRG > light.color[2]) ? maxRG : light.color[2];
+        }
+        else if (light.type == GpuLightType::Point && outView.lightCount < kMaxSceneLights)
+        {
+            ShadedPointLight& pointLight = outView.lights[outView.lightCount++];
+            std::memcpy(pointLight.position, light.position, sizeof(pointLight.position));
+            pointLight.radius = light.range;
+            std::memcpy(pointLight.color, light.color, sizeof(pointLight.color));
+            pointLight.intensity = 1.0f;   // `GpuLight::color` is already scaled by the intensity.
+        }
+    }
+    outView.scene = inputs.scene;
+    outView.resources = inputs.resources;
+    outView.gpuScene = &gpuScene;
 }
 
 }   // namespace
@@ -151,6 +231,12 @@ namespace gp::renderer
 {
 
 using namespace deferred;   // Stage TU: the deferred renderer's internal vocabulary.
+
+DeferredRenderer::DeferredRenderer() noexcept
+    : m_gpuScene(gp::makeUnique<GpuScene>())
+{}
+
+DeferredRenderer::~DeferredRenderer() noexcept = default;
 
 bool DeferredRenderer::supportsDynamicReloading() const noexcept
 {
@@ -263,13 +349,6 @@ bool DeferredRenderer::ensurePipelines() noexcept
     }
 
     using namespace gp::rhi::pipeline;
-    constexpr gp::UInt16 kStride = static_cast<gp::UInt16>(sizeof(SceneVertex));
-    VertexDeclarationElementList elements{};
-    elements.pushBack(VertexElement(0u, 0u, VertexElementType::Float3, 0u, kStride));
-    elements.pushBack(VertexElement(0u, 12u, VertexElementType::Float3, 1u, kStride));
-    elements.pushBack(VertexElement(0u, 24u, VertexElementType::Float2, 2u, kStride));
-    elements.pushBack(VertexElement(0u, 32u, VertexElementType::Float4, 3u, kStride));
-    m_vertexDeclaration = rhi->createVertexDeclaration(elements);
     m_opaqueBlend = rhi->createBlendState(BlendStateDesc{});
     m_rasterizerStates[0] =
         rhi->createRasterizerState(RasterizerStateDesc(RasterizerFillMode::Solid, RasterizerCullMode::None, false));
@@ -293,28 +372,18 @@ bool DeferredRenderer::ensurePipelines() noexcept
     m_clampPointSampler = rhi->createSamplerState(SamplerStateDesc(
         SamplerFilter::Point, SamplerAddressMode::Clamp, SamplerAddressMode::Clamp, SamplerAddressMode::Clamp
     ));
-    constexpr gp::UInt32 kDrawDataStride = static_cast<gp::UInt32>(sizeof(SceneDrawData));
-    m_drawDataBuffer = gp::rhi::command::getImmediateCommandList().createBuffer(
-        gp::rhi::resource::BufferCreateDesc::create(
-            "SceneDrawData",
-            kMaxSceneDraws * kDrawDataStride,
-            kDrawDataStride,
-            gp::rhi::resource::BufferUsageFlags::Static | gp::rhi::resource::BufferUsageFlags::StructuredBuffer |
-                gp::rhi::resource::BufferUsageFlags::ShaderResource
-        )
-    );
-    if (!m_drawDataBuffer.isValid() || !m_vertexDeclaration.isValid() || !m_opaqueBlend.isValid() ||
-        !m_rasterizerStates[0].isValid() || !m_rasterizerStates[1].isValid() || !m_shadowRasterizerState.isValid() ||
-        !m_depthWriteState.isValid() || !m_depthEqualState.isValid() || !m_depthDisabledState.isValid() ||
-        !m_materialSampler.isValid() || !m_clampLinearSampler.isValid() || !m_clampPointSampler.isValid())
+    if (!m_opaqueBlend.isValid() || !m_rasterizerStates[0].isValid() || !m_rasterizerStates[1].isValid() ||
+        !m_shadowRasterizerState.isValid() || !m_depthWriteState.isValid() || !m_depthEqualState.isValid() ||
+        !m_depthDisabledState.isValid() || !m_materialSampler.isValid() || !m_clampLinearSampler.isValid() ||
+        !m_clampPointSampler.isValid())
     {
         GP_LOG_ERROR(LogRenderer, "DeferredRenderer: failed to create fixed-function states.");
         releasePipelines();
         return false;
     }
 
+    // No vertex declaration: the scene vertex stages pull their attributes from the `GeometryPool` streams.
     GraphicsPipelineStateInitializer geometry{};
-    geometry.boundShaderState = BoundShaderStateInput(m_vertexDeclaration.get(), nullptr, nullptr);
     geometry.blendState = m_opaqueBlend.get();
     geometry.primitiveType = PrimitiveType::TriangleList;
     geometry.depthStencilTargetFormat = gp::rhi::PixelFormat::D32_Float;
@@ -367,6 +436,7 @@ bool DeferredRenderer::ensurePipelines() noexcept
             cache.registerGraphicsPipeline(velocity, m_settings.shaders.velocityVS, m_settings.shaders.velocityPS);
     }
 
+    m_sceneScatterUploadPipeline = cache.registerComputePipeline(m_settings.shaders.sceneScatterUploadCS);
     m_instanceCullPipeline = cache.registerComputePipeline(m_settings.shaders.instanceCullCS);
     m_buildHzbPipeline = cache.registerComputePipeline(m_settings.shaders.buildHzbCS);
     m_skyIBLPipeline = cache.registerComputePipeline(m_settings.shaders.skyIBLCS);
@@ -390,7 +460,8 @@ bool DeferredRenderer::ensurePipelines() noexcept
         static_cast<void>(cache.resolveGraphicsPipeline(m_gbufferPipelines[fill]));
         static_cast<void>(cache.resolveGraphicsPipeline(m_velocityPipelines[fill]));
     }
-    for (const PipelineHandle computePipe: { m_instanceCullPipeline,
+    for (const PipelineHandle computePipe: { m_sceneScatterUploadPipeline,
+                                             m_instanceCullPipeline,
                                              m_buildHzbPipeline,
                                              m_skyIBLPipeline,
                                              m_lightCullPipeline,
@@ -463,6 +534,7 @@ void DeferredRenderer::releasePipelines() noexcept
             static_cast<void>(cache.unregisterPipeline(m_gbufferPipelines[fill]));
             static_cast<void>(cache.unregisterPipeline(m_velocityPipelines[fill]));
         }
+        static_cast<void>(cache.unregisterPipeline(m_sceneScatterUploadPipeline));
         static_cast<void>(cache.unregisterPipeline(m_instanceCullPipeline));
         static_cast<void>(cache.unregisterPipeline(m_buildHzbPipeline));
         static_cast<void>(cache.unregisterPipeline(m_skyIBLPipeline));
@@ -491,6 +563,7 @@ void DeferredRenderer::releasePipelines() noexcept
         m_rasterizerStates[fill].reset();
     }
     m_shadowRasterizerState.reset();
+    m_sceneScatterUploadPipeline = PipelineHandle{};
     m_instanceCullPipeline = PipelineHandle{};
     m_buildHzbPipeline = PipelineHandle{};
     m_skyIBLPipeline = PipelineHandle{};
@@ -506,7 +579,6 @@ void DeferredRenderer::releasePipelines() noexcept
     m_bloomUpsamplePipeline = PipelineHandle{};
     m_outputPipelineCount = 0u;
     m_builtShaders = DeferredRendererShaders{};
-    m_vertexDeclaration.reset();
     m_opaqueBlend.reset();
     m_depthWriteState.reset();
     m_depthEqualState.reset();
@@ -514,7 +586,7 @@ void DeferredRenderer::releasePipelines() noexcept
     m_materialSampler.reset();
     m_clampLinearSampler.reset();
     m_clampPointSampler.reset();
-    m_drawDataBuffer.reset();
+    m_gpuScene->release();
 }
 
 void DeferredRenderer::addFrameSetup(
@@ -532,15 +604,19 @@ void DeferredRenderer::addFrameSetup(
     const gp::UInt32 height = viewData.height;
     const gp::UInt32 shadowMapSize = viewData.shadowMapSize;
 
-    const SceneRenderView* const view = builder.getBlackboard().tryGet<SceneRenderView>();
-    const bool canShade = (view != nullptr) && renderer.ensurePipelines();
+    const RenderFrameInputs* const inputs = builder.getBlackboard().tryGet<RenderFrameInputs>();
+    const bool hasInputs = (inputs != nullptr) && (inputs->scene != nullptr) && (inputs->resources != nullptr);
+    const bool canShade = hasInputs && renderer.ensurePipelines();
+    ShadedView* view = nullptr;
     if (canShade)
     {
         viewData.resources.shaders = &renderer.m_host->getShaderRegistry();
         viewData.resources.pipelines = &renderer.m_host->getPSOCache();
+        view = &builder.getBlackboard().create<ShadedView>();
+        resolveShadedView(*inputs, *renderer.m_gpuScene, *view);
     }
-    viewData.view = canShade ? view : nullptr;
-    const SceneRenderView* const shadedView = viewData.view;
+    viewData.view = view;
+    const ShadedView* const shadedView = viewData.view;
     viewData.fill = (canShade && view->isWireframe) ? 1u : 0u;
     viewData.isVisualizing =
         canShade && view->visualization != BufferVisualization::Off && settings.shaders.bufferVisualizationPS.isValid();
