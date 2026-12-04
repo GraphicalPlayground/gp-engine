@@ -1,0 +1,128 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#pragma once
+
+#include "containers/strings/Name.hpp"
+#include "CoreMinimal.hpp"
+
+namespace gp::renderer
+{
+
+/// @brief What the final pass shows: the lit image, or the deferred intermediates (`BufferVisualization.hlsl`).
+/// @details Every value but `Off` and `Overview` shows one buffer fullscreen; `Overview` shows all six in a 3 x 2 grid,
+///          in the order of the enumerators from `Lit` to `LightTiles` (row-major).
+enum class BufferVisualization : gp::UInt8
+{
+    /// @brief Normal tonemapped output.
+    Off = 0u,
+
+    /// @brief The six buffers below in a 3 x 2 grid.
+    Overview,
+
+    /// @brief Lit scene color, tonemapped.
+    Lit,
+
+    /// @brief G-buffer base color.
+    BaseColor,
+
+    /// @brief G-buffer world normal.
+    WorldNormal,
+
+    /// @brief Scene depth as eye distance.
+    SceneDepth,
+
+    /// @brief G-buffer metallic (red) and roughness (green).
+    MetallicRoughness,
+
+    /// @brief Light-cull result: lights per screen tile.
+    LightTiles,
+
+    /// @brief Bilateral-filtered screen-space ambient occlusion.
+    SSAO,
+
+    /// @brief Per-pixel screen-space motion vectors (amplified RGB).
+    Velocity,
+
+    /// @brief Half-resolution bloom glow buffer (tonemapped).
+    Bloom,
+
+    /// @brief Directional sun shadow visibility across the four cascades.
+    ShadowMask,
+};
+
+/// @brief Number of buffers `BufferVisualization::Overview` shows.
+inline constexpr gp::UInt32 kBufferVisualizationTileCount = 6u;
+
+/// @brief How the renderer picks the camera exposure.
+enum class ExposureMode : gp::UInt8
+{
+    Auto = 0,    //<! Eye adaptation from the scene luminance histogram.
+    Manual = 1   //<! Fixed `RenderView::manualEV100`.
+};
+
+/// @brief One camera's per-frame view of a `RenderScene`: a plain value the host fills each frame (ADR-0064 R2).
+/// @details Holds no scene data, so one `RenderScene` can be drawn from several views (editor viewports, shadow
+///          views, captures). Matrices are column-major, depth `[0, 1]`, like every matrix the renderer consumes.
+struct RenderView
+{
+    /// @brief World-to-view matrix.
+    gp::Float32 viewFromWorld[16]{};
+
+    /// @brief View-to-clip projection, **unjittered** (the renderer applies `jitter` itself).
+    gp::Float32 clipFromView[16]{};
+
+    /// @brief Previous frame's unjittered `clipFromView * viewFromWorld`, for temporal reprojection.
+    gp::Float32 prevClipFromWorld[16]{};
+
+    /// @brief True when `prevClipFromWorld` is valid (false on the first frame and on camera cuts).
+    bool hasPrevClipFromWorld{ false };
+
+    /// @brief World-space camera position.
+    gp::Float32 cameraPosition[3]{};
+
+    /// @brief Near clip plane distance in world units (`> 0`).
+    gp::Float32 nearPlane{ 0.1f };
+
+    /// @brief Far clip plane distance in world units (`> nearPlane`).
+    gp::Float32 farPlane{ 100.0f };
+
+    /// @brief Viewport origin in pixels inside the render target.
+    gp::UInt32 viewportOffset[2]{ 0u, 0u };
+
+    /// @brief Viewport size in pixels (`0`: the whole render target).
+    gp::UInt32 viewportSize[2]{ 0u, 0u };
+
+    /// @brief Sub-pixel jitter in pixels; `(0, 0)` lets the renderer use its own TAA sequence.
+    gp::Float32 jitter[2]{ 0.0f, 0.0f };
+
+    /// @brief Exposure source.
+    ExposureMode exposureMode{ ExposureMode::Auto };
+
+    /// @brief Exposure value at ISO 100 when `exposureMode` is `Manual`.
+    gp::Float32 manualEV100{ 0.0f };
+
+    /// @brief Hemispherical ambient scale (until an environment light exists).
+    gp::Float32 ambientIntensity{ 1.0f };
+
+    /// @brief Frame delta time in seconds (eye-adaptation speed).
+    gp::Float32 deltaTime{ 1.0f / 60.0f };
+
+    /// @brief Monotonic frame counter.
+    gp::UInt32 frameIndex{ 0u };
+
+    /// @brief True to rasterize the geometry passes as wireframe.
+    bool isWireframe{ false };
+
+    /// @brief Buffer shown instead of the lit image (`Off`: normal output).
+    BufferVisualization visualization{ BufferVisualization::Off };
+
+    /// @brief Eye distance, in meters, the depth visualization maps to black.
+    gp::Float32 visualizationDepthRange{ 15.0f };
+
+    /// @brief Optional RDG texture name shown fullscreen instead of the final image (none: disabled).
+    gp::Name debugInspectTexture{};
+};
+
+}   // namespace gp::renderer
