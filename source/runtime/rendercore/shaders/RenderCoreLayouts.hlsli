@@ -1,0 +1,210 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+// HLSL mirror of the `rendercore` GPU layouts (ADR-0066): split vertex stream elements and their decoders, meshlets
+// and mesh tables. Every struct here matches its C++ twin in `rendercore/public/geometry/` byte for byte; change both
+// together. CPU-only layouts (`MeshLayoutHeader`, `TextureLayoutHeader`, `MipEntry`) have no mirror.
+//
+// Mounted at `/Engine/RenderCore`; include it as `#include "/Engine/RenderCore/RenderCoreLayouts.hlsli"`.
+//
+// Vertex streams are read as `ByteAddressBuffer`s (vertex pulling): byte offsets are explicit, so no packing rule of
+// the shader compiler can disagree with the C++ stride of a stream.
+
+#pragma once
+
+// `VertexStream` values.
+#define GP_VERTEX_STREAM_POSITION       0
+#define GP_VERTEX_STREAM_TANGENT_FRAME  1
+#define GP_VERTEX_STREAM_UV0            2
+#define GP_VERTEX_STREAM_UV1            3
+#define GP_VERTEX_STREAM_COLOR          4
+#define GP_VERTEX_STREAM_SKIN           5
+#define GP_VERTEX_STREAM_COUNT          6
+
+// Element strides in bytes (`getVertexStreamStride`).
+#define GP_VERTEX_POSITION_STRIDE       12u   // Float32x3.
+#define GP_VERTEX_TANGENT_FRAME_STRIDE  8u    // Octahedral normal + tangent, SNorm16x2 each.
+#define GP_VERTEX_UV_STRIDE             4u    // UNorm16x2, decoded with the section's `uvScaleBias`.
+#define GP_VERTEX_COLOR_STRIDE          4u    // UNorm8x4.
+#define GP_VERTEX_SKIN_STRIDE           16u   // UInt16x4 joints + UNorm16x4 weights.
+
+// `IndexFormat` values.
+#define GP_INDEX_FORMAT_UINT16          0
+#define GP_INDEX_FORMAT_UINT32          1
+
+/// Decoded `VertexTangentFrame`.
+struct TangentFrame
+{
+    float3 normal;          // Unit normal.
+    float3 tangent;         // Unit tangent.
+    float bitangentSign;    // `bitangent = bitangentSign * cross(normal, tangent)`.
+};
+
+/// Sign-extends the low (`x`) and high (`y`) halves of a packed `SNorm16x2`.
+int2 unpackInt16x2(uint packed)
+{
+    return int2(int(packed << 16u) >> 16, int(packed) >> 16);
+}
+
+/// `fromSNorm<Int16>` for two components: `max(v / 32767, -1)`.
+float2 decodeSNorm16x2(uint packed)
+{
+    return max(float2(unpackInt16x2(packed)) / 32767.0f, -1.0f);
+}
+
+/// `fromUNorm<UInt16>` for two components: `v / 65535`.
+float2 decodeUNorm16x2(uint packed)
+{
+    return float2(packed & 0xFFFFu, packed >> 16u) / 65535.0f;
+}
+
+/// `fromUNorm<UInt8>` for four components: `v / 255`.
+float4 decodeUNorm8x4(uint packed)
+{
+    return float4(packed & 0xFFu, (packed >> 8u) & 0xFFu, (packed >> 16u) & 0xFFu, packed >> 24u) / 255.0f;
+}
+
+/// Inverse octahedral mapping, mirroring `math::decodeOctahedral` (Cigolle et al., JCGT 2014).
+float3 decodeOctahedral(float2 encoded)
+{
+    float3 result = float3(encoded, 1.0f - abs(encoded.x) - abs(encoded.y));
+    if (result.z < 0.0f)
+    {
+        // Unfold the lower hemisphere; `>= 0` folds -0 to +1 like `signNotZero`.
+        const float2 signNotZero = float2(encoded.x >= 0.0f ? 1.0f : -1.0f, encoded.y >= 0.0f ? 1.0f : -1.0f);
+        result.xy = (1.0f - abs(encoded.yx)) * signNotZero;
+    }
+    return normalize(result);
+}
+
+/// Decodes a `VertexTangentFrame` (`packed.x`: octahedral normal, `packed.y`: octahedral tangent, sign in bit 0).
+TangentFrame decodeTangentFrame(uint2 packed)
+{
+    TangentFrame frame;
+    frame.normal = decodeOctahedral(decodeSNorm16x2(packed.x));
+    frame.tangent = decodeOctahedral(decodeSNorm16x2(packed.y));
+    frame.bitangentSign = (packed.y & 1u) != 0u ? -1.0f : 1.0f;
+    return frame;
+}
+
+/// Decodes a `VertexUV` with its section's `UVScaleBias` (`xy`: scale, `zw`: bias): one `fma` per component.
+float2 decodeUV(uint packed, float4 uvScaleBias)
+{
+    return decodeUNorm16x2(packed) * uvScaleBias.xy + uvScaleBias.zw;
+}
+
+/// Loads `Position` element `vertexIndex` of a stream.
+float3 loadVertexPosition(ByteAddressBuffer stream, uint vertexIndex)
+{
+    return asfloat(stream.Load3(vertexIndex * GP_VERTEX_POSITION_STRIDE));
+}
+
+/// Loads and decodes `TangentFrame` element `vertexIndex` of a stream.
+TangentFrame loadVertexTangentFrame(ByteAddressBuffer stream, uint vertexIndex)
+{
+    return decodeTangentFrame(stream.Load2(vertexIndex * GP_VERTEX_TANGENT_FRAME_STRIDE));
+}
+
+/// Loads and decodes `UV0` / `UV1` element `vertexIndex` of a stream.
+float2 loadVertexUV(ByteAddressBuffer stream, uint vertexIndex, float4 uvScaleBias)
+{
+    return decodeUV(stream.Load(vertexIndex * GP_VERTEX_UV_STRIDE), uvScaleBias);
+}
+
+/// Loads and decodes `Color` element `vertexIndex` of a stream.
+float4 loadVertexColor(ByteAddressBuffer stream, uint vertexIndex)
+{
+    return decodeUNorm8x4(stream.Load(vertexIndex * GP_VERTEX_COLOR_STRIDE));
+}
+
+#define GP_MAX_MESHLET_VERTICES         64u
+#define GP_MAX_MESHLET_TRIANGLES        124u
+#define GP_MESHLET_TRIANGLE_STRIDE      3u    // Three UInt8 local indices; each meshlet's run is 4-byte aligned.
+
+/// `Meshlet` (16 B).
+struct Meshlet
+{
+    uint vertexOffset;      // First entry of the UInt32 vertex remap buffer.
+    uint triangleOffset;    // First byte of the UInt8 local triangle buffer.
+    uint vertexCount;       // <= GP_MAX_MESHLET_VERTICES.
+    uint triangleCount;     // <= GP_MAX_MESHLET_TRIANGLES.
+};
+
+/// `MeshletBounds` (32 B). Back-facing when
+/// `dot(center - cameraPosition, coneAxis) >= coneCutoff * length(center - cameraPosition) + radius`.
+struct MeshletBounds
+{
+    float3 center;
+    float radius;
+    float3 coneAxis;
+    float coneCutoff;       // 1: never cone-culled.
+};
+
+/// `MeshBounds` (32 B): box and sphere sharing `center`.
+struct MeshBounds
+{
+    float3 center;
+    float sphereRadius;
+    float3 extent;
+    uint reserved;
+};
+
+/// `MeshLod` (32 B). Index and meshlet remap values are relative to `firstVertex`.
+struct MeshLod
+{
+    uint firstVertex;
+    uint vertexCount;
+    uint firstIndex;
+    uint indexCount;
+    uint firstMeshlet;
+    uint meshletCount;
+    uint sectionRange;      // Low 16 bits: firstSection, high 16 bits: sectionCount.
+    float geometricError;
+};
+
+/// `MeshSection` (64 B).
+struct MeshSection
+{
+    float4 uv0ScaleBias;    // xy: scale, zw: bias.
+    float4 uv1ScaleBias;
+    uint firstIndex;
+    uint indexCount;
+    uint firstMeshlet;
+    uint meshletCount;
+    uint materialSlot;
+    uint3 reserved;
+};
+
+/// `MeshStreamTable` (48 B): element offsets of a mesh inside the renderer's geometry pool.
+struct MeshStreamTable
+{
+    uint vertexOffsets[GP_VERTEX_STREAM_COUNT];   // 0xFFFFFFFF: stream absent.
+    uint indexOffset;
+    uint meshletOffset;
+    uint meshletVertexOffset;
+    uint meshletTriangleOffset;
+    uint indexFormat;       // Low byte: `IndexFormat`; the reserved bytes above it are always 0.
+    uint reserved;
+};
+
+/// `PackedTransform3x4` (48 B): row-major 3x4 affine transform, the `VkTransformMatrixKHR` layout.
+struct PackedTransform3x4
+{
+    float4 rows[3];
+};
+
+/// Transforms a point (implicit `w = 1`).
+float3 transformPoint(PackedTransform3x4 transform, float3 position)
+{
+    const float4 p = float4(position, 1.0f);
+    return float3(dot(transform.rows[0], p), dot(transform.rows[1], p), dot(transform.rows[2], p));
+}
+
+/// Transforms a direction (no translation).
+float3 transformVector(PackedTransform3x4 transform, float3 direction)
+{
+    return float3(
+        dot(transform.rows[0].xyz, direction), dot(transform.rows[1].xyz, direction), dot(transform.rows[2].xyz, direction)
+    );
+}
