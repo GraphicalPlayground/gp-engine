@@ -65,7 +65,7 @@ struct BloomGlobals
 struct TAAPassData
 {
     PassResources resources{};
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
     gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
@@ -83,7 +83,7 @@ struct TAAPassData
 struct HistogramClearPassData
 {
     PassResources resources{};
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
     RDGUAVHandle histogram{};
@@ -93,7 +93,7 @@ struct HistogramClearPassData
 struct HistogramPassData
 {
     PassResources resources{};
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
     RDGTextureHandle sceneColor{};
@@ -106,7 +106,7 @@ struct HistogramPassData
 struct AutoExposurePassData
 {
     PassResources resources{};
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
     RDGSRVHandle histogram{};
@@ -119,7 +119,7 @@ struct AutoExposurePassData
 struct BloomPassData
 {
     PassResources resources{};
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
     gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
@@ -147,7 +147,7 @@ void DeferredRenderer::addPostProcessPasses(
     const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
     const DeferredRendererSettings& settings = viewData.settings;
     const PassResources& passResources = viewData.resources;
-    const SceneRenderView* const shadedView = viewData.view;
+    const ShadedView* const shadedView = viewData.view;
     const gp::UInt32 width = viewData.width;
     const gp::UInt32 height = viewData.height;
     const bool useCameraJitter = viewData.useCameraJitter;
