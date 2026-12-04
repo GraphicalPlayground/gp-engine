@@ -6,10 +6,8 @@
 
 #include "containers/strings/Name.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
-#include "maths/matrix/Matrix4x4.hpp"
 #include "maths/vector/Vector3.hpp"
-#include "SceneRenderView.hpp"
-#include <cstring>
+#include "scene/RenderView.hpp"
 
 namespace gp::hal::input
 {
@@ -19,15 +17,6 @@ class IInputSystem;
 namespace gp::editor
 {
 
-/// @brief Copies a row-major `gp::math::Matrix4x4F` into a column-major 16-float array matching HLSL `-Zpc` layout.
-/// @param[in] matrix Source row-major matrix (`M * v` column-vector convention).
-/// @param[out] outColumnMajor Destination column-major 16-float shader matrix.
-inline void copyMatrixToColumnMajor(const gp::math::Matrix4x4F& matrix, gp::Float32 (&outColumnMajor)[16]) noexcept
-{
-    const gp::math::Matrix4x4F transposed = matrix.transposed();
-    std::memcpy(outColumnMajor, transposed.data(), sizeof(outColumnMajor));
-}
-
 /// @brief Free-fly and orbit editor viewport camera (`+Y` up, right-handed, depth `[0, 1]`).
 /// @details Supports full 6-DOF viewport navigation:
 ///          - **Right-mouse drag:** free-look yaw/pitch around the camera eye.
@@ -36,7 +25,7 @@ inline void copyMatrixToColumnMajor(const gp::math::Matrix4x4F& matrix, gp::Floa
 ///          - **Middle-mouse drag:** pan in the camera's screen plane.
 ///          - **Left-mouse drag / Arrow keys:** orbit around the current focus target.
 ///          - **Mouse wheel:** dolly toward/away from the focus target.
-///          - **`F` key:** reset camera back to the default framing around the world origin.
+///          - **`F` key:** reset camera back to the home framing (the loaded scene's bounds, see `frame()`).
 struct ViewportCamera
 {
     /// @brief Default eye position framing the origin from an elevated 3/4 angle.
@@ -75,8 +64,13 @@ struct ViewportCamera
         reset();
     }
 
-    /// @brief Restores the default framing around the world origin.
+    /// @brief Restores the default angles and speed, orbiting `homePivot` from `homeDistance`.
     void reset() noexcept;
+
+    /// @brief Makes a bounding sphere the home framing (scaling the distance, speed and far plane), then resets.
+    /// @param[in] center Sphere center.
+    /// @param[in] radius Sphere radius; non-positive keeps the default framing around `center`.
+    void frame(const gp::math::Vector3<gp::Float32>& center, gp::Float32 radius) noexcept;
 
     /// @brief Computes the unit world-space forward look direction from `yaw` and `pitch`.
     /// @return Unit forward vector.
@@ -99,13 +93,6 @@ struct ViewportCamera
         const gp::hal::input::IInputSystem& input, gp::Float32 deltaSeconds, bool isKeyboardAllowed, bool isMouseAllowed
     ) noexcept;
 
-    /// @brief Computes the combined view-projection matrix (right-handed, depth `[0, 1]`) and eye position.
-    /// @param[in] aspectRatio Viewport width divided by height.
-    /// @param[out] outEye Receives the world-space camera position (`x, y, z`).
-    /// @return Row-major `projection * view` matrix.
-    [[nodiscard]] gp::math::Matrix4x4F
-        buildViewProjection(gp::Float32 aspectRatio, gp::Float32 (&outEye)[3]) const noexcept;
-
     /// @brief World-space camera eye position in meters.
     gp::math::Vector3<gp::Float32> position{ 0.0f, 0.0f, 3.0f };
 
@@ -123,6 +110,21 @@ struct ViewportCamera
 
     /// @brief Vertical field of view in degrees.
     gp::Float32 fovDegrees{ kDefaultFovDegrees };
+
+    /// @brief Far clip distance in meters, grown by `frame()` for large scenes.
+    gp::Float32 farPlane{ 100.0f };
+
+    /// @brief Orbit pivot restored by `reset()`.
+    gp::math::Vector3<gp::Float32> homePivot{ 0.0f, 0.0f, 0.0f };
+
+    /// @brief Orbit distance restored by `reset()`.
+    gp::Float32 homeDistance{ kDefaultDistance };
+
+    /// @brief Farthest orbit distance (at least `kMaxDistance`, more for large scenes).
+    gp::Float32 maxDistance{ kMaxDistance };
+
+    /// @brief Fly speed restored by `reset()`.
+    gp::Float32 homeMoveSpeed{ kDefaultMoveSpeed };
 
     /// @brief True while right-mouse fly mode is actively held.
     bool isFlying{ false };
