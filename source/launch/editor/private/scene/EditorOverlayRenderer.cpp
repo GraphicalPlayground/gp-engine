@@ -20,14 +20,14 @@
 #include "RDGBuilder.hpp"
 #include "RDGHost.hpp"
 #include "RDGPassBuilder.hpp"
+#include "RenderFrameInputs.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/RuntimeShaderRegistry.hpp"
 #include "resources/TextureCreateDesc.hpp"
-#include "SceneRenderView.hpp"
 #include "shaders/ShaderParameters.hpp"
 #include "shaders/VertexShader.hpp"
 #include "sync/SyncEnums.hpp"
-#include <cstring>
+#include <cstring>   // IWYU pragma: keep
 
 namespace gp::editor
 {
@@ -233,11 +233,12 @@ void EditorOverlayRenderer::addGizmoPass(
     gp::rdg::RDGBuilder& builder,
     const gp::rdg::RDGTextureHandle colorTarget,
     const gp::rdg::RDGTextureHandle sceneDepth,
-    const gp::renderer::SceneRenderView& view
+    const gp::Float32 (&viewProjection)[16],
+    const gp::ConstVectorView<gp::renderer::GpuLight> lights
 ) noexcept
 {
     const gp::rdg::RDGTextureNode* const targetNode = builder.getTextureNode(colorTarget);
-    if (!isReady() || targetNode == nullptr || !sceneDepth.isValid() || view.lights.isEmpty())
+    if (!isReady() || targetNode == nullptr || !sceneDepth.isValid() || lights.isEmpty())
     {
         return;
     }
@@ -252,11 +253,15 @@ void EditorOverlayRenderer::addGizmoPass(
     gizmoData.indexBuffer = m_indexBuffer.get();
     gizmoData.width = static_cast<gp::UInt32>(targetNode->desc.extent.x);
     gizmoData.height = static_cast<gp::UInt32>(targetNode->desc.extent.y);
-    for (const gp::renderer::ScenePointLight& light: view.lights)
+    for (const gp::renderer::GpuLight& light: lights)
     {
         if (gizmoData.markerCount == gp::renderer::kMaxSceneLights)
         {
             break;
+        }
+        if (light.type != gp::renderer::GpuLightType::Point)
+        {
+            continue;
         }
         // `viewProjection * translate(position) * scale(size)`, built column by column.
         const gp::Float32 model[16] = { kLightMarkerSize,
@@ -283,12 +288,19 @@ void EditorOverlayRenderer::addGizmoPass(
                 gp::Float32 sum = 0.0f;
                 for (gp::UInt32 k = 0u; k < 4u; ++k)
                 {
-                    sum += view.viewProjection[k * 4u + row] * model[column * 4u + k];
+                    sum += viewProjection[k * 4u + row] * model[column * 4u + k];
                 }
                 marker.mvp[column * 4u + row] = sum;
             }
         }
-        std::memcpy(marker.color, light.color, sizeof(light.color));
+        // `GpuLight::color` is scaled by the intensity: show its hue at full brightness.
+        const gp::Float32 maxRG = (light.color[0] > light.color[1]) ? light.color[0] : light.color[1];
+        const gp::Float32 maxChannel = (maxRG > light.color[2]) ? maxRG : light.color[2];
+        const gp::Float32 invMax = (maxChannel > 0.0f) ? 1.0f / maxChannel : 0.0f;
+        for (gp::UInt32 channel = 0u; channel < 3u; ++channel)
+        {
+            marker.color[channel] = light.color[channel] * invMax;
+        }
         marker.color[3] = 1.0f;
     }
 

@@ -16,11 +16,7 @@
 #include "resources/Buffer.hpp"    // IWYU pragma: keep
 #include "resources/Texture.hpp"   // IWYU pragma: keep
 #include "RHIPixelFormat.hpp"
-
-namespace gp::renderer
-{
-struct SceneRenderView;
-}   // namespace gp::renderer
+#include "scene/GpuLight.hpp"
 
 namespace gp::editor
 {
@@ -53,16 +49,18 @@ public:
     /// @param[in] height Target height in pixels (`0` drops it, so the scene renders straight into the swapchain).
     void updateSceneTarget(gp::UInt32 width, gp::UInt32 height) noexcept;
 
-    /// @brief Declares the `EditorGizmos` raster pass: one unlit cube per point light of @p view.
+    /// @brief Declares the `EditorGizmos` raster pass: one unlit cube per point light (the first `kMaxSceneLights`).
     /// @param[in,out] builder Graph of the current frame.
     /// @param[in] colorTarget Tonemapped scene color (loaded, drawn over).
     /// @param[in] sceneDepth Scene depth of the same size (loaded, tested, not written).
-    /// @param[in] view Camera and lights of the frame (copied now).
+    /// @param[in] viewProjection Column-major unjittered view-projection of the frame (copied now).
+    /// @param[in] lights Scene lights (copied now); non-point lights get no marker.
     void addGizmoPass(
         gp::rdg::RDGBuilder& builder,
         gp::rdg::RDGTextureHandle colorTarget,
         gp::rdg::RDGTextureHandle sceneDepth,
-        const gp::renderer::SceneRenderView& view
+        const gp::Float32 (&viewProjection)[16],
+        gp::ConstVectorView<gp::renderer::GpuLight> lights
     ) noexcept;
 
     /// @brief Returns the offscreen scene color target, in the `SRVGraphics` state between frames.
