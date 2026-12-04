@@ -11,6 +11,9 @@
 ┕ [Concurrency & Event Routing](#concurrency--event-routing)  
 ┕ [Window Management](#window-management)  
 ┕ [Input System Architecture](#input-system-architecture)  
+┕ [Entity Component System & World Architecture](#entity-component-system--world-architecture)  
+┕ [Rendering & GPU Data Architecture](#rendering--gpu-data-architecture)  
+┕ [Asset Pipeline & Offline Cooking](#asset-pipeline--offline-cooking)  
 
 ## Overview
 
@@ -511,6 +514,62 @@ for gameplay programmers.
   > `deviceId` handles onto fixed-capacity logical player slots (`kMaxGamepads = 8`) with automatic
   > reconnect rebinding, and forcefully synthesizes release transitions for all active keys and
   > buttons upon window focus loss or application backgrounding.
+
+### Entity Component System & World Architecture
+
+These records define the data-oriented world simulation model, chunked component memory layouts,
+and parallel structural mutation boundaries.
+
+- [**ADR-0063**: Archetype Chunk ECS with Per-Column Change Versions and Deferred Command Buffers](
+  ./ADR-0063.md)
+  > Establishes `source/runtime/ecs` (`gp::ecs`) as a standalone, zero-RTTI, archetype-chunk Entity
+  > Component System backed by 16 KiB pool-allocated Structure-of-Arrays (SoA) chunks,
+  > 64-byte-aligned component columns with per-column `ChangeVersion` stamps, cached archetype
+  > queries, and thread-local `EntityCommandBuffer` playback for deterministic parallel simulation
+  > and O(changed chunks) render synchronization.
+
+### Rendering & GPU Data Architecture
+
+These records establish the data-driven rendering contract, persistent GPU scene representation,
+and single-source-of-truth CPU/GPU geometry and texture layouts.
+
+- [**ADR-0064**: Data-Driven Render Scene: Persistent SoA GPU Scene, `RenderView`, and
+  Renderer-Owned Resource Handles](./ADR-0064.md)
+  > Decouples `runtime/renderer` completely from ECS, gameplay, and asset I/O by establishing a
+  > purely data-driven rendering contract: a persistent Structure-of-Arrays (SoA) `RenderScene`
+  > with dirty-bitset GPU scatter uploads and 48-byte `VkTransformMatrixKHR`-compatible instance
+  > transforms, a per-frame `RenderView` value type, and renderer-owned generational resource
+  > handles (`MeshHandle`, `TextureHandle`, `MaterialHandle`) bridged exclusively by
+  > `runtime/engine`.
+- [**ADR-0066**: Shared GPU Data Layouts (`rendercore`): Split Vertex Streams, Octahedral Tangent
+  Frames, and Meshlets](./ADR-0066.md)
+  > Introduces `source/runtime/rendercore` (`gp::rendercore`) as the single source of truth for
+  > GPU-native data layouts shared across offline cookers, `runtime/renderer`, and HLSL shaders
+  > (`RenderCoreLayouts.hlsli`), mandating split Structure-of-Arrays (SoA) vertex streams with
+  > programmable vertex pulling, 8-byte octahedral `SNorm16` tangent frames, `UNorm16` scale-biased
+  > UVs, 48-byte `PackedTransform3x4` matrices, and 64-vertex / 124-triangle meshlets.
+
+### Asset Pipeline & Offline Cooking
+
+These records define cooked binary containers, asynchronous byte-range streaming, Derived Data
+Cache (DDC) keying, and the offline authoring-to-GPU conditioning pipeline.
+
+- [**ADR-0065**: Cooked Asset Container: Typed Chunks, Ranged Streaming, and DDC Keying](
+  ./ADR-0065.md)
+  > Establishes `source/runtime/asset` (`gp::asset`) as a type-agnostic, byte-oriented asset
+  > streaming and container module built around 64-bit VFS-URI `AssetId` hashes, a validated
+  > typed-chunk binary container (`AssetBlobHeader` + `AssetBlobChunk`) with per-chunk `zstd`
+  > compression and byte-range streaming, deterministic Derived Data Cache (DDC) keying, and a
+  > dedicated positional-I/O thread that dispatches decompression onto `gp::thread::JobSystem`
+  > workers.
+- [**ADR-0067**: Offline Cooking Pipeline: Importers -> `MeshDescription`/`ImageDescription` ->
+  Mesh & Texture Cookers (`meshoptimizer`, BC/ASTC)](./ADR-0067.md)
+  > Splits offline asset conditioning inside `source/developer/cooker/` into format-specific
+  > importers (`gltf`, future `fbx`/`obj`/`blend`) producing canonical intermediate representations
+  > (`MeshDescription`, `ImageDescription`) consumed by shared, platform-targeted cookers
+  > (`cooker/mesh` on `meshoptimizer` + `MikkTSpace`; `cooker/texture` on AMD `CMP_Core` + ARM
+  > `astc-encoder`), writing `AssetBlob` artifacts into a Derived Data Cache (DDC) while keeping
+  > shipping runtimes completely free of authoring dependencies.
 
 ---
 © 2026 Graphical Playground. Built for the next generation of graphics engineers.
