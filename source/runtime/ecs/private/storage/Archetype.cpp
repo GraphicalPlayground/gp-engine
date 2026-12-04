@@ -43,12 +43,15 @@ Archetype::Archetype(
 {
     GP_ASSERT(signature.countSetBits() <= kMaxComponentsPerArchetype, "Too many components in one archetype.");
 
+    m_columnByComponent.fill(kNoColumn);
+
     UInt32 rowBytes = sizeof(Entity);
     m_columns.reserve(signature.countSetBits());
     for (gp::USize bit = signature.findFirstSet(); bit != ComponentSet::npos; bit = signature.findFirstSet(bit + 1u))
     {
         const ComponentId componentId = static_cast<ComponentId>(bit);
         const UInt32 size = registry.getInfo(componentId).size;
+        m_columnByComponent[componentId] = static_cast<UInt8>(m_columns.size());
         m_columns.pushBack(ArchetypeColumn{ componentId, size, 0u });
         rowBytes += size;
     }
@@ -134,14 +137,12 @@ Entity Archetype::removeRow(const ChunkRow location, const ChangeVersion version
 
 UInt32 Archetype::findColumn(const ComponentId componentId) const noexcept
 {
-    for (UInt32 column = 0u; column < getColumnCount(); ++column)
+    if (componentId >= kMaxComponents)
     {
-        if (m_columns[column].componentId == componentId)
-        {
-            return column;
-        }
+        return kInvalidColumn;
     }
-    return kInvalidColumn;
+    const UInt8 column = m_columnByComponent[componentId];
+    return column == kNoColumn ? kInvalidColumn : column;
 }
 
 ArchetypeEdge& Archetype::getEdge(const ComponentId componentId) noexcept

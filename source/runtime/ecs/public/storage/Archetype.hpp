@@ -5,6 +5,7 @@
 #pragma once
 
 #include "component/ComponentSet.hpp"
+#include "containers/arrays/Array.hpp"
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "containers/maps/Map.hpp"
 #include "CoreMinimal.hpp"
@@ -45,7 +46,8 @@ struct ArchetypeEdge
 ///          and the offset of each column. Rows are kept dense across the whole archetype: every chunk is full except
 ///          the last one. `addRow` appends to the last chunk; `removeRow` fills the hole with the archetype's very last
 ///          row, so iteration never meets a sparse chunk and the trailing chunk is freed as soon as it empties.
-///          Columns are ordered by ascending `ComponentId`, the order `ComponentSet` iterates its bits in.
+///          Columns are ordered by ascending `ComponentId`, the order `ComponentSet` iterates its bits in, and a
+///          256-byte table maps any `ComponentId` to its column in O(1) for `World::get` and `ChunkView` lookups.
 /// @note Not thread-safe. Structural changes run on one thread; reading or writing component values in existing
 ///       rows from parallel jobs is safe as long as jobs touch disjoint chunks.
 class GP_ECS_API Archetype final
@@ -53,6 +55,12 @@ class GP_ECS_API Archetype final
 public:
     /// @brief Sentinel returned by `findColumn` for a component the archetype does not have.
     static constexpr UInt32 kInvalidColumn = 0xFFFFFFFFu;
+
+private:
+    /// @brief Entry of `m_columnByComponent` for a component the archetype does not have.
+    static constexpr UInt8 kNoColumn = 0xFFu;
+
+    static_assert(kMaxComponentsPerArchetype < kNoColumn, "Column indices must fit in the lookup table.");
 
 public:
     /// @brief Builds the archetype layout for a signature; no chunk is allocated until the first `addRow`.
@@ -155,6 +163,7 @@ private:
     gp::Vector<ArchetypeColumn> m_columns;
     gp::Vector<Chunk*> m_chunks;
     gp::Map<ComponentId, ArchetypeEdge> m_edges;
+    gp::Array<UInt8, kMaxComponents> m_columnByComponent;   //<! `ComponentId` -> column, `kNoColumn` if absent.
     ComponentSet m_signature;
     ChunkAllocator* m_allocator{ nullptr };
     ArchetypeId m_id{ kInvalidArchetypeId };
