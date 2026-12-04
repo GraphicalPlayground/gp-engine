@@ -132,7 +132,12 @@ ChangeVersion World::getVersion() const noexcept
 
 void World::incrementVersion() noexcept
 {
+    // 0 means "never written / never seen"; skip it when the counter wraps.
     ++m_version;
+    if (m_version == 0u)
+    {
+        m_version = 1u;
+    }
 }
 
 UInt32 World::getEntityCount() const noexcept

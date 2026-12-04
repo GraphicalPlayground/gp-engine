@@ -33,7 +33,10 @@ namespace gp::ecs
 ///            lookup.
 ///          - `destroy()` swap-removes the row and frees the slot; every handle still held to it goes stale.
 ///          Change detection: `getMutable<T>()` stamps the touched chunk column with `getVersion()`. Call
-///          `incrementVersion()` once per frame (or phase) so consumers can tell this frame's writes from older ones.
+///          `incrementVersion()` before **each system** runs (the Unity DOTS `GlobalSystemVersion` model), and let a
+///          `Changed` consumer remember the version it ran at. Bumping only once per frame is not enough: a system that
+///          writes after the consumer in the same frame stamps the version the consumer already recorded, and the
+///          consumer never sees that write.
 /// @note Not thread-safe. Structural calls (`create`, `destroy`, `add`, `remove`) must run on one thread; jobs record
 ///       them in an `EntityCommandBuffer` instead.
 class GP_ECS_API World final
@@ -154,7 +157,7 @@ public:
     /// @return Version, at least 1.
     [[nodiscard]] ChangeVersion getVersion() const noexcept;
 
-    /// @brief Advances the world version; call once per frame or simulation phase.
+    /// @brief Advances the world version; call before each system update. Wraps past 0, which stays "never".
     void incrementVersion() noexcept;
 
     /// @brief Returns the number of live entities.
