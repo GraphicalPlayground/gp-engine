@@ -49,11 +49,15 @@ void logShaderDiagnostics(const gp::StringView label, const gp::shaderc::ShaderC
 /// @brief Locates the physical shader root, preferring `<repo>/source/shaders` over packaged content.
 /// @details Walks up to 4 parent directories from `Paths::executableDir()` looking for
 ///          `source/shaders/private/GBuffer.hlsl`, so live edits in a checkout trigger hot reload. Falls back to
-///          `<executableDir>/content/shaders` outside a source checkout.
-/// @param[out] outPhysicalRoot Receives the directory mounted at `"/Engine/Shaders"`.
+///          `<executableDir>/content/shaders` outside a source checkout. The `rendercore` layout headers live with
+///          their module (`source/runtime/rendercore/shaders`), or under `content/shaders/rendercore` when packaged.
+/// @param[out] outPhysicalRoot Receives the directory mounted at `kShaderMount`.
+/// @param[out] outRenderCoreRoot Receives the directory mounted at `kRenderCoreMount`.
 /// @param[out] outVirtualDirectory Receives the virtual directory of the `.hlsl` files, with a trailing slash.
 /// @return True if a root containing `GBuffer.hlsl` was found.
-[[nodiscard]] bool resolveShaderRoot(gp::String& outPhysicalRoot, gp::String& outVirtualDirectory) noexcept
+[[nodiscard]] bool resolveShaderRoot(
+    gp::String& outPhysicalRoot, gp::String& outRenderCoreRoot, gp::String& outVirtualDirectory
+) noexcept
 {
     gp::String currentDir(gp::platform::Paths::executableDir());
     while (currentDir.size() > 1u &&
@@ -71,6 +75,8 @@ void logShaderDiagnostics(const gp::StringView label, const gp::shaderc::ShaderC
         candidateFile.append("/private/GBuffer.hlsl");
         if (gp::platform::FileSystem::isFile(candidateFile))
         {
+            outRenderCoreRoot = probeDir;
+            outRenderCoreRoot.append("/source/runtime/rendercore/shaders");
             outPhysicalRoot = std::move(candidateRoot);
             outVirtualDirectory = gp::String("/Engine/Shaders/private/");
             return true;
@@ -90,12 +96,20 @@ void logShaderDiagnostics(const gp::StringView label, const gp::shaderc::ShaderC
     fallbackFile.append("/GBuffer.hlsl");
     if (gp::platform::FileSystem::isFile(fallbackFile))
     {
+        outRenderCoreRoot = fallbackRoot;
+        outRenderCoreRoot.append("/rendercore");
         outPhysicalRoot = std::move(fallbackRoot);
         outVirtualDirectory = gp::String("/Engine/Shaders/");
         return true;
     }
     return false;
 }
+
+/// @brief Virtual mount of the engine shader sources.
+constexpr const char* kShaderMount = "/Engine/Shaders";
+
+/// @brief Virtual mount of the `rendercore` GPU layout headers (`RenderCoreLayouts.hlsli`).
+constexpr const char* kRenderCoreMount = "/Engine/RenderCore";
 
 }   // namespace
 
@@ -110,7 +124,8 @@ bool EditorShaderLibrary::initialize(
     }
 
     gp::String physicalRoot{};
-    if (!resolveShaderRoot(physicalRoot, m_virtualDirectory))
+    gp::String renderCoreRoot{};
+    if (!resolveShaderRoot(physicalRoot, renderCoreRoot, m_virtualDirectory))
     {
         GP_LOG_ERROR(LogEditor, "Failed to locate the engine shaders under source/shaders or content/shaders.");
         return false;
@@ -120,9 +135,10 @@ bool EditorShaderLibrary::initialize(
         GP_LOG_ERROR(LogEditor, "Failed to load the shader compiler module for RHI '{}'.", activeRHI->getName());
         return false;
     }
-    if (!m_includeResolver.mountDirectory("/Engine/Shaders", physicalRoot))
+    if (!m_includeResolver.mountDirectory(kShaderMount, physicalRoot) ||
+        !m_includeResolver.mountDirectory(kRenderCoreMount, renderCoreRoot))
     {
-        GP_LOG_ERROR(LogEditor, "Failed to mount shader source directory '{}'.", physicalRoot);
+        GP_LOG_ERROR(LogEditor, "Failed to mount shader source directories '{}' / '{}'.", physicalRoot, renderCoreRoot);
         return false;
     }
 
@@ -149,9 +165,12 @@ bool EditorShaderLibrary::initialize(
     m_compilerManager.initialize(managerConfig);
 
     m_fileWatcher.setPollIntervalNs(gp::shaderc::PollingShaderFileWatcher::kDefaultPollIntervalNs);
-    if (!m_fileWatcher.addWatchRoot("/Engine/Shaders", physicalRoot))
+    if (!m_fileWatcher.addWatchRoot(kShaderMount, physicalRoot) ||
+        !m_fileWatcher.addWatchRoot(kRenderCoreMount, renderCoreRoot))
     {
-        GP_LOG_WARNING(LogEditor, "Failed to watch shader directory '{}' for hot-reload.", physicalRoot);
+        GP_LOG_WARNING(
+            LogEditor, "Failed to watch shader directories '{}' / '{}' for hot-reload.", physicalRoot, renderCoreRoot
+        );
     }
 
     gp::shaderc::ShaderHotReloadConfig hotReloadConfig{};
@@ -182,6 +201,7 @@ bool EditorShaderLibrary::initialize(
     shaders.bloomDownsampleCS = compileAndRegister("Bloom.hlsl", "downsampleCS", ShaderFrequency::Compute);
     shaders.bloomUpsampleCS = compileAndRegister("Bloom.hlsl", "upsampleCS", ShaderFrequency::Compute);
     shaders.buildHzbCS = compileAndRegister("BuildHZB.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.sceneScatterUploadCS = compileAndRegister("SceneScatterUpload.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.instanceCullCS = compileAndRegister("InstanceCull.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.tonemapVS = compileAndRegister("Tonemap.hlsl", "mainVS", ShaderFrequency::Vertex);
     shaders.tonemapPS = compileAndRegister("Tonemap.hlsl", "mainPS", ShaderFrequency::Pixel);
@@ -211,7 +231,8 @@ void EditorShaderLibrary::shutdown() noexcept
             static_cast<void>(registry.unregisterShader(tracked.asset));
         }
     }
-    static_cast<void>(m_fileWatcher.removeWatchRoot("/Engine/Shaders"));
+    static_cast<void>(m_fileWatcher.removeWatchRoot(kShaderMount));
+    static_cast<void>(m_fileWatcher.removeWatchRoot(kRenderCoreMount));
     m_includeResolver.clearAll();
 
     m_trackedShaders.clear();

@@ -257,6 +257,7 @@
       "manifest": "meta",
       "actions": "tasks",
       "renderpass": "environment",
+      "systems": "server",
       "passes": "environment",
       "scenes": "environment",
       "scene": "environment",

@@ -27,7 +27,7 @@ constexpr const char* kShadowCascadeNames[DeferredRenderer::kShadowCascadeCount]
 }   // namespace
 
 void computeShadowCascades(
-    const SceneRenderView& view,
+    const ShadedView& view,
     const gp::UInt32 shadowMapSize,
     const gp::Float32 shadowMaxDistance,
     gp::Float32 (&outCascadeVP)[DeferredRenderer::kShadowCascadeCount][16],
@@ -210,12 +210,11 @@ void DeferredRenderer::addShadowPasses(
     const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
     const DeferredRendererSettings& settings = viewData.settings;
     const PassResources& passResources = viewData.resources;
-    const SceneRenderView* const shadedView = viewData.view;
+    const ShadedView* const shadedView = viewData.view;
     const gp::Float32(&cascadeVP)[kShadowCascadeCount][16] = viewData.cascadeViewProj;
     const gp::UInt32 shadowMapSize = viewData.shadowMapSize;
     const CullingData& culling = builder.getBlackboard().get<CullingData>();
     const RDGBufferHandle indirectDrawArgs = culling.indirectDrawArgs;
-    const RDGBufferHandle drawData = culling.drawData;
 
     ShadowData& shadows = builder.getBlackboard().create<ShadowData>();
     shadows.mapSize = shadowMapSize;
@@ -254,7 +253,7 @@ void DeferredRenderer::addShadowPasses(
         static_cast<void>(builder.addPass<GeometryPassData>(
             kShadowCascadeNames[c],
             RDGPassFlags::Raster,
-            [cascadeTarget, indirectDrawArgs, drawData, &shadowData](
+            [cascadeTarget, indirectDrawArgs, &culling, &shadowData](
                 RDGPassBuilder& passBuilder, GeometryPassData& passData
             ) -> void
         {
@@ -268,7 +267,7 @@ void DeferredRenderer::addShadowPasses(
                 gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop
             ));
             passData = shadowData;
-            passData.drawData = readSceneDrawData(passBuilder, drawData);
+            passData.geometry = readSceneGeometry(passBuilder, culling);
         },
             [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
         {

@@ -10,12 +10,13 @@
 #include "RDGBlackboard.hpp"
 #include "RDGHandle.hpp"
 #include "RDGPassBuilder.hpp"
+#include "RenderFrameInputs.hpp"
 #include "resources/BufferCreateDesc.hpp"   // IWYU pragma: keep
 #include "resources/RuntimePSOCache.hpp"
 #include "resources/RuntimeShaderRegistry.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "RHIPixelFormat.hpp"
-#include "SceneRenderView.hpp"
+#include "scene/GpuScene.hpp"
 #include "SceneTextures.hpp"   // IWYU pragma: keep
 #include "views/ViewDesc.hpp"
 
@@ -27,8 +28,8 @@
 ///
 ///          | Stage (TU)                          | Reads                                    | Publishes           |
 ///          | :---------------------------------- | :--------------------------------------- | :------------------ |
-///          | `addFrameSetup` (DeferredRenderer)  | `SceneRenderView`                        | `DeferredViewData`  |
-///          | `addCullingPasses` (Culling)        | `DeferredViewData`                       | `CullingData`       |
+///          | `addFrameSetup` (DeferredRenderer)  | `RenderFrameInputs`                      | `DeferredViewData`  |
+///          | `addCullingPasses` (Culling)        | `DeferredViewData`, `GpuScene`           | `CullingData`       |
 ///          | `addShadowPasses` (Shadow)          | `DeferredViewData`, `CullingData`        | `ShadowData`        |
 ///          | `addGeometryPasses` (Geometry)      | `DeferredViewData`, `CullingData`        | `SceneTextures`     |
 ///          | `addHZBPasses` (Culling)            | `DeferredViewData`, `SceneTextures`      |                     |
@@ -95,25 +96,83 @@ struct PassResources
     RuntimePSOCache* pipelines{ nullptr };
 };
 
+/// @brief One point light as the lighting passes pack it.
+struct ShadedPointLight
+{
+    gp::Float32 position[3]{};                  ///< World-space position.
+    gp::Float32 radius{ 1.0f };                 ///< Distance at which the contribution reaches zero.
+    gp::Float32 color[3]{ 1.0f, 1.0f, 1.0f };   ///< Linear RGB color.
+    gp::Float32 intensity{ 1.0f };              ///< Scale of `color`.
+};
+
+/// @brief The frame's camera, sun, point lights and scene, resolved once from `RenderFrameInputs` by `addFrameSetup`.
+/// @details Lives on the blackboard, so pass data can keep a pointer to it for the whole frame. Matrices are
+///          column-major, depth `[0, 1]`, unjittered.
+struct ShadedView
+{
+    GP_RDG_BLACKBOARD_STRUCT(ShadedView);
+
+    gp::Float32 viewProjection[16]{};          ///< `clipFromView * viewFromWorld`.
+    gp::Float32 inverseViewProjection[16]{};   ///< Inverse of `viewProjection`.
+    gp::Float32 prevViewProjection[16]{};      ///< Last frame's `viewProjection` (valid when `hasPrevViewProjection`).
+    bool hasPrevViewProjection{ false };       ///< False on the first frame and on camera cuts.
+    gp::Float32 nearPlane{ 0.1f };             ///< Camera near plane.
+    gp::Float32 farPlane{ 100.0f };            ///< Camera far plane.
+    gp::Float32 deltaTime{ 1.0f / 60.0f };     ///< Frame delta time in seconds.
+    gp::UInt32 frameIndex{ 0u };               ///< Monotonic frame counter (TAA jitter sequence).
+    gp::Float32 cameraPosition[3]{};           ///< World-space camera position.
+    gp::Float32 sunDirection[3]{ 0.0f, 1.0f, 0.0f };   ///< Unit direction toward the sun.
+    gp::Float32 sunIntensity{ 0.0f };                  ///< Sun illuminance scale (0: no directional light).
+    gp::Float32 ambientIntensity{ 1.0f };              ///< Hemispherical ambient scale.
+    bool isWireframe{ false };                         ///< Wireframe geometry passes.
+    BufferVisualization visualization{ BufferVisualization::Off };   ///< Buffer shown instead of the lit image.
+    gp::Float32 visualizationDepthRange{ 15.0f };     ///< Eye distance the depth visualization maps to black.
+    gp::Name debugInspectTexture{};                   ///< RDG texture shown fullscreen (none: disabled).
+    ShadedPointLight lights[kMaxSceneLights]{};       ///< The scene's first point lights.
+    gp::UInt32 lightCount{ 0u };                      ///< Valid entries of `lights`.
+    const RenderScene* scene{ nullptr };              ///< Instances (mirrored into `gpuScene` by `addCullingPasses`).
+    const GpuResourceManager* resources{ nullptr };   ///< Geometry pool, materials and textures.
+    const GpuScene* gpuScene{ nullptr };              ///< The renderer's GPU Scene.
+};
+
+/// @brief Vertex-stage views of a scene raster pass: GPU Scene buffers and the split vertex streams it pulls from.
+struct SceneGeometryViews
+{
+    RDGSRVHandle materials{};            ///< Structured `SceneMaterial`.
+    RDGSRVHandle worldFromLocal{};       ///< Structured `PackedTransform3x4`.
+    RDGSRVHandle prevWorldFromLocal{};   ///< Structured `PackedTransform3x4`.
+    RDGSRVHandle positions{};            ///< Raw `Position` stream.
+    RDGSRVHandle tangentFrames{};        ///< Raw `TangentFrame` stream.
+    RDGSRVHandle uv0{};                  ///< Raw `UV0` stream.
+    RDGSRVHandle instanceData{};         ///< Structured `SceneInstanceData` (stream offsets).
+
+    /// @brief Returns true when every view exists (false on frames without a shaded view).
+    [[nodiscard]] bool isValid() const noexcept
+    {
+        return materials.isValid() && worldFromLocal.isValid() && prevWorldFromLocal.isValid() && positions.isValid() &&
+               tangentFrames.isValid() && uv0.isValid() && instanceData.isValid();
+    }
+};
+
 /// @brief Pass data of the scene-geometry passes (shadow cascades, depth pre-pass, G-buffer).
 struct GeometryPassData
 {
     PassResources resources{};
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
     gp::Float32 viewProjection[16]{};
     PipelineHandle pipeline{};
     ShaderAssetHandle vertexShader{};
     ShaderAssetHandle pixelShader{};
     gp::rhi::pipeline::SamplerState* sampler{ nullptr };
     RDGBufferHandle indirectArgs{};
-    RDGSRVHandle drawData{};
+    SceneGeometryViews geometry{};
     gp::UInt32 indirectBaseSlot{ 0u };
     gp::UInt32 width{ 0u };
     gp::UInt32 height{ 0u };
 };
 
 /// @brief Per-frame view contract published by `addFrameSetup`, read by every other stage.
-/// @details `view` is null when the frame cannot shade (no `SceneRenderView`, or incomplete shaders); the stages then
+/// @details `view` is null when the frame cannot shade (no `ShadedView`, or incomplete shaders); the stages then
 ///          keep the graph shape and record clears.
 struct DeferredViewData
 {
@@ -126,7 +185,7 @@ struct DeferredViewData
     PassResources resources{};
 
     /// @brief Scene view to shade, or null.
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
 
     /// @brief Render width in pixels (at least 1).
     gp::UInt32 width{ 1u };
@@ -177,34 +236,30 @@ struct CullingData
     ///        `[(1 + c) * kMaxCulledDraws, ...)`. Each record's `startInstanceLocation` is its draw index.
     RDGBufferHandle indirectDrawArgs{};
 
-    /// @brief `SceneDrawData` of every draw this frame, indexed by draw index.
-    RDGBufferHandle drawData{};
+    /// @brief GPU Scene buffers imported into the graph, indexed by `GpuSceneBuffer`, after this frame's scatter
+    /// upload.
+    RDGBufferHandle gpuScene[static_cast<gp::UInt32>(GpuSceneBuffer::Count)]{};
+
+    /// @brief Returns one GPU Scene buffer handle.
+    /// @param[in] buffer Which buffer.
+    /// @return Its graph handle (invalid if the GPU Scene could not be created).
+    [[nodiscard]] RDGBufferHandle getGpuScene(const GpuSceneBuffer buffer) const noexcept
+    {
+        return gpuScene[static_cast<gp::UInt32>(buffer)];
+    }
+
+    /// @brief `GeometryPool` vertex streams imported into the graph (invalid without a shaded view).
+    RDGBufferHandle positions{};
+    RDGBufferHandle tangentFrames{};
+    RDGBufferHandle uv0{};
 };
 
-/// @brief Upper bound of draws per frame (`SceneDrawData` records); draws past it are not rendered.
-/// @note shortcut: fixed capacity, grow the buffer on demand once scenes exceed it.
-inline constexpr gp::UInt32 kMaxSceneDraws = 4096u;
-
-/// @brief One `DrawData` record of `SceneDrawData.hlsli` (std430): what a geometry pass reads per draw.
-struct SceneDrawData
-{
-    gp::Float32 model[16];
-    gp::Float32 prevModel[16];
-    gp::Float32 baseColorFactor[4];
-    gp::Float32 materialParams[4];      ///< x: metallic, y: roughness, z: alpha cutoff, w: normal scale.
-    gp::Float32 emissiveOcclusion[4];   ///< xyz: emissive factor, w: occlusion strength.
-    gp::UInt32 textures[4];             ///< Bindless slots: base color, metallic-roughness, normal, occlusion.
-    gp::UInt32 emissiveTexture[4];      ///< x: bindless slot of the emissive texture.
-};
-
-static_assert(sizeof(SceneDrawData) == 208u, "SceneDrawData must match the HLSL DrawData std430 layout.");
-
-/// @brief Returns the number of draws a frame renders: `view.draws` clamped to `kMaxSceneDraws`.
+/// @brief Returns the number of draws a frame renders: one per GPU Scene instance.
 /// @param[in] view Shaded view.
 /// @return Draw count.
-[[nodiscard]] inline gp::UInt32 getSceneDrawCount(const SceneRenderView& view) noexcept
+[[nodiscard]] inline gp::UInt32 getSceneDrawCount(const ShadedView& view) noexcept
 {
-    return (view.draws.size() < kMaxSceneDraws) ? static_cast<gp::UInt32>(view.draws.size()) : kMaxSceneDraws;
+    return (view.gpuScene != nullptr) ? view.gpuScene->getInstanceCount() : 0u;
 }
 
 /// @brief Returns the number of groups covering `pixels` for a group edge of `groupSize`.
@@ -252,7 +307,7 @@ void transformPointPerspective(
 /// @param[out] outCascadeVP Light view-projection per cascade.
 /// @param[out] outCascadeSplits View-space far distance per cascade.
 void computeShadowCascades(
-    const SceneRenderView& view,
+    const ShadedView& view,
     gp::UInt32 shadowMapSize,
     gp::Float32 shadowMaxDistance,
     gp::Float32 (&outCascadeVP)[DeferredRenderer::kShadowCascadeCount][16],
@@ -264,11 +319,11 @@ void computeShadowCascades(
 /// @param[in] data Pass data built at setup.
 void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassData& data) noexcept;
 
-/// @brief Declares a vertex-stage read of the per-draw records and returns their structured-buffer view.
+/// @brief Declares a vertex-stage read of the GPU Scene buffers and the vertex streams, and returns their views.
 /// @param[in,out] passBuilder Builder of the reading raster pass.
-/// @param[in] drawData `CullingData::drawData`; may be invalid when the frame has no shaded view.
-/// @return View over every `SceneDrawData` record, or an invalid handle when `drawData` is invalid.
-[[nodiscard]] RDGSRVHandle readSceneDrawData(RDGPassBuilder& passBuilder, RDGBufferHandle drawData) noexcept;
+/// @param[in] culling Culling output; its handles are invalid when the frame has no shaded view.
+/// @return Views of the pass, all invalid when `culling` carries no scene.
+[[nodiscard]] SceneGeometryViews readSceneGeometry(RDGPassBuilder& passBuilder, const CullingData& culling) noexcept;
 
 /// @brief Describes a UAV over mip 0 of a 2D texture.
 /// @return View description.

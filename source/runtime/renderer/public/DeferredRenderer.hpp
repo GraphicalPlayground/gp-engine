@@ -8,11 +8,11 @@
 #include "CoreMinimal.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
+#include "memory/pointers/UniquePtr.hpp"
 #include "pipeline/BlendState.hpp"             // IWYU pragma: keep
 #include "pipeline/DepthStencilState.hpp"      // IWYU pragma: keep
 #include "pipeline/RasterizerState.hpp"        // IWYU pragma: keep
 #include "pipeline/SamplerState.hpp"           // IWYU pragma: keep
-#include "pipeline/VertexDeclaration.hpp"      // IWYU pragma: keep
 #include "RDGForward.hpp"
 #include "RDGHandle.hpp"
 #include "Renderer.hpp"
@@ -23,6 +23,8 @@
 
 namespace gp::renderer
 {
+
+class GpuScene;
 
 /// @brief `RuntimeShaderRegistry` entries the deferred passes draw with, registered by the host.
 /// @details The renderer never compiles shaders: `rdg` and `renderer` stay free of the shader compiler, so a
@@ -110,6 +112,9 @@ struct DeferredRendererShaders
     /// @brief Single-pass 5-mip conservative Hi-Z pyramid builder compute shader.
     gp::rdg::ShaderAssetHandle buildHzbCS{};
 
+    /// @brief GPU Scene scatter-upload compute shader: writes each dirty instance into its slot.
+    gp::rdg::ShaderAssetHandle sceneScatterUploadCS{};
+
     /// @brief GPU frustum + Hi-Z instance culling compute shader producing indirect draw arguments.
     gp::rdg::ShaderAssetHandle instanceCullCS{};
 
@@ -125,7 +130,7 @@ struct DeferredRendererShaders
                ssaoCS.isValid() && ssaoBlurCS.isValid() && lightingCS.isValid() && taaCS.isValid() &&
                histogramClearCS.isValid() && histogramCS.isValid() && autoExposureCS.isValid() &&
                bloomDownsampleCS.isValid() && bloomUpsampleCS.isValid() && buildHzbCS.isValid() &&
-               instanceCullCS.isValid() && tonemapVS.isValid() && tonemapPS.isValid();
+               instanceCullCS.isValid() && sceneScatterUploadCS.isValid() && tonemapVS.isValid() && tonemapPS.isValid();
     }
 };
 
@@ -203,7 +208,7 @@ struct DeferredRendererSettings
 ///          | Stage (`private/...`)            | Passes                                         | Publishes          |
 ///          | :------------------------------- | :--------------------------------------------- | :----------------- |
 ///          | Frame setup (`DeferredRenderer`) | none: jitter, cascade matrices, pipelines       | `DeferredViewData` |
-///          | Culling (`passes/Culling`)       | `InstanceCull`                                 | `CullingData`      |
+///          | Culling (`passes/Culling`)       | `SceneUpload`, `SceneScatterUpload`, `InstanceCull` | `CullingData` |
 ///          | Shadow (`passes/Shadow`)         | `ShadowCascade0..3`                            | `ShadowData`       |
 ///          | Geometry (`passes/Geometry`)     | `DepthPrePass`, `GBuffer`, `Velocity`          | `SceneTextures`    |
 ///          | Hi-Z (`passes/Culling`)          | `BuildHZB` (next frame's occlusion)            |                    |
@@ -222,7 +227,7 @@ struct DeferredRendererSettings
 ///          | `DeferredLighting` | Graphics       | G-buffer, depth, light grid   | `SceneColorHDR` (UAV)     |
 ///          | `Tonemap`          | Graphics       | `SceneColorTAA` (SRV)         | backbuffer (RTV)          |
 ///
-///          When the `SceneRenderView` asks for a `BufferVisualization` (and the shader exists), a
+///          When the `RenderFrameInputs` view asks for a `BufferVisualization` (and the shader exists), a
 ///          `BufferVisualization` pass replaces `Tonemap`: it reads every intermediate above (G-buffer, depth, light
 ///          grid, scene color) and draws one of them, or all six in a grid, into the same output.
 ///
@@ -234,14 +239,15 @@ struct DeferredRendererSettings
 ///          later.
 ///
 ///          The passes shade when the settings carry a complete `DeferredRendererShaders` set and the host published a
-///          `SceneRenderView`; otherwise they keep the same graph shape and record clears (headless tests, NullRHI).
+///          `RenderFrameInputs` with a scene; otherwise they keep the same graph shape and record clears (headless
+///          tests, NullRHI).
 /// @note Pipelines are registered in the host's `RuntimePSOCache` lazily on the render thread (inside `buildGraph`)
 ///       and released by `unregisterPasses()`; pass bodies only resolve them, which is safe on recording workers.
 class GP_RENDERER_API DeferredRenderer final : public gp::rdg::IRenderFeatureModule
 {
 public:
     /// @brief Layout version of `DeferredRendererSettings`; bump it whenever the struct changes.
-    static constexpr gp::UInt32 kSettingsVersion = 6u;
+    static constexpr gp::UInt32 kSettingsVersion = 7u;
 
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
@@ -252,19 +258,20 @@ public:
     /// @brief Mip levels generated in a single compute dispatch by `BuildHZB`.
     static constexpr gp::UInt32 kHzbMipCount = 5u;
 
-    /// @brief Number of passes added per frame (`InstanceCull + SkyIBL + 4 CSM + Depth + BuildHZB + GBuffer +
+    /// @brief Number of passes added per frame (`SceneUpload + SceneScatterUpload + InstanceCull + SkyIBL + 4 CSM +
+    /// Depth + BuildHZB + GBuffer +
     ///        Velocity + LightCull + 2 SSAO + Lighting + TAA + 3 AutoExposure + 2 Bloom + Tonemap`).
-    static constexpr gp::UInt32 kPassCount = 21u;
+    static constexpr gp::UInt32 kPassCount = 23u;
 
     /// @brief Number of graph-building callbacks registered in `RDGPassRegistry` (one per stage, see the class docs).
     static constexpr gp::UInt32 kFeatureStageCount = 8u;
 
 public:
     /// @brief Default constructor.
-    DeferredRenderer() noexcept = default;
+    DeferredRenderer() noexcept;
 
     /// @brief Virtual destructor.
-    virtual ~DeferredRenderer() noexcept override = default;
+    virtual ~DeferredRenderer() noexcept override;
 
     DeferredRenderer(const DeferredRenderer&) = delete;
     DeferredRenderer& operator=(const DeferredRenderer&) = delete;
@@ -397,9 +404,6 @@ private:
     /// @brief Shader set the registered pipelines were built from.
     DeferredRendererShaders m_builtShaders{};
 
-    /// @brief `SceneVertex` input layout.
-    gp::rhi::pipeline::VertexDeclarationRef m_vertexDeclaration{};
-
     /// @brief Opaque blend state.
     gp::rhi::pipeline::BlendStateRef m_opaqueBlend{};
 
@@ -427,8 +431,8 @@ private:
     /// @brief Point clamp-to-edge sampler for shadow-map and depth sampling.
     gp::rhi::pipeline::SamplerStateRef m_clampPointSampler{};
 
-    /// @brief Per-draw `SceneDrawData` records, rewritten every frame by the `UploadDrawData` pass.
-    gp::rhi::resource::BufferRef m_drawDataBuffer{};
+    /// @brief Persistent instance buffers, updated by the `SceneUpload` + `SceneScatterUpload` passes.
+    gp::UniquePtr<GpuScene> m_gpuScene{};
 
     /// @brief Shadow-cascade depth pipeline.
     gp::rdg::PipelineHandle m_shadowPipeline{};
@@ -441,6 +445,9 @@ private:
 
     /// @brief Screen-space velocity pipelines, solid (`[0]`) and wireframe (`[1]`).
     gp::rdg::PipelineHandle m_velocityPipelines[2]{};
+
+    /// @brief GPU Scene scatter-upload compute pipeline.
+    gp::rdg::PipelineHandle m_sceneScatterUploadPipeline{};
 
     /// @brief GPU instance frustum + Hi-Z culling compute pipeline.
     gp::rdg::PipelineHandle m_instanceCullPipeline{};

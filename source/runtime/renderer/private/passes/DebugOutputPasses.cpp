@@ -128,7 +128,7 @@ void DeferredRenderer::addOutputPasses(
     const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
     const DeferredRendererSettings& settings = viewData.settings;
     const PassResources& passResources = viewData.resources;
-    const SceneRenderView* const view = viewData.view;
+    const ShadedView* const view = viewData.view;
     const bool canShade = view != nullptr;
     const bool isVisualizing = viewData.isVisualizing;
     const bool hasDebugInspectRequest = viewData.hasDebugInspectRequest;

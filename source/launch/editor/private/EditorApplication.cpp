@@ -11,20 +11,27 @@
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
 #include "EditorLog.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "maths/base/Constants.hpp"
+#include "maths/simd/quat/QuatF.hpp"
 #include "miscellaneous/CommandLine.hpp"
 #include "modules/ModuleManager.hpp"
 #include "profiling/Profiler.hpp"
 #include "profiling/ProfilingControl.hpp"
+#include "RDGBlackboard.hpp"
 #include "RDGBuilder.hpp"
 #include "RDGHost.hpp"
 #include "RDGPassBuilder.hpp"
 #include "sandbox/SandboxDemos.hpp"
+#include "scene/components/CameraComponent.hpp"
+#include "scene/components/LightComponents.hpp"
+#include "scene/components/TransformComponents.hpp"
 #include "scene/GltfSceneLoader.hpp"
 #include "SceneTextures.hpp"
 #include "vfs/VirtualFileSystem.hpp"
 #include "window/IWindow.hpp"
+#include "world/World.hpp"
 #include <cmath>
-#include <cstring>
 
 namespace gp::editor
 {
@@ -33,13 +40,10 @@ namespace
 {
 
 /// @brief Scene loaded when no `-scene=<vfs uri>` argument is given (the first milestone asset).
-constexpr gp::StringView kDefaultSceneUri = "game://models/DamagedHelmet/glTF/DamagedHelmet.gltf";
+constexpr gp::StringView kDefaultSceneUri = "game://models/2.0/DamagedHelmet/glTF/DamagedHelmet.gltf";
 
 /// @brief Pass-registry feature name of the editor's scene-view setup callback.
 constexpr gp::StringView kSceneViewFeature = "EditorSceneView";
-
-/// @brief Pass-registry feature name of the deferred renderer.
-constexpr gp::StringView kDeferredFeature = "DeferredRenderer";
 
 /// @brief Checks whether the editor can render: an initialized, non-null Vulkan RHI (the `shaderc` target it wires).
 /// @return True when shaders can be compiled and drawn.
@@ -50,6 +54,9 @@ constexpr gp::StringView kDeferredFeature = "DeferredRenderer";
            !gp::rhi::getRHIGlobals().usingNullRHI && rhi != nullptr &&
            rhi->getInterfaceType() == gp::rhi::InterfaceType::Vulkan;
 }
+
+/// @brief Range of the orbiting point light for a scene framed at the default distance.
+constexpr gp::Float32 kPointLightRange = 6.0f;
 
 /// @brief The overlay pass carries no data: ImGui's draw data is global.
 struct OverlayPassData
@@ -78,29 +85,36 @@ bool EditorApplication::onInitialize() noexcept
         {
             return false;
         }
-        m_deferredRenderer.getRendererSettings().shaders = m_shaders.getDeferredShaders();
     }
     else
     {
         GP_LOG_INFO(LogEditor, "Scene rendering skipped (RHI inactive, NullRHI, or not Vulkan).");
     }
 
-    // Callbacks run in registration order: the view must be on the blackboard before the deferred renderer.
+    // Callbacks run in registration order: the viewport target must be on the blackboard before the engine's
+    // deferred renderer, which the engine registers after its own scene inputs.
     if (host.isInitialized())
     {
         host.getPassRegistry().registerPass(rdg::RDGHost::makeFeatureId(kSceneViewFeature), &publishSceneView, this);
-        m_deferredRenderer.registerPasses(host, rdg::RDGHost::makeFeatureId(kDeferredFeature));
     }
+    m_engine.initialize(host, m_overlay.isReady() ? &m_shaders.getDeferredShaders() : nullptr);
 
-    if (m_overlay.isReady())
+    if (m_engine.getResources() != nullptr)
     {
+        spawnSandboxEntities();
+
         // Non-fatal: a missing or broken asset falls back to the cube demo.
+        ecs::World& world = m_engine.getScene().getWorld();
         const gp::StringView sceneUri = CommandLine::getValue("scene", kDefaultSceneUri);
-        if (!loadGltfScene(sceneUri, m_renderScene))
+        if (!loadGltfScene(sceneUri, *m_engine.getResources(), world))
         {
             GP_LOG_WARNING(LogEditor, "glTF scene '{}' not loaded; showing the cube demo.", sceneUri);
-            m_isDemoScene = loadDemoScene(m_renderScene);
+            if (!loadDemoScene(*m_engine.getResources(), world, m_animatedEntity))
+            {
+                GP_LOG_ERROR(LogEditor, "Cube demo scene could not be created.");
+            }
         }
+        m_shouldFrameScene = true;
 
         (void)m_ui.initialize(getMainWindow(), getConsoleManager());
     }
@@ -133,7 +147,7 @@ void EditorApplication::onUpdate(const gp::time::FrameTimeStats& timeStats) noex
     EditorUIFrame uiFrame{};
     uiFrame.timeStats = &timeStats;
     uiFrame.scene = &m_scene;
-    uiFrame.rendererSettings = &m_deferredRenderer.getRendererSettings();
+    uiFrame.rendererSettings = &m_engine.getDeferredRenderer().getRendererSettings();
     uiFrame.mainWindow = mainWindow;
     uiFrame.rhiName = (activeRHI != nullptr) ? activeRHI->getName() : gp::StringView("None");
     uiFrame.viewportWidth = framebufferSize.width;
@@ -205,7 +219,7 @@ void EditorApplication::onRender(const gp::time::FrameTimeStats& timeStats) noex
     }
     if (targetWidth > 0u && targetHeight > 0u)
     {
-        renderer::DeferredRendererSettings& settings = m_deferredRenderer.getRendererSettings();
+        renderer::DeferredRendererSettings& settings = m_engine.getDeferredRenderer().getRendererSettings();
         settings.renderWidth = targetWidth;
         settings.renderHeight = targetHeight;
     }
@@ -215,107 +229,105 @@ void EditorApplication::onRender(const gp::time::FrameTimeStats& timeStats) noex
     buildSceneView(clampedDelta);
 }
 
+void EditorApplication::spawnSandboxEntities() noexcept
+{
+    ecs::World& world = m_engine.getScene().getWorld();
+    const gp::math::Vector3<gp::Float32> worldUp{ 0.0f, 1.0f, 0.0f };
+
+    m_cameraEntity = world.create();
+    world.add(m_cameraEntity, engine::LocalTransform{});
+    world.add(m_cameraEntity, engine::WorldTransform{});
+    world.add(m_cameraEntity, engine::CameraComponent{});
+
+    // The sun's -Z axis is where its light travels: away from the sun.
+    const ecs::Entity sun = world.create();
+    const gp::math::Vector3<gp::Float32> toSun{ 0.40f, 0.80f, 0.45f };
+    world.add(sun, engine::makeLookAtTransform(gp::math::Vector3<gp::Float32>::zero(), -toSun, worldUp));
+    world.add(sun, engine::WorldTransform{});
+    engine::LightComponent sunLight{};
+    sunLight.type = renderer::GpuLightType::Directional;
+    sunLight.intensity = 2.0f;
+    world.add(sun, sunLight);
+
+    // Warm point light, moved by `buildSceneView()` and marked by the gizmo pass.
+    m_pointLightEntity = world.create();
+    world.add(m_pointLightEntity, engine::LocalTransform{});
+    world.add(m_pointLightEntity, engine::WorldTransform{});
+    engine::LightComponent pointLight{};
+    pointLight.color[1] = 0.80f;
+    pointLight.color[2] = 0.55f;
+    pointLight.intensity = 10.0f;
+    pointLight.range = kPointLightRange;
+    world.add(m_pointLightEntity, pointLight);
+}
+
 void EditorApplication::buildSceneView(const gp::Float32 deltaSeconds) noexcept
 {
-    const renderer::DeferredRendererSettings& settings = m_deferredRenderer.getRendererSettings();
-    const gp::Float32 aspectRatio = static_cast<gp::Float32>(settings.renderWidth) /
-                                    static_cast<gp::Float32>((settings.renderHeight > 0u) ? settings.renderHeight : 1u);
+    ecs::World& world = m_engine.getScene().getWorld();
+    const ViewportCamera& camera = m_scene.camera;
     const gp::Float32 time = m_scene.elapsedTime;
-    if (m_isDemoScene)
+    // Sandbox animation, sized to the framed scene: the cube spins, the point light orbits the home pivot.
+    const gp::Float32 sceneScale = camera.homeDistance / ViewportCamera::kDefaultDistance;
+    if (engine::LocalTransform* const cube = world.getMutable<engine::LocalTransform>(m_animatedEntity))
     {
-        m_renderScene.worldTransforms[0] = gp::math::Matrix4x4F::rotationY(time * 0.35f);
+        cube->transform.rotation = simd::quatFromAxisAngle(simd::vectorSet(0.0f, 1.0f, 0.0f, 0.0f), time * 0.35f);
+    }
+    if (engine::LocalTransform* const light = world.getMutable<engine::LocalTransform>(m_pointLightEntity))
+    {
+        light->transform.translation = simd::vectorSet(
+            camera.homePivot.x + sceneScale * 1.5f * std::cos(time * 0.9f),
+            camera.homePivot.y + sceneScale * (1.25f + 0.35f * std::sin(time * 1.4f)),
+            camera.homePivot.z + sceneScale * 1.5f * std::sin(time * 0.9f),
+            0.0f
+        );
+    }
+    if (engine::LocalTransform* const eye = world.getMutable<engine::LocalTransform>(m_cameraEntity))
+    {
+        *eye = engine::makeLookAtTransform(
+            camera.position, camera.position + camera.getForward(), gp::math::Vector3<gp::Float32>{ 0.0f, 1.0f, 0.0f }
+        );
+    }
+    if (engine::CameraComponent* const lens = world.getMutable<engine::CameraComponent>(m_cameraEntity))
+    {
+        lens->verticalFovRadians =
+            gp::math::clamp(camera.fovDegrees, 20.0f, 120.0f) * (gp::math::Constants<gp::Float32>::pi / 180.0f);
+        lens->farPlane = camera.farPlane;
     }
 
-    renderer::SceneRenderView& view = m_sceneView;
-    const gp::math::Matrix4x4F viewProjection = m_scene.camera.buildViewProjection(aspectRatio, view.cameraPosition);
-    const gp::math::Matrix4x4F inverseViewProjection = viewProjection.inversed();
-    copyMatrixToColumnMajor(viewProjection, view.viewProjection);
-    copyMatrixToColumnMajor(inverseViewProjection, view.inverseViewProjection);
-    copyMatrixToColumnMajor(m_hasPrevViewProjection ? m_prevViewProjection : viewProjection, view.prevViewProjection);
-    view.hasPrevViewProjection = m_hasPrevViewProjection;
-    view.nearPlane = 0.1f;
-    view.farPlane = 100.0f;
-    view.deltaTime = deltaSeconds;
-    view.frameIndex = m_renderFrameIndex++;
-    m_prevViewProjection = viewProjection;
-    m_hasPrevViewProjection = true;
-    view.sunDirection[0] = 0.40f;
-    view.sunDirection[1] = 0.80f;
-    view.sunDirection[2] = 0.45f;
-    const gp::Float32 sunLength = std::sqrt(0.40f * 0.40f + 0.80f * 0.80f + 0.45f * 0.45f);
-    for (gp::Float32& component: view.sunDirection)
+    m_engine.update(deltaSeconds);
+
+    // World bounds exist once the first update ran the transforms: frame them, the camera entity follows next frame.
+    if (m_shouldFrameScene && m_engine.getResources() != nullptr)
     {
-        component /= sunLength;
+        m_shouldFrameScene = false;
+        const math::Aabb bounds = m_engine.getScene().computeMeshBounds(*m_engine.getResources());
+        if (!bounds.isEmpty())
+        {
+            m_scene.camera.frame(bounds.getCenter(), bounds.getExtent().length());
+            if (engine::LightComponent* const light = world.getMutable<engine::LightComponent>(m_pointLightEntity))
+            {
+                light->range = kPointLightRange * m_scene.camera.homeDistance / ViewportCamera::kDefaultDistance;
+            }
+        }
     }
-    view.sunIntensity = 2.0f;
-    view.ambientIntensity = 1.0f;
+
+    renderer::RenderView& view = m_engine.getView();
     view.isWireframe = m_scene.isWireframe;
     view.visualization = m_scene.bufferVisualization;
     view.debugInspectTexture = m_scene.debugInspectTexture;
-
-    // One warm point light orbiting the origin, marked by the gizmo pass.
-    m_sceneLights.clear();
-    renderer::ScenePointLight light{};
-    light.position[0] = 1.5f * std::cos(time * 0.9f);
-    light.position[1] = 1.25f + 0.35f * std::sin(time * 1.4f);
-    light.position[2] = 1.5f * std::sin(time * 0.9f);
-    light.radius = 6.0f;
-    light.color[0] = 1.0f;
-    light.color[1] = 0.80f;
-    light.color[2] = 0.55f;
-    light.intensity = 10.0f;
-    m_sceneLights.pushBack(light);
-
-    // Flatten instances into draws: one linear walk, every lookup an index into a contiguous array.
-    const bool hasPrevTransforms = m_prevWorldTransforms.size() == m_renderScene.worldTransforms.size();
-    m_sceneDraws.clear();
-    m_sceneDraws.reserve(m_renderScene.instanceMeshIndices.size());
-    for (gp::USize instance = 0u; instance < m_renderScene.instanceMeshIndices.size(); ++instance)
+    // Both matrices are column-major: column c of the product is `clipFromView * column c of viewFromWorld`.
+    for (gp::UInt32 column = 0u; column < 4u; ++column)
     {
-        const RenderMesh& mesh = m_renderScene.meshes[m_renderScene.instanceMeshIndices[instance]];
-        const RenderMaterial& material = m_renderScene.materials[mesh.materialIndex];
-        renderer::SceneMeshDraw draw{};
-        draw.vertexBuffer = m_renderScene.vertexBuffer.get();
-        draw.indexBuffer = m_renderScene.indexBuffer.get();
-        draw.vertexCount = mesh.vertexCount;
-        draw.indexCount = mesh.indexCount;
-        draw.firstIndex = mesh.firstIndex;
-        draw.baseVertex = mesh.baseVertex;
-        draw.baseColorTexture = m_renderScene.textures[material.baseColorTextureIndex].get();
-        draw.metallicRoughnessTexture = m_renderScene.textures[material.metallicRoughnessTextureIndex].get();
-        draw.normalTexture = m_renderScene.textures[material.normalTextureIndex].get();
-        draw.occlusionTexture = m_renderScene.textures[material.occlusionTextureIndex].get();
-        draw.emissiveTexture = m_renderScene.textures[material.emissiveTextureIndex].get();
-        const gp::math::Matrix4x4F& worldMatrix = m_renderScene.worldTransforms[instance];
-        copyMatrixToColumnMajor(worldMatrix, draw.worldTransform);
-        if (hasPrevTransforms)
+        for (gp::UInt32 row = 0u; row < 4u; ++row)
         {
-            copyMatrixToColumnMajor(m_prevWorldTransforms[instance], draw.prevWorldTransform);
-            draw.hasPrevWorldTransform = true;
+            gp::Float32 sum = 0.0f;
+            for (gp::UInt32 k = 0u; k < 4u; ++k)
+            {
+                sum += view.clipFromView[k * 4u + row] * view.viewFromWorld[column * 4u + k];
+            }
+            m_viewProjection[column * 4u + row] = sum;
         }
-        std::memcpy(draw.baseColorFactor, material.baseColorFactor, sizeof(draw.baseColorFactor));
-        std::memcpy(draw.emissiveFactor, material.emissiveFactor, sizeof(draw.emissiveFactor));
-        draw.metallicFactor = material.metallicFactor;
-        draw.roughnessFactor = material.roughnessFactor;
-        draw.normalScale = material.normalScale;
-        draw.occlusionStrength = material.occlusionStrength;
-        draw.alphaCutoff = material.alphaCutoff;
-        const gp::math::Vector3<gp::Float32> localCenter(
-            mesh.localBoundsCenter[0], mesh.localBoundsCenter[1], mesh.localBoundsCenter[2]
-        );
-        const gp::math::Vector3<gp::Float32> worldCenter = worldMatrix.transformPoint(localCenter);
-        draw.worldBoundsCenter[0] = worldCenter.x;
-        draw.worldBoundsCenter[1] = worldCenter.y;
-        draw.worldBoundsCenter[2] = worldCenter.z;
-        const gp::math::Vector3<gp::Float32> scale = worldMatrix.getScale();
-        const gp::Float32 maxScale =
-            (scale.x > scale.y) ? ((scale.x > scale.z) ? scale.x : scale.z) : ((scale.y > scale.z) ? scale.y : scale.z);
-        draw.worldBoundsRadius = mesh.localBoundsRadius * maxScale;
-        m_sceneDraws.pushBack(draw);
     }
-    m_prevWorldTransforms = m_renderScene.worldTransforms;
-    view.draws = gp::ConstVectorView<renderer::SceneMeshDraw>(m_sceneDraws.data(), m_sceneDraws.size());
-    view.lights = gp::ConstVectorView<renderer::ScenePointLight>(m_sceneLights.data(), m_sceneLights.size());
 }
 
 void EditorApplication::onBuildRDG(
@@ -327,7 +339,13 @@ void EditorApplication::onBuildRDG(
     const renderer::SceneTextures* const sceneTextures = builder.getBlackboard().tryGet<renderer::SceneTextures>();
     if (sceneTextures != nullptr)
     {
-        m_overlay.addGizmoPass(builder, sceneTextures->sceneColor, sceneTextures->sceneDepth, m_sceneView);
+        m_overlay.addGizmoPass(
+            builder,
+            sceneTextures->sceneColor,
+            sceneTextures->sceneDepth,
+            m_viewProjection,
+            m_engine.getRenderScene().getLights()
+        );
     }
 
     if (!m_ui.isInitialized() || !backBuffer.isValid())
@@ -373,11 +391,6 @@ void EditorApplication::publishSceneView(
 ) noexcept
 {
     EditorApplication& application = *static_cast<EditorApplication*>(userData);
-    if (application.m_overlay.isReady())
-    {
-        builder.getBlackboard().create<renderer::SceneRenderView>() = application.m_sceneView;
-    }
-
     gp::rhi::resource::Texture* const sceneTexture = application.m_overlay.getSceneTexture();
     if (sceneTexture == nullptr)
     {
@@ -403,9 +416,6 @@ void EditorApplication::onShutdown() noexcept
     rdg::RDGHost& host = getRDGHost();
     if (host.isInitialized())
     {
-        const rdg::RDGFeatureId deferredFeature = rdg::RDGHost::makeFeatureId(kDeferredFeature);
-        m_deferredRenderer.unregisterPasses(host, deferredFeature);
-        static_cast<void>(host.getPassRegistry().unregisterFeature(deferredFeature));
         static_cast<void>(host.getPassRegistry().unregisterFeature(rdg::RDGHost::makeFeatureId(kSceneViewFeature)));
     }
 
@@ -418,10 +428,7 @@ void EditorApplication::onShutdown() noexcept
     m_overlay.shutdown();
     m_shaders.shutdown();
     m_ui.shutdown();
-    m_sceneDraws.clear();
-    m_sceneLights.clear();
-    m_sceneView = renderer::SceneRenderView{};
-    m_renderScene.reset();
+    m_engine.shutdown(host);
     if (isRHIAlive)
     {
         gp::rhi::command::getImmediateCommandList().blockUntilGPUIdle(true);

@@ -12,7 +12,7 @@ float4x4 uJitteredViewProj;
 float4x4 uCurrUnjitteredViewProj;
 float4x4 uPrevUnjitteredViewProj;
 
-// Binding 2: `$Globals` (0) and `gDrawData` (1) own the lower slots of the vertex stage, which sees this too.
+// Binding 2: `$Globals` (0) and `gSceneMaterials` (1) own the lower slots of the vertex stage, which sees this too.
 [[vk::binding(2)]] SamplerState gMaterialSampler;
 
 struct VSOutput
@@ -27,16 +27,20 @@ struct VSOutput
 
 VSOutput mainVS(VSInput input)
 {
-    const DrawData draw = gDrawData[input.drawIndex];
+    const SceneMaterial material = gSceneMaterials[input.drawIndex];
+    // Reads `Position` and `UV0` only: no tangent frame fetch for a motion vector.
+    const uint4 streams = gInstanceData[input.drawIndex].vertexOffsets;
+    const float3 position = loadVertexPosition(gVertexPositions, streams.x + input.vertexId);
     VSOutput output;
     // Same expression as `SceneGeometry.hlsli`, so the `Equal` depth test matches the pre-pass bit for bit.
-    precise const float4 worldPosition = mul(draw.model, float4(input.inPosition, 1.0f));
+    precise const float4 worldPosition = float4(transformPoint(gWorldFromLocal[input.drawIndex], position), 1.0f);
     output.position = mul(uJitteredViewProj, worldPosition);
     output.currClip = mul(uCurrUnjitteredViewProj, worldPosition);
-    output.prevClip = mul(uPrevUnjitteredViewProj, mul(draw.prevModel, float4(input.inPosition, 1.0f)));
-    output.uv = input.inUV;
-    output.alphaParams = float2(draw.baseColorFactor.a, draw.materialParams.z);
-    output.baseColorTexture = draw.textures.x;
+    const float3 prevWorldPosition = transformPoint(gPrevWorldFromLocal[input.drawIndex], position);
+    output.prevClip = mul(uPrevUnjitteredViewProj, float4(prevWorldPosition, 1.0f));
+    output.uv = loadVertexUV(gVertexUV0, streams.z + input.vertexId, material.uv0ScaleBias);
+    output.alphaParams = float2(material.baseColorFactor.a, material.materialParams.z);
+    output.baseColorTexture = material.textures.x;
     return output;
 }
 

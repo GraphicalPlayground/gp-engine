@@ -1,0 +1,143 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#pragma once
+
+#include "containers/views/VectorView.hpp"   // IWYU pragma: keep
+#include "core/ResourceForward.hpp"          // IWYU pragma: keep
+#include "CoreMinimal.hpp"
+#include "geometry/MeshLayout.hpp"
+#include "memory/allocators/OffsetAllocator.hpp"
+#include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
+#include "memory/pointers/UniquePtr.hpp"
+#include "Renderer.hpp"
+#include "resources/Buffer.hpp"   // `BufferRef` needs the complete type.
+
+namespace gp::renderer
+{
+
+/// @brief One buffer of the `GeometryPool`: one per vertex stream kind, per index format, and per meshlet array.
+enum class GeometryArena : UInt8
+{
+    Position = 0,           //<! `VertexPosition` (byte address).
+    TangentFrame = 1,       //<! `VertexTangentFrame` (byte address).
+    UV0 = 2,                //<! `VertexUV` (byte address).
+    UV1 = 3,                //<! `VertexUV` (byte address).
+    Color = 4,              //<! `VertexColor` (byte address).
+    Skin = 5,               //<! `VertexSkin` (byte address).
+    Index16 = 6,            //<! `UInt16` indices.
+    Index32 = 7,            //<! `UInt32` indices.
+    Meshlet = 8,            //<! `Meshlet` (structured).
+    MeshletBounds = 9,      //<! `MeshletBounds` (structured), sub-allocated together with `Meshlet`.
+    MeshletVertex = 10,     //<! `UInt32` meshlet vertex remap (byte address).
+    MeshletTriangle = 11,   //<! `UInt8` local triangles (byte address), allocated in 4-byte units.
+    Count = 12              //<! Number of arenas.
+};
+
+/// @brief Number of `GeometryArena` values.
+inline constexpr UInt32 kGeometryArenaCount = static_cast<UInt32>(GeometryArena::Count);
+
+/// @brief Capacities of a `GeometryPool`, in elements of each arena. A capacity of 0 creates no buffer, so a mesh
+///        needing that arena fails to allocate.
+struct GeometryPoolDesc
+{
+    /// @brief Elements per arena, indexed by `GeometryArena`. `MeshletBounds` is ignored: it follows `Meshlet`.
+    /// @details `MeshletTriangle` counts bytes. Defaults: 1M vertices for the required streams, no optional stream,
+    ///          4M indices of each format, 32K meshlets.
+    UInt32 capacities[kGeometryArenaCount]{ 1u << 20u, 1u << 20u, 1u << 20u, 0u, 0u,        0u,
+                                            1u << 22u, 1u << 22u, 1u << 15u, 0u, 1u << 21u, 1u << 22u };
+
+    /// @brief Most live meshes per arena (`OffsetAllocator` node budget).
+    UInt32 maxAllocations{ 1u << 14u };
+};
+
+/// @brief The ranges one mesh holds in a `GeometryPool`, as returned by `GeometryPool::allocate`.
+struct GeometryAllocation
+{
+    /// @brief Element offsets of the mesh, the table shaders read to pull its vertices.
+    rendercore::MeshStreamTable streamTable{};
+
+    /// @brief Allocator records per arena (invalid where the mesh has nothing); pass them back to `free`.
+    memory::OffsetAllocation ranges[kGeometryArenaCount]{};
+
+    /// @brief Returns true if this holds live ranges.
+    /// @return True after a successful `allocate` and before `free`.
+    [[nodiscard]] bool isValid() const noexcept
+    {
+        return ranges[static_cast<UInt32>(GeometryArena::Position)].isValid();
+    }
+};
+
+/// @brief Unified geometry storage (ADR-0066 D9): one large GPU buffer per stream kind, shared by every mesh and
+///        sub-allocated with one `OffsetAllocator` per buffer.
+/// @details Meshes do not own buffers: a mesh is a `MeshStreamTable` of element offsets into these buffers. So every
+///          geometry pass binds the same handful of buffers once and can draw any set of meshes in one multi-draw
+///          indirect, and a vertex shader pulls `position[table.vertexOffsets[Position] + vertexId]`. Allocating and
+///          freeing are O(1) and touch no GPU memory; filling the ranges is the uploader's job.
+/// @note Not thread-safe: owned and driven by the render thread.
+class GP_RENDERER_API GeometryPool final
+{
+public:
+    /// @brief Creates the buffer and allocator of every arena with a non-zero capacity.
+    /// @note Needs an initialized RHI; buffers are created through the immediate command list.
+    /// @param[in] desc Capacities.
+    explicit GeometryPool(const GeometryPoolDesc& desc = {}) noexcept;
+
+    /// @brief Releases the buffers (the RHI defers their destruction until the GPU is done with them).
+    ~GeometryPool() noexcept;
+
+    /// @brief Copying and moving are disabled: allocations belong to exactly one pool.
+    GeometryPool(const GeometryPool&) = delete;
+    GeometryPool& operator=(const GeometryPool&) = delete;
+    GeometryPool(GeometryPool&&) = delete;
+    GeometryPool& operator=(GeometryPool&&) = delete;
+
+    /// @brief Reserves ranges for every stream, index and meshlet array of a mesh.
+    /// @details All or nothing: if any arena is full (or not pooled), the ranges already taken are given back.
+    ///          Absent streams and empty meshlet arrays get `kInvalidStreamOffset`.
+    /// @param[in] layout Counts, index format and stream mask of the mesh.
+    /// @param[out] outAllocation Receives the ranges; invalid on failure.
+    /// @return True on success.
+    [[nodiscard]] bool allocate(const rendercore::MeshLayoutHeader& layout, GeometryAllocation& outAllocation) noexcept;
+
+    /// @brief Gives a mesh's ranges back and invalidates `allocation`. No effect on an invalid allocation.
+    /// @note The caller defers this until no frame in flight still reads the mesh.
+    /// @param[in,out] allocation Ranges returned by `allocate`.
+    void free(GeometryAllocation& allocation) noexcept;
+
+    /// @brief Copies bytes into an arena starting at an element, through the immediate command list.
+    /// @details The RHI stages the copy (device-local buffers are never mapped directly), so this is safe while
+    ///          earlier frames still read other ranges of the same buffer.
+    /// @param[in] arena Target arena.
+    /// @param[in] elementOffset First element, in the arena's units (`GeometryAllocation::ranges[arena].offset`).
+    /// @param[in] bytes Data; must fit in the arena from `elementOffset`.
+    /// @return True if the bytes were written (an empty `bytes` writes nothing and succeeds).
+    [[nodiscard]] bool
+        write(const GeometryArena arena, const UInt32 elementOffset, const gp::ConstVectorView<UInt8> bytes) noexcept;
+
+    /// @brief Returns the buffer of an arena.
+    /// @param[in] arena Arena to query.
+    /// @return The buffer, or null when the arena has a capacity of 0.
+    [[nodiscard]] rhi::resource::Buffer* getBuffer(const GeometryArena arena) const noexcept;
+
+    /// @brief Returns the free space of an arena, in its elements.
+    /// @param[in] arena Arena to query (`MeshletBounds` reports `Meshlet`).
+    /// @return Free space report; all zero for an arena that is not pooled.
+    [[nodiscard]] memory::OffsetAllocatorStorageReport getStorageReport(const GeometryArena arena) const noexcept;
+
+private:
+    /// @brief Buffer and range allocator of one arena.
+    struct Arena
+    {
+        rhi::resource::BufferRef buffer{};
+        gp::UniquePtr<memory::OffsetAllocator> allocator{};
+    };
+
+    /// @brief Returns the allocator owning `arena`'s ranges (`Meshlet` for `MeshletBounds`), or null if not pooled.
+    [[nodiscard]] memory::OffsetAllocator* getAllocator(const GeometryArena arena) const noexcept;
+
+    Arena m_arenas[kGeometryArenaCount]{};
+};
+
+}   // namespace gp::renderer

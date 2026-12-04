@@ -3,7 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 /// @file CullingPasses.cpp
-/// @brief GPU-driven culling stage: `UploadDrawData` (per-draw records every geometry pass reads), `InstanceCull`
+/// @brief GPU-driven culling stage: `SceneUpload` + `SceneScatterUpload` (the GPU Scene's changed instances, written
+///        into the persistent buffers every geometry pass reads), `InstanceCull`
 ///        (frustum + previous-frame Hi-Z occlusion -> indirect draw arguments) and `BuildHZB` (this frame's Hi-Z
 ///        pyramid, extracted for the next frame's `InstanceCull`).
 /// @details Two stages share this TU because they share one cross-frame resource: `BuildHZB` must follow the depth
@@ -18,10 +19,11 @@
 #include "RDGHost.hpp"
 #include "RDGResourcePool.hpp"
 #include "RDGResourceResolver.hpp"
+#include "resources/GpuResourceManager.hpp"
 #include "resources/Texture.hpp"
+#include "scene/RenderScene.hpp"   // IWYU pragma: keep
 #include "shaders/ComputeShader.hpp"
 #include "shaders/ShaderParameters.hpp"
-#include "views/DescriptorHandle.hpp"
 #include <cmath>
 #include <cstring>
 
@@ -45,22 +47,38 @@ struct InstanceCullGlobals
     gp::Float32 frustumPlanes[6][4];
     gp::Float32 cullParams[4];
     gp::Float32 hzbSize[4];
-    gp::Float32 drawSpheres[DeferredRenderer::kMaxCulledDraws][4];
-    gp::UInt32 drawRanges[DeferredRenderer::kMaxCulledDraws][4];   ///< Index count, first index, base vertex, unused.
 };
 
-/// @brief Pass data of the per-draw record upload.
-struct UploadDrawDataPassData
+/// @brief `$Globals` of `SceneScatterUpload.hlsl`.
+struct SceneScatterUploadGlobals
 {
-    const SceneRenderView* view{ nullptr };
-    RDGBufferHandle drawData{};
+    gp::UInt32 scatterParams[4];   ///< x: record count.
+};
+
+/// @brief Pass data of the GPU Scene upload copy.
+struct SceneUploadPassData
+{
+    GpuScene* scene{ nullptr };
+    RDGBufferHandle upload{};
+    gp::UInt32 recordCount{ 0u };
+};
+
+/// @brief Pass data of the GPU Scene scatter.
+struct SceneScatterUploadPassData
+{
+    PassResources resources{};
+    PipelineHandle pipeline{};
+    ShaderAssetHandle computeShader{};
+    RDGSRVHandle records{};
+    RDGUAVHandle targets[static_cast<gp::UInt32>(GpuSceneBuffer::Count)]{};
+    gp::UInt32 recordCount{ 0u };
 };
 
 /// @brief Pass data of the GPU frustum + Hi-Z instance culling pass.
 struct InstanceCullPassData
 {
     PassResources resources{};
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
     gp::Float32 unjitteredViewProj[16]{};
     gp::Float32 prevViewProj[16]{};
     gp::Float32 cascadeViewProj[DeferredRenderer::kShadowCascadeCount][16]{};
@@ -69,6 +87,9 @@ struct InstanceCullPassData
     gp::rhi::pipeline::SamplerState* pointClampSampler{ nullptr };
     RDGTextureHandle prevHzb{};
     RDGUAVHandle indirectArgs{};
+    RDGSRVHandle bounds{};
+    RDGSRVHandle instanceData{};
+    gp::UInt32 instanceCount{ 0u };
     gp::UInt32 hzbWidth{ 16u };
     gp::UInt32 hzbHeight{ 16u };
     bool enableFrustum{ true };
@@ -79,7 +100,7 @@ struct InstanceCullPassData
 struct BuildHZBPassData
 {
     PassResources resources{};
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
     RDGTextureHandle sceneDepth{};
@@ -125,50 +146,6 @@ void extractFrustumPlanes(const gp::Float32 (&vp)[16], gp::Float32 (&outPlanes)[
     }
 }
 
-/// @brief Returns the bindless heap slot of `texture`.
-/// @param[in] texture Material texture; may be null.
-/// @return Heap slot of its default view.
-[[nodiscard]] gp::UInt32 getBindlessSlot(const gp::rhi::resource::Texture* const texture) noexcept
-{
-    // shortcut: a missing texture reads slot 0 (whichever texture owns it); reserve a default slot if that shows.
-    if (texture == nullptr)
-    {
-        return 0u;
-    }
-    const gp::rhi::view::DescriptorHandle handle = texture->getDefaultBindlessHandle();
-    return handle.isValid() ? handle.getIndex() : 0u;
-}
-
-/// @brief Packs the per-draw record a geometry pass reads for `draw`.
-/// @param[in] draw Host draw.
-/// @param[out] outData Record to fill.
-void packSceneDrawData(const SceneMeshDraw& draw, SceneDrawData& outData) noexcept
-{
-    std::memcpy(outData.model, draw.worldTransform, sizeof(outData.model));
-    std::memcpy(
-        outData.prevModel,
-        draw.hasPrevWorldTransform ? draw.prevWorldTransform : draw.worldTransform,
-        sizeof(outData.prevModel)
-    );
-    std::memcpy(outData.baseColorFactor, draw.baseColorFactor, sizeof(outData.baseColorFactor));
-    outData.materialParams[0] = draw.metallicFactor;
-    outData.materialParams[1] = draw.roughnessFactor;
-    outData.materialParams[2] = draw.alphaCutoff;
-    outData.materialParams[3] = draw.normalScale;
-    outData.emissiveOcclusion[0] = draw.emissiveFactor[0];
-    outData.emissiveOcclusion[1] = draw.emissiveFactor[1];
-    outData.emissiveOcclusion[2] = draw.emissiveFactor[2];
-    outData.emissiveOcclusion[3] = draw.occlusionStrength;
-    outData.textures[0] = getBindlessSlot(draw.baseColorTexture);
-    outData.textures[1] = getBindlessSlot(draw.metallicRoughnessTexture);
-    outData.textures[2] = getBindlessSlot(draw.normalTexture);
-    outData.textures[3] = getBindlessSlot(draw.occlusionTexture);
-    outData.emissiveTexture[0] = getBindlessSlot(draw.emissiveTexture);
-    outData.emissiveTexture[1] = 0u;
-    outData.emissiveTexture[2] = 0u;
-    outData.emissiveTexture[3] = 0u;
-}
-
 }   // namespace
 
 }   // namespace gp::renderer::deferred
@@ -186,7 +163,7 @@ void DeferredRenderer::addCullingPasses(
     const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
     const DeferredRendererSettings& settings = viewData.settings;
     const PassResources& passResources = viewData.resources;
-    const SceneRenderView* const shadedView = viewData.view;
+    const ShadedView* const shadedView = viewData.view;
     const gp::Float32(&prevUnjitteredVP)[16] = viewData.prevUnjitteredViewProj;
     const gp::Float32(&cascadeVP)[kShadowCascadeCount][16] = viewData.cascadeViewProj;
     const gp::UInt32 hzbWidth = getHzbExtent(viewData.width);
@@ -246,13 +223,143 @@ void DeferredRenderer::addCullingPasses(
         );
     }
 
-    // Wave 0: InstanceCull (Async), feeding the shadow, depth, G-buffer, and velocity passes.
+    // GPU Scene: mirror the host's scene, then scatter the changed instances into the persistent buffers.
+    GpuScene& gpuScene = *renderer.m_gpuScene;
+    const bool hasGpuScene = gpuScene.initialize();
+    if (hasGpuScene && shadedView != nullptr)
+    {
+        gpuScene.sync(*shadedView->scene, *shadedView->resources);
+    }
+    const gp::UInt32 instanceCount = (hasGpuScene && shadedView != nullptr) ? gpuScene.getInstanceCount() : 0u;
+    const gp::UInt32 recordCount = hasGpuScene ? gpuScene.getDirtyCount() : 0u;
+
+    CullingData& culling = builder.getBlackboard().create<CullingData>();
+    culling.indirectDrawArgs = indirectDrawArgs;
+    if (hasGpuScene)
+    {
+        const bool isNew = gpuScene.consumeIsNew();
+        for (gp::UInt32 i = 0u; i < static_cast<gp::UInt32>(GpuSceneBuffer::Count); ++i)
+        {
+            const GpuSceneBuffer buffer = static_cast<GpuSceneBuffer>(i);
+            // Rest state = the state of the buffer's last reader: culling (compute) or the scene vertex stages.
+            const ResourceAccess restAccess =
+                (buffer == GpuSceneBuffer::Bounds) ? ResourceAccess::SRVCompute : ResourceAccess::SRVGraphicsNonPixel;
+            culling.gpuScene[i] = builder.importExternalBuffer(
+                GpuScene::getName(buffer),
+                gpuScene.getBuffer(buffer),
+                isNew ? ResourceAccess::Discard : restAccess,
+                restAccess
+            );
+        }
+        const RDGBufferHandle upload = builder.importExternalBuffer(
+            "GpuSceneUpload",
+            gpuScene.getUploadBuffer(),
+            isNew ? ResourceAccess::Discard : ResourceAccess::SRVCompute,
+            ResourceAccess::SRVCompute
+        );
+
+        // Wave 0: dirty instances -> upload buffer (staging copy, outside any render pass).
+        static_cast<void>(builder.addPass<SceneUploadPassData>(
+            "SceneUpload",
+            RDGPassFlags::Copy,
+            [&gpuScene, upload, recordCount](RDGPassBuilder& passBuilder, SceneUploadPassData& passData) -> void
+        {
+            static_cast<void>(passBuilder.writeBuffer(upload, ResourceAccess::CopyDest));
+            passData.scene = &gpuScene;
+            passData.upload = upload;
+            passData.recordCount = recordCount;
+        },
+            [](const RDGPassExecutionContext& ctx, const SceneUploadPassData& passData) -> void
+        {
+            gp::rhi::resource::Buffer* const buffer = ctx.resources.getBuffer(passData.upload);
+            if (passData.recordCount == 0u || buffer == nullptr)
+            {
+                return;
+            }
+            GpuSceneUploadRecord* const records = static_cast<GpuSceneUploadRecord*>(ctx.cmdList.lockBuffer(
+                buffer,
+                0u,
+                passData.recordCount * static_cast<gp::UInt32>(sizeof(GpuSceneUploadRecord)),
+                gp::rhi::resource::ResourceLockMode::WriteOnly
+            ));
+            if (records == nullptr)
+            {
+                return;
+            }
+            passData.scene->writeUploadRecords(records);
+            ctx.cmdList.unlockBuffer(buffer);
+        }
+        ));
+
+        // Wave 1: upload records -> their slot in every GPU Scene buffer.
+        static_cast<void>(builder.addPass<SceneScatterUploadPassData>(
+            "SceneScatterUpload",
+            RDGPassFlags::Compute,
+            [&renderer, &passResources, &settings, &culling, upload, recordCount](
+                RDGPassBuilder& passBuilder, SceneScatterUploadPassData& passData
+            ) -> void
+        {
+            static_cast<void>(passBuilder.readBuffer(upload, ResourceAccess::SRVCompute));
+            passData.records = passBuilder.createSRV(
+                upload,
+                makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(GpuSceneUploadRecord)), GpuScene::kCapacity)
+            );
+            for (gp::UInt32 i = 0u; i < static_cast<gp::UInt32>(GpuSceneBuffer::Count); ++i)
+            {
+                static_cast<void>(passBuilder.writeBuffer(culling.gpuScene[i], ResourceAccess::UAVCompute));
+                passData.targets[i] = passBuilder.createUAV(
+                    culling.gpuScene[i],
+                    makeStructuredBufferUAVDesc(
+                        GpuScene::getStride(static_cast<GpuSceneBuffer>(i)), GpuScene::kCapacity
+                    )
+                );
+            }
+            passData.resources = passResources;
+            passData.pipeline = renderer.m_sceneScatterUploadPipeline;
+            passData.computeShader = settings.shaders.sceneScatterUploadCS;
+            passData.recordCount = recordCount;
+        },
+            [](const RDGPassExecutionContext& ctx, const SceneScatterUploadPassData& passData) -> void
+        {
+            if (passData.recordCount == 0u || passData.resources.pipelines == nullptr ||
+                passData.resources.shaders == nullptr)
+            {
+                return;
+            }
+            gp::rhi::pipeline::ComputePipelineState* const pipeline =
+                passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
+            gp::rhi::shader::ComputeShader* const shader =
+                passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
+            if (pipeline == nullptr || shader == nullptr)
+            {
+                return;
+            }
+
+            SceneScatterUploadGlobals globals{};
+            globals.scatterParams[0] = passData.recordCount;
+            ctx.cmdList.setComputePipelineState(pipeline);
+            gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
+            params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
+            params.setShaderResourceViewParameter(1u, ctx.resources.getSRV(passData.records));
+            for (gp::UInt32 i = 0u; i < static_cast<gp::UInt32>(GpuSceneBuffer::Count); ++i)
+            {
+                params.setUAVParameter(2u + i, ctx.resources.getUAV(passData.targets[i]));
+            }
+            ctx.cmdList.setBatchedShaderParameters(shader, params);
+            ctx.cmdList.dispatchComputeShader(getGroupCount(passData.recordCount, 64u), 1u, 1u);
+        }
+        ));
+    }
+
+    // Wave 2: InstanceCull (Async), feeding the shadow, depth, G-buffer, and velocity passes.
     static_cast<void>(builder.addPass<InstanceCullPassData>(
         "InstanceCull",
         RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
         [&renderer,
          &passResources,
+         &culling,
          shadedView,
+         instanceCount,
          &prevUnjitteredVP,
          &cascadeVP,
          hzbHistoryPrev,
@@ -264,6 +371,21 @@ void DeferredRenderer::addCullingPasses(
     {
         static_cast<void>(passBuilder.readTexture(hzbHistoryPrev, ResourceAccess::SRVCompute));
         static_cast<void>(passBuilder.writeBuffer(indirectDrawArgs, ResourceAccess::UAVCompute));
+        const RDGBufferHandle bounds = culling.getGpuScene(GpuSceneBuffer::Bounds);
+        const RDGBufferHandle instanceData = culling.getGpuScene(GpuSceneBuffer::InstanceData);
+        if (bounds.isValid() && instanceData.isValid())
+        {
+            static_cast<void>(passBuilder.readBuffer(bounds, ResourceAccess::SRVCompute));
+            static_cast<void>(passBuilder.readBuffer(instanceData, ResourceAccess::SRVCompute));
+            passData.bounds = passBuilder.createSRV(
+                bounds, makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::Bounds), GpuScene::kCapacity)
+            );
+            passData.instanceData = passBuilder.createSRV(
+                instanceData,
+                makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::InstanceData), GpuScene::kCapacity)
+            );
+            passData.instanceCount = instanceCount;
+        }
         passData.resources = passResources;
         passData.view = shadedView;
         if (shadedView != nullptr)
@@ -286,7 +408,7 @@ void DeferredRenderer::addCullingPasses(
     },
         [](const RDGPassExecutionContext& ctx, const InstanceCullPassData& passData) -> void
     {
-        if (passData.view == nullptr || passData.view->draws.isEmpty())
+        if (passData.view == nullptr || passData.instanceCount == 0u)
         {
             return;
         }
@@ -299,9 +421,8 @@ void DeferredRenderer::addCullingPasses(
             return;
         }
 
-        const gp::UInt32 drawCount = (passData.view->draws.size() < kMaxCulledDraws)
-                                         ? static_cast<gp::UInt32>(passData.view->draws.size())
-                                         : kMaxCulledDraws;
+        const gp::UInt32 drawCount =
+            (passData.instanceCount < kMaxCulledDraws) ? passData.instanceCount : kMaxCulledDraws;
         InstanceCullGlobals globals{};
         std::memcpy(globals.prevViewProj, passData.prevViewProj, sizeof(globals.prevViewProj));
         std::memcpy(globals.cascadeViewProj, passData.cascadeViewProj, sizeof(globals.cascadeViewProj));
@@ -312,17 +433,6 @@ void DeferredRenderer::addCullingPasses(
         globals.cullParams[3] = static_cast<gp::Float32>(kHzbMipCount - 1u);
         globals.hzbSize[0] = static_cast<gp::Float32>(passData.hzbWidth);
         globals.hzbSize[1] = static_cast<gp::Float32>(passData.hzbHeight);
-        for (gp::UInt32 i = 0u; i < drawCount; ++i)
-        {
-            const SceneMeshDraw& draw = passData.view->draws[i];
-            globals.drawSpheres[i][0] = draw.worldBoundsCenter[0];
-            globals.drawSpheres[i][1] = draw.worldBoundsCenter[1];
-            globals.drawSpheres[i][2] = draw.worldBoundsCenter[2];
-            globals.drawSpheres[i][3] = draw.worldBoundsRadius;
-            globals.drawRanges[i][0] = draw.indexCount;
-            globals.drawRanges[i][1] = draw.firstIndex;
-            globals.drawRanges[i][2] = static_cast<gp::UInt32>(draw.baseVertex);
-        }
 
         ctx.cmdList.setComputePipelineState(pipeline);
         gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
@@ -330,60 +440,40 @@ void DeferredRenderer::addCullingPasses(
         params.setShaderTexture(1u, ctx.resources.getTexture(passData.prevHzb));
         params.setShaderSampler(2u, passData.pointClampSampler);
         params.setUAVParameter(3u, ctx.resources.getUAV(passData.indirectArgs));
+        params.setShaderResourceViewParameter(4u, ctx.resources.getSRV(passData.bounds));
+        params.setShaderResourceViewParameter(5u, ctx.resources.getSRV(passData.instanceData));
         ctx.cmdList.setBatchedShaderParameters(shader, params);
         ctx.cmdList.dispatchComputeShader(getGroupCount(drawCount, 64u), 1u, 1u);
     }
     ));
 
-    // Wave 0: per-draw records of every geometry pass, rewritten in place (staging copy, outside any render pass).
-    RDGBufferHandle drawData{};
-    if (shadedView != nullptr && renderer.m_drawDataBuffer.isValid())
+    // `GeometryPool` vertex streams: written only by uploads outside the graph, so they rest as vertex-stage SRVs and
+    // are imported read-only (no barrier).
+    if (hasGpuScene && shadedView != nullptr)
     {
-        drawData = builder.importExternalBuffer(
-            "SceneDrawData",
-            renderer.m_drawDataBuffer.get(),
-            ResourceAccess::SRVGraphicsNonPixel,
-            ResourceAccess::SRVGraphicsNonPixel
-        );
-        static_cast<void>(builder.addPass<UploadDrawDataPassData>(
-            "UploadDrawData",
-            RDGPassFlags::Copy,
-            [shadedView, drawData](RDGPassBuilder& passBuilder, UploadDrawDataPassData& passData) -> void
+        const GeometryPool& pool = shadedView->resources->getGeometryPool();
+        gp::rhi::resource::Buffer* const positions = pool.getBuffer(GeometryArena::Position);
+        gp::rhi::resource::Buffer* const tangentFrames = pool.getBuffer(GeometryArena::TangentFrame);
+        gp::rhi::resource::Buffer* const uv0 = pool.getBuffer(GeometryArena::UV0);
+        if (positions != nullptr && tangentFrames != nullptr && uv0 != nullptr)
         {
-            static_cast<void>(passBuilder.writeBuffer(drawData, ResourceAccess::CopyDest));
-            passData.view = shadedView;
-            passData.drawData = drawData;
-        },
-            [](const RDGPassExecutionContext& ctx, const UploadDrawDataPassData& passData) -> void
-        {
-            const gp::UInt32 drawCount = getSceneDrawCount(*passData.view);
-            gp::rhi::resource::Buffer* const buffer = ctx.resources.getBuffer(passData.drawData);
-            if (drawCount == 0u || buffer == nullptr)
-            {
-                return;
-            }
-            SceneDrawData* const records = static_cast<SceneDrawData*>(ctx.cmdList.lockBuffer(
-                buffer,
-                0u,
-                drawCount * static_cast<gp::UInt32>(sizeof(SceneDrawData)),
-                gp::rhi::resource::ResourceLockMode::WriteOnly
-            ));
-            if (records == nullptr)
-            {
-                return;
-            }
-            for (gp::UInt32 i = 0u; i < drawCount; ++i)
-            {
-                packSceneDrawData(passData.view->draws[i], records[i]);
-            }
-            ctx.cmdList.unlockBuffer(buffer);
+            culling.positions = builder.importExternalBuffer(
+                "GeometryPool.Position",
+                positions,
+                ResourceAccess::SRVGraphicsNonPixel,
+                ResourceAccess::SRVGraphicsNonPixel
+            );
+            culling.tangentFrames = builder.importExternalBuffer(
+                "GeometryPool.TangentFrame",
+                tangentFrames,
+                ResourceAccess::SRVGraphicsNonPixel,
+                ResourceAccess::SRVGraphicsNonPixel
+            );
+            culling.uv0 = builder.importExternalBuffer(
+                "GeometryPool.UV0", uv0, ResourceAccess::SRVGraphicsNonPixel, ResourceAccess::SRVGraphicsNonPixel
+            );
         }
-        ));
     }
-
-    CullingData& culling = builder.getBlackboard().create<CullingData>();
-    culling.indirectDrawArgs = indirectDrawArgs;
-    culling.drawData = drawData;
 }
 
 void DeferredRenderer::addHZBPasses(
@@ -394,7 +484,7 @@ void DeferredRenderer::addHZBPasses(
     const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
     const DeferredRendererSettings& settings = viewData.settings;
     const PassResources& passResources = viewData.resources;
-    const SceneRenderView* const shadedView = viewData.view;
+    const ShadedView* const shadedView = viewData.view;
     const gp::UInt32 width = viewData.width;
     const gp::UInt32 height = viewData.height;
     const gp::UInt32 hzbWidth = getHzbExtent(width);

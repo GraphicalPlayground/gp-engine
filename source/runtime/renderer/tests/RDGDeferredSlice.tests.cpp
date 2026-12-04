@@ -107,6 +107,8 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     ASSERT_EQ(result.status, gp::rdg::RDGCompileStatus::Success);
     EXPECT_EQ(result.livePassCount, DeferredRenderer::kPassCount) << "The swapchain (or NeverCull) keeps every pass.";
 
+    const gp::rdg::RDGPassHandle sceneUpload = findPass(builder, "SceneUpload");
+    const gp::rdg::RDGPassHandle sceneScatter = findPass(builder, "SceneScatterUpload");
     const gp::rdg::RDGPassHandle instanceCull = findPass(builder, "InstanceCull");
     const gp::rdg::RDGPassHandle shadow0 = findPass(builder, "ShadowCascade0");
     const gp::rdg::RDGPassHandle shadow1 = findPass(builder, "ShadowCascade1");
@@ -128,6 +130,7 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     const gp::rdg::RDGPassHandle bloomDown = findPass(builder, "BloomDownsample");
     const gp::rdg::RDGPassHandle bloomUp = findPass(builder, "BloomUpsample");
     const gp::rdg::RDGPassHandle tonemap = findPass(builder, "Tonemap");
+    ASSERT_TRUE(sceneUpload.isValid() && sceneScatter.isValid());
     ASSERT_TRUE(instanceCull.isValid() && buildHzb.isValid());
     ASSERT_TRUE(shadow0.isValid() && shadow1.isValid() && shadow2.isValid() && shadow3.isValid());
     ASSERT_TRUE(skyIBL.isValid() && depthPrePass.isValid() && gbuffer.isValid() && velocity.isValid());
@@ -142,9 +145,16 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
         EXPECT_TRUE(builder.getPassNode(gbuffer)->colorTargets[slot].isValid()) << "G-buffer MRT slot " << slot;
     }
 
-    // GPU-driven culling + Hi-Z pyramid: InstanceCull runs in Wave 0 on AsyncCompute and feeds indirect draw args to
-    // all shadow cascades, DepthPrePass, GBuffer, and Velocity; BuildHZB runs on AsyncCompute after DepthPrePass.
-    EXPECT_EQ(builder.getPassNode(instanceCull)->waveLevel, 0u);
+    // GPU Scene: the dirty-instance copy feeds the scatter, which writes the persistent buffers InstanceCull reads.
+    EXPECT_EQ(builder.getPassNode(sceneUpload)->waveLevel, 0u);
+    EXPECT_TRUE(builder.getPassDependents(sceneUpload).contains(sceneScatter.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(sceneScatter).contains(instanceCull.getIndex()));
+
+    // GPU-driven culling + Hi-Z pyramid: InstanceCull runs right after the scatter on AsyncCompute and feeds indirect
+    // draw args to all shadow cascades, DepthPrePass, GBuffer, and Velocity; BuildHZB runs on AsyncCompute after
+    // DepthPrePass.
+    const gp::UInt32 cullWave = builder.getPassNode(instanceCull)->waveLevel;
+    EXPECT_EQ(cullWave, builder.getPassNode(sceneScatter)->waveLevel + 1u);
     EXPECT_NE(
         builder.getPassNode(instanceCull)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None
     );
@@ -155,10 +165,10 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     EXPECT_TRUE(builder.getPassDependents(depthPrePass).contains(buildHzb.getIndex()));
     EXPECT_TRUE(builder.findTextureByName("HZB").isValid());
 
-    // Feature 1: All four shadow cascades are independent Wave-1 views fed by InstanceCull and feeding lighting.
+    // Feature 1: All four shadow cascades are independent views one wave after InstanceCull, feeding lighting.
     for (const gp::rdg::RDGPassHandle cascade: { shadow0, shadow1, shadow2, shadow3 })
     {
-        EXPECT_EQ(builder.getPassNode(cascade)->waveLevel, 1u);
+        EXPECT_EQ(builder.getPassNode(cascade)->waveLevel, cullWave + 1u);
         EXPECT_TRUE(builder.getPassDependents(instanceCull).contains(cascade.getIndex()));
         EXPECT_TRUE(builder.getPassDependents(cascade).contains(lighting.getIndex()));
     }
