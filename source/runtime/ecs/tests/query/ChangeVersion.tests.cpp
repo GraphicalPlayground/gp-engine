@@ -118,4 +118,50 @@ TEST(ChangeVersionTest, ChunkViewWriteMarksOnlyItsColumn)
     EXPECT_EQ(transformChunks, 0u);
 }
 
+TEST(ChangeVersionTest, ChunkViewReportsPresenceAndColumnVersions)
+{
+    World world;
+    const Entity entity = world.create();
+    world.add(entity, Transform{});
+    const ChangeVersion created = world.getVersion();
+
+    world.incrementVersion();
+    world.getMutable<Transform>(entity)->x = 1.0f;
+
+    Query query = world.query<With<Transform>>();
+    UInt32 visited = 0u;
+    query.forEachChunk(
+        [&visited, &world, created](ChunkView& chunk) -> void
+    {
+        ++visited;
+        EXPECT_TRUE(chunk.has<Transform>());
+        EXPECT_FALSE(chunk.has<Tint>());
+        EXPECT_EQ(chunk.getColumnVersion<Transform>(), world.getVersion());
+        EXPECT_NE(chunk.getColumnVersion<Transform>(), created);
+    }
+    );
+    EXPECT_EQ(visited, 1u);
+}
+
+TEST(ChangeVersionTest, PerSystemVersionBumpSeesWritesMadeLaterInTheSameFrame)
+{
+    World world;
+    const Entity entity = world.create();
+    world.add(entity, Transform{});
+    Query consumer = world.query<Changed<Transform>>();
+
+    // Frame 1: the consumer runs first, then a writer system. Each system update bumps the version.
+    world.incrementVersion();
+    ChangeVersion lastSeen = 0u;
+    EXPECT_EQ(syncChangedTransforms(consumer, lastSeen, world), 1u);
+    world.incrementVersion();
+    world.getMutable<Transform>(entity)->x = 5.0f;
+
+    // Frame 2: the consumer must see the writer's frame-1 write.
+    world.incrementVersion();
+    EXPECT_EQ(syncChangedTransforms(consumer, lastSeen, world), 1u);
+    world.incrementVersion();
+    EXPECT_EQ(syncChangedTransforms(consumer, lastSeen, world), 0u);
+}
+
 }   // namespace gp::ecs::tests
