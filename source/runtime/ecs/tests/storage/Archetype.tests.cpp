@@ -176,6 +176,7 @@ TEST_F(ArchetypeTest, FindColumnResolvesSignatureComponentsOnly)
     EXPECT_EQ(archetype.findColumn(m_velocity), 0u);
     EXPECT_EQ(archetype.findColumn(m_health), 1u);
     EXPECT_EQ(archetype.findColumn(m_position), Archetype::kInvalidColumn);
+    EXPECT_EQ(archetype.findColumn(kInvalidComponentId), Archetype::kInvalidColumn) << "Out-of-range id is safe.";
 }
 
 TEST_F(ArchetypeTest, SwapRemoveKeepsEntityRowMappingConsistent)
