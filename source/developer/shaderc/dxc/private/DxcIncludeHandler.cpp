@@ -137,10 +137,18 @@ HRESULT STDMETHODCALLTYPE DxcIncludeHandler::LoadSource(LPCWSTR pFilename, IDxcB
         requestedView = gp::StringView(requestedView.data() + 2u, requestedView.size() - 2u);
     }
 
+    // On Windows DXC also rewrites a mount-absolute include (`/Engine/RenderCore/X.hlsli`) to
+    // `.\Engine\RenderCore\...`, so the leading slash is lost: try the includer-relative path first, then the same path
+    // from the virtual root.
     ShaderIncludeFile resolved{};
     if (!m_resolver->resolveInclude(requestedView, m_rootVirtualPath.view(), resolved))
     {
-        return E_FAIL;
+        gp::String absolutePath("/");
+        absolutePath.append(requestedView);
+        if (!m_resolver->resolveInclude(absolutePath.view(), m_rootVirtualPath.view(), resolved))
+        {
+            return E_FAIL;
+        }
     }
 
     recordDependencyUnique(m_dependencies, resolved);
