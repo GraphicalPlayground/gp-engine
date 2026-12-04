@@ -14,6 +14,7 @@
 #include "pipeline/PipelineEnums.hpp"   // IWYU pragma: keep
 #include "RDGBuilder.hpp"
 #include "RDGResourceResolver.hpp"
+#include "resources/GpuResourceManager.hpp"
 #include "shaders/PixelShader.hpp"
 #include "shaders/ShaderParameters.hpp"
 #include "shaders/VertexShader.hpp"
@@ -39,9 +40,12 @@ struct VelocityViewGlobals
     gp::Float32 prevUnjitteredViewProj[16];
 };
 
-/// @brief Resource index of `gDrawData` in the vertex stages: second descriptor of the set, after `$Globals`.
+/// @brief Resource index of `gSceneMaterials` in the vertex stages: second descriptor of the set, after `$Globals`.
 /// @note Resource indices count descriptors in binding order within a stage's set; they are not binding numbers.
-constexpr gp::UInt32 kDrawDataIndex = 1u;
+constexpr gp::UInt32 kSceneMaterialsIndex = 1u;
+
+/// @brief Resource index of `gVertexPositions` in the vertex stages, right after `gSceneMaterials`.
+constexpr gp::UInt32 kVertexPositionsIndex = 2u;
 
 /// @brief Resource index of `gMaterialSampler` in the pixel stages, the only descriptor of their set (binding 2).
 constexpr gp::UInt32 kMaterialSamplerIndex = 0u;
@@ -50,36 +54,69 @@ constexpr gp::UInt32 kMaterialSamplerIndex = 0u;
 struct VelocityPassData
 {
     PassResources resources{};
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
     VelocityViewGlobals globals{};
     PipelineHandle pipeline{};
     ShaderAssetHandle vertexShader{};
     ShaderAssetHandle pixelShader{};
     gp::rhi::pipeline::SamplerState* sampler{ nullptr };
     RDGBufferHandle indirectArgs{};
-    RDGSRVHandle drawData{};
+    SceneGeometryViews geometry{};
     gp::UInt32 width{ 0u };
     gp::UInt32 height{ 0u };
 };
 
+/// @brief Sets the vertex-stage resources of a scene vertex shader: GPU Scene buffers and vertex streams.
+/// @details Resource indices follow binding order among the descriptors a stage keeps (`SceneDrawData.hlsli`), so a
+///          shader that skips the tangent frames (`Velocity.hlsl`) sees every later buffer one slot earlier, only
+///          `Velocity.hlsl` keeps `gPrevWorldFromLocal`, and `gInstanceData` always comes last.
+/// @param[in,out] params Vertex-stage parameters.
+/// @param[in] ctx Execution context resolving the views.
+/// @param[in] views Views of the pass.
+/// @param[in] isVelocity True for `Velocity.hlsl` (no tangent frames, previous transforms).
+void setSceneGeometryParameters(
+    gp::rhi::shader::BatchedShaderParameters& params,
+    const RDGPassExecutionContext& ctx,
+    const SceneGeometryViews& views,
+    const bool isVelocity
+) noexcept
+{
+    gp::UInt32 index = kVertexPositionsIndex;
+    params.setShaderResourceViewParameter(kSceneMaterialsIndex, ctx.resources.getSRV(views.materials));
+    params.setShaderResourceViewParameter(index++, ctx.resources.getSRV(views.positions));
+    if (!isVelocity)
+    {
+        params.setShaderResourceViewParameter(index++, ctx.resources.getSRV(views.tangentFrames));
+    }
+    params.setShaderResourceViewParameter(index++, ctx.resources.getSRV(views.uv0));
+    params.setShaderResourceViewParameter(index++, ctx.resources.getSRV(views.worldFromLocal));
+    if (isVelocity)
+    {
+        params.setShaderResourceViewParameter(index++, ctx.resources.getSRV(views.prevWorldFromLocal));
+    }
+    params.setShaderResourceViewParameter(index, ctx.resources.getSRV(views.instanceData));
+}
+
 /// @brief Records every draw of `view` against the bound pipeline.
-/// @details When all draws share one vertex and one index buffer, the culled draws go out as a single multi-draw
-///          indirect call; otherwise each takes its own indirect record. Draws past `kMaxCulledDraws` are not culled
-///          and draw directly. In every path the draw's first instance is its draw index, which the vertex stage reads
-///          back as `BaseInstance` to fetch its `SceneDrawData`.
+/// @details No vertex buffer is bound: the vertex stage pulls from the `GeometryPool` streams, so only the pool's
+///          `Index32` buffer feeds the input assembler, with mesh-local indices and a base vertex of 0. The culled
+///          draws go out as one multi-draw indirect call; draws past `kMaxCulledDraws` are not culled and draw
+///          directly. In every path the draw's first instance is its draw index, which the vertex stage reads back as
+///          `BaseInstance` to fetch its GPU Scene instance.
 /// @param[in,out] cmdList Command list inside the pass's render pass.
 /// @param[in] view Shaded view.
 /// @param[in] indirectArgs Culled `DrawIndexedIndirectParameters`; null draws everything directly.
 /// @param[in] indirectBaseSlot First record of this pass's view in `indirectArgs`.
 void submitSceneDraws(
     gp::rhi::command::CommandList& cmdList,
-    const SceneRenderView& view,
+    const ShadedView& view,
     gp::rhi::resource::Buffer* const indirectArgs,
     const gp::UInt32 indirectBaseSlot
 ) noexcept
 {
     const gp::UInt32 drawCount = getSceneDrawCount(view);
-    if (drawCount == 0u)
+    gp::rhi::resource::Buffer* const indexBuffer = view.resources->getGeometryPool().getBuffer(GeometryArena::Index32);
+    if (drawCount == 0u || indexBuffer == nullptr)
     {
         return;
     }
@@ -90,49 +127,20 @@ void submitSceneDraws(
                                        ? drawCount
                                        : DeferredRenderer::kMaxCulledDraws;
 
-    const SceneMeshDraw& firstDraw = view.draws[0];
-    bool sharesGeometry = true;
-    for (gp::UInt32 drawIndex = 1u; drawIndex < drawCount && sharesGeometry; ++drawIndex)
+    if (culledCount > 0u)
     {
-        const SceneMeshDraw& draw = view.draws[drawIndex];
-        sharesGeometry = (draw.vertexBuffer == firstDraw.vertexBuffer) && (draw.indexBuffer == firstDraw.indexBuffer);
+        cmdList.multiDrawIndexedPrimitiveIndirect(
+            indexBuffer, indirectArgs, indirectBaseSlot * kIndirectStride, nullptr, 0u, culledCount
+        );
     }
-
-    gp::UInt32 nextDraw = 0u;
-    if (sharesGeometry)
+    for (gp::UInt32 drawIndex = culledCount; drawIndex < drawCount; ++drawIndex)
     {
-        cmdList.setStreamSource(0u, firstDraw.vertexBuffer, 0u);
-        if (culledCount > 0u)
+        const GpuSceneInstanceData& instance = view.gpuScene->getInstance(drawIndex).instanceData;
+        if (instance.indexCount >= 3u)
         {
-            cmdList.multiDrawIndexedPrimitiveIndirect(
-                firstDraw.indexBuffer, indirectArgs, indirectBaseSlot * kIndirectStride, nullptr, 0u, culledCount
-            );
-            nextDraw = culledCount;
-        }
-    }
-    for (gp::UInt32 drawIndex = nextDraw; drawIndex < drawCount; ++drawIndex)
-    {
-        const SceneMeshDraw& draw = view.draws[drawIndex];
-        if (!sharesGeometry)
-        {
-            cmdList.setStreamSource(0u, draw.vertexBuffer, 0u);
-        }
-        if (drawIndex < culledCount)
-        {
-            cmdList.drawIndexedPrimitiveIndirect(
-                draw.indexBuffer, indirectArgs, (indirectBaseSlot + drawIndex) * kIndirectStride
-            );
-        }
-        else
-        {
+            // shortcut: `numVertices` is only a range hint the RHI ignores here; the GPU mesh table (`RND-703`) has it.
             cmdList.drawIndexedPrimitive(
-                draw.indexBuffer,
-                draw.baseVertex,
-                drawIndex,
-                draw.vertexCount,
-                draw.firstIndex,
-                draw.indexCount / 3u,
-                1u
+                indexBuffer, 0, drawIndex, instance.indexCount, instance.firstIndex, instance.indexCount / 3u, 1u
             );
         }
     }
@@ -148,7 +156,7 @@ void drawSceneVelocity(const RDGPassExecutionContext& ctx, const VelocityPassDat
         data.resources.shaders->getShaderAs<gp::rhi::shader::VertexShader>(data.vertexShader);
     gp::rhi::shader::PixelShader* const pixelShader =
         data.resources.shaders->getShaderAs<gp::rhi::shader::PixelShader>(data.pixelShader);
-    if (pipeline == nullptr || vertexShader == nullptr || pixelShader == nullptr || !data.drawData.isValid())
+    if (pipeline == nullptr || vertexShader == nullptr || pixelShader == nullptr || !data.geometry.isValid())
     {
         return;
     }
@@ -160,7 +168,7 @@ void drawSceneVelocity(const RDGPassExecutionContext& ctx, const VelocityPassDat
 
     gp::rhi::shader::BatchedShaderParameters& vertexParams = cmdList.getScratchShaderParameters();
     vertexParams.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(data.globals)), &data.globals);
-    vertexParams.setShaderResourceViewParameter(kDrawDataIndex, ctx.resources.getSRV(data.drawData));
+    setSceneGeometryParameters(vertexParams, ctx, data.geometry, true);
     cmdList.setBatchedShaderParameters(vertexShader, vertexParams);
 
     gp::rhi::shader::BatchedShaderParameters& pixelParams = cmdList.getScratchShaderParameters();
@@ -183,7 +191,7 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
         data.resources.shaders->getShaderAs<gp::rhi::shader::VertexShader>(data.vertexShader);
     gp::rhi::shader::PixelShader* const pixelShader =
         data.resources.shaders->getShaderAs<gp::rhi::shader::PixelShader>(data.pixelShader);
-    if (pipeline == nullptr || vertexShader == nullptr || pixelShader == nullptr || !data.drawData.isValid())
+    if (pipeline == nullptr || vertexShader == nullptr || pixelShader == nullptr || !data.geometry.isValid())
     {
         return;
     }
@@ -197,7 +205,7 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
     std::memcpy(globals.viewProj, data.viewProjection, sizeof(globals.viewProj));
     gp::rhi::shader::BatchedShaderParameters& vertexParams = cmdList.getScratchShaderParameters();
     vertexParams.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
-    vertexParams.setShaderResourceViewParameter(kDrawDataIndex, ctx.resources.getSRV(data.drawData));
+    setSceneGeometryParameters(vertexParams, ctx, data.geometry, false);
     cmdList.setBatchedShaderParameters(vertexShader, vertexParams);
 
     gp::rhi::shader::BatchedShaderParameters& pixelParams = cmdList.getScratchShaderParameters();
@@ -212,16 +220,39 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
     );
 }
 
-RDGSRVHandle readSceneDrawData(RDGPassBuilder& passBuilder, const RDGBufferHandle drawData) noexcept
+SceneGeometryViews readSceneGeometry(RDGPassBuilder& passBuilder, const CullingData& culling) noexcept
 {
-    if (!drawData.isValid())
+    SceneGeometryViews views{};
+    if (!culling.positions.isValid() || !culling.tangentFrames.isValid() || !culling.uv0.isValid())
     {
-        return RDGSRVHandle{};
+        return views;
     }
-    static_cast<void>(passBuilder.readBuffer(drawData, ResourceAccess::SRVGraphicsNonPixel));
-    return passBuilder.createSRV(
-        drawData, makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(SceneDrawData)), kMaxSceneDraws)
-    );
+    const GpuSceneBuffer sceneBuffers[4] = { GpuSceneBuffer::Materials,
+                                             GpuSceneBuffer::WorldFromLocal,
+                                             GpuSceneBuffer::PrevWorldFromLocal,
+                                             GpuSceneBuffer::InstanceData };
+    RDGSRVHandle* const sceneViews[4] = {
+        &views.materials, &views.worldFromLocal, &views.prevWorldFromLocal, &views.instanceData
+    };
+    for (gp::UInt32 i = 0u; i < 4u; ++i)
+    {
+        const RDGBufferHandle buffer = culling.getGpuScene(sceneBuffers[i]);
+        static_cast<void>(passBuilder.readBuffer(buffer, ResourceAccess::SRVGraphicsNonPixel));
+        *sceneViews[i] = passBuilder.createSRV(
+            buffer, makeStructuredBufferSRVDesc(GpuScene::getStride(sceneBuffers[i]), GpuScene::kCapacity)
+        );
+    }
+
+    const gp::rhi::view::ViewDesc rawDesc =
+        gp::rhi::view::ViewDesc::createBufferSRV().setType(gp::rhi::view::BufferViewType::Raw).asViewDesc();
+    const RDGBufferHandle streams[3] = { culling.positions, culling.tangentFrames, culling.uv0 };
+    RDGSRVHandle* const outViews[3] = { &views.positions, &views.tangentFrames, &views.uv0 };
+    for (gp::UInt32 i = 0u; i < 3u; ++i)
+    {
+        static_cast<void>(passBuilder.readBuffer(streams[i], ResourceAccess::SRVGraphicsNonPixel));
+        *outViews[i] = passBuilder.createSRV(streams[i], rawDesc);
+    }
+    return views;
 }
 
 }   // namespace gp::renderer::deferred
@@ -239,7 +270,7 @@ void DeferredRenderer::addGeometryPasses(
     const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
     const DeferredRendererSettings& settings = viewData.settings;
     const PassResources& passResources = viewData.resources;
-    const SceneRenderView* const shadedView = viewData.view;
+    const ShadedView* const shadedView = viewData.view;
     const gp::UInt32 width = viewData.width;
     const gp::UInt32 height = viewData.height;
     const gp::UInt32 fill = viewData.fill;
@@ -247,7 +278,6 @@ void DeferredRenderer::addGeometryPasses(
     const gp::Float32(&prevUnjitteredVP)[16] = viewData.prevUnjitteredViewProj;
     const CullingData& culling = builder.getBlackboard().get<CullingData>();
     const RDGBufferHandle indirectDrawArgs = culling.indirectDrawArgs;
-    const RDGBufferHandle drawData = culling.drawData;
 
     const gp::rhi::resource::TextureDesc depthDesc =
         TextureCreateDesc::create2D(
@@ -285,7 +315,7 @@ void DeferredRenderer::addGeometryPasses(
     static_cast<void>(builder.addPass<GeometryPassData>(
         "DepthPrePass",
         RDGPassFlags::Raster,
-        [sceneDepth, indirectDrawArgs, drawData, &depthPassData](
+        [sceneDepth, indirectDrawArgs, &culling, &depthPassData](
             RDGPassBuilder& passBuilder, GeometryPassData& passData
         ) -> void
     {
@@ -299,7 +329,7 @@ void DeferredRenderer::addGeometryPasses(
             gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop
         ));
         passData = depthPassData;
-        passData.drawData = readSceneDrawData(passBuilder, drawData);
+        passData.geometry = readSceneGeometry(passBuilder, culling);
     },
         [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
     {
@@ -318,7 +348,7 @@ void DeferredRenderer::addGeometryPasses(
     static_cast<void>(builder.addPass<GeometryPassData>(
         "GBuffer",
         RDGPassFlags::Raster,
-        [sceneDepth, gbufferA, gbufferB, gbufferC, gbufferD, indirectDrawArgs, drawData, &gbufferPassData](
+        [sceneDepth, gbufferA, gbufferB, gbufferC, gbufferD, indirectDrawArgs, &culling, &gbufferPassData](
             RDGPassBuilder& passBuilder, GeometryPassData& passData
         ) -> void
     {
@@ -344,7 +374,7 @@ void DeferredRenderer::addGeometryPasses(
             gp::rhi::resource::ExclusiveDepthStencil::kDepthReadStencilNop
         ));
         passData = gbufferPassData;
-        passData.drawData = readSceneDrawData(passBuilder, drawData);
+        passData.geometry = readSceneGeometry(passBuilder, culling);
     },
         [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
     {
@@ -381,7 +411,7 @@ void DeferredRenderer::addGeometryPasses(
     static_cast<void>(builder.addPass<VelocityPassData>(
         "Velocity",
         RDGPassFlags::Raster,
-        [sceneDepth, velocityBuffer, indirectDrawArgs, drawData, &velocityData](
+        [sceneDepth, velocityBuffer, indirectDrawArgs, &culling, &velocityData](
             RDGPassBuilder& passBuilder, VelocityPassData& passData
         ) -> void
     {
@@ -398,7 +428,7 @@ void DeferredRenderer::addGeometryPasses(
             gp::rhi::resource::ExclusiveDepthStencil::kDepthReadStencilNop
         ));
         passData = velocityData;
-        passData.drawData = readSceneDrawData(passBuilder, drawData);
+        passData.geometry = readSceneGeometry(passBuilder, culling);
     },
         [](const RDGPassExecutionContext& ctx, const VelocityPassData& passData) -> void
     {
