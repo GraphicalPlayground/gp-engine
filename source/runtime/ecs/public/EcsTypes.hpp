@@ -31,6 +31,18 @@ using ArchetypeId = UInt32;
 /// @details A consumer remembers the last version it processed and skips every column whose version is not newer.
 using ChangeVersion = UInt32;
 
+/// @brief Compares change versions in a wrap-safe way.
+/// @details A `UInt32` world version incremented ten times per frame at 60 Hz wraps after about 83 days, which a
+///          dedicated server reaches. Comparing the signed difference stays correct across the wrap as long as the two
+///          versions are less than 2^31 apart. Version 0 means "never": a `reference` of 0 accepts every version.
+/// @param[in] version Version being tested (usually a column version).
+/// @param[in] reference Version it is compared against (usually the consumer's last seen version).
+/// @return True if `version` is more recent than `reference`.
+[[nodiscard]] constexpr bool isVersionNewer(const ChangeVersion version, const ChangeVersion reference) noexcept
+{
+    return reference == 0u || (version != 0u && static_cast<Int32>(version - reference) > 0);
+}
+
 /// @brief Maximum number of distinct component types per registry; the width of a `ComponentSet`.
 inline constexpr UInt32 kMaxComponents = 256u;
 
