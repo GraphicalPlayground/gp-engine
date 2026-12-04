@@ -420,4 +420,64 @@ TEST(VulkanDeviceTest, LiveDeviceCreationAndFormatSetupWhenDriverAvailable)
     VulkanLoader::freeLibrary();
 }
 
+TEST(VulkanDeviceTest, CookedTextureFormatsAreSupportedWhenTheirFeatureIsEnabled)
+{
+    // The texture cooker emits BC4/5/6H/7 for desktop and ASTC 4x4/6x6 for mobile. The feature bit is the promise
+    // that every format of its family is sampleable, so the format table must agree with it.
+    if (!VulkanLoader::loadLibrary())
+    {
+        GTEST_SKIP() << "Vulkan loader library not available on this host.";
+    }
+
+    VulkanInstance instance;
+    VulkanInstanceCreateDesc instDesc{};
+    instDesc.applicationName = "VulkanCookedFormatTest";
+    instDesc.allowRetryWithoutLayers = true;
+    instDesc.allowMissingSurfaceFunctions = true;
+    instDesc.enableDebugCallbacks = false;
+    if (!instance.initialize(instDesc))
+    {
+        VulkanLoader::freeLibrary();
+        GTEST_SKIP() << "No Vulkan ICD available on this host.";
+    }
+
+    VulkanPhysicalDeviceInfo gpuInfo{};
+    const VkPhysicalDevice physicalDevice =
+        selectPhysicalDevice(instance.getHandle(), instance.getApiVersion(), gpuInfo);
+    if (physicalDevice == VK_NULL_HANDLE)
+    {
+        instance.shutdown();
+        VulkanLoader::freeLibrary();
+        GTEST_SKIP() << "No compatible Vulkan physical device available on this host.";
+    }
+
+    VulkanDevice device(instance.getHandle(), physicalDevice, instance.getApiVersion(), false);
+    ASSERT_TRUE(device.initialize(false));
+    const VkPhysicalDeviceFeatures& features = device.getFeatures().getCore10();
+    const VulkanFormatSupportTable& formats = device.getFormatSupportTable();
+    const auto isSupported = [&formats](const PixelFormat format) -> bool
+    {
+        return formats.supported[static_cast<gp::USize>(format)];
+    };
+
+    if (features.textureCompressionBC == VK_TRUE)
+    {
+        EXPECT_TRUE(isSupported(PixelFormat::BC4_UNorm));
+        EXPECT_TRUE(isSupported(PixelFormat::BC5_UNorm));
+        EXPECT_TRUE(isSupported(PixelFormat::BC6H_UFloat));
+        EXPECT_TRUE(isSupported(PixelFormat::BC7_UNorm));
+    }
+    if (features.textureCompressionASTC_LDR == VK_TRUE)
+    {
+        EXPECT_TRUE(isSupported(PixelFormat::ASTC_4x4_UNorm));
+        EXPECT_TRUE(isSupported(PixelFormat::ASTC_6x6_UNorm));
+    }
+    EXPECT_TRUE(features.textureCompressionBC == VK_TRUE || features.textureCompressionASTC_LDR == VK_TRUE)
+        << "Device supports neither cooked block-compression family.";
+
+    device.destroy();
+    instance.shutdown();
+    VulkanLoader::freeLibrary();
+}
+
 }   // namespace gp::rhi::vulkan::tests
