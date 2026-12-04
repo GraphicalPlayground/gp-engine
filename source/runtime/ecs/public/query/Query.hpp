@@ -106,7 +106,7 @@ private:
         for (UInt32 mask = match.changedColumnMask; mask != 0u; mask &= mask - 1u)
         {
             const UInt32 column = gp::math::countTrailingZeros(mask);
-            if (chunk.columnVersions[column] > lastSeenVersion)
+            if (isVersionNewer(chunk.columnVersions[column], lastSeenVersion))
             {
                 return true;
             }
