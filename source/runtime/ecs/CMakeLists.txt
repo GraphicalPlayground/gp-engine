@@ -5,5 +5,7 @@
 include(gp-build-tool)
 
 gpStartModule(ecs)
+  gpEnableTests()
+
   gpAddDependency(PUBLIC core)
 gpEndModule()
