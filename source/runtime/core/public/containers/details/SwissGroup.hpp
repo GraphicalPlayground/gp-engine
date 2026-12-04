@@ -324,6 +324,19 @@ private:
 using SwissGroup = SwissGroupPortable;
 #endif
 
+/// @brief Issues a non-faulting read prefetch hint for the cache line containing @p address.
+/// @param[in] address Memory address to prefetch into L1/L2 cache.
+GP_FORCEINLINE_HINT void swissPrefetchRead(const void* const address) noexcept
+{
+#if GP_SWISS_USE_SSE2
+    _mm_prefetch(static_cast<const char*>(address), _MM_HINT_T0);
+#elif defined(__clang__) || defined(__GNUC__)
+    __builtin_prefetch(address, 0, 3);
+#else
+    (void)address;
+#endif
+}
+
 /// @brief Shared static sentinel control group pointed to by all default-constructed (empty) SwissTables.
 alignas(SwissGroup::kWidth) inline constexpr SwissCtrl kSwissEmptyGroup[SwissGroup::kWidth + 1u] = {
     kSwissCtrlSentinel, kSwissCtrlEmpty, kSwissCtrlEmpty, kSwissCtrlEmpty,
