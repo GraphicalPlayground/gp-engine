@@ -1,0 +1,251 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#include "memory/allocators/OffsetAllocator.hpp"
+#include <gtest/gtest.h>
+#include <iterator>
+#include <map>
+#include <random>
+#include <vector>
+
+namespace gp::memory::tests
+{
+
+namespace
+{
+
+// Power-of-two sizes are exactly representable by the allocator's bins, so the whole range is allocatable.
+constexpr UInt32 kRangeSize = 1024u;
+constexpr UInt32 kMaxAllocations = 256u;
+
+/// @brief Returns the largest gap between live allocations of a reference model.
+UInt32 largestGap(const std::map<UInt32, UInt32>& liveRanges, const UInt32 rangeSize)
+{
+    UInt32 largest = 0u;
+    UInt32 cursor = 0u;
+    for (const std::pair<const UInt32, UInt32>& range: liveRanges)
+    {
+        largest = range.first - cursor > largest ? range.first - cursor : largest;
+        cursor = range.first + range.second;
+    }
+    return rangeSize - cursor > largest ? rangeSize - cursor : largest;
+}
+
+}   // namespace
+
+TEST(OffsetAllocatorTest, FreshAllocatorReportsWholeRangeFree)
+{
+    const OffsetAllocator allocator(kRangeSize, kMaxAllocations);
+    const OffsetAllocatorStorageReport report = allocator.storageReport();
+
+    EXPECT_EQ(allocator.getSize(), kRangeSize);
+    EXPECT_EQ(report.totalFreeSpace, kRangeSize);
+    EXPECT_EQ(report.largestFreeRegion, kRangeSize);
+}
+
+TEST(OffsetAllocatorTest, SequentialAllocationsArePacked)
+{
+    OffsetAllocator allocator(kRangeSize, kMaxAllocations);
+
+    const OffsetAllocation first = allocator.allocate(100u);
+    const OffsetAllocation second = allocator.allocate(28u);
+    const OffsetAllocation third = allocator.allocate(1u);
+
+    ASSERT_TRUE(first.isValid());
+    ASSERT_TRUE(second.isValid());
+    ASSERT_TRUE(third.isValid());
+    EXPECT_EQ(first.offset, 0u);
+    EXPECT_EQ(second.offset, 100u);
+    EXPECT_EQ(third.offset, 128u);
+    EXPECT_EQ(allocator.storageReport().totalFreeSpace, kRangeSize - 129u);
+}
+
+TEST(OffsetAllocatorTest, ZeroSizeAndInvalidFreeAreRejected)
+{
+    OffsetAllocator allocator(kRangeSize, kMaxAllocations);
+
+    EXPECT_FALSE(allocator.allocate(0u).isValid());
+
+    allocator.free(OffsetAllocation{});
+
+    EXPECT_EQ(allocator.storageReport().totalFreeSpace, kRangeSize);
+}
+
+TEST(OffsetAllocatorTest, ExhaustionBySpace)
+{
+    OffsetAllocator allocator(kRangeSize, kMaxAllocations);
+
+    const OffsetAllocation whole = allocator.allocate(kRangeSize);
+    ASSERT_TRUE(whole.isValid());
+    EXPECT_EQ(whole.offset, 0u);
+    EXPECT_FALSE(allocator.allocate(1u).isValid());
+    EXPECT_EQ(allocator.storageReport().totalFreeSpace, 0u);
+    EXPECT_EQ(allocator.storageReport().largestFreeRegion, 0u);
+
+    allocator.free(whole);
+
+    EXPECT_TRUE(allocator.allocate(kRangeSize).isValid());
+}
+
+TEST(OffsetAllocatorTest, ExhaustionByNodeBudget)
+{
+    constexpr UInt32 kNodeBudget = 4u;
+    OffsetAllocator allocator(kRangeSize, kNodeBudget);
+
+    // Each split keeps one node for the free tail, so `budget - 1` allocations fit.
+    std::vector<OffsetAllocation> allocations;
+    for (UInt32 index = 0u; index < kNodeBudget - 1u; ++index)
+    {
+        allocations.push_back(allocator.allocate(1u));
+        ASSERT_TRUE(allocations.back().isValid());
+    }
+    EXPECT_FALSE(allocator.allocate(1u).isValid());
+    EXPECT_EQ(allocator.storageReport().largestFreeRegion, 0u);
+
+    allocator.free(allocations.back());
+
+    EXPECT_TRUE(allocator.allocate(1u).isValid());
+}
+
+TEST(OffsetAllocatorTest, FragmentationLimitsLargestRegion)
+{
+    constexpr UInt32 kBlockSize = 64u;
+    constexpr UInt32 kBlockCount = kRangeSize / kBlockSize;
+    OffsetAllocator allocator(kRangeSize, kMaxAllocations);
+
+    std::vector<OffsetAllocation> blocks;
+    for (UInt32 index = 0u; index < kBlockCount; ++index)
+    {
+        blocks.push_back(allocator.allocate(kBlockSize));
+        ASSERT_TRUE(blocks.back().isValid());
+    }
+    for (UInt32 index = 0u; index < kBlockCount; index += 2u)
+    {
+        allocator.free(blocks[index]);
+    }
+
+    const OffsetAllocatorStorageReport report = allocator.storageReport();
+    EXPECT_EQ(report.totalFreeSpace, kRangeSize / 2u);
+    EXPECT_EQ(report.largestFreeRegion, kBlockSize);
+    EXPECT_FALSE(allocator.allocate(kBlockSize * 2u).isValid());
+
+    const OffsetAllocation refill = allocator.allocate(kBlockSize);
+    ASSERT_TRUE(refill.isValid());
+    EXPECT_EQ(refill.offset % (kBlockSize * 2u), 0u);
+}
+
+TEST(OffsetAllocatorTest, CoalescingRestoresWholeRangeInAnyFreeOrder)
+{
+    OffsetAllocator allocator(kRangeSize, kMaxAllocations);
+
+    const OffsetAllocation left = allocator.allocate(256u);
+    const OffsetAllocation middle = allocator.allocate(256u);
+    const OffsetAllocation right = allocator.allocate(512u);
+    ASSERT_TRUE(left.isValid());
+    ASSERT_TRUE(middle.isValid());
+    ASSERT_TRUE(right.isValid());
+
+    // Free both ends first so the middle merges with a free neighbor on each side.
+    allocator.free(left);
+    allocator.free(right);
+    EXPECT_EQ(allocator.storageReport().largestFreeRegion, 512u);
+    allocator.free(middle);
+
+    const OffsetAllocatorStorageReport report = allocator.storageReport();
+    EXPECT_EQ(report.totalFreeSpace, kRangeSize);
+    EXPECT_EQ(report.largestFreeRegion, kRangeSize);
+
+    const OffsetAllocation whole = allocator.allocate(kRangeSize);
+    ASSERT_TRUE(whole.isValid());
+    EXPECT_EQ(whole.offset, 0u);
+}
+
+TEST(OffsetAllocatorTest, ResetReleasesEverything)
+{
+    OffsetAllocator allocator(kRangeSize, kMaxAllocations);
+    for (UInt32 index = 0u; index < 10u; ++index)
+    {
+        ASSERT_TRUE(allocator.allocate(50u).isValid());
+    }
+
+    allocator.reset();
+
+    EXPECT_EQ(allocator.storageReport().totalFreeSpace, kRangeSize);
+    EXPECT_EQ(allocator.allocate(kRangeSize).offset, 0u);
+}
+
+TEST(OffsetAllocatorTest, RandomOperationsMatchReferenceModel)
+{
+    constexpr UInt32 kRandomRangeSize = 1u << 16u;
+    constexpr UInt32 kOperationCount = 10000u;
+    constexpr UInt32 kMaxRequestSize = 2048u;
+
+    OffsetAllocator allocator(kRandomRangeSize, 4096u);
+    std::mt19937 random(0x6A09E667u);
+    std::map<UInt32, UInt32> liveRanges;   // offset -> size
+    std::vector<OffsetAllocation> liveAllocations;
+    UInt32 liveSize = 0u;
+    UInt32 failedAllocations = 0u;
+
+    for (UInt32 operation = 0u; operation < kOperationCount; ++operation)
+    {
+        const bool shouldAllocate = liveAllocations.empty() || (random() % 100u) < 55u;
+        if (shouldAllocate)
+        {
+            const UInt32 size = 1u + random() % kMaxRequestSize;
+            const OffsetAllocation allocation = allocator.allocate(size);
+            if (!allocation.isValid())
+            {
+                // Bin rounding costs at most ~25%, so a failure with a gap twice the request is a real bug.
+                ++failedAllocations;
+                ASSERT_LT(largestGap(liveRanges, kRandomRangeSize), size * 2u) << "operation " << operation;
+                continue;
+            }
+
+            ASSERT_LE(allocation.offset + size, kRandomRangeSize);
+            const std::map<UInt32, UInt32>::const_iterator next = liveRanges.lower_bound(allocation.offset);
+            if (next != liveRanges.end())
+            {
+                ASSERT_GE(next->first, allocation.offset + size) << "overlaps next range";
+            }
+            if (next != liveRanges.begin())
+            {
+                const std::map<UInt32, UInt32>::const_iterator prev = std::prev(next);
+                ASSERT_LE(prev->first + prev->second, allocation.offset) << "overlaps previous range";
+            }
+
+            liveRanges.emplace(allocation.offset, size);
+            liveAllocations.push_back(allocation);
+            liveSize += size;
+        }
+        else
+        {
+            const UInt32 victim = random() % static_cast<UInt32>(liveAllocations.size());
+            const OffsetAllocation allocation = liveAllocations[victim];
+            liveAllocations[victim] = liveAllocations.back();
+            liveAllocations.pop_back();
+
+            liveSize -= liveRanges.at(allocation.offset);
+            liveRanges.erase(allocation.offset);
+            allocator.free(allocation);
+        }
+
+        ASSERT_EQ(allocator.storageReport().totalFreeSpace, kRandomRangeSize - liveSize);
+    }
+
+    // The sequence must have pushed the allocator into contention, or the failure check proved nothing.
+    EXPECT_GT(failedAllocations, 0u);
+
+    for (const OffsetAllocation& allocation: liveAllocations)
+    {
+        allocator.free(allocation);
+    }
+
+    const OffsetAllocatorStorageReport report = allocator.storageReport();
+    EXPECT_EQ(report.totalFreeSpace, kRandomRangeSize);
+    EXPECT_EQ(report.largestFreeRegion, kRandomRangeSize);
+    EXPECT_EQ(allocator.allocate(kRandomRangeSize).offset, 0u);
+}
+
+}   // namespace gp::memory::tests
