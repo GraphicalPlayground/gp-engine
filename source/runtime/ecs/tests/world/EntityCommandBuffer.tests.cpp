@@ -75,7 +75,7 @@ std::vector<Float32> runScenario(gp::thread::JobSystem& jobSystem)
         entities.push_back(entity);
     }
 
-    EntityCommandBuffer buffer(jobSystem.getTotalWorkerSlotCount());
+    EntityCommandBuffer buffer;
     RecordContext context{ &entities, &buffer };
     EXPECT_EQ(jobSystem.parallelFor(kEntityCount, 64u, &recordBatch, &context), gp::thread::JobSystemResult::Success);
     EXPECT_EQ(buffer.getCommandCount(), kEntityCount + 2u * (kEntityCount / 5u + 1u));
@@ -160,6 +160,44 @@ TEST(EntityCommandBufferTest, PlaceholdersResolveAndDeadTargetsAreDropped)
         EXPECT_FLOAT_EQ(chunk.read<Position>()[0].x, 3.0f);
     }
     );
+}
+
+TEST(EntityCommandBufferTest, ClearDropsRecordedCommandsAndResetsPlaceholders)
+{
+    World world;
+    const Entity target = world.create();
+    EntityCommandBuffer buffer;
+
+    const Entity first = buffer.create(0u);
+    buffer.add(0u, target, Position{ 1.0f });
+    EXPECT_EQ(buffer.getCommandCount(), 2u);
+
+    buffer.clear();
+    EXPECT_EQ(buffer.getCommandCount(), 0u);
+    EXPECT_EQ(buffer.create(0u), first) << "Placeholder numbering restarts after clear.";
+
+    buffer.clear();
+    world.playback(buffer);
+    EXPECT_EQ(world.getEntityCount(), 1u);
+    EXPECT_FALSE(world.has<Position>(target));
+}
+
+TEST(EntityCommandBufferTest, CommandSortedBeforeItsCreateIsDropped)
+{
+    World world;
+    EntityCommandBuffer buffer;
+
+    const Entity placeholder = buffer.create(5u);
+    buffer.add(4u, placeholder, Position{ 1.0f });   // Plays before the create: target unresolved.
+    buffer.add(5u, placeholder, Velocity{ 2.0f });   // Same key, recorded after: resolved.
+
+    world.playback(buffer);
+
+    Query withPosition = world.query<With<Position>>();
+    Query withVelocity = world.query<With<Velocity>>();
+    EXPECT_EQ(world.getEntityCount(), 1u);
+    EXPECT_EQ(withPosition.getEntityCount(), 0u);
+    EXPECT_EQ(withVelocity.getEntityCount(), 1u);
 }
 
 }   // namespace gp::ecs::tests
