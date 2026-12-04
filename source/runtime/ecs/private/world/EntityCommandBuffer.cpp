@@ -17,11 +17,14 @@ constexpr UInt32 kPlaceholderSlotShift = 24u;
 
 }   // namespace
 
-EntityCommandBuffer::EntityCommandBuffer(const UInt32 slotCount) noexcept
+static_assert(
+    gp::thread::kMaxJobSystemWorkerSlots <= (1u << (32u - kPlaceholderSlotShift)), "Placeholder slot bits overflow."
+);
+
+EntityCommandBuffer::EntityCommandBuffer() noexcept
 {
-    GP_ASSERT(slotCount > 0u && slotCount <= (1u << (32u - kPlaceholderSlotShift)), "Invalid worker slot count.");
-    m_streams.reserve(slotCount);
-    for (UInt32 slot = 0u; slot < slotCount; ++slot)
+    m_streams.reserve(gp::thread::kMaxJobSystemWorkerSlots);
+    for (UInt32 slot = 0u; slot < gp::thread::kMaxJobSystemWorkerSlots; ++slot)
     {
         m_streams.emplaceBack();
     }

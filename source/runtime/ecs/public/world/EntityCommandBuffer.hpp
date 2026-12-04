@@ -50,9 +50,10 @@ class GP_ECS_API EntityCommandBuffer final
     friend class World;
 
 public:
-    /// @brief Builds a buffer with one recording stream per worker slot.
-    /// @param[in] slotCount Number of worker slots, usually `JobSystem::getTotalWorkerSlotCount()`; at least 1.
-    explicit EntityCommandBuffer(const UInt32 slotCount = 1u) noexcept;
+    /// @brief Builds a buffer with one recording stream per possible worker slot (`kMaxJobSystemWorkerSlots`).
+    /// @details Sizing for the maximum instead of the live job system means no slot index can ever fall outside the
+    ///          buffer, even in release builds where asserts are compiled out. Empty streams own no heap memory.
+    EntityCommandBuffer() noexcept;
 
     /// @brief Records the creation of an empty entity.
     /// @param[in] sortKey Playback order key.
