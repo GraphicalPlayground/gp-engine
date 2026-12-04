@@ -73,7 +73,7 @@ struct LightingGlobals
 struct SkyIBLPassData
 {
     PassResources resources{};
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
     RDGUAVHandle skyIBL{};
@@ -83,7 +83,7 @@ struct SkyIBLPassData
 struct LightCullPassData
 {
     PassResources resources{};
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
     gp::Float32 inverseViewProjection[16]{};
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
@@ -97,7 +97,7 @@ struct LightCullPassData
 struct SSAOPassData
 {
     PassResources resources{};
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
     RDGTextureHandle sceneDepth{};
@@ -112,7 +112,7 @@ struct SSAOPassData
 struct SSAOBlurPassData
 {
     PassResources resources{};
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
     RDGTextureHandle ssaoRaw{};
@@ -126,7 +126,7 @@ struct SSAOBlurPassData
 struct LightingPassData
 {
     PassResources resources{};
-    const SceneRenderView* view{ nullptr };
+    const ShadedView* view{ nullptr };
     gp::Float32 inverseViewProjection[16]{};
     gp::Float32 cascadeViewProj[DeferredRenderer::kShadowCascadeCount][16]{};
     gp::Float32 cascadeSplits[4]{};
@@ -146,13 +146,12 @@ struct LightingPassData
 };
 
 /// @brief Copies the first `kMaxSceneLights` light spheres into a `float4` array.
-gp::UInt32 packLightSpheres(const SceneRenderView& view, gp::Float32 (&outPositionRadius)[kMaxSceneLights][4]) noexcept
+gp::UInt32 packLightSpheres(const ShadedView& view, gp::Float32 (&outPositionRadius)[kMaxSceneLights][4]) noexcept
 {
-    const gp::UInt32 count =
-        (view.lights.size() < kMaxSceneLights) ? static_cast<gp::UInt32>(view.lights.size()) : kMaxSceneLights;
+    const gp::UInt32 count = view.lightCount;
     for (gp::UInt32 i = 0u; i < count; ++i)
     {
-        const ScenePointLight& light = view.lights[i];
+        const ShadedPointLight& light = view.lights[i];
         outPositionRadius[i][0] = light.position[0];
         outPositionRadius[i][1] = light.position[1];
         outPositionRadius[i][2] = light.position[2];
@@ -178,7 +177,7 @@ void DeferredRenderer::addLightingPasses(
     const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
     const DeferredRendererSettings& settings = viewData.settings;
     const PassResources& passResources = viewData.resources;
-    const SceneRenderView* const shadedView = viewData.view;
+    const ShadedView* const shadedView = viewData.view;
     const gp::UInt32 width = viewData.width;
     const gp::UInt32 height = viewData.height;
     const gp::Float32(&jitteredVP)[16] = viewData.jitteredViewProj;
@@ -529,7 +528,7 @@ void DeferredRenderer::addLightingPasses(
             return;
         }
 
-        const SceneRenderView& activeView = *passData.view;
+        const ShadedView& activeView = *passData.view;
         LightingGlobals globals{};
         std::memcpy(
             globals.inverseViewProjection, passData.inverseViewProjection, sizeof(globals.inverseViewProjection)
@@ -550,7 +549,7 @@ void DeferredRenderer::addLightingPasses(
         globals.grid[3] = passData.height;
         for (gp::UInt32 i = 0u; i < globals.grid[0]; ++i)
         {
-            const ScenePointLight& light = activeView.lights[i];
+            const ShadedPointLight& light = activeView.lights[i];
             globals.lightColorIntensity[i][0] = light.color[0];
             globals.lightColorIntensity[i][1] = light.color[1];
             globals.lightColorIntensity[i][2] = light.color[2];
