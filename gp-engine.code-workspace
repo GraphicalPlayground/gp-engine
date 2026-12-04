@@ -267,6 +267,10 @@
       "scalar": "functions",
       "packing": "archive",
       "byte": "assembly",
+      "mesh": "prisma",
+      "meshes": "prisma",
+      "ecs": "directive",
+      "rendercore": "review",
       "camera": "review",
       "clangd": "assembly"
     },
