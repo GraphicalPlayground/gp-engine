@@ -1,0 +1,291 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#include "resources/GpuResourceManager.hpp"
+#include "../RendererTestRHI.hpp"
+#include "RDGBase.hpp"
+#include <gtest/gtest.h>
+
+namespace gp::renderer::tests
+{
+
+namespace
+{
+
+/// @brief One-triangle mesh (required streams, `UInt16` indices, one LOD, one section, no meshlets) and its desc.
+struct TriangleMesh
+{
+    UInt8 positions[3u * 12u]{};
+    UInt8 tangentFrames[3u * 8u]{};
+    UInt8 uv0[3u * 4u]{};
+    UInt16 indices[3]{ 0u, 1u, 2u };
+    rendercore::MeshLod lod{};
+    rendercore::MeshSection section{};
+    MeshUploadDesc desc{};
+
+    TriangleMesh() noexcept
+    {
+        lod.vertexCount = 3u;
+        lod.indexCount = 3u;
+        lod.sectionCount = 1u;
+        section.indexCount = 3u;
+
+        desc.debugName = "Triangle";
+        desc.layout.vertexCount = 3u;
+        desc.layout.indexCount = 3u;
+        desc.layout.lodCount = 1u;
+        desc.layout.sectionCount = 1u;
+        desc.layout.indexFormat = rendercore::IndexFormat::UInt16;
+        desc.lods = gp::ConstVectorView<rendercore::MeshLod>(&lod, 1u);
+        desc.sections = gp::ConstVectorView<rendercore::MeshSection>(&section, 1u);
+        desc.vertexStreams[static_cast<UInt32>(rendercore::VertexStream::Position)] =
+            gp::ConstVectorView<UInt8>(positions, sizeof(positions));
+        desc.vertexStreams[static_cast<UInt32>(rendercore::VertexStream::TangentFrame)] =
+            gp::ConstVectorView<UInt8>(tangentFrames, sizeof(tangentFrames));
+        desc.vertexStreams[static_cast<UInt32>(rendercore::VertexStream::UV0)] =
+            gp::ConstVectorView<UInt8>(uv0, sizeof(uv0));
+        desc.indices = gp::ConstVectorView<UInt8>(reinterpret_cast<const UInt8*>(indices), sizeof(indices));
+    }
+
+    TriangleMesh(const TriangleMesh&) = delete;   // `desc` points into this object.
+    TriangleMesh& operator=(const TriangleMesh&) = delete;
+};
+
+/// @brief Small pool so tests can watch its free space.
+GeometryPoolDesc makeTestPoolDesc()
+{
+    GeometryPoolDesc desc{};
+    const UInt32 capacities[kGeometryArenaCount]{ 64u, 64u, 64u, 0u, 0u, 0u, 256u, 256u, 8u, 0u, 128u, 128u };
+    for (UInt32 i = 0u; i < kGeometryArenaCount; ++i)
+    {
+        desc.capacities[i] = capacities[i];
+    }
+    desc.maxAllocations = 16u;
+    return desc;
+}
+
+/// @brief Free `Position` elements of the manager's pool.
+UInt32 getFreeVertices(const GpuResourceManager& manager)
+{
+    return manager.getGeometryPool().getStorageReport(GeometryArena::Position).totalFreeSpace;
+}
+
+/// @brief Calls `advanceFrame` `count` times.
+void advanceFrames(GpuResourceManager& manager, const UInt32 count)
+{
+    for (UInt32 i = 0u; i < count; ++i)
+    {
+        manager.advanceFrame();
+    }
+}
+
+/// @brief Null RHI behind `ValidationRHI`; each test's manager is destroyed before the RHI shuts down.
+class GpuResourceManagerTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        ASSERT_TRUE(m_rhi.initialize(rhi::kNullRHIModuleName));
+    }
+
+    ValidationRHIScope m_rhi{};
+};
+
+}   // namespace
+
+TEST_F(GpuResourceManagerTest, FallbacksAreLiveAndStandInForStaleHandles)
+{
+    {
+        GpuResourceManager manager(makeTestPoolDesc());
+
+        rhi::resource::Texture* const white =
+            manager.getTexture(manager.getFallbackTexture(FallbackTexture::White), FallbackTexture::Black);
+        rhi::resource::Texture* const flat = manager.getTexture(TextureHandle::invalid(), FallbackTexture::FlatNormal);
+        ASSERT_NE(white, nullptr);
+        ASSERT_NE(flat, nullptr);
+        EXPECT_NE(white, flat);
+        EXPECT_EQ(
+            flat, manager.getTexture(manager.getFallbackTexture(FallbackTexture::FlatNormal), FallbackTexture::White)
+        );
+
+        EXPECT_FALSE(manager.getMesh(MeshHandle::invalid()).geometry.isValid());
+        EXPECT_EQ(&manager.getMesh(MeshHandle::invalid()), &manager.getMesh(manager.getEmptyMesh()));
+        EXPECT_EQ(&manager.getMaterial(MaterialHandle::invalid()), &manager.getMaterial(manager.getDefaultMaterial()));
+
+        // Fallbacks cannot be released.
+        manager.release(manager.getFallbackTexture(FallbackTexture::White));
+        manager.release(manager.getEmptyMesh());
+        manager.release(manager.getDefaultMaterial());
+        EXPECT_EQ(manager.getPendingReleaseCount(), 0u);
+        EXPECT_EQ(
+            manager.getTexture(manager.getFallbackTexture(FallbackTexture::White), FallbackTexture::Black), white
+        );
+    }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
+TEST_F(GpuResourceManagerTest, CreateMeshUploadsIntoThePoolAndKeepsTables)
+{
+    {
+        GpuResourceManager manager(makeTestPoolDesc());
+        const TriangleMesh first{};
+        const TriangleMesh second{};
+
+        const MeshHandle a = manager.createMesh(first.desc);
+        const MeshHandle b = manager.createMesh(second.desc);
+        ASSERT_TRUE(a.isValid());
+        ASSERT_TRUE(b.isValid());
+        EXPECT_NE(a, b);
+
+        const GpuMesh& meshB = manager.getMesh(b);
+        EXPECT_TRUE(meshB.geometry.isValid());
+        EXPECT_EQ(
+            meshB.geometry.streamTable.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::Position)], 3u
+        );
+        EXPECT_EQ(meshB.geometry.streamTable.indexOffset, 3u);
+        EXPECT_EQ(meshB.layout.vertexCount, 3u);
+        ASSERT_EQ(meshB.lods.size(), 1u);
+        EXPECT_EQ(meshB.lods[0].indexCount, 3u);
+        ASSERT_EQ(meshB.sections.size(), 1u);
+        EXPECT_EQ(getFreeVertices(manager), 64u - 6u);
+    }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
+TEST_F(GpuResourceManagerTest, CreateMeshRejectsMalformedDescs)
+{
+    GpuResourceManager manager(makeTestPoolDesc());
+
+    {
+        TriangleMesh mesh{};
+        mesh.desc.vertexStreams[0] = gp::ConstVectorView<UInt8>(mesh.positions, 12u);   // One vertex, not three.
+        EXPECT_FALSE(manager.createMesh(mesh.desc).isValid());
+    }
+    {
+        TriangleMesh mesh{};
+        mesh.desc.vertexStreams[static_cast<UInt32>(rendercore::VertexStream::UV1)] =
+            gp::ConstVectorView<UInt8>(mesh.uv0, sizeof(mesh.uv0));   // Stream not in the mask.
+        EXPECT_FALSE(manager.createMesh(mesh.desc).isValid());
+    }
+    {
+        TriangleMesh mesh{};
+        mesh.lod.firstIndex = 1u;   // [1, 4) is past the 3 indices.
+        EXPECT_FALSE(manager.createMesh(mesh.desc).isValid());
+    }
+    {
+        TriangleMesh mesh{};
+        mesh.section.indexCount = 0xFFFFFFFFu;   // Would overflow a 32-bit range check.
+        mesh.section.firstIndex = 2u;
+        EXPECT_FALSE(manager.createMesh(mesh.desc).isValid());
+    }
+    {
+        TriangleMesh mesh{};
+        mesh.desc.layout.lodCount = 2u;   // Header and view disagree.
+        EXPECT_FALSE(manager.createMesh(mesh.desc).isValid());
+    }
+    {
+        TriangleMesh mesh{};
+        mesh.desc.layout.indexFormat = static_cast<rendercore::IndexFormat>(7u);
+        EXPECT_FALSE(manager.createMesh(mesh.desc).isValid());
+    }
+    EXPECT_EQ(getFreeVertices(manager), 64u);
+}
+
+TEST_F(GpuResourceManagerTest, MeshReleaseIsDeferredByFramesInFlight)
+{
+    GpuResourceManager manager(makeTestPoolDesc());
+    const TriangleMesh triangle{};
+    const MeshHandle handle = manager.createMesh(triangle.desc);
+    ASSERT_TRUE(handle.isValid());
+
+    manager.release(handle);
+    EXPECT_FALSE(manager.getMesh(handle).geometry.isValid());   // Stale at once: resolves to the empty mesh.
+    EXPECT_EQ(manager.getPendingReleaseCount(), 1u);
+
+    manager.release(handle);   // Releasing a stale handle is a no-op.
+    EXPECT_EQ(manager.getPendingReleaseCount(), 1u);
+
+    // Frames recorded before the release may still read the geometry.
+    advanceFrames(manager, rdg::kMaxFramesInFlight - 1u);
+    EXPECT_EQ(getFreeVertices(manager), 64u - 3u);
+    EXPECT_EQ(manager.getPendingReleaseCount(), 1u);
+
+    manager.advanceFrame();
+    EXPECT_EQ(getFreeVertices(manager), 64u);
+    EXPECT_EQ(manager.getPendingReleaseCount(), 0u);
+}
+
+TEST_F(GpuResourceManagerTest, TexturesValidateStreamMipsAndReleaseDeferred)
+{
+    {
+        GpuResourceManager manager(makeTestPoolDesc());
+
+        UInt8 mip0[4u * 4u * 4u]{};
+        UInt8 mip2[4u]{};
+        const gp::ConstVectorView<UInt8> mips[3]{ {}, {}, gp::ConstVectorView<UInt8>(mip2, sizeof(mip2)) };
+        TextureUploadDesc desc{};
+        desc.debugName = "Streamed";
+        desc.layout.width = 4u;
+        desc.layout.height = 4u;
+        desc.layout.format = math::PixelFormat::R8G8B8A8_UNorm;
+        desc.layout.flags = rendercore::TextureLayoutFlags::SRGB;
+        desc.layout.mipCount = 3u;
+        desc.mips = gp::ConstVectorView<gp::ConstVectorView<UInt8>>(mips, 3u);
+
+        // Only the smallest mip present: the texture is usable now and the rest streams in.
+        const TextureHandle handle = manager.createTexture(desc);
+        ASSERT_TRUE(handle.isValid());
+        rhi::resource::Texture* const texture = manager.getTexture(handle, FallbackTexture::White);
+        ASSERT_NE(texture, nullptr);
+        EXPECT_NE(texture, manager.getTexture(TextureHandle::invalid(), FallbackTexture::White));
+
+        EXPECT_TRUE(manager.uploadTextureMip(handle, 0u, gp::ConstVectorView<UInt8>(mip0, sizeof(mip0))));
+        EXPECT_FALSE(manager.uploadTextureMip(handle, 0u, gp::ConstVectorView<UInt8>(mip0, 16u)));   // Wrong size.
+        EXPECT_FALSE(manager.uploadTextureMip(handle, 3u, gp::ConstVectorView<UInt8>(mip2, 4u)));    // No mip 3.
+        EXPECT_FALSE(manager.uploadTextureMip(
+            manager.getFallbackTexture(FallbackTexture::White), 0u, gp::ConstVectorView<UInt8>(mip2, 4u)
+        ));
+
+        TextureUploadDesc bad = desc;
+        bad.layout.mipCount = 4u;   // 4x4 has 3 mips.
+        EXPECT_FALSE(manager.createTexture(bad).isValid());
+        bad = desc;
+        bad.mips = gp::ConstVectorView<gp::ConstVectorView<UInt8>>(mips, 2u);
+        EXPECT_FALSE(manager.createTexture(bad).isValid());
+        bad = desc;
+        bad.layout.dimension = rendercore::TextureDimension::TextureCube;
+        bad.layout.depthOrArraySize = 6u;
+        EXPECT_FALSE(manager.createTexture(bad).isValid());
+        const gp::ConstVectorView<UInt8> wrongMips[3]{ gp::ConstVectorView<UInt8>(mip2, sizeof(mip2)), {}, {} };
+        bad = desc;
+        bad.mips = gp::ConstVectorView<gp::ConstVectorView<UInt8>>(wrongMips, 3u);
+        EXPECT_FALSE(manager.createTexture(bad).isValid());
+
+        manager.release(handle);
+        EXPECT_EQ(manager.getTexture(handle, FallbackTexture::Black), manager.getTexture({}, FallbackTexture::Black));
+        EXPECT_EQ(manager.getPendingReleaseCount(), 1u);
+        advanceFrames(manager, rdg::kMaxFramesInFlight);
+        EXPECT_EQ(manager.getPendingReleaseCount(), 0u);
+    }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
+TEST_F(GpuResourceManagerTest, MaterialsResolveToDefaultOnceReleased)
+{
+    GpuResourceManager manager(makeTestPoolDesc());
+
+    MaterialDesc desc{};
+    desc.roughnessFactor = 0.25f;
+    desc.baseColorTexture = manager.getFallbackTexture(FallbackTexture::Black);
+    const MaterialHandle handle = manager.createMaterial(desc);
+    ASSERT_TRUE(handle.isValid());
+    EXPECT_FLOAT_EQ(manager.getMaterial(handle).roughnessFactor, 0.25f);
+    EXPECT_EQ(manager.getMaterial(handle).baseColorTexture, desc.baseColorTexture);
+
+    manager.release(handle);
+    EXPECT_EQ(&manager.getMaterial(handle), &manager.getMaterial(manager.getDefaultMaterial()));
+    EXPECT_FLOAT_EQ(manager.getMaterial(handle).roughnessFactor, 1.0f);
+}
+
+}   // namespace gp::renderer::tests
