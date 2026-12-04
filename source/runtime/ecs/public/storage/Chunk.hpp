@@ -44,12 +44,13 @@ public:
     }
 
     /// @brief Stamps a column as written at `version`.
-    /// @details Versions only move forward, so an older stamp never hides a newer write.
+    /// @details Versions only move forward (wrap-safe, see `isVersionNewer`), so an older stamp never hides a newer
+    ///          write.
     /// @param[in] columnIndex Column of the owning archetype, in `[0, getColumnCount())`.
     /// @param[in] version Current world version.
     void markColumnWritten(const UInt32 columnIndex, const ChangeVersion version) noexcept
     {
-        if (version > columnVersions[columnIndex])
+        if (isVersionNewer(version, columnVersions[columnIndex]))
         {
             columnVersions[columnIndex] = version;
         }
