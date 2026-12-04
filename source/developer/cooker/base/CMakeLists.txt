@@ -5,6 +5,8 @@
 include(gp-build-tool)
 
 gpStartModule(cooker/base)
+  gpEnableTests()
+
   gpAddDependency(PUBLIC core)
   gpAddDependency(PUBLIC asset)
 gpEndModule()
