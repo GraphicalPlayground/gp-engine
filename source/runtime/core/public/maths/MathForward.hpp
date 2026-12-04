@@ -29,10 +29,13 @@ template <concepts::IsFloatingPoint T> struct Rotator2D;
 template <concepts::IsFloatingPoint T> struct Quaternion;
 template <concepts::IsFloatingPoint T> struct DualQuaternion;
 
-template <concepts::IsFloatingPoint T> struct Frustum;
-template <concepts::IsFloatingPoint T> struct Plane;
+// Bounding/culling primitives are Float32-only: they feed GPU culling and interop with the SIMD Matrix3x4F/Matrix4x4F.
+struct Aabb;
+struct Frustum;
+struct Plane;
+struct Sphere;
+
 template <concepts::IsFloatingPoint T> struct Ray;
-template <concepts::IsFloatingPoint T> struct Sphere;
 template <concepts::IsFloatingPoint T> struct Triangle;
 
 template <concepts::IsFloatingPoint T> struct Transform;
