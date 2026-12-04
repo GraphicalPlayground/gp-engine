@@ -3,18 +3,16 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "GltfSceneLoader.hpp"
-#include "commands/CommandEnums.hpp"
-#include "commands/CommandListExecutor.hpp"
-#include "commands/CommandListImmediate.hpp"
 #include "EditorLog.hpp"
+#include "geometry/VertexPacking.hpp"
+#include "maths/geometry/primitives/Aabb.hpp"
+#include "maths/matrix/Matrix4x4.hpp"
 #include "platforms/base/system/FileSystem.hpp"
-#include "RenderScene.hpp"
-#include "resources/BufferCreateDesc.hpp"
-#include "resources/TextureCreateDesc.hpp"
-#include "resources/TextureEnums.hpp"
-#include "resources/TextureInitializer.hpp"
-#include "sync/SyncEnums.hpp"
+#include "resources/GpuResourceManager.hpp"
+#include "scene/components/MeshComponents.hpp"
+#include "scene/components/TransformComponents.hpp"
 #include "vfs/VirtualFileSystem.hpp"
+#include "world/World.hpp"
 #include <cmath>
 #include <filesystem>
 #include <variant>
@@ -38,36 +36,28 @@ namespace gp::editor
 namespace
 {
 
-/// @brief Bounding-sphere radius the loaded scene is rescaled to, matching the orbit camera's default framing.
-constexpr gp::Float32 kFitRadius = 1.5f;
-
-/// @brief Axis-aligned bounding box accumulated in a single space.
-struct Aabb
+/// @brief Spawns a root entity drawing `mesh` with `material` at `worldFromLocal`.
+/// @param[in,out] world World receiving the entity.
+/// @param[in] mesh Mesh drawn.
+/// @param[in] material Material of section 0 (invalid: the default material).
+/// @param[in] worldFromLocal Placement.
+/// @return The entity.
+ecs::Entity spawnMeshEntity(
+    ecs::World& world,
+    const renderer::MeshHandle mesh,
+    const renderer::MaterialHandle material,
+    const gp::math::Matrix3x4F& worldFromLocal
+) noexcept
 {
-    gp::Float32 min[3]{ 1e30f, 1e30f, 1e30f };
-    gp::Float32 max[3]{ -1e30f, -1e30f, -1e30f };
-
-    /// @brief Grows the box to contain a point.
-    /// @param[in] x Point X.
-    /// @param[in] y Point Y.
-    /// @param[in] z Point Z.
-    void expand(const gp::Float32 x, const gp::Float32 y, const gp::Float32 z) noexcept
-    {
-        const gp::Float32 point[3] = { x, y, z };
-        for (gp::UInt32 axis = 0u; axis < 3u; ++axis)
-        {
-            min[axis] = (point[axis] < min[axis]) ? point[axis] : min[axis];
-            max[axis] = (point[axis] > max[axis]) ? point[axis] : max[axis];
-        }
-    }
-
-    /// @brief Checks whether at least one point was accumulated.
-    /// @return True when `min <= max` on every axis.
-    [[nodiscard]] bool isValid() const noexcept
-    {
-        return min[0] <= max[0] && min[1] <= max[1] && min[2] <= max[2];
-    }
-};
+    const ecs::Entity entity = world.create();
+    world.add(entity, engine::makeLocalTransform(worldFromLocal));
+    world.add(entity, engine::WorldTransform{});
+    engine::StaticMeshComponent meshComponent{};
+    meshComponent.mesh = mesh;
+    meshComponent.material = material;
+    world.add(entity, meshComponent);
+    return entity;
+}
 
 /// @brief Converts a `std::string_view` coming out of fastgltf into an engine view (no copy).
 /// @param[in] view Standard view.
@@ -157,45 +147,63 @@ struct Aabb
     return true;
 }
 
-/// @brief Creates a 2D RGBA8 shader-resource texture and uploads its single mip.
+/// @brief Every GPU resource one load created, so a failed load can give them back.
+struct LoadedResources
+{
+    gp::Vector<renderer::TextureHandle> textures{};
+    gp::Vector<renderer::MaterialHandle> materials{};
+    gp::Vector<renderer::MeshHandle> meshes{};
+
+    /// @brief Releases everything listed and forgets it.
+    /// @param[in,out] resources Manager that created the handles.
+    void release(renderer::GpuResourceManager& resources) noexcept
+    {
+        for (const renderer::TextureHandle handle: textures)
+        {
+            resources.release(handle);
+        }
+        for (const renderer::MaterialHandle handle: materials)
+        {
+            resources.release(handle);
+        }
+        for (const renderer::MeshHandle handle: meshes)
+        {
+            resources.release(handle);
+        }
+        textures.clear();
+        materials.clear();
+        meshes.clear();
+    }
+};
+
+/// @brief Creates a 2D RGBA8 texture with a single mip through the resource manager.
+/// @param[in,out] resources Manager creating the texture.
 /// @param[in] debugName RHI debug label.
 /// @param[in] width Width in texels.
 /// @param[in] height Height in texels.
-/// @param[in] rgba8Pixels Tightly packed RGBA8 pixels (`width * height * 4` bytes).
-/// @return The texture, or an invalid reference on failure.
-[[nodiscard]] gp::rhi::resource::TextureRef createTextureRGBA8(
-    const gp::StringView debugName, const gp::UInt32 width, const gp::UInt32 height, const gp::UInt8* const rgba8Pixels
+/// @param[in] rgba8Pixels Tightly packed RGBA8 pixels (`width * height * 4` bytes); free once this returns.
+/// @return The texture, or an invalid handle on failure.
+[[nodiscard]] renderer::TextureHandle createTextureRGBA8(
+    renderer::GpuResourceManager& resources,
+    const gp::StringView debugName,
+    const gp::UInt32 width,
+    const gp::UInt32 height,
+    const gp::UInt8* const rgba8Pixels
 ) noexcept
 {
-    // shortcut: single mip, sRGB-encoded bytes stored as UNorm (the scene target is UNorm too); add mip generation and
-    //           an `_SRGB` view once the renderer moves to a linear HDR target.
-    const gp::rhi::resource::TextureCreateDesc createDesc =
-        gp::rhi::resource::TextureCreateDesc::create2D(
-            debugName,
-            static_cast<gp::Int32>(width),
-            static_cast<gp::Int32>(height),
-            gp::rhi::PixelFormat::R8G8B8A8_UNorm
-        )
-            .setFlags(gp::rhi::resource::TextureCreateFlags::ShaderResource)
-            .setInitialState(gp::rhi::sync::ResourceAccess::SRVGraphics);
-
-    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
-    gp::rhi::resource::TextureRef texture = cmdList.createTexture(createDesc);
-    if (!texture.isValid())
-    {
-        return texture;
-    }
-
-    cmdList.updateTexture2D(
-        texture.get(),
-        0u,
-        gp::rhi::resource::UpdateTextureRegion2D(0u, 0u, 0, 0, width, height),
-        width * 4u,
-        rgba8Pixels
-    );
-    // The caller frees the pixels right after: make sure the RHI thread consumed them.
-    cmdList.immediateFlush(gp::rhi::command::ImmediateFlushType::FlushRHIThread);
-    return texture;
+    // shortcut: single mip, sRGB-encoded bytes stored as UNorm (the scene target is UNorm too); cook textures offline
+    //           with mips and an sRGB format once the asset pipeline lands.
+    renderer::TextureUploadDesc desc{};
+    desc.debugName = debugName;
+    desc.layout.width = width;
+    desc.layout.height = height;
+    desc.layout.format = math::PixelFormat::R8G8B8A8_UNorm;
+    desc.layout.usage = rendercore::TextureUsage::UI;
+    desc.layout.mipCount = 1u;
+    desc.layout.firstTailMip = 1u;
+    const gp::ConstVectorView<gp::UInt8> mip(rgba8Pixels, static_cast<gp::USize>(width) * height * 4u);
+    desc.mips = gp::ConstVectorView<gp::ConstVectorView<gp::UInt8>>(&mip, 1u);
+    return resources.createTexture(desc);
 }
 
 /// @brief Fetches the encoded (PNG / JPEG) bytes of a glTF image, wherever they live.
@@ -236,19 +244,21 @@ struct Aabb
     return false;
 }
 
-/// @brief Decodes and uploads every glTF image, appending to `outScene.textures` after the white fallback.
+/// @brief Decodes and uploads every glTF image.
 /// @param[in] asset Parsed asset with resolved buffers.
 /// @param[in] baseDirectoryUri VFS directory of the glTF file, ending with `/`.
-/// @param[in,out] outScene Scene receiving the textures.
-/// @param[out] outImageToTexture Receives the `RenderScene::textures` slot of each glTF image (white on failure).
+/// @param[in,out] resources Manager creating the textures.
+/// @param[in,out] ioLoaded Receives every created texture.
+/// @param[out] outImageToTexture Receives the texture of each glTF image (invalid, so a fallback, on failure).
 void loadImages(
     const fastgltf::Asset& asset,
     const gp::StringView baseDirectoryUri,
-    RenderScene& outScene,
-    gp::Vector<gp::UInt32>& outImageToTexture
+    renderer::GpuResourceManager& resources,
+    LoadedResources& ioLoaded,
+    gp::Vector<renderer::TextureHandle>& outImageToTexture
 ) noexcept
 {
-    outImageToTexture.resize(static_cast<gp::USize>(asset.images.size()), RenderScene::kWhiteTextureIndex);
+    outImageToTexture.resize(static_cast<gp::USize>(asset.images.size()), renderer::TextureHandle::invalid());
     for (gp::USize imageIndex = 0u; imageIndex < asset.images.size(); ++imageIndex)
     {
         const fastgltf::Image& image = asset.images[imageIndex];
@@ -286,8 +296,9 @@ void loadImages(
             continue;
         }
 
-        gp::rhi::resource::TextureRef texture =
-            createTextureRGBA8("GltfTexture", static_cast<gp::UInt32>(width), static_cast<gp::UInt32>(height), pixels);
+        const renderer::TextureHandle texture = createTextureRGBA8(
+            resources, "GltfTexture", static_cast<gp::UInt32>(width), static_cast<gp::UInt32>(height), pixels
+        );
         stbi_image_free(pixels);
         if (!texture.isValid())
         {
@@ -295,23 +306,27 @@ void loadImages(
             continue;
         }
 
-        outImageToTexture[imageIndex] = static_cast<gp::UInt32>(outScene.textures.size());
-        outScene.textures.pushBack(std::move(texture));
+        outImageToTexture[imageIndex] = texture;
+        ioLoaded.textures.pushBack(texture);
     }
 }
 
-/// @brief Converts glTF materials into `RenderMaterial`s, plus a trailing default material for unassigned primitives.
+/// @brief Creates one renderer material per glTF material (in order; invalid, so the default material, on failure).
 /// @param[in] asset Parsed asset.
-/// @param[in] imageToTexture Texture slot of each glTF image.
-/// @param[in,out] outScene Scene receiving the materials.
+/// @param[in] imageToTexture Texture of each glTF image.
+/// @param[in,out] resources Manager creating the materials.
+/// @param[in,out] ioLoaded Receives every created material, indexed like `asset.materials`.
 void loadMaterials(
-    const fastgltf::Asset& asset, const gp::Vector<gp::UInt32>& imageToTexture, RenderScene& outScene
+    const fastgltf::Asset& asset,
+    const gp::Vector<renderer::TextureHandle>& imageToTexture,
+    renderer::GpuResourceManager& resources,
+    LoadedResources& ioLoaded
 ) noexcept
 {
-    outScene.materials.reserve(static_cast<gp::USize>(asset.materials.size()) + 1u);
+    ioLoaded.materials.reserve(static_cast<gp::USize>(asset.materials.size()));
     for (const fastgltf::Material& material: asset.materials)
     {
-        RenderMaterial renderMaterial{};
+        renderer::MaterialDesc renderMaterial{};
         for (gp::UInt32 channel = 0u; channel < 4u; ++channel)
         {
             renderMaterial.baseColorFactor[channel] = material.pbrData.baseColorFactor[channel];
@@ -322,7 +337,7 @@ void loadMaterials(
             const fastgltf::Texture& texture = asset.textures[material.pbrData.baseColorTexture->textureIndex];
             if (texture.imageIndex.has_value())
             {
-                renderMaterial.baseColorTextureIndex = imageToTexture[*texture.imageIndex];
+                renderMaterial.baseColorTexture = imageToTexture[*texture.imageIndex];
             }
         }
 
@@ -333,7 +348,7 @@ void loadMaterials(
             const fastgltf::Texture& texture = asset.textures[material.pbrData.metallicRoughnessTexture->textureIndex];
             if (texture.imageIndex.has_value())
             {
-                renderMaterial.metallicRoughnessTextureIndex = imageToTexture[*texture.imageIndex];
+                renderMaterial.metallicRoughnessTexture = imageToTexture[*texture.imageIndex];
             }
         }
 
@@ -343,7 +358,7 @@ void loadMaterials(
             const fastgltf::Texture& texture = asset.textures[material.normalTexture->textureIndex];
             if (texture.imageIndex.has_value())
             {
-                renderMaterial.normalTextureIndex = imageToTexture[*texture.imageIndex];
+                renderMaterial.normalTexture = imageToTexture[*texture.imageIndex];
             }
         }
 
@@ -353,7 +368,7 @@ void loadMaterials(
             const fastgltf::Texture& texture = asset.textures[material.occlusionTexture->textureIndex];
             if (texture.imageIndex.has_value())
             {
-                renderMaterial.occlusionTextureIndex = imageToTexture[*texture.imageIndex];
+                renderMaterial.occlusionTexture = imageToTexture[*texture.imageIndex];
             }
         }
 
@@ -367,76 +382,127 @@ void loadMaterials(
             const fastgltf::Texture& texture = asset.textures[material.emissiveTexture->textureIndex];
             if (texture.imageIndex.has_value())
             {
-                renderMaterial.emissiveTextureIndex = imageToTexture[*texture.imageIndex];
+                renderMaterial.emissiveTexture = imageToTexture[*texture.imageIndex];
             }
         }
 
         renderMaterial.alphaCutoff = (material.alphaMode == fastgltf::AlphaMode::Mask) ? material.alphaCutoff : 0.0f;
-        outScene.materials.pushBack(renderMaterial);
+        ioLoaded.materials.pushBack(resources.createMaterial(renderMaterial));
     }
-
-    outScene.materials.pushBack(RenderMaterial{});
 }
 
-/// @brief CPU copy of the whole scene's geometry, uploaded once into the shared buffers of `RenderScene`.
-struct SceneGeometryStaging
+/// @brief Interleaved full-precision vertex the loader builds and generates tangents on, before stream encoding.
+struct LoaderVertex
 {
-    gp::Vector<renderer::SceneVertex> vertices{};
-    gp::Vector<gp::UInt32> indices{};
+    gp::Float32 position[3];                            ///< Object-space position.
+    gp::Float32 normal[3];                              ///< Object-space normal (zero when the source has none).
+    gp::Float32 uv[2];                                  ///< Texture coordinate.
+    gp::Float32 tangent[4]{ 1.0f, 0.0f, 0.0f, 1.0f };   ///< Object-space tangent and bitangent sign (`w`).
 };
 
-/// @brief Appends one mesh to the scene geometry and records where it landed.
-/// @param[in] vertices Interleaved vertices of the mesh.
-/// @param[in] indices Triangle-list indices of the mesh; the first `ioMesh.indexCount` are kept.
-/// @param[in,out] ioMesh Mesh with `indexCount` set; receives `firstIndex` / `baseVertex`.
-/// @param[in,out] ioStaging Scene geometry to append to.
-void appendMeshGeometry(
-    const gp::Vector<renderer::SceneVertex>& vertices,
-    const gp::Vector<gp::UInt32>& indices,
-    RenderMesh& ioMesh,
-    SceneGeometryStaging& ioStaging
-) noexcept
+/// @brief Returns `vector` normalized, or `fallback` when it is too short to have a direction.
+/// @param[in] vector Vector to normalize.
+/// @param[in] fallback Unit vector used for degenerate input.
+/// @return Unit vector.
+[[nodiscard]] math::Vector3<gp::Float32>
+    normalizeOr(const math::Vector3<gp::Float32>& vector, const math::Vector3<gp::Float32>& fallback) noexcept
 {
-    ioMesh.baseVertex = static_cast<gp::Int32>(ioStaging.vertices.size());
-    ioMesh.firstIndex = static_cast<gp::UInt32>(ioStaging.indices.size());
-    for (const renderer::SceneVertex& vertex: vertices)
-    {
-        ioStaging.vertices.pushBack(vertex);
-    }
-    for (gp::UInt32 i = 0u; i < ioMesh.indexCount; ++i)
-    {
-        ioStaging.indices.pushBack(indices[i]);
-    }
+    const gp::Float32 length = vector.length();
+    return (length > 1e-6f) ? vector / length : fallback;
 }
 
-/// @brief Creates the shared GPU vertex and index buffers of the scene.
-/// @param[in] staging Geometry of every mesh; must not be empty.
-/// @param[in,out] ioScene Scene receiving `vertexBuffer` / `indexBuffer`.
-/// @return True if both buffers were created.
-[[nodiscard]] bool uploadSceneGeometry(const SceneGeometryStaging& staging, RenderScene& ioScene) noexcept
+/// @brief Encodes one mesh to the `rendercore` split streams and uploads it into the geometry pool.
+/// @details The mesh's UV bounding box becomes its section's `uv0ScaleBias`, so its `UNorm16` UVs use the full 16-bit
+///          range. Octahedral encoding has no zero vector: a missing normal becomes `+Y` and a missing tangent `+X`,
+///          which the G-buffer pass already treats as "no normal map basis".
+/// @param[in,out] resources Manager creating the mesh.
+/// @param[in] debugName Debug label.
+/// @param[in] vertices Interleaved vertices of the mesh.
+/// @param[in] indices Triangle-list indices of the mesh (`UInt32`); a trailing partial triangle is dropped.
+/// @param[in] localBounds Mesh-space bounds of `vertices`.
+/// @return The mesh (one LOD, one section, material slot 0), or an invalid handle on failure.
+[[nodiscard]] renderer::MeshHandle createMesh(
+    renderer::GpuResourceManager& resources,
+    const gp::StringView debugName,
+    const gp::Vector<LoaderVertex>& vertices,
+    const gp::Vector<gp::UInt32>& indices,
+    const math::Aabb& localBounds
+) noexcept
 {
-    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
+    math::Vector2<gp::Float32> minUV{ 1e30f, 1e30f };
+    math::Vector2<gp::Float32> maxUV{ -1e30f, -1e30f };
+    for (const LoaderVertex& vertex: vertices)
+    {
+        minUV.x = (vertex.uv[0] < minUV.x) ? vertex.uv[0] : minUV.x;
+        minUV.y = (vertex.uv[1] < minUV.y) ? vertex.uv[1] : minUV.y;
+        maxUV.x = (vertex.uv[0] > maxUV.x) ? vertex.uv[0] : maxUV.x;
+        maxUV.y = (vertex.uv[1] > maxUV.y) ? vertex.uv[1] : maxUV.y;
+    }
+    const rendercore::UVScaleBias uvScaleBias =
+        vertices.isEmpty() ? rendercore::UVScaleBias{} : rendercore::computeUVScaleBias(minUV, maxUV);
 
-    gp::rhi::resource::ResourceArrayUploadView vertexUpload(
-        staging.vertices.data(), static_cast<gp::UInt32>(staging.vertices.size() * sizeof(renderer::SceneVertex))
-    );
-    gp::rhi::resource::BufferCreateDesc vertexDesc =
-        gp::rhi::resource::BufferCreateDesc::createVertex<renderer::SceneVertex>(
-            "SceneVertexBuffer", static_cast<gp::UInt32>(staging.vertices.size())
+    gp::Vector<rendercore::VertexPosition> positions{};
+    gp::Vector<rendercore::VertexTangentFrame> tangentFrames{};
+    gp::Vector<rendercore::VertexUV> uv0{};
+    positions.reserve(vertices.size());
+    tangentFrames.reserve(vertices.size());
+    uv0.reserve(vertices.size());
+    gp::Float32 radius = 0.0f;
+    const math::Vector3<gp::Float32> center = localBounds.getCenter();
+    for (const LoaderVertex& vertex: vertices)
+    {
+        const math::Vector3<gp::Float32> normal = normalizeOr(
+            math::Vector3<gp::Float32>{ vertex.normal[0], vertex.normal[1], vertex.normal[2] },
+            math::Vector3<gp::Float32>{ 0.0f, 1.0f, 0.0f }
         );
-    vertexDesc.setInitActionResourceArray(&vertexUpload);
-    ioScene.vertexBuffer = cmdList.createBuffer(vertexDesc);
+        const math::Vector3<gp::Float32> tangent = normalizeOr(
+            math::Vector3<gp::Float32>{ vertex.tangent[0], vertex.tangent[1], vertex.tangent[2] },
+            math::Vector3<gp::Float32>{ 1.0f, 0.0f, 0.0f }
+        );
+        positions.pushBack(rendercore::VertexPosition{ vertex.position[0], vertex.position[1], vertex.position[2] });
+        tangentFrames.pushBack(rendercore::packTangentFrame(normal, tangent, vertex.tangent[3]));
+        uv0.pushBack(rendercore::packUV(math::Vector2<gp::Float32>{ vertex.uv[0], vertex.uv[1] }, uvScaleBias));
+        const gp::Float32 distance =
+            (math::Vector3<gp::Float32>{ vertex.position[0], vertex.position[1], vertex.position[2] } - center)
+                .length();
+        radius = (distance > radius) ? distance : radius;
+    }
 
-    gp::rhi::resource::ResourceArrayUploadView indexUpload(
-        staging.indices.data(), static_cast<gp::UInt32>(staging.indices.size() * sizeof(gp::UInt32))
-    );
-    gp::rhi::resource::BufferCreateDesc indexDesc = gp::rhi::resource::BufferCreateDesc::createIndex<gp::UInt32>(
-        "SceneIndexBuffer", static_cast<gp::UInt32>(staging.indices.size())
-    );
-    indexDesc.setInitActionResourceArray(&indexUpload);
-    ioScene.indexBuffer = cmdList.createBuffer(indexDesc);
+    const gp::UInt32 vertexCount = static_cast<gp::UInt32>(vertices.size());
+    const gp::UInt32 indexCount = static_cast<gp::UInt32>(indices.size() - (indices.size() % 3u));
+    rendercore::MeshLod lod{};
+    lod.vertexCount = vertexCount;
+    lod.indexCount = indexCount;
+    lod.sectionCount = 1u;
+    rendercore::MeshSection section{};
+    section.uv0ScaleBias = uvScaleBias;
+    section.indexCount = indexCount;
 
-    return ioScene.vertexBuffer.isValid() && ioScene.indexBuffer.isValid();
+    renderer::MeshUploadDesc desc{};
+    desc.debugName = debugName;
+    desc.layout.bounds = rendercore::MeshBounds::fromAabb(localBounds, radius);
+    desc.layout.vertexCount = vertexCount;
+    desc.layout.indexCount = indexCount;
+    desc.layout.sectionCount = 1u;
+    desc.layout.lodCount = 1u;
+    desc.layout.indexFormat = rendercore::IndexFormat::UInt32;
+    desc.lods = gp::ConstVectorView<rendercore::MeshLod>(&lod, 1u);
+    desc.sections = gp::ConstVectorView<rendercore::MeshSection>(&section, 1u);
+    desc.vertexStreams[static_cast<gp::UInt32>(rendercore::VertexStream::Position)] = gp::ConstVectorView<gp::UInt8>(
+        reinterpret_cast<const gp::UInt8*>(positions.data()), positions.size() * sizeof(rendercore::VertexPosition)
+    );
+    desc.vertexStreams[static_cast<gp::UInt32>(rendercore::VertexStream::TangentFrame)] =
+        gp::ConstVectorView<gp::UInt8>(
+            reinterpret_cast<const gp::UInt8*>(tangentFrames.data()),
+            tangentFrames.size() * sizeof(rendercore::VertexTangentFrame)
+        );
+    desc.vertexStreams[static_cast<gp::UInt32>(rendercore::VertexStream::UV0)] = gp::ConstVectorView<gp::UInt8>(
+        reinterpret_cast<const gp::UInt8*>(uv0.data()), uv0.size() * sizeof(rendercore::VertexUV)
+    );
+    desc.indices = gp::ConstVectorView<gp::UInt8>(
+        reinterpret_cast<const gp::UInt8*>(indices.data()), static_cast<gp::USize>(indexCount) * sizeof(gp::UInt32)
+    );
+    return resources.createMesh(desc);
 }
 
 /// @brief Synthesizes smooth per-vertex tangents and handedness (`w`) from positions, normals, UVs and triangle
@@ -445,9 +511,7 @@ void appendMeshGeometry(
 ///          vertex normal, falling back to an arbitrary perpendicular axis when UVs are degenerate.
 /// @param[in,out] ioVertices Vertex array whose `tangent` field is populated.
 /// @param[in] indices Triangle-list index array.
-void generateVertexTangents(
-    gp::Vector<renderer::SceneVertex>& ioVertices, const gp::Vector<gp::UInt32>& indices
-) noexcept
+void generateVertexTangents(gp::Vector<LoaderVertex>& ioVertices, const gp::Vector<gp::UInt32>& indices) noexcept
 {
     const gp::USize vertexCount = ioVertices.size();
     gp::Vector<gp::Float32> tan1{};
@@ -466,9 +530,9 @@ void generateVertexTangents(
             continue;
         }
 
-        const renderer::SceneVertex& v0 = ioVertices[i0];
-        const renderer::SceneVertex& v1 = ioVertices[i1];
-        const renderer::SceneVertex& v2 = ioVertices[i2];
+        const LoaderVertex& v0 = ioVertices[i0];
+        const LoaderVertex& v1 = ioVertices[i1];
+        const LoaderVertex& v2 = ioVertices[i2];
 
         const gp::Float32 x1 = v1.position[0] - v0.position[0];
         const gp::Float32 y1 = v1.position[1] - v0.position[1];
@@ -508,7 +572,7 @@ void generateVertexTangents(
 
     for (gp::USize i = 0u; i < vertexCount; ++i)
     {
-        renderer::SceneVertex& v = ioVertices[i];
+        LoaderVertex& v = ioVertices[i];
         gp::Float32 nx = v.normal[0];
         gp::Float32 ny = v.normal[1];
         gp::Float32 nz = v.normal[2];
@@ -575,21 +639,19 @@ void generateVertexTangents(
     }
 }
 
-/// @brief Loads one triangle primitive as a `RenderMesh` and appends its geometry to the scene's.
+/// @brief Loads one triangle primitive as a renderer mesh.
 /// @param[in] asset Parsed asset with resolved buffers.
 /// @param[in] primitive Source primitive (must be a triangle list with `POSITION`).
-/// @param[in] defaultMaterialIndex Material used when the primitive has none.
-/// @param[out] outMesh Receives the counts and the mesh's range of the scene geometry.
+/// @param[in,out] resources Manager creating the mesh.
+/// @param[out] outMesh Receives the mesh.
 /// @param[out] outLocalBounds Receives the primitive's mesh-space bounds.
-/// @param[in,out] ioStaging Scene geometry the primitive is appended to.
-/// @return True if the primitive had drawable triangles.
+/// @return True if the primitive had drawable triangles and its mesh was created.
 [[nodiscard]] bool loadPrimitive(
     const fastgltf::Asset& asset,
     const fastgltf::Primitive& primitive,
-    const gp::UInt32 defaultMaterialIndex,
-    RenderMesh& outMesh,
-    Aabb& outLocalBounds,
-    SceneGeometryStaging& ioStaging
+    renderer::GpuResourceManager& resources,
+    renderer::MeshHandle& outMesh,
+    math::Aabb& outLocalBounds
 ) noexcept
 {
     const auto positionAttribute = primitive.findAttribute("POSITION");
@@ -599,19 +661,19 @@ void generateVertexTangents(
     }
 
     const fastgltf::Accessor& positionAccessor = asset.accessors[positionAttribute->accessorIndex];
-    gp::Vector<renderer::SceneVertex> vertices{};
-    vertices.resize(static_cast<gp::USize>(positionAccessor.count), renderer::SceneVertex{});
+    gp::Vector<LoaderVertex> vertices{};
+    vertices.resize(static_cast<gp::USize>(positionAccessor.count), LoaderVertex{});
 
     fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec3>(
         asset,
         positionAccessor,
         [&vertices, &outLocalBounds](const fastgltf::math::fvec3 position, const std::size_t index) -> void
     {
-        renderer::SceneVertex& vertex = vertices[index];
+        LoaderVertex& vertex = vertices[index];
         vertex.position[0] = position.x();
         vertex.position[1] = position.y();
         vertex.position[2] = position.z();
-        outLocalBounds.expand(position.x(), position.y(), position.z());
+        outLocalBounds.merge(math::Vector3<gp::Float32>{ position.x(), position.y(), position.z() });
     }
     );
 
@@ -686,23 +748,8 @@ void generateVertexTangents(
         generateVertexTangents(vertices, indices);
     }
 
-    outMesh.vertexCount = static_cast<gp::UInt32>(vertices.size());
-    outMesh.indexCount = static_cast<gp::UInt32>(indices.size() - (indices.size() % 3u));
-    outMesh.materialIndex =
-        primitive.materialIndex.has_value() ? static_cast<gp::UInt32>(*primitive.materialIndex) : defaultMaterialIndex;
-    if (outLocalBounds.isValid())
-    {
-        outMesh.localBoundsCenter[0] = (outLocalBounds.min[0] + outLocalBounds.max[0]) * 0.5f;
-        outMesh.localBoundsCenter[1] = (outLocalBounds.min[1] + outLocalBounds.max[1]) * 0.5f;
-        outMesh.localBoundsCenter[2] = (outLocalBounds.min[2] + outLocalBounds.max[2]) * 0.5f;
-        const gp::Float32 hx = (outLocalBounds.max[0] - outLocalBounds.min[0]) * 0.5f;
-        const gp::Float32 hy = (outLocalBounds.max[1] - outLocalBounds.min[1]) * 0.5f;
-        const gp::Float32 hz = (outLocalBounds.max[2] - outLocalBounds.min[2]) * 0.5f;
-        outMesh.localBoundsRadius = std::sqrt(hx * hx + hy * hy + hz * hz);
-    }
-
-    appendMeshGeometry(vertices, indices, outMesh, ioStaging);
-    return true;
+    outMesh = createMesh(resources, "GltfMesh", vertices, indices, outLocalBounds);
+    return outMesh.isValid();
 }
 
 /// @brief Copies a fastgltf column-major matrix into a row-major `gp::math::Matrix4x4F`.
@@ -725,26 +772,25 @@ void generateVertexTangents(
 /// @param[in] world Row-major world matrix.
 /// @param[in] local Mesh-space box.
 /// @param[in,out] ioWorldBounds World box to grow.
-void expandTransformedBounds(const gp::math::Matrix4x4F& world, const Aabb& local, Aabb& ioWorldBounds) noexcept
+void expandTransformedBounds(
+    const gp::math::Matrix4x4F& world, const math::Aabb& local, math::Aabb& ioWorldBounds
+) noexcept
 {
     for (gp::UInt32 corner = 0u; corner < 8u; ++corner)
     {
         const gp::math::Vector3<gp::Float32> point(
-            (corner & 1u) ? local.max[0] : local.min[0],
-            (corner & 2u) ? local.max[1] : local.min[1],
-            (corner & 4u) ? local.max[2] : local.min[2]
+            (corner & 1u) ? local.max.x : local.min.x,
+            (corner & 2u) ? local.max.y : local.min.y,
+            (corner & 4u) ? local.max.z : local.min.z
         );
-        const gp::math::Vector3<gp::Float32> transformed = world.transformPoint(point);
-        ioWorldBounds.expand(transformed.x, transformed.y, transformed.z);
+        ioWorldBounds.merge(world.transformPoint(point));
     }
 }
 
 }   // namespace
 
-bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
+bool loadGltfScene(const gp::StringView vfsUri, renderer::GpuResourceManager& resources, ecs::World& world) noexcept
 {
-    outScene.reset();
-
     gp::Vector<gp::Byte> fileBytes{};
     if (!readVfsFile(vfsUri, fileBytes))
     {
@@ -790,26 +836,22 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
         return false;
     }
 
-    const gp::UInt8 whitePixel[4] = { 255u, 255u, 255u, 255u };
-    const gp::UInt8 flatNormalPixel[4] = { 128u, 128u, 255u, 255u };
-    outScene.textures.pushBack(createTextureRGBA8("GltfWhiteTexture", 1u, 1u, whitePixel));
-    outScene.textures.pushBack(createTextureRGBA8("GltfFlatNormalTexture", 1u, 1u, flatNormalPixel));
+    // Missing textures stay invalid handles: the manager resolves them to its white / flat-normal fallbacks.
+    LoadedResources loaded{};
+    gp::Vector<renderer::TextureHandle> imageToTexture{};
+    loadImages(asset, baseDirectoryUri.view(), resources, loaded, imageToTexture);
+    loadMaterials(asset, imageToTexture, resources, loaded);
 
-    gp::Vector<gp::UInt32> imageToTexture{};
-    loadImages(asset, baseDirectoryUri.view(), outScene, imageToTexture);
-    loadMaterials(asset, imageToTexture, outScene);
-    const gp::UInt32 defaultMaterialIndex = static_cast<gp::UInt32>(outScene.materials.size() - 1u);
-
-    // Flatten glTF meshes -> primitives: `meshFirstPrimitive[m]` .. `+ meshPrimitiveCount[m]` index `outScene.meshes`.
+    // Flatten glTF meshes -> primitives: `meshFirstPrimitive[m]` .. `+ meshPrimitiveCount[m]` index `loaded.meshes`.
     gp::Vector<gp::UInt32> meshFirstPrimitive{};
     gp::Vector<gp::UInt32> meshPrimitiveCount{};
-    gp::Vector<Aabb> primitiveBounds{};
-    SceneGeometryStaging geometry{};
+    gp::Vector<math::Aabb> primitiveBounds{};
+    gp::Vector<renderer::MaterialHandle> primitiveMaterials{};
     meshFirstPrimitive.resize(static_cast<gp::USize>(asset.meshes.size()), 0u);
     meshPrimitiveCount.resize(static_cast<gp::USize>(asset.meshes.size()), 0u);
     for (gp::USize meshIndex = 0u; meshIndex < asset.meshes.size(); ++meshIndex)
     {
-        meshFirstPrimitive[meshIndex] = static_cast<gp::UInt32>(outScene.meshes.size());
+        meshFirstPrimitive[meshIndex] = static_cast<gp::UInt32>(loaded.meshes.size());
         for (const fastgltf::Primitive& primitive: asset.meshes[meshIndex].primitives)
         {
             if (primitive.type != fastgltf::PrimitiveType::Triangles)
@@ -817,21 +859,29 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
                 continue;
             }
 
-            RenderMesh mesh{};
-            Aabb localBounds{};
-            if (!loadPrimitive(asset, primitive, defaultMaterialIndex, mesh, localBounds, geometry))
+            renderer::MeshHandle mesh{};
+            math::Aabb localBounds{};
+            if (!loadPrimitive(asset, primitive, resources, mesh, localBounds))
             {
                 GP_LOG_WARNING(LogEditor, "glTF: skipped a primitive of mesh {} (missing data).", meshIndex);
                 continue;
             }
-            outScene.meshes.pushBack(std::move(mesh));
+            loaded.meshes.pushBack(mesh);
             primitiveBounds.pushBack(localBounds);
+            // Invalid (no or broken material): the instance resolves to the default material.
+            primitiveMaterials.pushBack(
+                (primitive.materialIndex.has_value() && *primitive.materialIndex < loaded.materials.size())
+                    ? loaded.materials[*primitive.materialIndex]
+                    : renderer::MaterialHandle::invalid()
+            );
             ++meshPrimitiveCount[meshIndex];
         }
     }
 
     // Flatten the node tree: one instance per (node, primitive) pair, carrying its accumulated world matrix.
-    Aabb worldBounds{};
+    gp::Vector<gp::math::Matrix4x4F> instanceWorlds{};
+    gp::Vector<gp::UInt32> instancePrimitives{};
+    math::Aabb worldBounds{};
     const std::size_t sceneIndex = asset.defaultScene.has_value() ? *asset.defaultScene : 0u;
     if (sceneIndex < asset.scenes.size())
     {
@@ -839,9 +889,12 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
             asset,
             sceneIndex,
             fastgltf::math::fmat4x4(),
-            [&outScene, &meshFirstPrimitive, &meshPrimitiveCount, &primitiveBounds, &worldBounds](
-                fastgltf::Node& node, const fastgltf::math::fmat4x4& matrix
-            ) -> void
+            [&instanceWorlds,
+             &instancePrimitives,
+             &meshFirstPrimitive,
+             &meshPrimitiveCount,
+             &primitiveBounds,
+             &worldBounds](fastgltf::Node& node, const fastgltf::math::fmat4x4& matrix) -> void
         {
             if (!node.meshIndex.has_value())
             {
@@ -852,63 +905,46 @@ bool loadGltfScene(const gp::StringView vfsUri, RenderScene& outScene) noexcept
             const gp::UInt32 first = meshFirstPrimitive[*node.meshIndex];
             for (gp::UInt32 primitive = first; primitive < first + meshPrimitiveCount[*node.meshIndex]; ++primitive)
             {
-                outScene.worldTransforms.pushBack(world);
-                outScene.instanceMeshIndices.pushBack(primitive);
+                instanceWorlds.pushBack(world);
+                instancePrimitives.pushBack(primitive);
                 expandTransformedBounds(world, primitiveBounds[primitive], worldBounds);
             }
         }
         );
     }
 
-    if (outScene.isEmpty() || !worldBounds.isValid())
+    if (instancePrimitives.isEmpty() || worldBounds.isEmpty())
     {
         GP_LOG_ERROR(LogEditor, "glTF: '{}' has no drawable triangle geometry in its default scene.", vfsUri);
-        outScene.reset();
-        return false;
-    }
-    if (!uploadSceneGeometry(geometry, outScene))
-    {
-        GP_LOG_ERROR(LogEditor, "glTF: failed to upload the geometry of '{}'.", vfsUri);
-        outScene.reset();
+        loaded.release(resources);
         return false;
     }
 
-    // shortcut: bakes a fit-to-camera root transform into the world matrices because the orbit camera only circles the
-    //           origin; drop it once the camera can frame arbitrary bounds.
-    const gp::Float32 center[3] = { (worldBounds.min[0] + worldBounds.max[0]) * 0.5f,
-                                    (worldBounds.min[1] + worldBounds.max[1]) * 0.5f,
-                                    (worldBounds.min[2] + worldBounds.max[2]) * 0.5f };
-    const gp::Float32 halfX = (worldBounds.max[0] - worldBounds.min[0]) * 0.5f;
-    const gp::Float32 halfY = (worldBounds.max[1] - worldBounds.min[1]) * 0.5f;
-    const gp::Float32 halfZ = (worldBounds.max[2] - worldBounds.min[2]) * 0.5f;
-    const gp::Float32 radius = std::sqrt(halfX * halfX + halfY * halfY + halfZ * halfZ);
-    const gp::Float32 scale = (radius > 0.0f) ? kFitRadius / radius : 1.0f;
-    const gp::math::Matrix4x4F fit =
-        gp::math::Matrix4x4F::translation(-center[0] * scale, -center[1] * scale, -center[2] * scale) *
-        gp::math::Matrix4x4F::scale(scale, scale, scale);
-    for (gp::math::Matrix4x4F& world: outScene.worldTransforms)
+    // shortcut: the node tree is flattened into root entities; spawn one entity per node with `Parent` links once
+    //           the scene instantiator (cooked scenes) lands.
+    for (gp::USize instance = 0u; instance < instancePrimitives.size(); ++instance)
     {
-        world = fit * world;
+        const gp::UInt32 primitive = instancePrimitives[instance];
+        static_cast<void>(spawnMeshEntity(
+            world, loaded.meshes[primitive], primitiveMaterials[primitive], instanceWorlds[instance].toMatrix3x4()
+        ));
     }
 
     GP_LOG_INFO(
         LogEditor,
-        "glTF: loaded '{}' ({} meshes, {} instances, {} materials, {} textures, radius {:.2f} -> {:.2f}).",
+        "glTF: loaded '{}' ({} meshes, {} entities, {} materials, {} textures, radius {:.2f}).",
         vfsUri,
-        outScene.meshes.size(),
-        outScene.instanceMeshIndices.size(),
-        outScene.materials.size(),
-        outScene.textures.size(),
-        radius,
-        kFitRadius
+        loaded.meshes.size(),
+        instancePrimitives.size(),
+        loaded.materials.size(),
+        loaded.textures.size(),
+        worldBounds.getExtent().length()
     );
     return true;
 }
 
-bool loadDemoScene(RenderScene& outScene) noexcept
+bool loadDemoScene(renderer::GpuResourceManager& resources, ecs::World& world, ecs::Entity& outAnimatedEntity) noexcept
 {
-    outScene.reset();
-
     // Unit cube with 4 vertices per face, so each face keeps its own flat normal.
     constexpr gp::Float32 kFaceNormals[6u][3u] = {
         {  0.0f,  0.0f,  1.0f },
@@ -918,7 +954,7 @@ bool loadDemoScene(RenderScene& outScene) noexcept
         {  0.0f,  1.0f,  0.0f },
         {  0.0f, -1.0f,  0.0f }
     };
-    gp::Vector<renderer::SceneVertex> vertices{};
+    gp::Vector<LoaderVertex> vertices{};
     gp::Vector<gp::UInt32> indices{};
     vertices.reserve(24u);
     indices.reserve(36u);
@@ -938,7 +974,7 @@ bool loadDemoScene(RenderScene& outScene) noexcept
         const gp::UInt32 base = static_cast<gp::UInt32>(vertices.size());
         for (const gp::Float32(&corner)[2u]: kCorners)
         {
-            renderer::SceneVertex vertex{};
+            LoaderVertex vertex{};
             for (gp::UInt32 axis = 0u; axis < 3u; ++axis)
             {
                 vertex.position[axis] = normal[axis] * 0.5f + u[axis] * corner[0] + v[axis] * corner[1];
@@ -959,56 +995,42 @@ bool loadDemoScene(RenderScene& outScene) noexcept
         }
     }
 
-    const gp::UInt8 whitePixel[4] = { 255u, 255u, 255u, 255u };
-    const gp::UInt8 flatNormalPixel[4] = { 128u, 128u, 255u, 255u };
-    outScene.textures.pushBack(createTextureRGBA8("DemoWhiteTexture", 1u, 1u, whitePixel));
-    outScene.textures.pushBack(createTextureRGBA8("DemoFlatNormalTexture", 1u, 1u, flatNormalPixel));
-
-    // One cube mesh per material: a glossy coral dielectric and a rough grey floor slab.
-    RenderMaterial cubeMaterial{};
+    // One cube mesh drawn with two materials: a glossy coral dielectric and a rough grey floor slab.
+    renderer::MaterialDesc cubeMaterial{};
     cubeMaterial.baseColorFactor[0] = 0.90f;
     cubeMaterial.baseColorFactor[1] = 0.32f;
     cubeMaterial.baseColorFactor[2] = 0.25f;
     cubeMaterial.metallicFactor = 0.0f;
     cubeMaterial.roughnessFactor = 0.35f;
-    RenderMaterial floorMaterial{};
+    renderer::MaterialDesc floorMaterial{};
     floorMaterial.baseColorFactor[0] = 0.55f;
     floorMaterial.baseColorFactor[1] = 0.56f;
     floorMaterial.baseColorFactor[2] = 0.60f;
     floorMaterial.metallicFactor = 0.0f;
     floorMaterial.roughnessFactor = 0.85f;
-    outScene.materials.pushBack(cubeMaterial);
-    outScene.materials.pushBack(floorMaterial);
-
-    // Both meshes draw the same cube geometry with a different material.
-    SceneGeometryStaging geometry{};
-    RenderMesh cubeMesh{};
-    cubeMesh.vertexCount = static_cast<gp::UInt32>(vertices.size());
-    cubeMesh.indexCount = static_cast<gp::UInt32>(indices.size());
-    cubeMesh.localBoundsCenter[0] = 0.0f;
-    cubeMesh.localBoundsCenter[1] = 0.0f;
-    cubeMesh.localBoundsCenter[2] = 0.0f;
-    cubeMesh.localBoundsRadius = 0.8660254f;
-    appendMeshGeometry(vertices, indices, cubeMesh, geometry);
-    if (!uploadSceneGeometry(geometry, outScene))
+    const renderer::MaterialHandle materials[2] = { resources.createMaterial(cubeMaterial),
+                                                    resources.createMaterial(floorMaterial) };
+    const math::Aabb cubeBounds = math::Aabb::fromCenterExtent(
+        math::Vector3<gp::Float32>{ 0.0f, 0.0f, 0.0f }, math::Vector3<gp::Float32>{ 0.5f, 0.5f, 0.5f }
+    );
+    const renderer::MeshHandle cube = createMesh(resources, "DemoCube", vertices, indices, cubeBounds);
+    if (!cube.isValid() || !materials[0].isValid() || !materials[1].isValid())
     {
-        outScene.reset();
+        resources.release(cube);
+        resources.release(materials[0]);
+        resources.release(materials[1]);
         return false;
     }
-    for (gp::UInt32 material = 0u; material < 2u; ++material)
-    {
-        RenderMesh mesh = cubeMesh;
-        mesh.materialIndex = material;
-        outScene.meshes.pushBack(std::move(mesh));
-    }
 
-    // Instance 0 is the spinning cube (its transform is animated by the host), instance 1 the floor slab.
-    outScene.instanceMeshIndices.pushBack(0u);
-    outScene.worldTransforms.pushBack(gp::math::Matrix4x4F::identity());
-    outScene.instanceMeshIndices.pushBack(1u);
-    outScene.worldTransforms.pushBack(
-        gp::math::Matrix4x4F::translation(0.0f, -1.05f, 0.0f) * gp::math::Matrix4x4F::scale(3.8f, 0.08f, 3.8f)
-    );
+    // The cube's transform is animated by the host; the floor slab stays put.
+    outAnimatedEntity = spawnMeshEntity(world, cube, materials[0], gp::math::Matrix3x4F::identity());
+    static_cast<void>(spawnMeshEntity(
+        world,
+        cube,
+        materials[1],
+        (gp::math::Matrix4x4F::translation(0.0f, -1.05f, 0.0f) * gp::math::Matrix4x4F::scale(3.8f, 0.08f, 3.8f))
+            .toMatrix3x4()
+    ));
     return true;
 }
 
