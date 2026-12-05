@@ -126,8 +126,8 @@ void extractFrustumPlanes(const gp::Float32 (&vp)[16], gp::Float32 (&outPlanes)[
         outPlanes[1][i] = r3[i] - r0[i];   // Right:  x <=  w
         outPlanes[2][i] = r3[i] + r1[i];   // Bottom: y >= -w
         outPlanes[3][i] = r3[i] - r1[i];   // Top:    y <=  w
-        outPlanes[4][i] = r2[i];           // Near:   z >=  0
-        outPlanes[5][i] = r3[i] - r2[i];   // Far:    z <=  w
+        outPlanes[4][i] = r3[i] - r2[i];   // Near:   z <=  w (Reverse-Z: 1.0 near)
+        outPlanes[5][i] = r2[i];           // Far:    z >=  0 (Reverse-Z: 0.0 far)
     }
 
     for (gp::UInt32 p = 0u; p < 6u; ++p)

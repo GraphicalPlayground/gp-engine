@@ -284,7 +284,7 @@ void DeferredRenderer::addGeometryPasses(
             "SceneDepth", static_cast<gp::Int32>(width), static_cast<gp::Int32>(height), gp::rhi::PixelFormat::D32_Float
         )
             .setFlags(TextureCreateFlags::DepthStencilTargetable | TextureCreateFlags::ShaderResource)
-            .setClearValue(gp::rhi::resource::ClearValueBinding::kDepthOne);
+            .setClearValue(gp::rhi::resource::ClearValueBinding::kDepthFar);
     const RDGTextureHandle sceneDepth = builder.createTexture("SceneDepth", depthDesc);
     const RDGTextureHandle gbufferA =
         builder.createTexture("GBufferA", makeTargetDesc("GBufferA", width, height, kGBufferFormats[0], kRenderTarget));
