@@ -5,6 +5,8 @@
 #include "TextureEncode.hpp"
 #include "maths/color/PixelFormat.hpp"
 #include "maths/simd/packing/PackVector4F.hpp"
+#include "threading/jobs/JobSystem.hpp"
+#include "threading/jobs/JobSystemDesc.hpp"
 #include <cmath>
 #include <cstring>
 #include <gtest/gtest.h>
@@ -269,6 +271,31 @@ TEST(TextureEncodeTest, UnsupportedFormatIsRejected)
     const gp::Vector<Float32> texels = makeTestImage();
     gp::Vector<UInt8> encoded{};
     EXPECT_FALSE(encodeTexels(texels.data(), kWidth, kHeight, math::PixelFormat::Unknown, false, encoded));
+}
+
+TEST(TextureEncodeTest, ParallelJobSystemMatchesSingleThreadedOutput)
+{
+    const gp::Vector<Float32> texels = makeTestImage();
+
+    gp::thread::JobSystemDesc desc{};
+    desc.workerThreadCount = 4u;
+    gp::thread::JobSystem jobSystem{};
+    ASSERT_EQ(jobSystem.initialize(desc), gp::thread::JobSystemResult::Success);
+
+    const math::PixelFormat formats[3]{ math::PixelFormat::BC7_UNorm,
+                                        math::PixelFormat::BC5_UNorm,
+                                        math::PixelFormat::ASTC_4x4_UNorm };
+    for (const math::PixelFormat format: formats)
+    {
+        gp::Vector<UInt8> serialBytes{};
+        gp::Vector<UInt8> parallelBytes{};
+        ASSERT_TRUE(encodeTexels(texels.data(), kWidth, kHeight, format, false, serialBytes, 0.1f, nullptr));
+        ASSERT_TRUE(encodeTexels(texels.data(), kWidth, kHeight, format, false, parallelBytes, 0.1f, &jobSystem));
+        ASSERT_EQ(parallelBytes.size(), serialBytes.size());
+        EXPECT_EQ(std::memcmp(parallelBytes.data(), serialBytes.data(), serialBytes.size()), 0);
+    }
+
+    jobSystem.shutdown();
 }
 
 }   // namespace gp::cooker::tests
