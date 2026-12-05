@@ -56,7 +56,10 @@ GBufferOutput mainPS(VSOutput input)
         const float tangentSign = (input.worldTangent.w < 0.0f) ? -1.0f : 1.0f;
         const float3 B = cross(geomN, T) * tangentSign;
 
-        float3 tsNormal = sampleBindless(input.textures.z, gMaterialSampler, input.uv).xyz * (255.0f / 127.0f) - (128.0f / 127.0f);
+        // Cooked normal maps are two-channel (BC5 or RG of RGBA8): Z is rebuilt from the unit-length constraint.
+        float3 tsNormal;
+        tsNormal.xy = sampleBindless(input.textures.z, gMaterialSampler, input.uv).xy * (255.0f / 127.0f) - (128.0f / 127.0f);
+        tsNormal.z = sqrt(saturate(1.0f - dot(tsNormal.xy, tsNormal.xy)));
         tsNormal.xy *= input.materialParams.w;
         const float tsLen = length(tsNormal);
         if (tsLen > 0.0001f)
