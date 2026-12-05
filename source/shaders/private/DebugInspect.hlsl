@@ -25,8 +25,9 @@ float4 mainPS(float4 position : SV_Position) : SV_Target0
     }
     else if (mode == 2u)
     {
+        // Reverse-Z depth (`1.0` near, `0.0` far): gamma-lift so distant geometry stays legible while sky stays black.
         const float d = saturate(tex.r);
-        const float v = 1.0f - pow(d, 16.0f);
+        const float v = pow(d, 0.25f);
         rgb = float3(v, v, v);
     }
     else if (mode == 3u)

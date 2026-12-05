@@ -39,7 +39,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 dispatchId : SV_DispatchThreadID, 
     if (all(dispatchId.xy < uGrid.zw))
     {
         const float depth = gSceneDepth.Load(int3(dispatchId.xy, 0));
-        if (depth < 1.0f)
+        if (depth > 0.0f)
         {
             InterlockedMin(gsMinDepthBits, asuint(depth));
             InterlockedMax(gsMaxDepthBits, asuint(depth));
@@ -47,7 +47,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 dispatchId : SV_DispatchThreadID, 
     }
     GroupMemoryBarrierWithGroupSync();
 
-    const bool hasGeometry = gsMaxDepthBits != 0u || gsMinDepthBits == 0u;
+    const bool hasGeometry = gsMaxDepthBits != 0u;
     if (groupIndex == 0u && hasGeometry)
     {
         const float minDepth = asfloat(gsMinDepthBits);

@@ -61,8 +61,8 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
         return;
     }
 
-    // Closest-depth 3x3 dilation for velocity and 3x3 YCoCg moments for variance clipping.
-    float closestDepth = 1.0f;
+    // Closest-depth 3x3 dilation for velocity (largest depth in Reverse-Z) and 3x3 YCoCg moments for variance clipping.
+    float closestDepth = 0.0f;
     int2 closestOffset = int2(0, 0);
     float3 m1 = float3(0.0f, 0.0f, 0.0f);
     float3 m2 = float3(0.0f, 0.0f, 0.0f);
@@ -75,7 +75,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
         {
             const int2 tap = clamp(pixel + int2(dx, dy), int2(0, 0), targetSize - 1);
             const float d = gSceneDepth.Load(int3(tap, 0));
-            if (d < closestDepth)
+            if (d > closestDepth)
             {
                 closestDepth = d;
                 closestOffset = int2(dx, dy);
@@ -89,7 +89,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
 
     const float2 uv = (float2(pixel) + 0.5f) / uParams.xy;
     float2 velocity = float2(0.0f, 0.0f);
-    if (closestDepth < 1.0f)
+    if (closestDepth > 0.0f)
     {
         const int2 velPixel = clamp(pixel + closestOffset, int2(0, 0), targetSize - 1);
         velocity = gVelocity.Load(int3(velPixel, 0));
@@ -97,7 +97,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
     else
     {
         // Sky reprojection from camera motion alone.
-        const float3 farWorld = reconstructWorldPosition(uint2(pixel), uParams.xy, 1.0f, uInvViewProj);
+        const float3 farWorld = reconstructWorldPosition(uint2(pixel), uParams.xy, 0.0f, uInvViewProj);
         const float4 prevClip = mul(uPrevViewProj, float4(farWorld, 1.0f));
         if (prevClip.w > 0.0001f)
         {

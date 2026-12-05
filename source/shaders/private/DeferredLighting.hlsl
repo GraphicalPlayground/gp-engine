@@ -112,7 +112,7 @@ float sampleShadowCascade(uint cascadeIndex, float3 worldPos, float3 N)
 
     const int mapSize = max(int(round(1.0f / max(uShadowParams.x, 0.0001f))), 1);
     const int2 centerTexel = clamp(int2(uv * float(mapSize)), int2(0, 0), int2(mapSize - 1, mapSize - 1));
-    const float compareDepth = ndc.z - uShadowParams.z;
+    const float compareDepth = ndc.z + uShadowParams.z;
 
     float lit = 0.0f;
     [unroll]
@@ -123,7 +123,7 @@ float sampleShadowCascade(uint cascadeIndex, float3 worldPos, float3 N)
         {
             const int2 tap = clamp(centerTexel + int2(dx, dy), int2(0, 0), int2(mapSize - 1, mapSize - 1));
             const float shadowDepth = loadCascadeDepth(cascadeIndex, tap);
-            lit += (compareDepth <= shadowDepth) ? 1.0f : 0.0f;
+            lit += (compareDepth >= shadowDepth) ? 1.0f : 0.0f;
         }
     }
     return lit * (1.0f / 9.0f);
@@ -215,10 +215,10 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 dispatchId : SV_DispatchThreadID)
 
     const float2 targetSize = float2(uGrid.zw);
     const float depth = gSceneDepth.Load(int3(pixel, 0));
-    if (depth >= 1.0f)
+    if (depth <= 0.0f)
     {
         // Sky background sampled from quadrant 0 of the SkyIBL atlas so reflections and sky match identically.
-        const float3 farPoint = reconstructWorldPosition(pixel, targetSize, 1.0f, uInvViewProj);
+        const float3 farPoint = reconstructWorldPosition(pixel, targetSize, 0.0f, uInvViewProj);
         const float3 viewDir = normalize(farPoint - uCameraPosition.xyz);
         const float2 skyUV = getIBLAtlasUV(octahedralEncode(viewDir), 0u, uShadowParams.w);
         const float3 sky = gSkyIBL.SampleLevel(gLinearClampSampler, skyUV, 0.0f).rgb;

@@ -109,7 +109,7 @@ float evaluateShadowVisibility(float3 worldPos, float3 N, float cameraDist)
 
     const int mapSize = max(int(round(1.0f / max(uShadowParams.x, 0.0001f))), 1);
     const int2 centerTexel = clamp(int2(shadowUV * float(mapSize)), int2(0, 0), int2(mapSize - 1, mapSize - 1));
-    const float compareDepth = ndc.z - uShadowParams.z;
+    const float compareDepth = ndc.z + uShadowParams.z;
 
     float lit = 0.0f;
     [unroll]
@@ -120,7 +120,7 @@ float evaluateShadowVisibility(float3 worldPos, float3 N, float cameraDist)
         {
             const int2 tap = clamp(centerTexel + int2(dx, dy), int2(0, 0), int2(mapSize - 1, mapSize - 1));
             const float shadowDepth = loadCascadeDepth(cascadeIndex, tap);
-            lit += (compareDepth <= shadowDepth) ? 1.0f : 0.0f;
+            lit += (compareDepth >= shadowDepth) ? 1.0f : 0.0f;
         }
     }
     const float visibility = lit * (1.0f / 9.0f);
@@ -145,7 +145,7 @@ float3 shadeTile(uint tile, uint2 pixel, float2 uv)
     case 3u:
     {
         const float depth = gSceneDepth.Load(location);
-        if (depth >= 1.0f)
+        if (depth <= 0.0f)
         {
             return float3(0.0f, 0.0f, 0.0f);
         }
@@ -187,7 +187,7 @@ float3 shadeTile(uint tile, uint2 pixel, float2 uv)
     case 9u:
     {
         const float depth = gSceneDepth.Load(location);
-        if (depth >= 1.0f)
+        if (depth <= 0.0f)
         {
             return float3(0.08f, 0.10f, 0.14f);
         }
