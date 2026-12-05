@@ -19,7 +19,10 @@ gpStartThirdparty("compressonator" VERSION "4.5.52")
   # Clang needs the target feature to compile them, MSVC does not.
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     # bcn_common_kernel.h calls qsort without including <stdlib.h>; libstdc++/libc++ on Linux do not pull it in.
-    gpThirdpartySetCompileOptions(PRIVATE -include stdlib.h)
+    # clang-cl uses the MSVC driver (MSVC=TRUE), rejects GCC-style -include, and already pulls in stdlib.h via Windows headers.
+    if(NOT MSVC)
+      gpThirdpartySetCompileOptions(PRIVATE -include stdlib.h)
+    endif()
     if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|ARM64|aarch64|AARCH64)$")
       gpThirdpartySetCompileOptions(PRIVATE -msse4.1)
     endif()

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
+#include "CookerTexture.hpp"
 #include "CoreMinimal.hpp"
 #include "maths/color/PixelFormat.hpp"    // IWYU pragma: keep
 
@@ -30,7 +31,7 @@ namespace gp::cooker
 /// @param[in] quality Block-encoder quality in `[0, 1]` (applied to BC7).
 /// @param[in,out] jobSystem Optional job system for multi-threaded block compression; nullptr runs single-threaded.
 /// @return False if the format is not supported by the cooker or encoding failed.
-[[nodiscard]] bool encodeTexels(
+[[nodiscard]] GP_COOKER_TEXTURE_API bool encodeTexels(
     const Float32* const texels,
     const UInt32 width,
     const UInt32 height,
