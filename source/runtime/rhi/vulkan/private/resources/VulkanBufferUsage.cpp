@@ -69,11 +69,17 @@ VkBufferUsageFlags translateBufferUsageFlags(
             }
         }
 
-        // Descriptor buffers address their resources by GPU virtual address.
+        // Descriptor buffers and explicit BDA buffers address their resources by GPU virtual address.
         if (extensions.hasBufferDeviceAddress != 0u)
         {
             outUsage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
         }
+    }
+    else if (
+        (extensions.hasBufferDeviceAddress != 0u) && hasAnyBufferUsage(usage, BufferUsageFlags::ShaderDeviceAddress)
+    )
+    {
+        outUsage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     }
 
     return outUsage;
