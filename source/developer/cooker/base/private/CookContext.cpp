@@ -8,9 +8,12 @@
 namespace gp::cooker
 {
 
-CookContext::CookContext(const CookPlatform platform, DerivedDataCache* const derivedDataCache) noexcept
+CookContext::CookContext(
+    const CookPlatform platform, DerivedDataCache* const derivedDataCache, gp::thread::JobSystem* const jobSystem
+) noexcept
     : m_platform(platform)
     , m_derivedDataCache(derivedDataCache)
+    , m_jobSystem(jobSystem)
 {}
 
 CookPlatform CookContext::getPlatform() const noexcept
@@ -21,6 +24,11 @@ CookPlatform CookContext::getPlatform() const noexcept
 DerivedDataCache* CookContext::getDerivedDataCache() const noexcept
 {
     return m_derivedDataCache;
+}
+
+gp::thread::JobSystem* CookContext::getJobSystem() const noexcept
+{
+    return m_jobSystem;
 }
 
 asset::AssetId CookContext::registerAsset(const gp::StringView uri) noexcept

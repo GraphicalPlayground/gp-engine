@@ -13,22 +13,36 @@
 #include "CookPlatform.hpp"
 #include "CoreMinimal.hpp"
 
+namespace gp::thread
+{
+
+class JobSystem;
+
+}   // namespace gp::thread
+
 namespace gp::cooker
 {
 
 class DerivedDataCache;
 
-/// @brief State shared by every cooker during one cook: target platform, DDC, and the `AssetId -> URI` table.
+/// @brief State shared by every cooker during one cook: target platform, DDC, optional job system, and the
+///        `AssetId -> URI` table.
 /// @details The id table guards the 64-bit hash identity: two different normalized URIs that hash to one id make
 ///          `registerAsset` fail, so a collision stops the cook instead of silently aliasing two assets.
-/// @note Not thread-safe; one cook runs on one thread for now.
+/// @note Not thread-safe; asset registration and DDC lookup run on the calling thread, while individual cookers may
+///       fan out heavy work onto `getJobSystem()`.
 class GP_COOKER_BASE_API CookContext
 {
 public:
     /// @brief Creates a context.
     /// @param[in] platform Target platform.
     /// @param[in] derivedDataCache Cache to read and fill, or nullptr to always cook.
-    explicit CookContext(const CookPlatform platform, DerivedDataCache* const derivedDataCache = nullptr) noexcept;
+    /// @param[in] jobSystem Optional job system for parallel cooking, or nullptr for single-threaded cooking.
+    explicit CookContext(
+        const CookPlatform platform,
+        DerivedDataCache* const derivedDataCache = nullptr,
+        gp::thread::JobSystem* const jobSystem = nullptr
+    ) noexcept;
 
     /// @brief Returns the target platform.
     /// @return The platform given at construction.
@@ -37,6 +51,10 @@ public:
     /// @brief Returns the derived data cache.
     /// @return The cache, or nullptr when caching is off.
     [[nodiscard]] DerivedDataCache* getDerivedDataCache() const noexcept;
+
+    /// @brief Returns the job system available for parallel cooking.
+    /// @return The job system, or nullptr when cooking runs single-threaded.
+    [[nodiscard]] gp::thread::JobSystem* getJobSystem() const noexcept;
 
     /// @brief Computes the id of a URI and records it, failing on a hash collision.
     /// @param[in] uri Asset URI (with optional `#fragment`).
@@ -61,6 +79,7 @@ public:
 private:
     CookPlatform m_platform{ CookPlatform::DesktopBC };
     DerivedDataCache* m_derivedDataCache{ nullptr };
+    gp::thread::JobSystem* m_jobSystem{ nullptr };
     gp::Map<asset::AssetId, gp::String> m_urisById{};
 };
 
