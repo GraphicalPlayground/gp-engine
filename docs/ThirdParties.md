@@ -223,6 +223,27 @@ These libraries are linked only by `developer/cooker/*` modules. Runtime code ne
 - **License**: [Apache-2.0](https://github.com/ARM-software/astc-encoder/blob/main/LICENSE.txt)
 - **Repository**: [ARM-software/astc-encoder](https://github.com/ARM-software/astc-encoder)
 
+### fastgltf
+
+- **Version**: `1.0.2`
+- **Role**: glTF 2.0 parser for the `cooker/gltf` importer. It parses JSON through simdjson.
+- **License**: MIT, see `thirdparty/fastgltf/LICENSE.md`
+- **Repository**: [spnda/fastgltf](https://github.com/spnda/fastgltf)
+
+### simdjson
+
+- **Version**: `5.3.0`
+- **Role**: JSON parser used by fastgltf.
+- **License**: Apache-2.0 (or MIT), see `thirdparty/simdjson/LICENSE.md`
+- **Repository**: [simdjson/simdjson](https://github.com/simdjson/simdjson)
+
+### stb
+
+- **Version**: `2.30` (`stb_image`)
+- **Role**: PNG, JPEG, TGA and HDR decoding in the texture cooker (`decodeImage`).
+- **License**: MIT or public domain, see `thirdparty/stb/LICENSE.md`
+- **Repository**: [nothings/stb](https://github.com/nothings/stb)
+
 ## Profiling
 
 ### Tracy
