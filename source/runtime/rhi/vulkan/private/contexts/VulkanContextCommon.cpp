@@ -212,7 +212,7 @@ void VulkanContextCommon::addSubmissionEvent(const VulkanSyncPointRef& syncPoint
 }
 
 void VulkanContextCommon::addWaitSemaphore(
-    const VkPipelineStageFlags waitFlags, const VulkanSemaphoreRef& semaphore
+    const VkPipelineStageFlags waitFlags, const VulkanSemaphoreRef& semaphore, const gp::UInt64 timelineValue
 ) noexcept
 {
     if (!semaphore)
@@ -222,6 +222,7 @@ void VulkanContextCommon::addWaitSemaphore(
     VulkanPayload& payload = getPayload(VulkanContextPhase::Wait);
     payload.waitFlags.pushBack(waitFlags);
     payload.waitSemaphores.pushBack(semaphore);
+    payload.waitTimelineValues.pushBack(timelineValue);
 }
 
 void VulkanContextCommon::addSignalSemaphore(const VulkanSemaphoreRef& semaphore) noexcept
