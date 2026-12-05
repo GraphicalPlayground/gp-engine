@@ -62,8 +62,8 @@ void computeShadowCascades(
     };
     for (gp::UInt32 k = 0u; k < 4u; ++k)
     {
-        transformPointPerspective(view.inverseViewProjection, kNdcXY[k][0], kNdcXY[k][1], 0.0f, nearCorners[k]);
-        transformPointPerspective(view.inverseViewProjection, kNdcXY[k][0], kNdcXY[k][1], 1.0f, farCorners[k]);
+        transformPointPerspective(view.inverseViewProjection, kNdcXY[k][0], kNdcXY[k][1], 1.0f, nearCorners[k]);
+        transformPointPerspective(view.inverseViewProjection, kNdcXY[k][0], kNdcXY[k][1], 0.0f, farCorners[k]);
     }
 
     // Light orthonormal basis: light travels along `forward = -sunDir`.
@@ -187,8 +187,8 @@ void computeShadowCascades(
         gp::Float32 lightOrtho[16]{};
         lightOrtho[0] = 1.0f / radius;
         lightOrtho[5] = 1.0f / radius;
-        lightOrtho[10] = -1.0f / (orthoFar - orthoNear);
-        lightOrtho[14] = -orthoNear / (orthoFar - orthoNear);
+        lightOrtho[10] = 1.0f / (orthoFar - orthoNear);
+        lightOrtho[14] = orthoFar / (orthoFar - orthoNear);
         lightOrtho[15] = 1.0f;
 
         multiplyColumnMajor(lightOrtho, lightView, outCascadeVP[c]);
@@ -229,7 +229,7 @@ void DeferredRenderer::addShadowPasses(
                 gp::rhi::PixelFormat::D32_Float
             )
                 .setFlags(TextureCreateFlags::DepthStencilTargetable | TextureCreateFlags::ShaderResource)
-                .setClearValue(gp::rhi::resource::ClearValueBinding::kDepthOne);
+                .setClearValue(gp::rhi::resource::ClearValueBinding::kDepthFar);
         shadowCascades[c] = builder.createTexture(kShadowCascadeNames[c], cascadeDesc);
     }
 

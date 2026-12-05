@@ -64,7 +64,8 @@ enum class ExposureMode : gp::UInt8
 
 /// @brief One camera's per-frame view of a `RenderScene`: a plain value the host fills each frame (ADR-0064 R2).
 /// @details Holds no scene data, so one `RenderScene` can be drawn from several views (editor viewports, shadow
-///          views, captures). Matrices are column-major, depth `[0, 1]`, like every matrix the renderer consumes.
+///          views, captures). Matrices are column-major, Reverse-Z depth (`1.0` near, `0.0` far), like every matrix the
+///          renderer consumes.
 struct RenderView
 {
     /// @brief World-to-view matrix.
