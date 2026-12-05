@@ -38,26 +38,22 @@ public:
     Plane planes[kPlaneCount];   //<! Inward-facing planes, indexed by `FrustumPlane`.
 
 public:
-    /// @brief Extracts the six frustum planes from a view-projection matrix (Gribb-Hartmann).
+    /// @brief Extracts the six frustum planes from a Reverse-Z view-projection matrix (Gribb-Hartmann).
     /// @details With the engine's row-vector convention (`clip = p * M`), clip component `i` is `dot(p, column i)`.
-    ///          The clip-space inequalities `-w <= x <= w`, `-w <= y <= w` and `0 <= z <= w` (left-handed, depth in
-    ///          `[0, 1]`, as built by `simd::projPerspectiveFov`) therefore become the planes `c3 + c0`, `c3 - c0`,
-    ///          `c3 + c1`, `c3 - c1`, `c2` and `c3 - c2`. Passing a projection alone yields the frustum in view space;
-    ///          passing `view * projection` yields it in world space.
-    /// @note Reverse-Z only swaps which plane is called near and far. An infinite far plane degenerates to the zero
-    ///       plane, which never rejects anything.
+    ///          The Reverse-Z clip-space inequalities `-w <= x <= w`, `-w <= y <= w` and `0 <= z <= w` (left-handed,
+    ///          `1.0` near, `0.0` far, as built by `simd::projPerspectiveFov`) therefore become the planes `c3 + c0`,
+    ///          `c3 - c0`, `c3 + c1`, `c3 - c1`, `c3 - c2` (near) and `c2` (far). Passing a projection alone yields
+    ///          the frustum in view space; passing `view * projection` yields it in world space.
+    /// @note An infinite far plane degenerates `c2` to the zero plane, which never rejects anything.
     /// @param[in] viewProjection World-to-clip (or view-to-clip) matrix.
     /// @return The frustum with normalized, inward-facing planes.
     [[nodiscard]] static inline Frustum fromViewProjection(const simd::Matrix4x4F& viewProjection) noexcept
     {
         const simd::Matrix4x4F columns = simd::matrixTranspose(viewProjection);
         const simd::Vector4F rawPlanes[kPlaneCount] = {
-            simd::vectorAdd(columns.wAxis, columns.xAxis),
-            simd::vectorSub(columns.wAxis, columns.xAxis),
-            simd::vectorAdd(columns.wAxis, columns.yAxis),
-            simd::vectorSub(columns.wAxis, columns.yAxis),
-            columns.zAxis,
-            simd::vectorSub(columns.wAxis, columns.zAxis),
+            simd::vectorAdd(columns.wAxis, columns.xAxis), simd::vectorSub(columns.wAxis, columns.xAxis),
+            simd::vectorAdd(columns.wAxis, columns.yAxis), simd::vectorSub(columns.wAxis, columns.yAxis),
+            simd::vectorSub(columns.wAxis, columns.zAxis), columns.zAxis,
         };
 
         Frustum frustum;
