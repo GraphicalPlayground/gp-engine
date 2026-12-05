@@ -73,6 +73,52 @@ public:
         VkImage image, VkImageLayout srcLayout, VkImageLayout dstLayout, const VkImageSubresourceRange& subresourceRange
     ) noexcept;
 
+    /// @brief Adds a buffer queue-family ownership release or acquire barrier.
+    /// @param[in] buffer Target buffer.
+    /// @param[in] offset Byte offset of the transferred range.
+    /// @param[in] size Byte size of the transferred range (`VK_WHOLE_SIZE` for the whole buffer).
+    /// @param[in] srcQueueFamily Releasing queue family index.
+    /// @param[in] dstQueueFamily Acquiring queue family index.
+    /// @param[in] srcStage Source pipeline stage mask (`VK_PIPELINE_STAGE_2_NONE` on acquire).
+    /// @param[in] srcAccess Source access mask (`VK_ACCESS_2_NONE` on acquire).
+    /// @param[in] dstStage Destination pipeline stage mask (`VK_PIPELINE_STAGE_2_NONE` on release).
+    /// @param[in] dstAccess Destination access mask (`VK_ACCESS_2_NONE` on release).
+    void addBufferQueueFamilyTransfer(
+        VkBuffer buffer,
+        VkDeviceSize offset,
+        VkDeviceSize size,
+        gp::UInt32 srcQueueFamily,
+        gp::UInt32 dstQueueFamily,
+        VkPipelineStageFlags2 srcStage,
+        VkAccessFlags2 srcAccess,
+        VkPipelineStageFlags2 dstStage,
+        VkAccessFlags2 dstAccess
+    ) noexcept;
+
+    /// @brief Adds an image queue-family ownership release or acquire barrier.
+    /// @param[in] image Target image.
+    /// @param[in] oldLayout Image layout before the transfer.
+    /// @param[in] newLayout Image layout after the transfer.
+    /// @param[in] subresourceRange Subresources covered by the transfer.
+    /// @param[in] srcQueueFamily Releasing queue family index.
+    /// @param[in] dstQueueFamily Acquiring queue family index.
+    /// @param[in] srcStage Source pipeline stage mask (`VK_PIPELINE_STAGE_2_NONE` on acquire).
+    /// @param[in] srcAccess Source access mask (`VK_ACCESS_2_NONE` on acquire).
+    /// @param[in] dstStage Destination pipeline stage mask (`VK_PIPELINE_STAGE_2_NONE` on release).
+    /// @param[in] dstAccess Destination access mask (`VK_ACCESS_2_NONE` on release).
+    void addImageQueueFamilyTransfer(
+        VkImage image,
+        VkImageLayout oldLayout,
+        VkImageLayout newLayout,
+        const VkImageSubresourceRange& subresourceRange,
+        gp::UInt32 srcQueueFamily,
+        gp::UInt32 dstQueueFamily,
+        VkPipelineStageFlags2 srcStage,
+        VkAccessFlags2 srcAccess,
+        VkPipelineStageFlags2 dstStage,
+        VkAccessFlags2 dstAccess
+    ) noexcept;
+
     /// @brief Records the batch with legacy `vkCmdPipelineBarrier`, merging every stage mask into one pair.
     /// @note Per-plane `synchronization2` layouts on depth/stencil images are replaced with combined layouts.
     /// @param[in] cmdBuffer Command buffer in the recording state.

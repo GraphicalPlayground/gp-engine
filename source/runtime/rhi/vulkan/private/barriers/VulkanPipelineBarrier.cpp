@@ -105,6 +105,58 @@ void VulkanPipelineBarrier::addImageLayoutTransition(
     );
 }
 
+void VulkanPipelineBarrier::addBufferQueueFamilyTransfer(
+    const VkBuffer buffer,
+    const VkDeviceSize offset,
+    const VkDeviceSize size,
+    const gp::UInt32 srcQueueFamily,
+    const gp::UInt32 dstQueueFamily,
+    const VkPipelineStageFlags2 srcStage,
+    const VkAccessFlags2 srcAccess,
+    const VkPipelineStageFlags2 dstStage,
+    const VkAccessFlags2 dstAccess
+) noexcept
+{
+    VkBufferMemoryBarrier2& barrier = bufferBarriers.emplaceBack();
+    barrier = zeroVulkanStruct<VkBufferMemoryBarrier2>(VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2);
+    barrier.srcStageMask = srcStage;
+    barrier.srcAccessMask = srcAccess;
+    barrier.dstStageMask = dstStage;
+    barrier.dstAccessMask = dstAccess;
+    barrier.srcQueueFamilyIndex = srcQueueFamily;
+    barrier.dstQueueFamilyIndex = dstQueueFamily;
+    barrier.buffer = buffer;
+    barrier.offset = offset;
+    barrier.size = size;
+}
+
+void VulkanPipelineBarrier::addImageQueueFamilyTransfer(
+    const VkImage image,
+    const VkImageLayout oldLayout,
+    const VkImageLayout newLayout,
+    const VkImageSubresourceRange& subresourceRange,
+    const gp::UInt32 srcQueueFamily,
+    const gp::UInt32 dstQueueFamily,
+    const VkPipelineStageFlags2 srcStage,
+    const VkAccessFlags2 srcAccess,
+    const VkPipelineStageFlags2 dstStage,
+    const VkAccessFlags2 dstAccess
+) noexcept
+{
+    VkImageMemoryBarrier2& barrier = imageBarriers.emplaceBack();
+    barrier = zeroVulkanStruct<VkImageMemoryBarrier2>(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2);
+    barrier.srcStageMask = srcStage;
+    barrier.srcAccessMask = srcAccess;
+    barrier.dstStageMask = dstStage;
+    barrier.dstAccessMask = dstAccess;
+    barrier.oldLayout = oldLayout;
+    barrier.newLayout = newLayout;
+    barrier.srcQueueFamilyIndex = srcQueueFamily;
+    barrier.dstQueueFamilyIndex = dstQueueFamily;
+    barrier.image = image;
+    barrier.subresourceRange = subresourceRange;
+}
+
 void VulkanPipelineBarrier::execute(const VkCommandBuffer cmdBuffer) noexcept
 {
     if (isEmpty())
