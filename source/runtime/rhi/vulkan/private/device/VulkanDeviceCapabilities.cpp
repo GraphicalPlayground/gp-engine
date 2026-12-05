@@ -314,6 +314,7 @@ void populateRHIGlobalsFromDevice(
     outGlobals.supportsDepthBoundsTest = (coreFeatures.depthBounds == VK_TRUE);
     outGlobals.supportsDualSrcBlending = (coreFeatures.dualSrcBlend == VK_TRUE);
     outGlobals.supportsMultiDrawIndirect = (coreFeatures.multiDrawIndirect == VK_TRUE);
+    outGlobals.supportsIndirectDrawCount = (extFlags.hasDrawIndirectCount != 0u);
     outGlobals.supportsSplitBarriers = (extFlags.hasKHRSynchronization2 != 0u);
     outGlobals.supportsTransientResourceAliasing = true;
 
@@ -329,12 +330,17 @@ void populateRHIGlobalsFromDevice(
     outGlobals.supportsParallelRHIExecute = supportsParallel;
     outGlobals.parallelRenderPasses.supported = supportsParallel;
 
-    // 64-bit atomics require both the extension and UAV support on R64_UInt.
+    // Buffer Device Address (Vulkan 1.2 core / `VK_KHR_buffer_device_address`).
+    outGlobals.supportsBufferDeviceAddress = (extFlags.hasBufferDeviceAddress != 0u);
+
+    // 64-bit integer atomics: buffer atomics (`shaderBufferInt64Atomics`) and `R64_UInt` image atomics
+    // (`VK_EXT_shader_image_atomic_int64`).
     const gp::USize r64Idx = static_cast<gp::USize>(PixelFormat::R64_UInt);
     const bool r64HasUav =
         (formatTable.capabilities[r64Idx] & PixelFormatCapabilities::UAV) != PixelFormatCapabilities::None;
-    outGlobals.supportsAtomicUInt64 =
-        ((extFlags.hasKHRShaderAtomicInt64 != 0u) || (extFlags.hasImageAtomicInt64 != 0u)) && r64HasUav;
+    outGlobals.supportsBufferAtomicInt64 = (extFlags.hasKHRShaderAtomicInt64 != 0u);
+    outGlobals.supportsImageAtomicInt64 = (extFlags.hasImageAtomicInt64 != 0u) && r64HasUav;
+    outGlobals.supportsAtomicUInt64 = outGlobals.supportsBufferAtomicInt64 || outGlobals.supportsImageAtomicInt64;
 
     // Mesh shaders
     outGlobals.supportsMeshShadersTier0 = (extFlags.hasEXTMeshShader != 0u);
