@@ -17,11 +17,14 @@ struct TextureCookSettings
 public:
     rendercore::TextureUsage usage{
         rendercore::TextureUsage::BaseColor
-    };                                     //<! Sampling intent; drives filtering and format.
+    };   //<! Sampling intent; drives filtering and format.
     bool shouldGenerateMips{ true };       //<! False keeps mip 0 only.
     bool isSingleChannel{ false };         //<! Only R carries data (a `Mask` such as occlusion): BC4 on desktop.
     UInt8 reserved{ 0u };                  //<! Padding; always 0 (hashed).
     Float32 alphaCoverageCutoff{ 0.0f };   //<! Alpha-test threshold whose coverage every mip keeps; 0 disables.
+    Float32 compressionQuality{
+        0.1f
+    };   //<! Block-encoder quality in `[0, 1]` (BC7; higher trades cook time for PSNR).
 };
 
 static_assert(std::is_trivially_copyable_v<TextureCookSettings>, "Settings are hashed as raw bytes.");
