@@ -208,3 +208,119 @@ float3 transformVector(PackedTransform3x4 transform, float3 direction)
         dot(transform.rows[0].xyz, direction), dot(transform.rows[1].xyz, direction), dot(transform.rows[2].xyz, direction)
     );
 }
+
+// Buffer Device Address (BDA) helpers (Vulkan 1.2+ / SPIR-V 1.4+ PhysicalStorageBuffer).
+// `vk::RawBufferLoad<T>` / `vk::RawBufferStore<T>` dereference 64-bit GPU virtual addresses returned by
+// `gp::rhi::resource::Buffer::getDeviceAddress()`.
+#define GP_BDA_NULL uint64_t(0)
+
+/// Reports whether a 64-bit Buffer Device Address is non-null.
+bool bdaIsValid(uint64_t address)
+{
+    return address != GP_BDA_NULL;
+}
+
+/// Offsets a 64-bit Buffer Device Address by `byteOffset` bytes.
+uint64_t bdaOffset(uint64_t baseAddress, uint64_t byteOffset)
+{
+    return baseAddress + byteOffset;
+}
+
+#if defined(__spirv__)
+/// Loads a 32-bit unsigned integer from a 4-byte-aligned Buffer Device Address.
+uint bdaLoadUint(uint64_t address)
+{
+    return vk::RawBufferLoad<uint>(address, 4u);
+}
+
+/// Loads a `uint2` from a 4-byte-aligned Buffer Device Address.
+uint2 bdaLoadUint2(uint64_t address)
+{
+    return vk::RawBufferLoad<uint2>(address, 4u);
+}
+
+/// Loads a `uint4` from a 4-byte-aligned Buffer Device Address.
+uint4 bdaLoadUint4(uint64_t address)
+{
+    return vk::RawBufferLoad<uint4>(address, 4u);
+}
+
+/// Loads a 64-bit unsigned integer from an 8-byte-aligned Buffer Device Address.
+uint64_t bdaLoadUint64(uint64_t address)
+{
+    return vk::RawBufferLoad<uint64_t>(address, 8u);
+}
+
+/// Loads a `float3` from a 4-byte-aligned Buffer Device Address.
+float3 bdaLoadFloat3(uint64_t address)
+{
+    return vk::RawBufferLoad<float3>(address, 4u);
+}
+
+/// Loads a `float4` from a 4-byte-aligned Buffer Device Address.
+float4 bdaLoadFloat4(uint64_t address)
+{
+    return vk::RawBufferLoad<float4>(address, 4u);
+}
+
+/// Stores a 32-bit unsigned integer to a 4-byte-aligned Buffer Device Address.
+void bdaStoreUint(uint64_t address, uint value)
+{
+    vk::RawBufferStore<uint>(address, value, 4u);
+}
+
+/// Stores a 64-bit unsigned integer to an 8-byte-aligned Buffer Device Address.
+void bdaStoreUint64(uint64_t address, uint64_t value)
+{
+    vk::RawBufferStore<uint64_t>(address, value, 8u);
+}
+
+/// Loads `Position` element `vertexIndex` from a position stream via Buffer Device Address.
+float3 loadVertexPositionBda(uint64_t positionStreamAddress, uint vertexIndex)
+{
+    return bdaLoadFloat3(bdaOffset(positionStreamAddress, uint64_t(vertexIndex) * uint64_t(GP_VERTEX_POSITION_STRIDE)));
+}
+
+/// Loads and decodes `TangentFrame` element `vertexIndex` via Buffer Device Address.
+TangentFrame loadVertexTangentFrameBda(uint64_t tangentFrameStreamAddress, uint vertexIndex)
+{
+    return decodeTangentFrame(
+        bdaLoadUint2(bdaOffset(tangentFrameStreamAddress, uint64_t(vertexIndex) * uint64_t(GP_VERTEX_TANGENT_FRAME_STRIDE)))
+    );
+}
+
+/// Loads and decodes `UV0` / `UV1` element `vertexIndex` via Buffer Device Address.
+float2 loadVertexUVBda(uint64_t uvStreamAddress, uint vertexIndex, float4 uvScaleBias)
+{
+    return decodeUV(bdaLoadUint(bdaOffset(uvStreamAddress, uint64_t(vertexIndex) * uint64_t(GP_VERTEX_UV_STRIDE))), uvScaleBias);
+}
+
+/// Loads and decodes `Color` element `vertexIndex` via Buffer Device Address.
+float4 loadVertexColorBda(uint64_t colorStreamAddress, uint vertexIndex)
+{
+    return decodeUNorm8x4(bdaLoadUint(bdaOffset(colorStreamAddress, uint64_t(vertexIndex) * uint64_t(GP_VERTEX_COLOR_STRIDE))));
+}
+
+/// Loads a `Meshlet` (16 B) via Buffer Device Address.
+Meshlet loadMeshletBda(uint64_t meshletStreamAddress, uint meshletIndex)
+{
+    const uint4 raw = bdaLoadUint4(bdaOffset(meshletStreamAddress, uint64_t(meshletIndex) * uint64_t(16)));
+    Meshlet result;
+    result.vertexOffset = raw.x;
+    result.triangleOffset = raw.y;
+    result.vertexCount = raw.z;
+    result.triangleCount = raw.w;
+    return result;
+}
+
+/// Loads a `PackedTransform3x4` (48 B) via Buffer Device Address.
+PackedTransform3x4 loadPackedTransformBda(uint64_t transformBufferAddress, uint instanceIndex)
+{
+    const uint64_t base = bdaOffset(transformBufferAddress, uint64_t(instanceIndex) * uint64_t(48));
+    PackedTransform3x4 result;
+    result.rows[0] = bdaLoadFloat4(base);
+    result.rows[1] = bdaLoadFloat4(bdaOffset(base, uint64_t(16)));
+    result.rows[2] = bdaLoadFloat4(bdaOffset(base, uint64_t(32)));
+    return result;
+}
+#endif
