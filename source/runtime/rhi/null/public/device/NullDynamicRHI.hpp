@@ -421,6 +421,27 @@ public:
         resource::Buffer* indexBuffer, resource::Buffer* argumentBuffer, gp::UInt32 argumentOffset
     ) noexcept override;
 
+    /// @copydoc command::ICommandContext::multiDrawPrimitiveIndirect()
+    virtual void multiDrawPrimitiveIndirect(
+        resource::Buffer* argumentBuffer,
+        gp::UInt32 argumentOffset,
+        resource::Buffer* countBuffer,
+        gp::UInt32 countBufferOffset,
+        gp::UInt32 maxDrawArguments
+    ) noexcept override;
+
+    /// @copydoc command::ICommandContext::multiDrawIndexedPrimitiveIndirect()
+    virtual void multiDrawIndexedPrimitiveIndirect(
+        resource::Buffer* indexBuffer,
+        resource::Buffer* argumentBuffer,
+        gp::UInt32 argumentOffset,
+        resource::Buffer* countBuffer,
+        gp::UInt32 countBufferOffset,
+        gp::UInt32 maxDrawArguments,
+        gp::UInt32 minMaterialIndex,
+        gp::UInt32 maxMaterialIndex
+    ) noexcept override;
+
     /// @copydoc command::ICommandContext::beginRenderPass()
     virtual void beginRenderPass(const command::RenderPassInfo& inInfo, const char* name) noexcept override;
 
