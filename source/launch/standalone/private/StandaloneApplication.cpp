@@ -17,7 +17,7 @@
 #include "scene/components/CameraComponent.hpp"
 #include "scene/components/LightComponents.hpp"
 #include "scene/components/TransformComponents.hpp"
-#include "scene/GltfSceneLoader.hpp"
+#include "scene/SceneInstantiator.hpp"
 #include "window/IWindow.hpp"
 #include "world/World.hpp"
 
@@ -83,10 +83,18 @@ bool StandaloneApplication::onInitialize() noexcept
     sunLight.intensity = 2.0f;
     world.add(sun, sunLight);
 
+    // Cooked data only: the editor cooks the scene and writes the manifest the first time it opens it.
     const gp::StringView sceneUri = CommandLine::getValue("scene", kDefaultSceneUri);
-    if (!editor::loadGltfScene(sceneUri, *m_engine.getResources(), world))
+    engine::RenderAssetBridge& assets = *m_engine.getAssets();
+    if (!assets.loadManifest(engine::kCookedManifestUri) ||
+        !engine::instantiateScene(asset::makeAssetId(sceneUri), assets, world))
     {
-        GP_LOG_ERROR(editor::LogEditor, "Scene '{}' not loaded; rendering an empty world.", sceneUri);
+        GP_LOG_ERROR(
+            editor::LogEditor,
+            "Cooked scene '{}' not found; run the editor with -scene={} once to cook it. Rendering an empty world.",
+            sceneUri,
+            sceneUri
+        );
     }
     m_shouldFrameScene = true;
     return true;

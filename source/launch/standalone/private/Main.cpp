@@ -20,6 +20,7 @@ int launch([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
     gp::ApplicationDesc desc{};
     desc.backend.appName = "GP Engine Standalone";
     desc.backend.appVersion = "1.0.0";
+    desc.vfsAppName = "GP Engine Sandbox";   // Share `cache://cooked` with the editor that cooks assets.
     desc.mainWindow.title = "Graphical Playground";
     desc.mainWindow.size = gp::hal::Extent2D(1280u, 720u);
     desc.targetForegroundFps = 120.0;
