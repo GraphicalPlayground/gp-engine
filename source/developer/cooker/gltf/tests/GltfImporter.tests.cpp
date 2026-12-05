@@ -1,0 +1,259 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#include "GltfImporter.hpp"
+#include "CookContext.hpp"
+#include "DerivedDataCache.hpp"
+#include "format/AssetBlobValidation.hpp"
+#include "format/MaterialBlob.hpp"
+#include "format/SceneBlob.hpp"
+#include "geometry/MeshLayout.hpp"
+#include "manifest/AssetManifest.hpp"
+#include "ManifestWriter.hpp"
+#include "texture/TextureLayout.hpp"
+#include "vfs/MemoryMountBackend.hpp"
+#include "vfs/VirtualFileSystem.hpp"
+#include <cstring>
+#include <gtest/gtest.h>
+
+namespace gp::cooker::tests
+{
+
+namespace
+{
+
+constexpr gp::StringView kSourceUri = "game://models/tiny/Tiny.gltf";
+
+// Node 0 is a translated root; node 1, its child, draws mesh 0; node 2 is a camera. Mesh 0 has two triangle
+// primitives, so two sections. Material 0 uses images 0 (base color), 1 (normal) and 2 (metallic-roughness only).
+constexpr gp::StringView kGltf = R"({
+  "asset": { "version": "2.0" },
+  "scene": 0,
+  "scenes": [ { "nodes": [ 0, 2 ] } ],
+  "nodes": [
+    { "translation": [ 10.0, 0.0, 0.0 ], "children": [ 1 ] },
+    { "mesh": 0, "scale": [ 2.0, 2.0, 2.0 ] },
+    { "camera": 0 }
+  ],
+  "cameras": [ { "type": "perspective", "perspective": { "yfov": 0.5, "znear": 0.25 } } ],
+  "meshes": [ { "primitives": [
+    { "attributes": { "POSITION": 0 }, "material": 0 },
+    { "attributes": { "POSITION": 1 }, "material": 1 }
+  ] } ],
+  "materials": [
+    { "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 }, "metallicRoughnessTexture": { "index": 2 },
+                                "roughnessFactor": 0.25 },
+      "normalTexture": { "index": 1 } },
+    { "pbrMetallicRoughness": { "baseColorFactor": [ 1.0, 0.5, 0.25, 1.0 ] } }
+  ],
+  "textures": [ { "source": 0 }, { "source": 1 }, { "source": 2 } ],
+  "images": [ { "uri": "color.tga" }, { "uri": "normal.tga" }, { "uri": "mr.tga" } ],
+  "buffers": [ { "uri": "Tiny.bin", "byteLength": 72 } ],
+  "bufferViews": [ { "buffer": 0, "byteLength": 72 } ],
+  "accessors": [
+    { "bufferView": 0, "byteOffset": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+      "min": [ 0.0, 0.0, 0.0 ], "max": [ 1.0, 1.0, 0.0 ] },
+    { "bufferView": 0, "byteOffset": 36, "componentType": 5126, "count": 3, "type": "VEC3",
+      "min": [ 0.0, 0.0, 1.0 ], "max": [ 1.0, 1.0, 1.0 ] }
+  ]
+})";
+
+/// @brief Mounts in-memory `game://` and `cache://` and writes the tiny glTF and its files into them.
+class GltfImporterTest : public ::testing::Test
+{
+protected:
+    vfs::MemoryMountBackend m_game{ "[memory:gltf_importer_game]" };
+    vfs::MemoryMountBackend m_cache{ "[memory:gltf_importer_cache]" };
+
+    void SetUp() override
+    {
+        vfs::VirtualFileSystem::shutdown();
+        ASSERT_TRUE(
+            vfs::VirtualFileSystem::mountBackend(
+                "game://", &m_game, vfs::MountPriority::Base, vfs::MountAccess::ReadWrite
+            )
+                .hasValue()
+        );
+        ASSERT_TRUE(
+            vfs::VirtualFileSystem::mountBackend(
+                "cache://", &m_cache, vfs::MountPriority::Base, vfs::MountAccess::ReadWrite
+            )
+                .hasValue()
+        );
+
+        ASSERT_TRUE(vfs::VirtualFileSystem::createDirectoryTree("game://models/tiny").hasValue());
+        writeFile("game://models/tiny/Tiny.gltf", kGltf.data(), kGltf.size());
+        const Float32 positions[18]{ 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1 };
+        writeFile("game://models/tiny/Tiny.bin", positions, sizeof(positions));
+        writeTga("game://models/tiny/color.tga", 200u, 100u, 50u);
+        writeTga("game://models/tiny/normal.tga", 128u, 128u, 255u);
+        writeTga("game://models/tiny/mr.tga", 0u, 64u, 192u);   // R unused by glTF: must not become occlusion.
+    }
+
+    void TearDown() override
+    {
+        vfs::VirtualFileSystem::shutdown();
+    }
+
+    /// @brief Writes bytes at a VFS URI.
+    static void writeFile(const gp::StringView uri, const void* const data, const USize size)
+    {
+        ASSERT_TRUE(vfs::VirtualFileSystem::writeAtomic(uri, data, size).hasValue());
+    }
+
+    /// @brief Writes a 2x2 uncompressed 32-bit TGA of one RGB color.
+    static void writeTga(const gp::StringView uri, const UInt8 r, const UInt8 g, const UInt8 b)
+    {
+        UInt8 tga[18 + 16]{ 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 8 };
+        for (UInt32 texel = 0u; texel < 4u; ++texel)
+        {
+            UInt8* const bgra = &tga[18 + texel * 4u];
+            bgra[0] = b;
+            bgra[1] = g;
+            bgra[2] = r;
+            bgra[3] = 255u;
+        }
+        writeFile(uri, tga, sizeof(tga));
+    }
+
+    /// @brief Imports the tiny glTF on the uncompressed platform.
+    asset::AssetId import(ManifestWriter& manifest)
+    {
+        DerivedDataCache cache{};
+        CookContext context(CookPlatform::Uncompressed, &cache);
+        return importGltf(kSourceUri, context, manifest);
+    }
+
+    /// @brief Reads and validates one cooked blob.
+    static void readBlob(
+        const asset::AssetId id, const asset::AssetType type, gp::Vector<UInt8>& outBytes, asset::AssetBlobView& outView
+    )
+    {
+        const DerivedDataCache cache{};
+        ASSERT_TRUE(vfs::VirtualFileSystem::readAllBytes(cache.makeBlobUri(id, type).view(), outBytes).hasValue());
+        ASSERT_EQ(
+            asset::validateAssetBlob(gp::ConstVectorView<UInt8>(outBytes.data(), outBytes.size()), type, outView),
+            asset::AssetBlobError::None
+        );
+    }
+
+    /// @brief Id of a sub-asset of the tiny glTF.
+    static asset::AssetId subAssetId(const gp::StringView fragment)
+    {
+        gp::String uri(kSourceUri);
+        uri.append(fragment);
+        return asset::makeAssetId(uri.view());
+    }
+};
+
+}   // namespace
+
+TEST_F(GltfImporterTest, SceneKeepsHierarchyTransformsAndSectionMaterials)
+{
+    ManifestWriter manifest{};
+    const asset::AssetId sceneId = import(manifest);
+    ASSERT_EQ(sceneId, asset::makeAssetId(kSourceUri));
+
+    gp::Vector<UInt8> bytes{};
+    asset::AssetBlobView blob{};
+    readBlob(sceneId, asset::AssetType::Scene, bytes, blob);
+    asset::SceneBlobView scene{};
+    ASSERT_TRUE(asset::readSceneChunk(blob.getRawChunkBytes(asset::ChunkType::Scene), scene));
+    ASSERT_EQ(scene.entities.size(), 3u);
+
+    // Depth-first: root, its mesh child, then the camera root. Nothing is rescaled or recentered.
+    EXPECT_EQ(scene.entities[0].parentIndex, asset::kSceneNoIndex);
+    EXPECT_FLOAT_EQ(scene.entities[0].translation[0], 10.0f);
+    EXPECT_EQ(scene.entities[1].parentIndex, 0);
+    EXPECT_FLOAT_EQ(scene.entities[1].scale[1], 2.0f);
+    EXPECT_EQ(scene.entities[1].mesh, subAssetId("#mesh0"));
+    ASSERT_EQ(scene.entities[1].materialCount, 2u);
+    EXPECT_EQ(scene.materials[scene.entities[1].firstMaterial], subAssetId("#material0"));
+    EXPECT_EQ(scene.materials[scene.entities[1].firstMaterial + 1u], subAssetId("#material1"));
+    EXPECT_EQ(scene.entities[2].cameraIndex, 0);
+    ASSERT_EQ(scene.cameras.size(), 1u);
+    EXPECT_FLOAT_EQ(scene.cameras[0].verticalFov, 0.5f);
+
+    // Primitives became sections of one mesh.
+    gp::Vector<UInt8> meshBytes{};
+    asset::AssetBlobView meshBlob{};
+    readBlob(subAssetId("#mesh0"), asset::AssetType::Mesh, meshBytes, meshBlob);
+    rendercore::MeshLayoutHeader layout{};
+    const gp::ConstVectorView<UInt8> layoutBytes = meshBlob.getRawChunkBytes(asset::ChunkType::MeshLayout);
+    ASSERT_GE(layoutBytes.size(), sizeof(layout));
+    std::memcpy(&layout, layoutBytes.data(), sizeof(layout));
+    EXPECT_EQ(layout.sectionCount, 2u);
+
+    // Every cooked asset is listed in the manifest.
+    asset::AssetManifest loaded{};
+    ASSERT_TRUE(loaded.load(manifest.finish(1u, 1u)));
+    EXPECT_NE(loaded.find(sceneId), nullptr);
+    EXPECT_NE(loaded.find(subAssetId("#mesh0")), nullptr);
+    EXPECT_NE(loaded.find(subAssetId("#image0.basecolor")), nullptr);
+}
+
+TEST_F(GltfImporterTest, TextureUsageComesFromTheMaterialSlot)
+{
+    ManifestWriter manifest{};
+    ASSERT_NE(import(manifest), asset::kInvalidAssetId);
+
+    gp::Vector<UInt8> bytes{};
+    asset::AssetBlobView blob{};
+    readBlob(subAssetId("#material0"), asset::AssetType::Material, bytes, blob);
+    asset::MaterialBlobData material{};
+    ASSERT_TRUE(asset::readMaterialChunk(blob.getRawChunkBytes(asset::ChunkType::Material), material));
+    EXPECT_FLOAT_EQ(material.roughnessFactor, 0.25f);
+    EXPECT_EQ(
+        material.textures[static_cast<UInt32>(asset::MaterialTextureSlot::BaseColor)], subAssetId("#image0.basecolor")
+    );
+    EXPECT_EQ(material.textures[static_cast<UInt32>(asset::MaterialTextureSlot::Normal)], subAssetId("#image1.normal"));
+    EXPECT_EQ(
+        material.textures[static_cast<UInt32>(asset::MaterialTextureSlot::OcclusionRoughnessMetallic)],
+        subAssetId("#ormx.2")
+    );
+
+    const auto readTexture =
+        [](const asset::AssetId id, gp::Vector<UInt8>& outBytes, rendercore::TextureLayoutHeader& outHeader) -> void
+    {
+        asset::AssetBlobView textureBlob{};
+        readBlob(id, asset::AssetType::Texture, outBytes, textureBlob);
+        const gp::ConstVectorView<UInt8> layout = textureBlob.getRawChunkBytes(asset::ChunkType::TextureLayout);
+        ASSERT_GE(layout.size(), sizeof(outHeader));
+        std::memcpy(&outHeader, layout.data(), sizeof(outHeader));
+    };
+    gp::Vector<UInt8> colorBytes{};
+    rendercore::TextureLayoutHeader color{};
+    readTexture(subAssetId("#image0.basecolor"), colorBytes, color);
+    EXPECT_EQ(color.usage, rendercore::TextureUsage::BaseColor);
+    EXPECT_NE(color.flags & rendercore::TextureLayoutFlags::SRGB, rendercore::TextureLayoutFlags::None);
+
+    gp::Vector<UInt8> normalBytes{};
+    rendercore::TextureLayoutHeader normal{};
+    readTexture(subAssetId("#image1.normal"), normalBytes, normal);
+    EXPECT_EQ(normal.usage, rendercore::TextureUsage::Normal);
+    EXPECT_EQ(normal.flags & rendercore::TextureLayoutFlags::SRGB, rendercore::TextureLayoutFlags::None);
+
+    // No occlusion map: the ORM texture's R is white, G and B come from the metallic-roughness map.
+    gp::Vector<UInt8> ormBytes{};
+    asset::AssetBlobView ormBlob{};
+    readBlob(subAssetId("#ormx.2"), asset::AssetType::Texture, ormBytes, ormBlob);
+    const gp::ConstVectorView<UInt8> tail = ormBlob.getRawChunkBytes(asset::ChunkType::MipTail);
+    ASSERT_GE(tail.size(), 4u);   // Mip 0 is a 2x2 RGBA8 tail mip at offset 0.
+    EXPECT_EQ(tail[0], 255u);
+    EXPECT_EQ(tail[1], 64u);
+    EXPECT_EQ(tail[2], 192u);
+}
+
+TEST_F(GltfImporterTest, MissingFileReturnsInvalidId)
+{
+    ManifestWriter manifest{};
+    DerivedDataCache cache{};
+    CookContext context(CookPlatform::Uncompressed, &cache);
+    EXPECT_EQ(importGltf("game://models/missing.gltf", context, manifest), asset::kInvalidAssetId);
+
+    CookContext noCache(CookPlatform::Uncompressed);
+    EXPECT_EQ(importGltf(kSourceUri, noCache, manifest), asset::kInvalidAssetId);
+}
+
+}   // namespace gp::cooker::tests

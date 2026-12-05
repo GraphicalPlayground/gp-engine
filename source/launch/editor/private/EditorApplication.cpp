@@ -26,7 +26,7 @@
 #include "scene/components/CameraComponent.hpp"
 #include "scene/components/LightComponents.hpp"
 #include "scene/components/TransformComponents.hpp"
-#include "scene/GltfSceneLoader.hpp"
+#include "scene/CookedScene.hpp"
 #include "SceneTextures.hpp"
 #include "vfs/VirtualFileSystem.hpp"
 #include "window/IWindow.hpp"
@@ -97,22 +97,19 @@ bool EditorApplication::onInitialize() noexcept
     {
         host.getPassRegistry().registerPass(rdg::RDGHost::makeFeatureId(kSceneViewFeature), &publishSceneView, this);
     }
-    m_engine.initialize(host, m_overlay.isReady() ? &m_shaders.getDeferredShaders() : nullptr);
+    gp::thread::JobSystem* const engineJobSystem = getJobSystem().isInitialized() ? &getJobSystem() : nullptr;
+    m_engine.initialize(host, m_overlay.isReady() ? &m_shaders.getDeferredShaders() : nullptr, engineJobSystem);
 
     if (m_engine.getResources() != nullptr)
     {
         spawnSandboxEntities();
 
-        // Non-fatal: a missing or broken asset falls back to the cube demo.
-        ecs::World& world = m_engine.getScene().getWorld();
+        // Non-fatal: a missing or broken asset falls back to the cube demo, and an empty world after that.
+        gp::thread::JobSystem* const cookJobSystem = getJobSystem().isInitialized() ? &getJobSystem() : nullptr;
         const gp::StringView sceneUri = CommandLine::getValue("scene", kDefaultSceneUri);
-        if (!loadGltfScene(sceneUri, *m_engine.getResources(), world))
+        if (!loadCookedScene(sceneUri, m_engine, m_animatedEntity, cookJobSystem))
         {
-            GP_LOG_WARNING(LogEditor, "glTF scene '{}' not loaded; showing the cube demo.", sceneUri);
-            if (!loadDemoScene(*m_engine.getResources(), world, m_animatedEntity))
-            {
-                GP_LOG_ERROR(LogEditor, "Cube demo scene could not be created.");
-            }
+            GP_LOG_ERROR(LogEditor, "Neither scene '{}' nor the cube demo could be loaded.", sceneUri);
         }
         m_shouldFrameScene = true;
 
@@ -154,6 +151,7 @@ void EditorApplication::onUpdate(const gp::time::FrameTimeStats& timeStats) noex
     uiFrame.viewportHeight = framebufferSize.height;
     uiFrame.sceneTexture = m_overlay.getSceneTexture();
     uiFrame.renderGraph = &getRDGHost().getGraphSnapshot();
+    uiFrame.streamingStats = (m_engine.getAssets() != nullptr) ? &m_engine.getAssets()->getStreamingStats() : nullptr;
     m_ui.update(uiFrame);
     // Copy the compiled graph only while the Render Graph panel can show it.
     getRDGHost().setGraphSnapshotEnabled(m_ui.isRenderGraphPanelVisible());
@@ -296,13 +294,13 @@ void EditorApplication::buildSceneView(const gp::Float32 deltaSeconds) noexcept
 
     m_engine.update(deltaSeconds);
 
-    // World bounds exist once the first update ran the transforms: frame them, the camera entity follows next frame.
+    // World bounds exist once streamed meshes have retired and transforms ran: frame them, camera follows next frame.
     if (m_shouldFrameScene && m_engine.getResources() != nullptr)
     {
-        m_shouldFrameScene = false;
         const math::Aabb bounds = m_engine.getScene().computeMeshBounds(*m_engine.getResources());
         if (!bounds.isEmpty())
         {
+            m_shouldFrameScene = false;
             m_scene.camera.frame(bounds.getCenter(), bounds.getExtent().length());
             if (engine::LightComponent* const light = world.getMutable<engine::LightComponent>(m_pointLightEntity))
             {

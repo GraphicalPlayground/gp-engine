@@ -32,6 +32,13 @@ struct DeferredRendererSettings;
 
 }   // namespace gp::renderer
 
+namespace gp::engine
+{
+
+struct RenderAssetStreamingStats;
+
+}   // namespace gp::engine
+
 namespace gp::editor
 {
 
@@ -67,6 +74,9 @@ struct EditorUIFrame
 
     /// @brief Last captured render graph shown by the Render Graph panel, or `nullptr` to hide it.
     const gp::rdg::RDGGraphSnapshot* renderGraph{ nullptr };
+
+    /// @brief Live asynchronous asset streaming statistics, or `nullptr` when streaming is inactive.
+    const gp::engine::RenderAssetStreamingStats* streamingStats{ nullptr };
 };
 
 /// @brief Editor shell UI: Dear ImGui layer, drop-down console, menu bar, status bar, Scene and Statistics panels.

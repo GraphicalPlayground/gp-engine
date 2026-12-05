@@ -5,6 +5,11 @@
 include(gp-build-tool)
 
 gpStartModule(cooker/texture)
+  gpEnableTests(WHITEBOX)
+
   gpAddDependency(PUBLIC cooker/base)
   gpAddDependency(PUBLIC rendercore)
+  gpAddDependency(PRIVATE gp::thirdparty::stb)
+  gpAddDependency(PRIVATE gp::thirdparty::compressonator)
+  gpAddDependency(PRIVATE gp::thirdparty::astc_encoder)
 gpEndModule()

@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "assets/RenderAssetBridge.hpp"
 #include "CoreMinimal.hpp"
 #include "DeferredRenderer.hpp"
 #include "EngineForward.hpp"
@@ -13,6 +14,7 @@
 #include "scene/RenderScene.hpp"
 #include "scene/RenderView.hpp"
 #include "scene/Scene.hpp"
+#include "threading/jobs/JobSystemForward.hpp"
 
 namespace gp::rdg
 {
@@ -47,7 +49,10 @@ public:
     /// @param[in,out] host Render-graph host; nothing is registered when it is not initialized.
     /// @param[in] shaders Deferred pipeline shaders, or `nullptr` to run without rendering (no GPU resources, no
     ///            render features: the scene still updates).
-    void initialize(rdg::RDGHost& host, const renderer::DeferredRendererShaders* shaders) noexcept;
+    /// @param[in] jobSystem Optional `JobSystem` forwarded to `RenderAssetBridge` for background zstd decode.
+    void initialize(
+        rdg::RDGHost& host, const renderer::DeferredRendererShaders* shaders, gp::thread::JobSystem* jobSystem = nullptr
+    ) noexcept;
 
     /// @brief Unregisters the features and releases the GPU resources.
     /// @param[in,out] host Host given to `initialize()`.
@@ -79,6 +84,13 @@ public:
         return m_resources.get();
     }
 
+    /// @brief Cooked asset loader uploading into `getResources()`.
+    /// @return The bridge, or null before `initialize` succeeds (no GPU).
+    [[nodiscard]] RenderAssetBridge* getAssets() noexcept
+    {
+        return m_assets.get();
+    }
+
     /// @brief Gives access to the view built by `update()`; fields the camera does not own can be set after it.
     /// @return The view published this frame.
     [[nodiscard]] renderer::RenderView& getView() noexcept
@@ -104,6 +116,7 @@ private:
     renderer::RenderScene m_renderScene{};
     Scene m_scene;
     gp::UniquePtr<renderer::GpuResourceManager> m_resources{};
+    gp::UniquePtr<RenderAssetBridge> m_assets{};
     renderer::DeferredRenderer m_deferredRenderer{};
     renderer::RenderView m_view{};
     UInt32 m_frameIndex{ 0u };

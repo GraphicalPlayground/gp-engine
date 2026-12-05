@@ -272,6 +272,10 @@ TextureHandle GpuResourceManager::createTexture(const TextureUploadDesc& desc) n
         if (desc.mips[mip].size() != 0u)
         {
             recordMipUpload(texture.texture.get(), layout, mip, desc.mips[mip]);
+            if (mip < texture.minResidentMip)
+            {
+                texture.minResidentMip = mip;
+            }
         }
     }
     flushUploads();
@@ -282,7 +286,7 @@ bool GpuResourceManager::uploadTextureMip(
     const TextureHandle handle, const UInt32 mipIndex, const gp::ConstVectorView<UInt8> bytes
 ) noexcept
 {
-    const GpuTexture* const texture = m_textures.get(handle);
+    GpuTexture* const texture = m_textures.get(handle);
     if (texture == nullptr || isFallbackTexture(handle) || mipIndex >= texture->layout.mipCount ||
         bytes.size() != rendercore::computeMipByteSize(texture->layout, mipIndex))
     {
@@ -290,6 +294,10 @@ bool GpuResourceManager::uploadTextureMip(
     }
     recordMipUpload(texture->texture.get(), texture->layout, mipIndex, bytes);
     flushUploads();
+    if (mipIndex < texture->minResidentMip)
+    {
+        texture->minResidentMip = mipIndex;
+    }
     return true;
 }
 
@@ -297,6 +305,208 @@ MaterialHandle GpuResourceManager::createMaterial(const MaterialDesc& desc) noex
 {
     // shortcut: CPU table only; the 64-byte GPU material table with bindless texture indices lands with RHI-701.
     return m_materials.insert(desc);
+}
+
+MeshHandle GpuResourceManager::createPlaceholderMesh() noexcept
+{
+    GpuMesh mesh{};
+    mesh.ready = false;
+    return m_meshes.insert(std::move(mesh));
+}
+
+UploadTicket GpuResourceManager::populateMesh(
+    const MeshHandle handle,
+    const MeshUploadDesc& desc,
+    GpuUploader& uploader,
+    const UploadCompleteFn onComplete,
+    void* const userData
+) noexcept
+{
+    GpuMesh* const mesh = m_meshes.get(handle);
+    if (mesh == nullptr || handle == m_emptyMesh || !isValidMeshUpload(desc))
+    {
+        return kInvalidUploadTicket;
+    }
+
+    GeometryAllocation allocation{};
+    if (!m_geometryPool.allocate(desc.layout, allocation))
+    {
+        return kInvalidUploadTicket;
+    }
+
+    gp::Vector<BufferUploadSlice> slices{};
+    const auto pushSlice = [this, &slices](
+                               const GeometryArena arena,
+                               const UInt32 elementOffset,
+                               const gp::ConstVectorView<UInt8> bytes,
+                               const rhi::sync::ResourceAccess state
+                           ) -> void
+    {
+        if (bytes.isEmpty())
+        {
+            return;
+        }
+        rhi::resource::Buffer* const buffer = m_geometryPool.getBuffer(arena);
+        if (buffer == nullptr)
+        {
+            return;
+        }
+        BufferUploadSlice slice{};
+        slice.dstBuffer = buffer;
+        slice.dstOffset = static_cast<UInt64>(elementOffset) * GeometryPool::getArenaStride(arena);
+        slice.bytes = bytes;
+        slice.dstStateBefore = state;
+        slice.dstStateAfter = state;
+        slices.pushBack(slice);
+    };
+
+    const memory::OffsetAllocation* const ranges = allocation.ranges;
+    for (UInt32 s = 0u; s < rendercore::kVertexStreamCount; ++s)
+    {
+        pushSlice(
+            static_cast<GeometryArena>(s),
+            ranges[s].offset,
+            desc.vertexStreams[s],
+            rhi::sync::ResourceAccess::SRVGraphicsNonPixel
+        );
+    }
+
+    const GeometryArena indexArena =
+        (desc.layout.indexFormat == rendercore::IndexFormat::UInt16) ? GeometryArena::Index16 : GeometryArena::Index32;
+    pushSlice(
+        indexArena,
+        ranges[static_cast<UInt32>(indexArena)].offset,
+        desc.indices,
+        rhi::sync::ResourceAccess::VertexOrIndexBuffer
+    );
+
+    const UInt32 meshletOffset = ranges[static_cast<UInt32>(GeometryArena::Meshlet)].offset;
+    pushSlice(
+        GeometryArena::Meshlet, meshletOffset, asBytes(desc.meshlets), rhi::sync::ResourceAccess::SRVGraphicsNonPixel
+    );
+    pushSlice(
+        GeometryArena::MeshletBounds,
+        meshletOffset,
+        asBytes(desc.meshletBounds),
+        rhi::sync::ResourceAccess::SRVGraphicsNonPixel
+    );
+    pushSlice(
+        GeometryArena::MeshletVertex,
+        ranges[static_cast<UInt32>(GeometryArena::MeshletVertex)].offset,
+        asBytes(desc.meshletVertices),
+        rhi::sync::ResourceAccess::SRVGraphicsNonPixel
+    );
+    pushSlice(
+        GeometryArena::MeshletTriangle,
+        ranges[static_cast<UInt32>(GeometryArena::MeshletTriangle)].offset,
+        desc.meshletTriangles,
+        rhi::sync::ResourceAccess::SRVGraphicsNonPixel
+    );
+
+    const UploadTicket ticket = uploader.enqueueBufferBatch(
+        gp::ConstVectorView<BufferUploadSlice>(slices.data(), slices.size()), onComplete, userData
+    );
+    if (ticket == kInvalidUploadTicket)
+    {
+        m_geometryPool.free(allocation);
+        return kInvalidUploadTicket;
+    }
+
+    if (mesh->geometry.isValid())
+    {
+        PendingRelease pending{};
+        pending.retireFrame = m_frameIndex + rdg::kMaxFramesInFlight;
+        pending.geometry = mesh->geometry;
+        m_pendingReleases.pushBack(std::move(pending));
+    }
+
+    mesh->layout = desc.layout;
+    mesh->geometry = allocation;
+    mesh->lods.assign(desc.lods.data(), desc.lods.size());
+    mesh->sections.assign(desc.sections.data(), desc.sections.size());
+    mesh->ready = false;
+    return ticket;
+}
+
+void GpuResourceManager::setMeshReady(const MeshHandle handle, const bool ready) noexcept
+{
+    GpuMesh* const mesh = m_meshes.get(handle);
+    if (mesh != nullptr && handle != m_emptyMesh)
+    {
+        mesh->ready = ready;
+    }
+}
+
+TextureHandle GpuResourceManager::createPlaceholderTexture() noexcept
+{
+    GpuTexture texture{};
+    texture.minResidentMip = kInvalidMipIndex;
+    return m_textures.insert(std::move(texture));
+}
+
+UploadTicket GpuResourceManager::populateTexture(
+    const TextureHandle handle,
+    const TextureUploadDesc& desc,
+    GpuUploader& uploader,
+    const UploadCompleteFn onComplete,
+    void* const userData
+) noexcept
+{
+    GpuTexture* const texture = m_textures.get(handle);
+    if (texture == nullptr || isFallbackTexture(handle) || !isValidTextureUpload(desc))
+    {
+        return kInvalidUploadTicket;
+    }
+
+    const rendercore::TextureLayoutHeader& layout = desc.layout;
+    rhi::resource::TextureCreateFlags flags = rhi::resource::TextureCreateFlags::ShaderResource;
+    if ((layout.flags & rendercore::TextureLayoutFlags::SRGB) != rendercore::TextureLayoutFlags::None)
+    {
+        flags = flags | rhi::resource::TextureCreateFlags::SRGB;
+    }
+
+    rhi::resource::TextureRef rhiTexture = rhi::command::getImmediateCommandList().createTexture(
+        rhi::resource::TextureCreateDesc::create2D(
+            desc.debugName, static_cast<Int32>(layout.width), static_cast<Int32>(layout.height), layout.format
+        )
+            .setNumMips(layout.mipCount)
+            .setFlags(flags)
+            .setInitialState(rhi::sync::ResourceAccess::SRVGraphics)
+    );
+    if (!rhiTexture.isValid())
+    {
+        return kInvalidUploadTicket;
+    }
+
+    if (texture->texture.isValid())
+    {
+        PendingRelease pending{};
+        pending.retireFrame = m_frameIndex + rdg::kMaxFramesInFlight;
+        pending.texture = std::move(texture->texture);
+        m_pendingReleases.pushBack(std::move(pending));
+    }
+
+    texture->layout = layout;
+    texture->texture = std::move(rhiTexture);
+    texture->minResidentMip = kInvalidMipIndex;
+
+    return uploader.enqueueTextureMips(handle, desc, onComplete, userData);
+}
+
+MaterialHandle GpuResourceManager::createPlaceholderMaterial() noexcept
+{
+    return m_materials.insert(MaterialDesc{});
+}
+
+bool GpuResourceManager::updateMaterial(const MaterialHandle handle, const MaterialDesc& desc) noexcept
+{
+    MaterialDesc* const material = m_materials.get(handle);
+    if (material == nullptr || handle == m_defaultMaterial)
+    {
+        return false;
+    }
+    *material = desc;
+    return true;
 }
 
 void GpuResourceManager::release(const MeshHandle handle) noexcept
@@ -355,18 +565,42 @@ void GpuResourceManager::advanceFrame() noexcept
 const GpuMesh& GpuResourceManager::getMesh(const MeshHandle handle) const noexcept
 {
     const GpuMesh* const mesh = m_meshes.get(handle);
-    return mesh != nullptr ? *mesh : *m_meshes.get(m_emptyMesh);
+    return (mesh != nullptr && mesh->ready) ? *mesh : *m_meshes.get(m_emptyMesh);
 }
 
 rhi::resource::Texture*
     GpuResourceManager::getTexture(const TextureHandle handle, const FallbackTexture fallback) const noexcept
 {
     const GpuTexture* texture = m_textures.get(handle);
-    if (texture == nullptr)
+    if (texture == nullptr || !texture->texture.isValid() || texture->minResidentMip == kInvalidMipIndex)
     {
         texture = m_textures.get(getFallbackTexture(fallback));
     }
     return texture != nullptr ? texture->texture.get() : nullptr;
+}
+
+const GpuTexture* GpuResourceManager::getTextureRecord(const TextureHandle handle) const noexcept
+{
+    return m_textures.get(handle);
+}
+
+UInt32 GpuResourceManager::getTextureMinResidentMip(const TextureHandle handle) const noexcept
+{
+    const GpuTexture* const texture = m_textures.get(handle);
+    return (texture != nullptr) ? texture->minResidentMip : kInvalidMipIndex;
+}
+
+void GpuResourceManager::setTextureMinResidentMip(const TextureHandle handle, const UInt32 minResidentMip) noexcept
+{
+    GpuTexture* const texture = m_textures.get(handle);
+    if (texture == nullptr || isFallbackTexture(handle) || minResidentMip >= texture->layout.mipCount)
+    {
+        return;
+    }
+    if (minResidentMip < texture->minResidentMip)
+    {
+        texture->minResidentMip = minResidentMip;
+    }
 }
 
 const MaterialDesc& GpuResourceManager::getMaterial(const MaterialHandle handle) const noexcept

@@ -25,13 +25,16 @@ Engine::Engine() noexcept
     : m_scene(m_renderScene)
 {}
 
-void Engine::initialize(rdg::RDGHost& host, const renderer::DeferredRendererShaders* const shaders) noexcept
+void Engine::initialize(
+    rdg::RDGHost& host, const renderer::DeferredRendererShaders* const shaders, gp::thread::JobSystem* const jobSystem
+) noexcept
 {
     if (!host.isInitialized() || shaders == nullptr)
     {
         return;
     }
     m_resources = gp::makeUnique<renderer::GpuResourceManager>();
+    m_assets = gp::makeUnique<RenderAssetBridge>(m_resources.get(), jobSystem);
     m_deferredRenderer.getRendererSettings().shaders = *shaders;
     // Callbacks run in registration order: the inputs must be on the blackboard before the deferred renderer.
     host.getPassRegistry().registerPass(rdg::RDGHost::makeFeatureId(kSceneInputsFeature), &publishFrameInputs, this);
@@ -49,6 +52,7 @@ void Engine::shutdown(rdg::RDGHost& host) noexcept
         static_cast<void>(host.getPassRegistry().unregisterFeature(rdg::RDGHost::makeFeatureId(kSceneInputsFeature)));
     }
     m_isRegistered = false;
+    m_assets.reset();   // Releases its resources while the manager is alive.
     m_resources.reset();
 }
 
@@ -57,6 +61,10 @@ void Engine::update(const Float32 deltaSeconds) noexcept
     if (m_resources != nullptr)
     {
         m_resources->advanceFrame();
+    }
+    if (m_assets != nullptr)
+    {
+        m_assets->update();
     }
     m_renderScene.beginFrame();
 

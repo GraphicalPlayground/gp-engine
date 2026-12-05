@@ -289,14 +289,15 @@ void VulkanCommandListContext::onFinalize(VulkanPayload& signalPayload) noexcept
         signalPayload.descriptorPoolsManager = getServices().descriptorPoolsManager;
     }
 
-    // Sets allocated so far now belong to the payload: force fresh ones on the next draw.
+    // Sets and transient packed globals allocated so far belong to the finalized payload's sync point:
+    // reset() forces both fresh descriptor sets and fresh temp-block uploads on the next draw or dispatch.
     if (m_gfxState->getCurrentState() != nullptr)
     {
-        m_gfxState->getCurrentState()->markDirty();
+        m_gfxState->getCurrentState()->reset();
     }
     if (m_computeState->getCurrentState() != nullptr)
     {
-        m_computeState->getCurrentState()->markDirty();
+        m_computeState->getCurrentState()->reset();
     }
 }
 

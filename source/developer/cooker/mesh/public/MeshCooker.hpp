@@ -1,0 +1,38 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#pragma once
+
+#include "AssetBlobWriter.hpp"
+#include "CookerMesh.hpp"
+#include "CoreMinimal.hpp"
+#include "MeshCookSettings.hpp"
+#include "MeshDescription.hpp"
+
+namespace gp::cooker
+{
+
+/// @brief Version of the `GPMS` payload produced by `cookMesh`; bump it to invalidate every cached mesh.
+inline constexpr UInt32 kMeshCookerVersion = 1u;
+
+/// @brief Cooks a mesh into the chunks of a `GPMS` blob.
+/// @details Pipeline:
+///          1. Expand to per-corner vertices; fill missing normals (flat) and tangents (MikkTSpace).
+///          2. Weld corners that quantize identically (`meshopt_generateVertexRemap`); the material slot is in the key,
+///          so every
+///             vertex belongs to one section and per-section UV scale/bias stays exact.
+///          3. Sort triangles by section.
+///          4. Build discrete LODs from LOD 0 (`meshopt_simplify`); the stored error is absolute and monotonic.
+///          5. Per LOD: optimize the vertex cache per section, compact and reorder the LOD's vertices for fetch.
+///          6. Per LOD and section: build meshlets (64 vertices / 124 triangles) and their culling bounds.
+///          7. Quantize to the `rendercore` streams and write `MeshLayout`, vertex streams, indices and meshlets.
+///          Index values and meshlet vertex values are relative to their LOD's `firstVertex`.
+/// @param[in] description Source mesh.
+/// @param[in] settings Cook settings.
+/// @param[in,out] writer Blob writer (created with `AssetType::Mesh`) that receives the chunks.
+/// @return False if the description is malformed (sizes, out-of-range indices, no triangles).
+[[nodiscard]] GP_COOKER_MESH_API bool
+    cookMesh(const MeshDescription& description, const MeshCookSettings& settings, AssetBlobWriter& writer) noexcept;
+
+}   // namespace gp::cooker

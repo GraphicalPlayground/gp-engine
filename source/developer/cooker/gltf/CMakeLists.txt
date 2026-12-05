@@ -5,5 +5,9 @@
 include(gp-build-tool)
 
 gpStartModule(cooker/gltf)
-  gpAddDependency(PUBLIC core)
+  gpEnableTests(WHITEBOX)
+  gpAddDependency(PUBLIC cooker/base)
+  gpAddDependency(PRIVATE cooker/mesh)
+  gpAddDependency(PRIVATE cooker/texture)
+  gpAddDependency(PRIVATE gp::thirdparty::fastgltf)
 gpEndModule()
