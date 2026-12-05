@@ -5,8 +5,9 @@
 #include "device/VulkanDynamicRHI.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
-#include "commands/IComputeContext.hpp"     // IWYU pragma: keep
+#include "commands/IComputeContext.hpp"   // IWYU pragma: keep
 #include "commands/VulkanQueue.hpp"
+#include "containers/arrays/Array.hpp"
 #include "containers/arrays/Vector.hpp"     // IWYU pragma: keep
 #include "contexts/VulkanCommandListContext.hpp"
 #include "contexts/VulkanContextDesc.hpp"   // IWYU pragma: keep
@@ -21,6 +22,7 @@
 #include "IVulkanDynamicRHI.hpp"
 #include "maths/color/Color.hpp"
 #include "maths/vector/Vector4.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/BlendState.hpp"          // IWYU pragma: keep
 #include "pipeline/BlendStateDesc.hpp"
 #include "pipeline/DepthStencilState.hpp"   // IWYU pragma: keep
@@ -37,16 +39,18 @@
 #include "presentation/Viewport.hpp"   // IWYU pragma: keep
 #include "presentation/VulkanViewportRegistry.hpp"
 #include "profiling/RHIStats.hpp"
-#include "resources/Buffer.hpp"          // IWYU pragma: keep
+#include "resources/Buffer.hpp"   // IWYU pragma: keep
 #include "resources/BufferCreateDesc.hpp"
+#include "resources/IVulkanTransferCommandRecorder.hpp"
 #include "resources/StagingBuffer.hpp"   // IWYU pragma: keep
 #include "resources/Texture.hpp"         // IWYU pragma: keep
 #include "resources/TextureCreateDesc.hpp"
 #include "resources/UniformBuffer.hpp"   // IWYU pragma: keep
 #include "resources/UniformBufferLayoutDesc.hpp"
-#include "shaders/ShaderTypes.hpp"       // IWYU pragma: keep
-#include "sync/GPUFence.hpp"             // IWYU pragma: keep
-#include "sync/RenderQuery.hpp"          // IWYU pragma: keep
+#include "resources/VulkanBuffer.hpp"
+#include "shaders/ShaderTypes.hpp"   // IWYU pragma: keep
+#include "sync/GPUFence.hpp"         // IWYU pragma: keep
+#include "sync/RenderQuery.hpp"      // IWYU pragma: keep
 #include "sync/SyncEnums.hpp"
 #include "sync/VulkanSyncPoint.hpp"
 #include "views/ShaderResourceView.hpp"   // IWYU pragma: keep
@@ -554,6 +558,136 @@ TEST_F(VulkanDynamicRHILiveTest, AsyncComputeWorkRunsOnTheComputeQueueAndSyncsWi
         EXPECT_GT(computeQueue->getSubmittedTimelineValue(), computeSubmittedBefore);
         EXPECT_EQ(computeQueue->getCompletedTimelineValue(), computeQueue->getSubmittedTimelineValue());
     }
+}
+
+TEST_F(VulkanDynamicRHILiveTest, TransferQueueBufferCopySyncsWithGraphicsViaTimelineSemaphore)
+{
+    VulkanQueue* const transferQueue = m_rhi->getTransferQueue();
+    VulkanQueue* const effectiveQueue = (transferQueue != nullptr) ? transferQueue : m_rhi->getGraphicsQueue();
+    ASSERT_NE(effectiveQueue, nullptr);
+
+    constexpr gp::UInt32 kWordCount = 64u;
+    constexpr gp::UInt32 kByteSize = kWordCount * static_cast<gp::UInt32>(sizeof(gp::UInt32));
+
+    const VulkanResourceServices& resServices = m_rhi->getResourceServices();
+    const gp::RefCountedPtr<VulkanBuffer> stagingBuf(new VulkanBuffer(
+        resServices,
+        resource::BufferCreateDesc::create(
+            "XferStaging",
+            kByteSize,
+            0u,
+            resource::BufferUsageFlags::Dynamic | resource::BufferUsageFlags::KeepCPUAccessible |
+                resource::BufferUsageFlags::SourceCopy
+        )
+    ));
+    const gp::RefCountedPtr<VulkanBuffer> deviceBuf(new VulkanBuffer(
+        resServices,
+        resource::BufferCreateDesc::create(
+            "XferDeviceDst",
+            kByteSize,
+            0u,
+            resource::BufferUsageFlags::Static | resource::BufferUsageFlags::ByteAddressBuffer
+        )
+    ));
+    const gp::RefCountedPtr<VulkanBuffer> readbackBuf(new VulkanBuffer(
+        resServices,
+        resource::BufferCreateDesc::create(
+            "XferReadback",
+            kByteSize,
+            0u,
+            resource::BufferUsageFlags::Dynamic | resource::BufferUsageFlags::KeepCPUAccessible
+        )
+    ));
+    ASSERT_NE(stagingBuf->getCurrentHostPointer(), nullptr);
+    ASSERT_NE(readbackBuf->getCurrentHostPointer(), nullptr);
+
+    gp::Array<gp::UInt32, kWordCount> expected{};
+    for (gp::UInt32 i = 0u; i < kWordCount; ++i)
+    {
+        expected[i] = 0x10203040u + i;
+    }
+    gp::memory::copyMemory(stagingBuf->getCurrentHostPointer(), expected.data(), kByteSize);
+    gp::memory::setMemory(readbackBuf->getCurrentHostPointer(), 0, kByteSize);
+
+    const gp::UInt64 submittedBefore = effectiveQueue->getSubmittedTimelineValue();
+
+    // 1. Record staging -> device copy on the dedicated transfer queue and submit with timeline semaphore.
+    VulkanUploadContext* const transferCtx = m_rhi->acquireTransferContext();
+    ASSERT_NE(transferCtx, nullptr);
+    IVulkanTransferCommandRecorder* const recorder = transferCtx->getTransferRecorder();
+    ASSERT_NE(recorder, nullptr);
+
+    VkBufferCopy copyRegion{};
+    copyRegion.srcOffset = stagingBuf->getOffset();
+    copyRegion.dstOffset = deviceBuf->getOffset();
+    copyRegion.size = kByteSize;
+    recorder->copyBuffer(
+        stagingBuf->getHandle(), deviceBuf->getHandle(), gp::ConstVectorView<VkBufferCopy>(&copyRegion, 1u)
+    );
+
+    gp::UInt64 transferTimelineValue = 0u;
+    const VulkanSyncPointRef transferSyncPoint = m_rhi->submitTransferContext(*transferCtx, &transferTimelineValue);
+    ASSERT_NE(transferSyncPoint, nullptr);
+    if (effectiveQueue->usesTimelineSemaphore())
+    {
+        EXPECT_GT(transferTimelineValue, submittedBefore);
+    }
+
+    // 2. Make the graphics queue wait on the transfer queue's timeline value, then copy device -> readback.
+    VulkanCommandListContext* const gfxCtx =
+        static_cast<VulkanCommandListContext*>(m_rhi->getCommandContext(sync::PipelineStage::Graphics));
+    ASSERT_NE(gfxCtx, nullptr);
+    if (effectiveQueue->usesTimelineSemaphore())
+    {
+        gfxCtx->addWaitSemaphore(
+            VK_PIPELINE_STAGE_TRANSFER_BIT, effectiveQueue->getTimelineSemaphore(), transferTimelineValue
+        );
+    }
+    gfxCtx->copyBufferRegion(readbackBuf.get(), 0u, deviceBuf.get(), 0u, static_cast<gp::UInt64>(kByteSize));
+
+    gp::Vector<command::IComputeContext*> contexts{};
+    contexts.pushBack(gfxCtx);
+    ASSERT_EQ(finalizeAndSubmit(contexts), 1u);
+
+    m_rhi->blockUntilGPUIdle();
+    EXPECT_TRUE(transferSyncPoint->isComplete());
+    if (effectiveQueue->usesTimelineSemaphore())
+    {
+        EXPECT_GE(effectiveQueue->getCompletedTimelineValue(), transferTimelineValue);
+    }
+
+    gp::Array<gp::UInt32, kWordCount> actual{};
+    gp::memory::copyMemory(actual.data(), readbackBuf->getCurrentHostPointer(), kByteSize);
+    for (gp::UInt32 i = 0u; i < kWordCount; ++i)
+    {
+        EXPECT_EQ(actual[i], expected[i]) << "Mismatch at word " << i;
+    }
+}
+
+TEST_F(VulkanDynamicRHILiveTest, GetCommandContextAsyncComputeReturnsAndRecyclesComputeContext)
+{
+    VulkanQueue* const computeQueue = m_rhi->getAsyncComputeQueue();
+    if (computeQueue == nullptr)
+    {
+        EXPECT_EQ(m_rhi->getCommandContext(sync::PipelineStage::AsyncCompute), nullptr);
+        return;
+    }
+
+    command::IComputeContext* const asyncCtx = m_rhi->getCommandContext(sync::PipelineStage::AsyncCompute);
+    ASSERT_NE(asyncCtx, nullptr);
+    EXPECT_EQ(asyncCtx->getPipeline(), sync::PipelineStage::AsyncCompute);
+
+    gp::Vector<command::IComputeContext*> contexts{};
+    contexts.pushBack(asyncCtx);
+    ASSERT_EQ(finalizeAndSubmit(contexts), 1u);
+    m_rhi->blockUntilGPUIdle();
+
+    command::IComputeContext* const recycledCtx = m_rhi->getCommandContext(sync::PipelineStage::AsyncCompute);
+    EXPECT_EQ(recycledCtx, asyncCtx);
+    contexts.clear();
+    contexts.pushBack(recycledCtx);
+    ASSERT_EQ(finalizeAndSubmit(contexts), 1u);
+    m_rhi->blockUntilGPUIdle();
 }
 
 TEST_F(VulkanDynamicRHILiveTest, FactoriesCreateLiveObjects)
