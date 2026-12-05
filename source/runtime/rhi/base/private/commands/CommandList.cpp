@@ -251,6 +251,26 @@ void CommandList::drawPrimitiveIndirect(
     emplaceCommand<CommandDrawPrimitiveIndirect>(argumentBuffer, argumentOffset);
 }
 
+void CommandList::multiDrawPrimitiveIndirect(
+    resource::Buffer* const argumentBuffer,
+    const gp::UInt32 argumentOffset,
+    resource::Buffer* const countBuffer,
+    const gp::UInt32 countBufferOffset,
+    const gp::UInt32 maxDrawArguments
+) noexcept
+{
+    if (isBottomOfPipe())
+    {
+        getContext().multiDrawPrimitiveIndirect(
+            argumentBuffer, argumentOffset, countBuffer, countBufferOffset, maxDrawArguments
+        );
+        return;
+    }
+    emplaceCommand<CommandMultiDrawPrimitiveIndirect>(
+        argumentBuffer, argumentOffset, countBuffer, countBufferOffset, maxDrawArguments
+    );
+}
+
 void CommandList::drawIndexedPrimitive(
     resource::Buffer* const indexBuffer,
     const gp::Int32 baseVertexIndex,
