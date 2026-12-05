@@ -247,6 +247,11 @@ rhi::resource::Buffer* GeometryPool::getBuffer(const GeometryArena arena) const 
     return arena < GeometryArena::Count ? m_arenas[static_cast<UInt32>(arena)].buffer.get() : nullptr;
 }
 
+UInt32 GeometryPool::getArenaStride(const GeometryArena arena) noexcept
+{
+    return arena < GeometryArena::Count ? kArenaInfos[static_cast<UInt32>(arena)].stride : 0u;
+}
+
 memory::OffsetAllocatorStorageReport GeometryPool::getStorageReport(const GeometryArena arena) const noexcept
 {
     const memory::OffsetAllocator* const allocator = getAllocator(arena);

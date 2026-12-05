@@ -260,6 +260,7 @@
       "hashing": "secure",
       "manifest": "meta",
       "actions": "tasks",
+      "streaming": "packages",
       "renderpass": "environment",
       "systems": "server",
       "passes": "environment",

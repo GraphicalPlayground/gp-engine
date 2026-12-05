@@ -11,6 +11,7 @@
 #include "geometry/MeshLayout.hpp"
 #include "Renderer.hpp"
 #include "resources/GeometryPool.hpp"
+#include "resources/GpuUploader.hpp"
 #include "resources/MaterialDesc.hpp"
 #include "resources/MeshUploadDesc.hpp"
 #include "resources/RenderResourceHandles.hpp"
@@ -44,7 +45,13 @@ struct GpuMesh
 
     /// @brief Sections of every LOD.
     gp::Vector<rendercore::MeshSection> sections{};
+
+    /// @brief True once GPU buffers are uploaded and retired; false while placeholder or upload is in flight.
+    bool ready{ true };
 };
+
+/// @brief Sentinel mip index indicating that no mip of a texture is resident on the GPU yet.
+inline constexpr UInt32 kInvalidMipIndex = 0xFFFFFFFFu;
 
 /// @brief A texture owned by the renderer.
 struct GpuTexture
@@ -54,6 +61,9 @@ struct GpuTexture
 
     /// @brief The RHI texture, created with every mip of `layout`.
     rhi::resource::TextureRef texture{};
+
+    /// @brief Finest (lowest-index) mip currently resident on the GPU, or `kInvalidMipIndex` if none is resident yet.
+    UInt32 minResidentMip{ kInvalidMipIndex };
 };
 
 /// @brief Owner of every GPU mesh, texture and material, handed out as generational handles (ADR-0064 R2).
@@ -109,6 +119,60 @@ public:
     /// @return A new handle.
     [[nodiscard]] MaterialHandle createMaterial(const MaterialDesc& desc) noexcept;
 
+    /// @brief Allocates a placeholder mesh handle that resolves to the empty mesh until populated and marked ready.
+    /// @return A live placeholder mesh handle.
+    [[nodiscard]] MeshHandle createPlaceholderMesh() noexcept;
+
+    /// @brief Validates `desc`, allocates geometry pool ranges for `handle`, and enqueues buffered uploads into
+    ///        `uploader`. The handle continues resolving to the empty mesh until `setMeshReady(handle, true)`.
+    /// @param[in] handle Placeholder mesh handle returned by `createPlaceholderMesh()`.
+    /// @param[in] desc Cooked mesh upload description.
+    /// @param[in,out] uploader Budgeted GPU uploader receiving the stream buffer slices.
+    /// @param[in] onComplete Optional callback invoked when the final stream upload retires.
+    /// @param[in] userData Opaque context forwarded to `onComplete`.
+    /// @return Upload ticket on success, or `kInvalidUploadTicket` if malformed, stale, or pool full.
+    [[nodiscard]] UploadTicket populateMesh(
+        const MeshHandle handle,
+        const MeshUploadDesc& desc,
+        GpuUploader& uploader,
+        const UploadCompleteFn onComplete = nullptr,
+        void* const userData = nullptr
+    ) noexcept;
+
+    /// @brief Marks a mesh handle ready (or not ready) for rendering.
+    /// @param[in] handle Target mesh handle.
+    /// @param[in] ready True once its GPU upload frame has retired.
+    void setMeshReady(const MeshHandle handle, const bool ready) noexcept;
+
+    /// @brief Allocates a placeholder texture handle that resolves to fallbacks until its mip tail retires.
+    /// @return A live placeholder texture handle.
+    [[nodiscard]] TextureHandle createPlaceholderTexture() noexcept;
+
+    /// @brief Creates the RHI texture for placeholder `handle` and enqueues its mips tail-first into `uploader`.
+    /// @param[in] handle Placeholder texture handle returned by `createPlaceholderTexture()`.
+    /// @param[in] desc Cooked texture layout and mip byte views.
+    /// @param[in,out] uploader Budgeted GPU uploader receiving the mips tail-first.
+    /// @param[in] onComplete Optional callback invoked when the finest mip retires.
+    /// @param[in] userData Opaque context forwarded to `onComplete`.
+    /// @return Upload ticket on success, or `kInvalidUploadTicket` if malformed or stale.
+    [[nodiscard]] UploadTicket populateTexture(
+        const TextureHandle handle,
+        const TextureUploadDesc& desc,
+        GpuUploader& uploader,
+        const UploadCompleteFn onComplete = nullptr,
+        void* const userData = nullptr
+    ) noexcept;
+
+    /// @brief Allocates a placeholder material handle initialized to `MaterialDesc{}` (default fallbacks).
+    /// @return A live placeholder material handle.
+    [[nodiscard]] MaterialHandle createPlaceholderMaterial() noexcept;
+
+    /// @brief Updates an existing material handle in place once its cooked material blob finishes loading.
+    /// @param[in] handle Target material handle.
+    /// @param[in] desc Loaded material parameters and texture handles.
+    /// @return True if updated, false if `handle` is stale or the default material.
+    bool updateMaterial(const MaterialHandle handle, const MaterialDesc& desc) noexcept;
+
     /// @brief Invalidates a mesh handle now and frees its geometry after the frames in flight. No effect on a stale
     ///        handle or the empty mesh.
     /// @param[in] handle Mesh to release.
@@ -138,6 +202,21 @@ public:
     /// @return The RHI texture; never null while the manager lives.
     [[nodiscard]] rhi::resource::Texture*
         getTexture(const TextureHandle handle, const FallbackTexture fallback) const noexcept;
+
+    /// @brief Returns the full `GpuTexture` record for a live handle, or `nullptr` if stale or invalid.
+    /// @param[in] handle Texture handle to inspect.
+    /// @return Pointer to the live record, or `nullptr`.
+    [[nodiscard]] const GpuTexture* getTextureRecord(const TextureHandle handle) const noexcept;
+
+    /// @brief Returns the finest (lowest-index) mip currently resident on the GPU for `handle`.
+    /// @param[in] handle Texture handle to query.
+    /// @return Resident mip index in `[0, mipCount - 1]`, or `kInvalidMipIndex` if stale or no mip is resident.
+    [[nodiscard]] UInt32 getTextureMinResidentMip(const TextureHandle handle) const noexcept;
+
+    /// @brief Updates the finest resident mip index of `handle` after a streamed mip's upload frame retires.
+    /// @param[in] handle Target texture handle.
+    /// @param[in] minResidentMip New minimum resident mip index (`< layout.mipCount`).
+    void setTextureMinResidentMip(const TextureHandle handle, const UInt32 minResidentMip) noexcept;
 
     /// @brief Returns a material, or the default material for a stale or invalid handle.
     /// @param[in] handle Material to read.

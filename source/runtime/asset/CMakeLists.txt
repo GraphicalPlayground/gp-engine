@@ -5,7 +5,8 @@
 include(gp-build-tool)
 
 gpStartModule(asset)
-  gpEnableTests()
+  gpEnableTests(WHITEBOX)
 
   gpAddDependency(PUBLIC core)
+  gpAddDependency(PRIVATE gp::thirdparty::zstd)
 gpEndModule()

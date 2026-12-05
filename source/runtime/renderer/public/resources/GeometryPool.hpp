@@ -121,6 +121,11 @@ public:
     /// @return The buffer, or null when the arena has a capacity of 0.
     [[nodiscard]] rhi::resource::Buffer* getBuffer(const GeometryArena arena) const noexcept;
 
+    /// @brief Returns the element byte stride of `arena`.
+    /// @param[in] arena Arena to query.
+    /// @return Element stride in bytes, or `0` if out of range.
+    [[nodiscard]] static UInt32 getArenaStride(const GeometryArena arena) noexcept;
+
     /// @brief Returns the free space of an arena, in its elements.
     /// @param[in] arena Arena to query (`MeshletBounds` reports `Meshlet`).
     /// @return Free space report; all zero for an arena that is not pooled.

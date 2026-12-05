@@ -14,6 +14,7 @@
 #include "scene/RenderScene.hpp"
 #include "scene/RenderView.hpp"
 #include "scene/Scene.hpp"
+#include "threading/jobs/JobSystemForward.hpp"
 
 namespace gp::rdg
 {
@@ -48,7 +49,10 @@ public:
     /// @param[in,out] host Render-graph host; nothing is registered when it is not initialized.
     /// @param[in] shaders Deferred pipeline shaders, or `nullptr` to run without rendering (no GPU resources, no
     ///            render features: the scene still updates).
-    void initialize(rdg::RDGHost& host, const renderer::DeferredRendererShaders* shaders) noexcept;
+    /// @param[in] jobSystem Optional `JobSystem` forwarded to `RenderAssetBridge` for background zstd decode.
+    void initialize(
+        rdg::RDGHost& host, const renderer::DeferredRendererShaders* shaders, gp::thread::JobSystem* jobSystem = nullptr
+    ) noexcept;
 
     /// @brief Unregisters the features and releases the GPU resources.
     /// @param[in,out] host Host given to `initialize()`.

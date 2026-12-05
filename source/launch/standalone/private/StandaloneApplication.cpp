@@ -55,7 +55,8 @@ bool StandaloneApplication::onInitialize() noexcept
     {
         return false;
     }
-    m_engine.initialize(host, &m_shaders.getDeferredShaders());
+    gp::thread::JobSystem* const engineJobSystem = getJobSystem().isInitialized() ? &getJobSystem() : nullptr;
+    m_engine.initialize(host, &m_shaders.getDeferredShaders(), engineJobSystem);
     if (m_engine.getResources() == nullptr)
     {
         return false;
@@ -129,17 +130,17 @@ void StandaloneApplication::onRender(const gp::time::FrameTimeStats& timeStats) 
                                   : (1.0f / 60.0f);
     m_engine.update(delta);
 
-    // World bounds exist once the first update ran the transforms; the camera moves from the next frame on.
+    // World bounds exist once streamed meshes have retired and transforms ran; camera moves from the next frame on.
     if (!m_shouldFrameScene)
     {
         return;
     }
-    m_shouldFrameScene = false;
     const math::Aabb bounds = m_engine.getScene().computeMeshBounds(*m_engine.getResources());
     if (bounds.isEmpty())
     {
         return;
     }
+    m_shouldFrameScene = false;
     const gp::math::Vector3<gp::Float32> center = bounds.getCenter();
     const gp::Float32 radius = gp::math::max(bounds.getExtent().length(), 0.01f);
     // A 3/4 view from twice the bounding radius: the whole scene fits the default 45-degree lens.
