@@ -17,8 +17,12 @@ gpStartThirdparty("compressonator" VERSION "4.5.52")
   gpThirdpartyDisableStrictWarnings()
   # The kernels call SSE4.1 rounding intrinsics unconditionally; every x64 cooking host has SSE4.1.
   # Clang needs the target feature to compile them, MSVC does not.
-  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    gpThirdpartySetCompileOptions(PRIVATE -msse4.1)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    # bcn_common_kernel.h calls qsort without including <stdlib.h>; libstdc++/libc++ on Linux do not pull it in.
+    gpThirdpartySetCompileOptions(PRIVATE -include stdlib.h)
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|ARM64|aarch64|AARCH64)$")
+      gpThirdpartySetCompileOptions(PRIVATE -msse4.1)
+    endif()
   endif()
 
   gpThirdpartySetSources(
