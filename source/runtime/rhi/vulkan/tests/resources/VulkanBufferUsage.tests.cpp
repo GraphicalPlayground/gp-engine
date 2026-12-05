@@ -88,6 +88,26 @@ TEST(VulkanBufferUsageTest, ByteAddressBufferMapsToStorageBuffer)
     ));
 }
 
+TEST(VulkanBufferUsageTest, ShaderDeviceAddressFlagMapsWhenExtensionEnabled)
+{
+    OptionalVulkanDeviceExtensions bdaExtensions{};
+    bdaExtensions.hasBufferDeviceAddress = 1u;
+    EXPECT_TRUE(hasBits(
+        translateBufferUsageFlags(bdaExtensions, BufferUsageFlags::ShaderDeviceAddress, false),
+        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    ));
+    EXPECT_TRUE(hasBits(
+        translateBufferUsageFlags(bdaExtensions, BufferUsageFlags::ShaderDeviceAddress, true),
+        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    ));
+
+    const OptionalVulkanDeviceExtensions noExtensions{};
+    EXPECT_FALSE(hasBits(
+        translateBufferUsageFlags(noExtensions, BufferUsageFlags::ShaderDeviceAddress, false),
+        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    ));
+}
+
 TEST(VulkanBufferUsageTest, ZeroSizeSkipsViewAndCopyFlags)
 {
     const OptionalVulkanDeviceExtensions extensions = makeRayTracingExtensions();
