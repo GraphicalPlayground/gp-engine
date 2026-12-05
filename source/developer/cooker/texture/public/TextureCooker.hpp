@@ -12,6 +12,13 @@
 #include "maths/color/PixelFormat.hpp"   // IWYU pragma: keep
 #include "TextureCookSettings.hpp"
 
+namespace gp::thread
+{
+
+class JobSystem;
+
+}   // namespace gp::thread
+
 namespace gp::cooker
 {
 
@@ -44,12 +51,14 @@ inline constexpr UInt32 kTextureCookerVersion = 1u;
 /// @param[in] settings Cook settings.
 /// @param[in] platform Target platform.
 /// @param[in,out] writer Blob writer (created with `AssetType::Texture`) that receives the chunks.
+/// @param[in,out] jobSystem Optional job system used to parallelize block compression; nullptr runs single-threaded.
 /// @return False if the image is invalid or encoding failed.
 [[nodiscard]] GP_COOKER_TEXTURE_API bool cookTexture(
     const ImageDescription& image,
     const TextureCookSettings& settings,
     const CookPlatform platform,
-    AssetBlobWriter& writer
+    AssetBlobWriter& writer,
+    gp::thread::JobSystem* const jobSystem = nullptr
 ) noexcept;
 
 }   // namespace gp::cooker

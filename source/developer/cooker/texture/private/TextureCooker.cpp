@@ -210,7 +210,8 @@ bool cookTexture(
     const ImageDescription& image,
     const TextureCookSettings& settings,
     const CookPlatform platform,
-    AssetBlobWriter& writer
+    AssetBlobWriter& writer,
+    gp::thread::JobSystem* const jobSystem
 ) noexcept
 {
     using rendercore::TextureUsage;
@@ -264,7 +265,16 @@ bool cookTexture(
     entries.resize(mipCount);
     for (UInt32 mip = 0u; mip < mipCount; ++mip)
     {
-        if (!encodeTexels(mips[mip].texels.data(), mips[mip].width, mips[mip].height, header.format, isSRGB, encoded) ||
+        if (!encodeTexels(
+                mips[mip].texels.data(),
+                mips[mip].width,
+                mips[mip].height,
+                header.format,
+                isSRGB,
+                encoded,
+                settings.compressionQuality,
+                jobSystem
+            ) ||
             encoded.size() != rendercore::computeMipByteSize(header, mip))
         {
             return false;
