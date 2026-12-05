@@ -75,6 +75,26 @@ enum class ChunkCompression : UInt32
     Zstd = 1u    //<! Stored bytes are one zstd frame of `rawSize` bytes.
 };
 
+/// @brief Scheduling priority for asynchronous asset I/O and streaming requests.
+/// @details Higher numeric values are serviced first by `AssetIOThread`. Requests sharing the same priority are
+///          serviced in FIFO submission order.
+enum class StreamPriority : UInt8
+{
+    Low = 0u,       //<! Background prefetching and non-urgent streaming.
+    Normal = 1u,    //<! Standard streaming priority for visible world assets.
+    High = 2u,      //<! Near-camera or gameplay-important assets.
+    Critical = 3u   //<! Blocking or immediate-visibility loads.
+};
+
+/// @brief Lifecycle state of a tracked asset inside `AssetStreamer`.
+enum class AssetState : UInt8
+{
+    Unloaded = 0u,   //<! Not resident and no load in flight.
+    Loading,         //<! Asynchronous I/O, dependency closure, or commit is in flight.
+    Loaded,          //<! Dependencies and asset payload are committed and ready for use.
+    Failed           //<! Load, validation, dependency, or handler commit failed.
+};
+
 /// @brief Returns the chunk type of vertex stream `streamIndex`.
 /// @param[in] streamIndex `rendercore::VertexStream` value.
 /// @return `VertexStream0 + streamIndex`.
