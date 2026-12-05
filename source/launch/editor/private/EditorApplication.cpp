@@ -26,7 +26,7 @@
 #include "scene/components/CameraComponent.hpp"
 #include "scene/components/LightComponents.hpp"
 #include "scene/components/TransformComponents.hpp"
-#include "scene/GltfSceneLoader.hpp"
+#include "scene/CookedScene.hpp"
 #include "SceneTextures.hpp"
 #include "vfs/VirtualFileSystem.hpp"
 #include "window/IWindow.hpp"
@@ -103,16 +103,12 @@ bool EditorApplication::onInitialize() noexcept
     {
         spawnSandboxEntities();
 
-        // Non-fatal: a missing or broken asset falls back to the cube demo.
-        ecs::World& world = m_engine.getScene().getWorld();
+        // Non-fatal: a missing or broken asset falls back to the cube demo, and an empty world after that.
+        gp::thread::JobSystem* const cookJobSystem = getJobSystem().isInitialized() ? &getJobSystem() : nullptr;
         const gp::StringView sceneUri = CommandLine::getValue("scene", kDefaultSceneUri);
-        if (!loadGltfScene(sceneUri, *m_engine.getResources(), world))
+        if (!loadCookedScene(sceneUri, m_engine, m_animatedEntity, cookJobSystem))
         {
-            GP_LOG_WARNING(LogEditor, "glTF scene '{}' not loaded; showing the cube demo.", sceneUri);
-            if (!loadDemoScene(*m_engine.getResources(), world, m_animatedEntity))
-            {
-                GP_LOG_ERROR(LogEditor, "Cube demo scene could not be created.");
-            }
+            GP_LOG_ERROR(LogEditor, "Neither scene '{}' nor the cube demo could be loaded.", sceneUri);
         }
         m_shouldFrameScene = true;
 
