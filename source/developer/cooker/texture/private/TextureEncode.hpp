@@ -7,7 +7,7 @@
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "CookerTexture.hpp"
 #include "CoreMinimal.hpp"
-#include "maths/color/PixelFormat.hpp"    // IWYU pragma: keep
+#include "maths/color/PixelFormat.hpp"   // IWYU pragma: keep
 
 namespace gp::thread
 {
