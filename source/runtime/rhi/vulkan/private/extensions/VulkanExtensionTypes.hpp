@@ -138,6 +138,7 @@ struct OptionalVulkanDeviceExtensions final
     gp::UInt64 hasQcomRenderPassShaderResolve : 1;
     gp::UInt64 hasKHRDepthStencilResolve : 1;
     gp::UInt64 hasKHRTimelineSemaphore : 1;
+    gp::UInt64 hasDrawIndirectCount : 1;
 
     // Promoted to Vulkan 1.3
     gp::UInt64 hasEXTTextureCompressionASTCHDR : 1;
