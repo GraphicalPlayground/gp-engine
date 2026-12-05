@@ -25,7 +25,7 @@ constexpr gp::USize kBindingCount = static_cast<gp::USize>(VulkanBindlessDescrip
 /// @brief Slots per binding.
 /// @details Sized for an editor-scale scene and kept well under the 500k per-stage update-after-bind resource minimum
 ///          that every descriptor-indexing device guarantees.
-constexpr gp::Array<gp::UInt32, kBindingCount> kCapacities{ 2048u, 65536u, 16384u, 16384u, 16384u, 65536u };
+constexpr gp::Array<gp::UInt32, kBindingCount> kCapacities{ 2048u, 65536u, 16384u, 16384u, 16384u, 65536u, 1024u };
 
 /// @brief Vulkan descriptor type stored by each binding.
 constexpr gp::Array<VkDescriptorType, kBindingCount> kDescriptorTypes{
@@ -35,6 +35,7 @@ constexpr gp::Array<VkDescriptorType, kBindingCount> kDescriptorTypes{
     VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
     VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
 };
 
 }   // namespace
@@ -78,35 +79,71 @@ bool VulkanBindlessDescriptorManager::initialize() noexcept
     }
 
     const VkDevice device = m_device.getHandle();
-    const VkShaderStageFlags stages = VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
+    const OptionalVulkanDeviceExtensions& optionalExtensions = m_device.getOptionalExtensions();
+    VkShaderStageFlags stages = VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
+    if (optionalExtensions.hasEXTMeshShader != 0u)
+    {
+        stages |= VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT;
+    }
+    if (optionalExtensions.hasRayTracingPipeline != 0u)
+    {
+        stages |= VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR |
+                  VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR |
+                  VK_SHADER_STAGE_INTERSECTION_BIT_KHR | VK_SHADER_STAGE_CALLABLE_BIT_KHR;
+    }
+
     const VkDescriptorBindingFlags bindingFlags = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
                                                   VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
                                                   VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
 
+    gp::Array<gp::UInt32, kBindingCount> capacities = kCapacities;
+    const bool hasAccelerationStructure = (optionalExtensions.hasAccelerationStructure != 0u);
+    const gp::USize asIndex = static_cast<gp::USize>(Binding::AccelerationStructure);
+    if (hasAccelerationStructure)
+    {
+        const VkPhysicalDeviceAccelerationStructurePropertiesKHR& asProps =
+            m_device.getOptionalExtensionProperties().accelerationStructureProps;
+        if ((asProps.maxDescriptorSetUpdateAfterBindAccelerationStructures > 0u) &&
+            (asProps.maxDescriptorSetUpdateAfterBindAccelerationStructures < capacities[asIndex]))
+        {
+            capacities[asIndex] = asProps.maxDescriptorSetUpdateAfterBindAccelerationStructures;
+        }
+        if ((asProps.maxPerStageDescriptorUpdateAfterBindAccelerationStructures > 0u) &&
+            (asProps.maxPerStageDescriptorUpdateAfterBindAccelerationStructures < capacities[asIndex]))
+        {
+            capacities[asIndex] = asProps.maxPerStageDescriptorUpdateAfterBindAccelerationStructures;
+        }
+    }
+    else
+    {
+        capacities[asIndex] = 0u;
+    }
+
+    const gp::USize activeBindingCount = hasAccelerationStructure ? kBindingCount : (kBindingCount - 1u);
     gp::Array<VkDescriptorSetLayoutBinding, kBindingCount> bindings{};
     gp::Array<VkDescriptorBindingFlags, kBindingCount> flags{};
     gp::Array<VkDescriptorPoolSize, kBindingCount> poolSizes{};
-    for (gp::USize index = 0u; index < kBindingCount; ++index)
+    for (gp::USize index = 0u; index < activeBindingCount; ++index)
     {
         bindings[index].binding = static_cast<gp::UInt32>(index);
         bindings[index].descriptorType = kDescriptorTypes[index];
-        bindings[index].descriptorCount = kCapacities[index];
+        bindings[index].descriptorCount = capacities[index];
         bindings[index].stageFlags = stages;
         flags[index] = bindingFlags;
         poolSizes[index].type = kDescriptorTypes[index];
-        poolSizes[index].descriptorCount = kCapacities[index];
+        poolSizes[index].descriptorCount = capacities[index];
     }
 
     VkDescriptorSetLayoutBindingFlagsCreateInfo flagsInfo;
     zeroVulkanStruct(flagsInfo, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO);
-    flagsInfo.bindingCount = static_cast<gp::UInt32>(kBindingCount);
+    flagsInfo.bindingCount = static_cast<gp::UInt32>(activeBindingCount);
     flagsInfo.pBindingFlags = flags.data();
 
     VkDescriptorSetLayoutCreateInfo layoutInfo;
     zeroVulkanStruct(layoutInfo, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
     layoutInfo.pNext = &flagsInfo;
     layoutInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-    layoutInfo.bindingCount = static_cast<gp::UInt32>(kBindingCount);
+    layoutInfo.bindingCount = static_cast<gp::UInt32>(activeBindingCount);
     layoutInfo.pBindings = bindings.data();
 
     VkDescriptorSetLayoutCreateInfo emptyInfo;
@@ -116,7 +153,7 @@ bool VulkanBindlessDescriptorManager::initialize() noexcept
     zeroVulkanStruct(poolInfo, VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
     poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     poolInfo.maxSets = 1u;
-    poolInfo.poolSizeCount = static_cast<gp::UInt32>(kBindingCount);
+    poolInfo.poolSizeCount = static_cast<gp::UInt32>(activeBindingCount);
     poolInfo.pPoolSizes = poolSizes.data();
 
     VkResult result = vkCreateDescriptorSetLayout(device, &layoutInfo, GP_VULKAN_CPU_ALLOCATOR, &m_setLayout);
@@ -145,18 +182,33 @@ bool VulkanBindlessDescriptorManager::initialize() noexcept
         return false;
     }
 
-    for (gp::USize index = 0u; index < kBindingCount; ++index)
+    for (gp::USize index = 0u; index < activeBindingCount; ++index)
     {
-        m_allocators[index].init(kCapacities[index]);
+        m_allocators[index].init(capacities[index]);
     }
+    m_activeCapacities = capacities;
+    m_supportsAccelerationStructure = hasAccelerationStructure;
     m_set = set;
     return true;
+}
+
+gp::UInt32 VulkanBindlessDescriptorManager::getActiveCapacity(const Binding binding) const noexcept
+{
+    if (!isEnabled() || (binding == Binding::Count))
+    {
+        return 0u;
+    }
+    return m_activeCapacities[static_cast<gp::USize>(binding)];
 }
 
 view::DescriptorHandle VulkanBindlessDescriptorManager::allocate(const view::DescriptorType type) noexcept
 {
     const Binding binding = getBinding(type);
     if (!isEnabled() || (binding == Binding::Count))
+    {
+        return view::DescriptorHandle{};
+    }
+    if ((binding == Binding::AccelerationStructure) && !m_supportsAccelerationStructure)
     {
         return view::DescriptorHandle{};
     }
@@ -168,7 +220,7 @@ view::DescriptorHandle VulkanBindlessDescriptorManager::allocate(const view::Des
             LogVulkanRHI,
             "Bindless heap binding {} is full ({} slots).",
             static_cast<gp::UInt32>(binding),
-            getCapacity(binding)
+            getActiveCapacity(binding)
         );
     }
     return handle;
@@ -234,6 +286,22 @@ void VulkanBindlessDescriptorManager::updateBuffer(
     write(handle, nullptr, &bufferInfo, nullptr);
 }
 
+void VulkanBindlessDescriptorManager::updateAccelerationStructure(
+    const view::DescriptorHandle handle, const VkAccelerationStructureKHR accelerationStructure
+) noexcept
+{
+    if (!m_supportsAccelerationStructure || (accelerationStructure == VK_NULL_HANDLE))
+    {
+        return;
+    }
+
+    VkWriteDescriptorSetAccelerationStructureKHR asWrite;
+    zeroVulkanStruct(asWrite, VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR);
+    asWrite.accelerationStructureCount = 1u;
+    asWrite.pAccelerationStructures = &accelerationStructure;
+    write(handle, nullptr, nullptr, nullptr, &asWrite);
+}
+
 void VulkanBindlessDescriptorManager::bind(
     const VkCommandBuffer commandBuffer, const VkPipelineBindPoint bindPoint, const VkPipelineLayout pipelineLayout
 ) const noexcept
@@ -268,6 +336,8 @@ VulkanBindlessDescriptorManager::Binding
     case view::DescriptorType::BufferSRV:
     case view::DescriptorType::BufferUAV:
         return Binding::StorageBuffer;
+    case view::DescriptorType::AccelerationStructure:
+        return Binding::AccelerationStructure;
     default:
         break;
     }
@@ -294,7 +364,8 @@ void VulkanBindlessDescriptorManager::write(
     const view::DescriptorHandle handle,
     const VkDescriptorImageInfo* const imageInfo,
     const VkDescriptorBufferInfo* const bufferInfo,
-    const VkBufferView* const texelBufferView
+    const VkBufferView* const texelBufferView,
+    const void* const pNext
 ) noexcept
 {
     const Binding binding = getBinding(handle.getType());
@@ -302,9 +373,14 @@ void VulkanBindlessDescriptorManager::write(
     {
         return;
     }
+    if ((binding == Binding::AccelerationStructure) && !m_supportsAccelerationStructure)
+    {
+        return;
+    }
 
     VkWriteDescriptorSet descriptorWrite;
     zeroVulkanStruct(descriptorWrite, VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+    descriptorWrite.pNext = pNext;
     descriptorWrite.dstSet = m_set;
     descriptorWrite.dstBinding = static_cast<gp::UInt32>(binding);
     descriptorWrite.dstArrayElement = handle.getIndex();
@@ -342,6 +418,8 @@ void VulkanBindlessDescriptorManager::destroy() noexcept
     m_emptySetLayout = VK_NULL_HANDLE;
     m_setLayout = VK_NULL_HANDLE;
     m_set = VK_NULL_HANDLE;
+    m_supportsAccelerationStructure = false;
+    m_activeCapacities = {};
 }
 
 }   // namespace gp::rhi::vulkan
