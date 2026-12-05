@@ -8,6 +8,13 @@
 #include "CoreMinimal.hpp"
 #include "maths/color/PixelFormat.hpp"    // IWYU pragma: keep
 
+namespace gp::thread
+{
+
+class JobSystem;
+
+}   // namespace gp::thread
+
 namespace gp::cooker
 {
 
@@ -20,14 +27,18 @@ namespace gp::cooker
 /// @param[in] format Target format.
 /// @param[in] isSRGB True when the texture is sampled through an sRGB view.
 /// @param[out] outBytes Receives exactly `get2DTextureMipSizeInBytes` bytes for the mip.
-/// @return False if the format is not supported by the cooker.
+/// @param[in] quality Block-encoder quality in `[0, 1]` (applied to BC7).
+/// @param[in,out] jobSystem Optional job system for multi-threaded block compression; nullptr runs single-threaded.
+/// @return False if the format is not supported by the cooker or encoding failed.
 [[nodiscard]] bool encodeTexels(
     const Float32* const texels,
     const UInt32 width,
     const UInt32 height,
     const math::PixelFormat format,
     const bool isSRGB,
-    gp::Vector<UInt8>& outBytes
+    gp::Vector<UInt8>& outBytes,
+    const Float32 quality = 0.1f,
+    gp::thread::JobSystem* const jobSystem = nullptr
 ) noexcept;
 
 }   // namespace gp::cooker
