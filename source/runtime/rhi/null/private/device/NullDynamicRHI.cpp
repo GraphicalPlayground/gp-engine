@@ -57,6 +57,8 @@ void NullDynamicRHI::init() noexcept
     globals.maxSupportedFeatureLevel = FeatureLevel::SM5;
     globals.supportsTimestampQueries = false;
     globals.supportsOcclusionQueries = false;
+    globals.supportsMultiDrawIndirect = true;
+    globals.supportsIndirectDrawCount = true;
     globals.gpuInfo.adapterName = "Null";
     globals.gpuInfo.vendorId = GpuVendorId::NotQueried;
 
@@ -751,6 +753,42 @@ void NullDynamicRHI::drawIndexedPrimitiveIndirect(
     static_cast<void>(indexBuffer);
     static_cast<void>(argumentBuffer);
     static_cast<void>(argumentOffset);
+}
+
+void NullDynamicRHI::multiDrawPrimitiveIndirect(
+    resource::Buffer* const argumentBuffer,
+    const gp::UInt32 argumentOffset,
+    resource::Buffer* const countBuffer,
+    const gp::UInt32 countBufferOffset,
+    const gp::UInt32 maxDrawArguments
+) noexcept
+{
+    static_cast<void>(argumentBuffer);
+    static_cast<void>(argumentOffset);
+    static_cast<void>(countBuffer);
+    static_cast<void>(countBufferOffset);
+    static_cast<void>(maxDrawArguments);
+}
+
+void NullDynamicRHI::multiDrawIndexedPrimitiveIndirect(
+    resource::Buffer* const indexBuffer,
+    resource::Buffer* const argumentBuffer,
+    const gp::UInt32 argumentOffset,
+    resource::Buffer* const countBuffer,
+    const gp::UInt32 countBufferOffset,
+    const gp::UInt32 maxDrawArguments,
+    const gp::UInt32 minMaterialIndex,
+    const gp::UInt32 maxMaterialIndex
+) noexcept
+{
+    static_cast<void>(indexBuffer);
+    static_cast<void>(argumentBuffer);
+    static_cast<void>(argumentOffset);
+    static_cast<void>(countBuffer);
+    static_cast<void>(countBufferOffset);
+    static_cast<void>(maxDrawArguments);
+    static_cast<void>(minMaterialIndex);
+    static_cast<void>(maxMaterialIndex);
 }
 
 void NullDynamicRHI::beginRenderPass(const command::RenderPassInfo& inInfo, const char* const name) noexcept

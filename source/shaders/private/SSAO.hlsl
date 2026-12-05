@@ -47,7 +47,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
     }
 
     const float depth = gSceneDepth.Load(int3(pixel, 0));
-    if (depth >= 1.0f)
+    if (depth <= 0.0f)
     {
         gSSAOOut[pixel] = 1.0f;
         return;
@@ -86,7 +86,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
 
         const int2 samplePixel = clamp(int2(sampleUV * fSize), int2(0, 0), int2(targetSize) - 1);
         const float sampledDepth = gSceneDepth.Load(int3(samplePixel, 0));
-        if (sampledDepth >= 1.0f)
+        if (sampledDepth <= 0.0f)
         {
             continue;
         }
@@ -96,9 +96,9 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
         const float dist = length(toOccluder);
         const float normalProj = dot(toOccluder, N);
 
-        // Occluder must lie in front of the sample (smaller depth) and within the hemisphere radius.
+        // Occluder must lie in front of the sample (larger depth in Reverse-Z) and within the hemisphere radius.
         const float bias = radius * 0.04f;
-        if (sampledDepth < sampleNDC.z && normalProj > bias)
+        if (sampledDepth > sampleNDC.z && normalProj > bias)
         {
             const float rangeCheck = smoothstep(radius * 1.5f, radius * 0.25f, dist);
             occlusion += rangeCheck;

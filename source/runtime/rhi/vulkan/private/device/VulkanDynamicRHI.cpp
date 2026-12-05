@@ -417,6 +417,43 @@ command::IUploadContext* VulkanDynamicRHI::acquireUploadContext() noexcept
     return &m_uploadPool->acquire();
 }
 
+VulkanUploadContext* VulkanDynamicRHI::acquireTransferContext() noexcept
+{
+    if (!m_isInitialized || (m_transferPool == nullptr))
+    {
+        return nullptr;
+    }
+    return &m_transferPool->acquire();
+}
+
+VulkanSyncPointRef
+    VulkanDynamicRHI::submitTransferContext(VulkanUploadContext& context, gp::UInt64* const outTimelineValue) noexcept
+{
+    if (!m_isInitialized || (m_submitter == nullptr) || (m_transferPool == nullptr))
+    {
+        if (outTimelineValue != nullptr)
+        {
+            *outTimelineValue = 0u;
+        }
+        return VulkanSyncPointRef{};
+    }
+
+    const VulkanSyncPointRef syncPoint = context.getContextSyncPoint();
+    VulkanPlatformCommandList commandList{};
+    context.finalize(commandList);
+    m_submitter->submitPayloads(commandList.payloads);
+    commandList.payloads.clear();
+
+    if (outTimelineValue != nullptr)
+    {
+        VulkanQueue* const targetQueue = (m_transferQueue != nullptr) ? m_transferQueue.get() : m_graphicsQueue.get();
+        *outTimelineValue = (targetQueue != nullptr) ? targetQueue->getSubmittedTimelineValue() : 0u;
+    }
+
+    m_transferPool->release(context);
+    return syncPoint;
+}
+
 void VulkanDynamicRHI::getMemoryStats(profiling::RHIMemoryStats& outStats) noexcept
 {
     if (!m_isInitialized || (m_deviceMemoryManager == nullptr))
@@ -644,6 +681,12 @@ bool VulkanDynamicRHI::initServices() noexcept
             0u
         );
     }
+    if (m_device->hasTransferQueue() && (families.transferFamily >= 0))
+    {
+        m_transferQueue = gp::makeUnique<VulkanQueue>(
+            *m_device, *m_fenceManager, static_cast<gp::UInt32>(families.transferFamily), VulkanQueueType::Transfer, 0u
+        );
+    }
     m_submitter = gp::makeUnique<VulkanImmediatePayloadSubmitter>();
 
     m_queryPoolManager = gp::makeUnique<VulkanQueryPoolManager>(*m_device);
@@ -687,6 +730,9 @@ bool VulkanDynamicRHI::initServices() noexcept
     m_contextServices.tempBlockAllocator = m_tempBlockAllocator.get();
 
     m_uploadPool = gp::makeUnique<VulkanUploadContextPool>(m_contextServices);
+    m_transferContextServices = m_contextServices;
+    m_transferContextServices.queue = (m_transferQueue != nullptr) ? m_transferQueue.get() : m_graphicsQueue.get();
+    m_transferPool = gp::makeUnique<VulkanUploadContextPool>(m_transferContextServices);
     m_contextProvider = gp::makeUnique<VulkanCommandContextProvider>(m_uploadPool.get());
 
     m_resourceServices.device = m_device.get();
@@ -814,6 +860,7 @@ void VulkanDynamicRHI::releaseAll() noexcept
     m_defaultContext.reset();
     m_contextProvider.reset();
     m_uploadPool.reset();
+    m_transferPool.reset();
 
     // 3. Engine-owned resources: their destructors enqueue native handles into the deletion queue, so it is drained
     //    while every service the handles need is still alive.
@@ -844,6 +891,7 @@ void VulkanDynamicRHI::releaseAll() noexcept
     m_shaderFactory.reset();
 
     // 4. Queues delete their completed payloads, which return descriptor pools and command buffers.
+    m_transferQueue.reset();
     m_computeQueue.reset();
     m_graphicsQueue.reset();
     m_submitter.reset();
@@ -946,6 +994,10 @@ void VulkanDynamicRHI::pollQueues() noexcept
     if (m_computeQueue != nullptr)
     {
         static_cast<void>(m_computeQueue->processInterruptQueue(0u));
+    }
+    if (m_transferQueue != nullptr)
+    {
+        static_cast<void>(m_transferQueue->processInterruptQueue(0u));
     }
 }
 

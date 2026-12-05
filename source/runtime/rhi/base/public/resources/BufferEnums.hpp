@@ -46,6 +46,8 @@ enum class BufferUsageFlags : gp::UInt32
     UniformBuffer = 1u << 21,
     /// @brief Tiled or sparse resource allocated without initial physical memory backing.
     ReservedResource = 1u << 22,
+    /// @brief Exposes a 64-bit GPU virtual address (`Buffer::getDeviceAddress()`) for shader Buffer Device Address.
+    ShaderDeviceAddress = 1u << 23,
 
     AnyDynamic = (1u << 1) | (1u << 2)
 };

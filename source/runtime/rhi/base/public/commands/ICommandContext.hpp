@@ -216,6 +216,28 @@ public:
     /// @param[in] argumentOffset Byte offset into `argumentBuffer`.
     virtual void drawPrimitiveIndirect(resource::Buffer* argumentBuffer, gp::UInt32 argumentOffset) noexcept = 0;
 
+    /// @brief Executes up to `maxDrawArguments` non-indexed indirect draws from `argumentBuffer` with optional GPU draw
+    ///        count buffer.
+    /// @param[in] argumentBuffer GPU buffer storing tightly packed `DrawIndirectParameters` records.
+    /// @param[in] argumentOffset Starting byte offset in `argumentBuffer`.
+    /// @param[in] countBuffer Optional GPU buffer storing the actual draw count (`nullptr` uses `maxDrawArguments`).
+    /// @param[in] countBufferOffset Byte offset into `countBuffer`.
+    /// @param[in] maxDrawArguments Upper bound on indirect draw calls executed.
+    virtual void multiDrawPrimitiveIndirect(
+        resource::Buffer* const argumentBuffer,
+        const gp::UInt32 argumentOffset,
+        resource::Buffer* const countBuffer,
+        const gp::UInt32 countBufferOffset,
+        const gp::UInt32 maxDrawArguments
+    ) noexcept
+    {
+        static_cast<void>(argumentBuffer);
+        static_cast<void>(argumentOffset);
+        static_cast<void>(countBuffer);
+        static_cast<void>(countBufferOffset);
+        static_cast<void>(maxDrawArguments);
+    }
+
     /// @brief Draws indexed primitives using `indexBuffer`.
     /// @param[in] indexBuffer Bound index buffer.
     /// @param[in] baseVertexIndex Signed offset added to every fetched index.

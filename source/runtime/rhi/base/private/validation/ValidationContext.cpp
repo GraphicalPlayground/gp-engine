@@ -1462,6 +1462,56 @@ void ValidationContext::drawPrimitiveIndirect(
     m_innerContext->drawPrimitiveIndirect(argumentBuffer, argumentOffset);
 }
 
+void ValidationContext::multiDrawPrimitiveIndirect(
+    resource::Buffer* const argumentBuffer,
+    const gp::UInt32 argumentOffset,
+    resource::Buffer* const countBuffer,
+    const gp::UInt32 countBufferOffset,
+    const gp::UInt32 maxDrawArguments
+) noexcept
+{
+    validateDrawing();
+    if (maxDrawArguments > 0u)
+    {
+        ValidationRHI::validateIndirectArgsBuffer(
+            argumentBuffer,
+            argumentOffset,
+            maxDrawArguments * static_cast<gp::UInt32>(sizeof(command::DrawIndirectParameters)),
+            static_cast<gp::UInt32>(sizeof(command::DrawIndirectParameters))
+        );
+    }
+#if GP_ENABLE_RHI_VALIDATION
+    if (argumentBuffer != nullptr && argumentBuffer->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            argumentBuffer->getValidationTrackerResource()->getWholeResourceIdentity(),
+            sync::ResourceAccess::IndirectArgs
+        );
+    }
+#endif
+
+    if (countBuffer != nullptr)
+    {
+        ValidationRHI::validateIndirectArgsBuffer(
+            countBuffer, countBufferOffset, static_cast<gp::UInt32>(sizeof(gp::UInt32)), sizeof(gp::UInt32)
+        );
+#if GP_ENABLE_RHI_VALIDATION
+        if (countBuffer->getValidationTrackerResource() != nullptr)
+        {
+            m_stateTracker.assertAccess(
+                countBuffer->getValidationTrackerResource()->getWholeResourceIdentity(),
+                sync::ResourceAccess::IndirectArgs
+            );
+        }
+#endif
+    }
+
+    recordDrawStats(1u, 0u);
+    m_innerContext->multiDrawPrimitiveIndirect(
+        argumentBuffer, argumentOffset, countBuffer, countBufferOffset, maxDrawArguments
+    );
+}
+
 void ValidationContext::drawIndexedPrimitive(
     resource::Buffer* const indexBuffer,
     const gp::Int32 baseVertexIndex,

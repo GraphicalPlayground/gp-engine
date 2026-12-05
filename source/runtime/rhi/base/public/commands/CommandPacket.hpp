@@ -817,6 +817,32 @@ struct GP_RHI_API CommandDrawIndexedPrimitiveIndirect final : public Command<Com
     void execute(CommandListBase& cmdList) noexcept;
 };
 
+/// @brief Recorded packet issuing a multi-draw non-indexed indirect call.
+struct GP_RHI_API CommandMultiDrawPrimitiveIndirect final : public Command<CommandMultiDrawPrimitiveIndirect>
+{
+    resource::Buffer* argumentBuffer{ nullptr };
+    gp::UInt32 argumentOffset{ 0u };
+    resource::Buffer* countBuffer{ nullptr };
+    gp::UInt32 countBufferOffset{ 0u };
+    gp::UInt32 maxDrawArguments{ 0u };
+
+    CommandMultiDrawPrimitiveIndirect(
+        resource::Buffer* const inArgumentBuffer,
+        const gp::UInt32 inArgumentOffset,
+        resource::Buffer* const inCountBuffer,
+        const gp::UInt32 inCountBufferOffset,
+        const gp::UInt32 inMaxDrawArguments
+    ) noexcept
+        : argumentBuffer(inArgumentBuffer)
+        , argumentOffset(inArgumentOffset)
+        , countBuffer(inCountBuffer)
+        , countBufferOffset(inCountBufferOffset)
+        , maxDrawArguments(inMaxDrawArguments)
+    {}
+
+    void execute(CommandListBase& cmdList) noexcept;
+};
+
 /// @brief Recorded packet issuing a multi-draw indexed indirect call.
 struct GP_RHI_API CommandMultiDrawIndexedPrimitiveIndirect final
     : public Command<CommandMultiDrawIndexedPrimitiveIndirect>

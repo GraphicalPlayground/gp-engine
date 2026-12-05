@@ -370,6 +370,7 @@ VulkanDeviceExtensionArray VulkanDeviceExtension::getSupportedDeviceExtensions(
     outExtensions.pushBack(gp::makeUnique<VulkanEXTScalarBlockLayoutExtension>(inDevice));
     outExtensions.pushBack(gp::makeUnique<VulkanEXTHostQueryResetExtension>(inDevice));
     outExtensions.pushBack(gp::makeUnique<VulkanKHRBufferDeviceAddressExtension>(inDevice));
+    outExtensions.pushBack(gp::makeUnique<VulkanKHRDrawIndirectCountExtension>(inDevice));
     outExtensions.pushBack(gp::makeUnique<VulkanKHRDepthStencilResolveExtension>(inDevice));
     outExtensions.pushBack(gp::makeUnique<VulkanKHRMultiviewExtension>(inDevice));
     outExtensions.pushBack(gp::makeUnique<VulkanKHR16BitStorageExtension>(inDevice));

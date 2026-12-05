@@ -1164,6 +1164,62 @@ void VulkanCommandListContext::drawIndexedPrimitiveIndirect(
     recordDrawStats(1u, 0u);
 }
 
+void VulkanCommandListContext::multiDrawPrimitiveIndirect(
+    resource::Buffer* const argumentBuffer,
+    const gp::UInt32 argumentOffset,
+    resource::Buffer* const countBuffer,
+    const gp::UInt32 countBufferOffset,
+    const gp::UInt32 maxDrawArguments
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (argumentBuffer == nullptr) || (maxDrawArguments == 0u))
+    {
+        return;
+    }
+    if ((countBuffer != nullptr) && (dynamic_api::vkCmdDrawIndirectCountKHR == nullptr))
+    {
+        GP_LOG_ERROR(
+            LogVulkanRHI, "multiDrawPrimitiveIndirect with a GPU count buffer requires Vulkan 1.2 drawIndirectCount."
+        );
+        return;
+    }
+    commitGraphicsResourceTables();
+    if (!m_gfxState->prepareForDraw(*commandBuffer))
+    {
+        return;
+    }
+    const VulkanBuffer& arguments = *static_cast<const VulkanBuffer*>(argumentBuffer);
+    const VkCommandBuffer handle = commandBuffer->getHandle();
+    constexpr gp::UInt32 kStride = static_cast<gp::UInt32>(sizeof(VkDrawIndirectCommand));
+    const VkDeviceSize baseOffset =
+        static_cast<VkDeviceSize>(arguments.getOffset()) + static_cast<VkDeviceSize>(argumentOffset);
+
+    if (countBuffer != nullptr)
+    {
+        const VulkanBuffer& count = *static_cast<const VulkanBuffer*>(countBuffer);
+        const VkDeviceSize countOffset =
+            static_cast<VkDeviceSize>(count.getOffset()) + static_cast<VkDeviceSize>(countBufferOffset);
+        vkCmdDrawIndirectCountKHR(
+            handle, arguments.getHandle(), baseOffset, count.getHandle(), countOffset, maxDrawArguments, kStride
+        );
+    }
+    else if (getRHIGlobals().supportsMultiDrawIndirect)
+    {
+        vkCmdDrawIndirect(handle, arguments.getHandle(), baseOffset, maxDrawArguments, kStride);
+    }
+    else
+    {
+        for (gp::UInt32 drawIndex = 0u; drawIndex < maxDrawArguments; ++drawIndex)
+        {
+            vkCmdDrawIndirect(
+                handle, arguments.getHandle(), baseOffset + static_cast<VkDeviceSize>(drawIndex) * kStride, 1u, kStride
+            );
+        }
+    }
+    recordDrawStats(maxDrawArguments, 0u);
+}
+
 void VulkanCommandListContext::multiDrawIndexedPrimitiveIndirect(
     resource::Buffer* const indexBuffer,
     resource::Buffer* const argumentBuffer,
@@ -1175,19 +1231,20 @@ void VulkanCommandListContext::multiDrawIndexedPrimitiveIndirect(
     const gp::UInt32 maxMaterialIndex
 ) noexcept
 {
-    static_cast<void>(countBufferOffset);
     static_cast<void>(minMaterialIndex);
     static_cast<void>(maxMaterialIndex);
-    if (countBuffer != nullptr)
-    {
-        // shortcut: no `vkCmdDrawIndexedIndirectCount` path yet, add it when a pass compacts draws on the GPU.
-        GP_LOG_ERROR(LogVulkanRHI, "multiDrawIndexedPrimitiveIndirect does not support a GPU count buffer yet.");
-        return;
-    }
     VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
     if ((commandBuffer == nullptr) || (indexBuffer == nullptr) || (argumentBuffer == nullptr) ||
         (maxDrawArguments == 0u))
     {
+        return;
+    }
+    if ((countBuffer != nullptr) && (dynamic_api::vkCmdDrawIndexedIndirectCountKHR == nullptr))
+    {
+        GP_LOG_ERROR(
+            LogVulkanRHI,
+            "multiDrawIndexedPrimitiveIndirect with a GPU count buffer requires Vulkan 1.2 drawIndirectCount."
+        );
         return;
     }
     commitGraphicsResourceTables();
@@ -1205,7 +1262,16 @@ void VulkanCommandListContext::multiDrawIndexedPrimitiveIndirect(
     constexpr gp::UInt32 kStride = static_cast<gp::UInt32>(sizeof(VkDrawIndexedIndirectCommand));
     const VkDeviceSize baseOffset =
         static_cast<VkDeviceSize>(arguments.getOffset()) + static_cast<VkDeviceSize>(argumentOffset);
-    if (getRHIGlobals().supportsMultiDrawIndirect)
+    if (countBuffer != nullptr)
+    {
+        const VulkanBuffer& count = *static_cast<const VulkanBuffer*>(countBuffer);
+        const VkDeviceSize countOffset =
+            static_cast<VkDeviceSize>(count.getOffset()) + static_cast<VkDeviceSize>(countBufferOffset);
+        vkCmdDrawIndexedIndirectCountKHR(
+            handle, arguments.getHandle(), baseOffset, count.getHandle(), countOffset, maxDrawArguments, kStride
+        );
+    }
+    else if (getRHIGlobals().supportsMultiDrawIndirect)
     {
         vkCmdDrawIndexedIndirect(handle, arguments.getHandle(), baseOffset, maxDrawArguments, kStride);
     }

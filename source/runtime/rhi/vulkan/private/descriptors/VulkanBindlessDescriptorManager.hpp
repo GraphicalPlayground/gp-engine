@@ -17,19 +17,22 @@
 namespace gp::rhi::vulkan
 {
 
-/// @brief Global bindless descriptor heap built on `VK_EXT_descriptor_indexing`.
+/// @brief Global bindless descriptor heap built on Vulkan 1.2+ `descriptor_indexing` (`UpdateAfterBind`).
 /// @details One update-after-bind, partially bound descriptor set holds one unbounded array per descriptor kind:
 ///
-///          | Binding | Vulkan descriptor          | RHI `DescriptorType`         | HLSL declaration (set `kSetIndex`)
-///          | | :------ | :------------------------- | :--------------------------- |
-///          :--------------------------------- | | 0       | `SAMPLER`                  | `Sampler` | `SamplerState
-///          gSamplers[]`         | | 1       | `SAMPLED_IMAGE`            | `TextureSRV`                 | `Texture2D
-///          gTextures[]`            | | 2       | `STORAGE_IMAGE`            | `TextureUAV`                 |
-///          `RWTexture2D<float4> gRWTextures[]`| | 3       | `UNIFORM_TEXEL_BUFFER`     | `TypedBufferSRV` |
-///          `Buffer<float4> gBuffers[]`        | | 4       | `STORAGE_TEXEL_BUFFER`     | `TypedBufferUAV` |
-///          `RWBuffer<float4> gRWBuffers[]`    | | 5       | `STORAGE_BUFFER`           | `BufferSRV`, `BufferUAV` |
-///          `ByteAddressBuffer gRawBuffers[]`  |
+///          | Binding | Vulkan descriptor                | RHI `DescriptorType`     | HLSL declaration (set
+///          `kSetIndex`)                | | :------ | :------------------------------- | :----------------------- |
+///          :------------------------------------------------ | | 0       | `SAMPLER`                        |
+///          `Sampler`                | `SamplerState gSamplers[]`                        | | 1       | `SAMPLED_IMAGE`
+///          | `TextureSRV`             | `Texture2D gTextures[]`                           | | 2       |
+///          `STORAGE_IMAGE`                  | `TextureUAV`             | `RWTexture2D<float4> gRWTextures[]` | | 3 |
+///          `UNIFORM_TEXEL_BUFFER`           | `TypedBufferSRV`         | `Buffer<float4> gBuffers[]` | | 4       |
+///          `STORAGE_TEXEL_BUFFER`           | `TypedBufferUAV`         | `RWBuffer<float4> gRWBuffers[]` | | 5       |
+///          `STORAGE_BUFFER`                 | `BufferSRV`, `BufferUAV` | `ByteAddressBuffer gRawBuffers[]` | | 6 |
+///          `ACCELERATION_STRUCTURE_KHR`     | `AccelerationStructure`  | `RaytracingAccelerationStructure gTLAS[]` |
 ///
+///          Binding 6 (`AccelerationStructure`) is populated only when the device enables
+///          `VK_KHR_acceleration_structure` with `descriptorBindingAccelerationStructureUpdateAfterBind`.
 ///          Each resource owns a slot from the start to the end of its life; a shader reaches it by the slot index the
 ///          command context writes into its packed globals. The set sits after the per-stage sets
 ///          (`kSetIndex = Stage::NumGraphicsStages`), so every pipeline layout pads the gap with an empty layout,
@@ -57,6 +60,7 @@ public:
         UniformTexelBuffer,
         StorageTexelBuffer,
         StorageBuffer,
+        AccelerationStructure,
         Count
     };
 
@@ -84,8 +88,21 @@ public:
         return m_set != VK_NULL_HANDLE;
     }
 
+    /// @brief Reports whether the bindless acceleration-structure (TLAS) table is active on this device.
+    /// @return True when the heap is live and includes `Binding::AccelerationStructure`.
+    [[nodiscard]] bool supportsAccelerationStructure() const noexcept
+    {
+        return isEnabled() && m_supportsAccelerationStructure;
+    }
+
+    /// @brief Returns the active slot capacity for `binding` on this initialized heap.
+    /// @param[in] binding Heap binding.
+    /// @return Active slot count, or `0` when the heap or binding is disabled.
+    [[nodiscard]] gp::UInt32 getActiveCapacity(Binding binding) const noexcept;
+
     /// @brief Reserves a heap slot for a descriptor of `type`.
-    /// @param[in] type Descriptor type; `CBV`, `AccelerationStructure` and `Invalid` are not stored in the heap.
+    /// @param[in] type Descriptor type; `CBV` and `Invalid` are not stored in the heap, and `AccelerationStructure`
+    ///                 requires `supportsAccelerationStructure()`.
     /// @return Slot handle, or an invalid handle when the heap is disabled, the type is unsupported or the array is
     ///         full.
     [[nodiscard]] view::DescriptorHandle allocate(view::DescriptorType type) noexcept;
@@ -116,6 +133,13 @@ public:
     /// @param[in] offset Byte offset of the range, allocation offset included.
     /// @param[in] range Byte size of the range.
     void updateBuffer(view::DescriptorHandle handle, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize range) noexcept;
+
+    /// @brief Writes a top-level acceleration structure (TLAS) into its bindless slot.
+    /// @param[in] handle `AccelerationStructure` slot.
+    /// @param[in] accelerationStructure Native `VkAccelerationStructureKHR` handle.
+    void updateAccelerationStructure(
+        view::DescriptorHandle handle, VkAccelerationStructureKHR accelerationStructure
+    ) noexcept;
 
     /// @brief Binds the heap set into `pipelineLayout` at `kSetIndex`.
     /// @param[in] commandBuffer Command buffer in the recording state.
@@ -165,11 +189,13 @@ private:
     /// @param[in] imageInfo Image or sampler payload; may be null.
     /// @param[in] bufferInfo Buffer payload; may be null.
     /// @param[in] texelBufferView Texel buffer payload; may be null.
+    /// @param[in] pNext Optional extension write structure (such as `VkWriteDescriptorSetAccelerationStructureKHR`).
     void write(
         view::DescriptorHandle handle,
         const VkDescriptorImageInfo* imageInfo,
         const VkDescriptorBufferInfo* bufferInfo,
-        const VkBufferView* texelBufferView
+        const VkBufferView* texelBufferView,
+        const void* pNext = nullptr
     ) noexcept;
 
     /// @brief Destroys every native object and returns to the disabled state.
@@ -181,6 +207,8 @@ private:
     VkDescriptorSetLayout m_emptySetLayout{ VK_NULL_HANDLE };
     VkDescriptorPool m_pool{ VK_NULL_HANDLE };
     VkDescriptorSet m_set{ VK_NULL_HANDLE };
+    bool m_supportsAccelerationStructure{ false };
+    gp::Array<gp::UInt32, static_cast<gp::USize>(Binding::Count)> m_activeCapacities{};
     gp::Array<allocator::DescriptorAllocator, static_cast<gp::USize>(Binding::Count)> m_allocators{};
     gp::thread::Mutex m_writeMutex{};
 };

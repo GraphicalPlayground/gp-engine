@@ -203,10 +203,11 @@ bool findRenderCoreShaderDirectory(std::string& outDirectory)
     return false;
 }
 
-/// @brief Compiles the probe exactly as `VulkanShaderFormat` compiles engine shaders (DX layout, Vulkan 1.1).
+/// @brief Compiles `source` with `VulkanShaderFormat`'s Vulkan 1.2+ / SPIR-V 1.5 DXC options.
+/// @param[in] source HLSL source string.
 /// @param[out] outOutput Receives the raw SPIR-V and diagnostics.
 /// @return True on a successful compile.
-bool compileProbe(dxc::DxcCompileOutput& outOutput)
+bool compileSource(const std::string& source, dxc::DxcCompileOutput& outOutput)
 {
     std::string shaderDirectory{};
     if (!findRenderCoreShaderDirectory(shaderDirectory))
@@ -222,7 +223,6 @@ bool compileProbe(dxc::DxcCompileOutput& outOutput)
         return false;
     }
 
-    const std::string source = buildProbeSource();
     ShaderCompileRequest request{};
     request.virtualPath = gp::String("/Engine/Tests/RenderCoreReflection.hlsl");
     request.sourceOverride = gp::String(source.c_str());
@@ -233,10 +233,18 @@ bool compileProbe(dxc::DxcCompileOutput& outOutput)
 
     dxc::DxcCompileOptions options{};
     options.targetIR = dxc::DxcTargetIR::Spirv;
-    options.vulkan.targetEnv = gp::String("vulkan1.1");
+    options.vulkan.targetEnv = gp::String("vulkan1.2");
     options.vulkan.useDxLayout = true;
     options.vulkan.autoShiftBindings = true;
     return dxc::DxcCompiler::compile(request, options, &resolver, outOutput) && outOutput.isValid();
+}
+
+/// @brief Compiles the layout probe with `VulkanShaderFormat`'s Vulkan 1.2+ DXC options.
+/// @param[out] outOutput Receives the raw SPIR-V and diagnostics.
+/// @return True on a successful compile.
+bool compileProbe(dxc::DxcCompileOutput& outOutput)
+{
+    return compileSource(buildProbeSource(), outOutput);
 }
 
 /// @brief Returns the probe binding named `name`, or null.
@@ -311,6 +319,66 @@ TEST(RenderCoreReflectionTest, StructStridesAndMemberOffsetsMatchCpp)
     }
 
     spvReflectDestroyShaderModule(&module);
+}
+
+TEST(RenderCoreReflectionTest, BdaHelpersCompileToSpirv14PlusWithPhysicalStorageBuffer)
+{
+    const std::string source =
+        "#include \"/Engine/RenderCore/RenderCoreLayouts.hlsli\"\n"
+        "cbuffer BdaParams\n"
+        "{\n"
+        "    uint64_t gPositionAddr;\n"
+        "    uint64_t gTangentAddr;\n"
+        "    uint64_t gUvAddr;\n"
+        "    uint64_t gMeshletAddr;\n"
+        "    uint64_t gTransformAddr;\n"
+        "    uint64_t gOutAddr;\n"
+        "};\n"
+        "[numthreads(1, 1, 1)]\n"
+        "void mainCS()\n"
+        "{\n"
+        "    if (!bdaIsValid(gPositionAddr) || !bdaIsValid(gOutAddr))\n"
+        "    {\n"
+        "        return;\n"
+        "    }\n"
+        "    const float3 pos = loadVertexPositionBda(gPositionAddr, 0u);\n"
+        "    const TangentFrame frame = loadVertexTangentFrameBda(gTangentAddr, 0u);\n"
+        "    const float2 uv = loadVertexUVBda(gUvAddr, 0u, float4(1.0f, 1.0f, 0.0f, 0.0f));\n"
+        "    const Meshlet m = loadMeshletBda(gMeshletAddr, 0u);\n"
+        "    const PackedTransform3x4 xf = loadPackedTransformBda(gTransformAddr, 0u);\n"
+        "    const float3 worldPos = transformPoint(xf, pos + frame.normal + float3(uv, 0.0f));\n"
+        "    bdaStoreUint64(gOutAddr, uint64_t(asuint(worldPos.x) + m.vertexCount));\n"
+        "}\n";
+
+    dxc::DxcCompileOutput output{};
+    ASSERT_TRUE(compileSource(source, output)) << output.diagnostics.formatAll().cString();
+    ASSERT_GE(output.bytecode.size(), sizeof(UInt32) * 5u);
+
+    // SPIR-V header word 1 holds the SPIR-V version: 0x00MMmm00 (Vulkan 1.2 targets SPIR-V 1.5 >= 1.4).
+    const UInt32* const words = reinterpret_cast<const UInt32*>(output.bytecode.data());
+    EXPECT_EQ(words[0], 0x07230203u);
+    EXPECT_GE(words[1], 0x00010400u);
+
+    // Verify `OpCapability PhysicalStorageBuffer` (opcode 17, capability 5347) is present.
+    constexpr UInt32 kOpCapability = 17u;
+    constexpr UInt32 kSpvCapabilityPhysicalStorageBuffer = 5347u;
+    bool hasPhysicalStorageBuffer = false;
+    const USize wordCount = output.bytecode.size() / sizeof(UInt32);
+    USize index = 5u;
+    while (index < wordCount)
+    {
+        const UInt32 header = words[index];
+        const UInt32 opcode = header & 0xFFFFu;
+        const UInt32 count = header >> 16u;
+        ASSERT_GT(count, 0u);
+        if ((opcode == kOpCapability) && (count >= 2u) && (words[index + 1u] == kSpvCapabilityPhysicalStorageBuffer))
+        {
+            hasPhysicalStorageBuffer = true;
+            break;
+        }
+        index += count;
+    }
+    EXPECT_TRUE(hasPhysicalStorageBuffer);
 }
 
 }   // namespace gp::shaderc::vulkan::tests

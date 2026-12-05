@@ -51,7 +51,7 @@ bool isSphereOccludedByHZB(float3 center, float radius)
     const float r = radius * 1.15f;
     float2 minNDC = float2(1.0e9f, 1.0e9f);
     float2 maxNDC = float2(-1.0e9f, -1.0e9f);
-    float minNDCZ = 1.0f;
+    float maxNDCZ = 0.0f;
 
     [unroll]
     for (uint corner = 0u; corner < 8u; ++corner)
@@ -70,10 +70,10 @@ bool isSphereOccludedByHZB(float3 center, float radius)
         const float3 ndc = clip.xyz / clip.w;
         minNDC = min(minNDC, ndc.xy);
         maxNDC = max(maxNDC, ndc.xy);
-        minNDCZ = min(minNDCZ, ndc.z);
+        maxNDCZ = max(maxNDCZ, ndc.z);
     }
 
-    if (minNDCZ <= 0.0f)
+    if (maxNDCZ >= 1.0f)
     {
         return false;
     }
@@ -99,9 +99,9 @@ bool isSphereOccludedByHZB(float3 center, float radius)
     const float d10 = gPrevHZB.SampleLevel(gPointClampSampler, float2(uvMax.x, uvMin.y), mip);
     const float d01 = gPrevHZB.SampleLevel(gPointClampSampler, float2(uvMin.x, uvMax.y), mip);
     const float d11 = gPrevHZB.SampleLevel(gPointClampSampler, float2(uvMax.x, uvMax.y), mip);
-    const float maxOccludingDepth = max(max(d00, d10), max(d01, d11));
+    const float minOccludingDepth = min(min(d00, d10), min(d01, d11));
 
-    return minNDCZ > (maxOccludingDepth + 0.0005f);
+    return maxNDCZ < (minOccludingDepth - 0.0005f);
 }
 
 bool isSphereInOrthoCascade(float3 center, float radius, float4x4 cascadeViewProj)

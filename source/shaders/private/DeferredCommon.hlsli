@@ -81,8 +81,8 @@ float2 ndcToUV(float2 ndc)
     return float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
 }
 
-// Rebuilds a world position from a pixel center and its hardware depth. Matches the flipped-Y Vulkan viewport used by
-// the rasterizer (`uv.y = 0` at `ndc.y = +1`, depth in `[0, 1]`).
+// Rebuilds a world position from a pixel center and its Reverse-Z hardware depth (`1.0` near, `0.0` far). Matches the
+// flipped-Y Vulkan viewport used by the rasterizer (`uv.y = 0` at `ndc.y = +1`, depth in `[0, 1]`).
 float3 reconstructWorldPosition(uint2 pixel, float2 targetSize, float depth, float4x4 invViewProj)
 {
     const float2 ndc = uvToNDC((float2(pixel) + 0.5f) / targetSize);
@@ -96,6 +96,13 @@ float3 reconstructWorldPositionAt(float2 framebufferPos, float2 targetSize, floa
     const float2 ndc = uvToNDC(framebufferPos / targetSize);
     const float4 world = mul(invViewProj, float4(ndc, depth, 1.0f));
     return world.xyz / world.w;
+}
+
+// Linearizes a finite Reverse-Z hardware depth (`1.0` near, `0.0` far) to positive view-space distance in `[nearPlane,
+// farPlane]`.
+float linearizeReverseZDepth(float depth, float nearPlane, float farPlane)
+{
+    return (nearPlane * farPlane) / max(nearPlane + depth * (farPlane - nearPlane), 1e-6f);
 }
 
 // Smooth inverse-square falloff that reaches exactly zero at `radius`, so culling by radius never pops.

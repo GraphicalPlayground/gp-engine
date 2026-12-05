@@ -358,4 +358,159 @@ TEST_F(VulkanCommandListContextLiveTest, SetGraphicsPipelineAndDrawPrimitiveExec
     resource::ResourceDeletionQueue::flushPendingDeletes(true);
 }
 
+TEST_F(VulkanCommandListContextLiveTest, MultiDrawIndirectCountAndIndexedIndirectCountExecuteCleanly)
+{
+    if (m_device->getOptionalExtensions().hasDrawIndirectCount == 0u)
+    {
+        GTEST_SKIP() << "Device lacks Vulkan 1.2 drawIndirectCount support.";
+    }
+    ASSERT_NE(dynamic_api::vkCmdDrawIndirectCountKHR, nullptr);
+    ASSERT_NE(dynamic_api::vkCmdDrawIndexedIndirectCountKHR, nullptr);
+
+    resource::TextureCreateDesc targetDesc =
+        resource::TextureCreateDesc::create2D("IndirectCountTarget", 16, 16, PixelFormat::R8G8B8A8_UNorm);
+    targetDesc.setFlags(resource::TextureCreateFlags::RenderTargetable | resource::TextureCreateFlags::ShaderResource);
+    const gp::RefCountedPtr<VulkanTexture> colorTarget(new VulkanTexture(m_services, cmdList(), targetDesc));
+    ASSERT_TRUE(colorTarget->isValid());
+
+    const resource::BufferUsageFlags indirectUsage = resource::BufferUsageFlags::Dynamic |
+                                                     resource::BufferUsageFlags::KeepCPUAccessible |
+                                                     resource::BufferUsageFlags::DrawIndirect;
+    const resource::BufferUsageFlags indexUsage = resource::BufferUsageFlags::Dynamic |
+                                                  resource::BufferUsageFlags::KeepCPUAccessible |
+                                                  resource::BufferUsageFlags::IndexBuffer;
+
+    const gp::RefCountedPtr<VulkanBuffer> nonIndexedArgs(new VulkanBuffer(
+        m_services,
+        resource::BufferCreateDesc::create(
+            "DrawIndirectArgs", 2u * static_cast<gp::UInt32>(sizeof(VkDrawIndirectCommand)), 0u, indirectUsage
+        )
+    ));
+    const gp::RefCountedPtr<VulkanBuffer> indexedArgs(new VulkanBuffer(
+        m_services,
+        resource::BufferCreateDesc::create(
+            "DrawIndexedIndirectArgs",
+            2u * static_cast<gp::UInt32>(sizeof(VkDrawIndexedIndirectCommand)),
+            0u,
+            indirectUsage
+        )
+    ));
+    const gp::RefCountedPtr<VulkanBuffer> countBuf(new VulkanBuffer(
+        m_services,
+        resource::BufferCreateDesc::create(
+            "DrawCountBuf", 2u * static_cast<gp::UInt32>(sizeof(gp::UInt32)), 0u, indirectUsage
+        )
+    ));
+    const gp::RefCountedPtr<VulkanBuffer> indexBuf(new VulkanBuffer(
+        m_services,
+        resource::BufferCreateDesc::create(
+            "IndirectIndexBuf", 6u * static_cast<gp::UInt32>(sizeof(gp::UInt32)), sizeof(gp::UInt32), indexUsage
+        )
+    ));
+
+    ASSERT_NE(nonIndexedArgs->getCurrentHostPointer(), nullptr);
+    ASSERT_NE(indexedArgs->getCurrentHostPointer(), nullptr);
+    ASSERT_NE(countBuf->getCurrentHostPointer(), nullptr);
+    ASSERT_NE(indexBuf->getCurrentHostPointer(), nullptr);
+
+    const VkDrawIndirectCommand nonIndexedCmds[2] = {
+        { 3u, 1u, 0u, 0u },
+        { 3u, 1u, 0u, 1u },
+    };
+    const VkDrawIndexedIndirectCommand indexedCmds[2] = {
+        { 3u, 1u, 0u, 0, 0u },
+        { 3u, 1u, 3u, 0, 1u },
+    };
+    // Offset 0 holds count=0 (zero-draw compacted pass); offset 4 holds count=2.
+    const gp::UInt32 counts[2] = { 0u, 2u };
+    const gp::UInt32 indices[6] = { 0u, 1u, 2u, 0u, 1u, 2u };
+
+    gp::memory::copyMemory(nonIndexedArgs->getCurrentHostPointer(), nonIndexedCmds, sizeof(nonIndexedCmds));
+    gp::memory::copyMemory(indexedArgs->getCurrentHostPointer(), indexedCmds, sizeof(indexedCmds));
+    gp::memory::copyMemory(countBuf->getCurrentHostPointer(), counts, sizeof(counts));
+    gp::memory::copyMemory(indexBuf->getCurrentHostPointer(), indices, sizeof(indices));
+
+    VulkanRenderPassManager renderPassManager(*m_device, nullptr, makeVulkanRenderTargetCaps(*m_device), false);
+    VulkanShaderFactory shaderFactory{};
+    const gp::Vector<gp::UInt8> vertexBlob =
+        makeTestShaderBlob(kSpirvExecutionModelVertex, 0x2468ace1u, "IndirectCountVS");
+    gp::RefCountedPtr<VulkanVertexShader> vertexShader =
+        shaderFactory.createShader<VulkanVertexShader>(*m_device, nullptr, gp::ConstVectorView<gp::UInt8>(vertexBlob));
+    ASSERT_NE(vertexShader.get(), nullptr);
+
+    pipeline::RasterizerStateDesc rasterizerDesc{};
+    rasterizerDesc.fillMode = pipeline::RasterizerFillMode::Solid;
+    pipeline::BlendStateRef blendState = createVulkanBlendState(pipeline::BlendStateDesc{});
+    pipeline::RasterizerStateRef rasterizerState = createVulkanRasterizerState(rasterizerDesc);
+    pipeline::DepthStencilStateRef depthStencilState = createVulkanDepthStencilState(pipeline::DepthStencilStateDesc{});
+    VulkanPipelineStateCacheManager pipelineCache(*m_device, nullptr, &renderPassManager);
+
+    pipeline::GraphicsPipelineStateInitializer psoInit{};
+    psoInit.boundShaderState = pipeline::BoundShaderStateInput(nullptr, vertexShader.get(), nullptr);
+    psoInit.blendState = blendState.get();
+    psoInit.rasterizerState = rasterizerState.get();
+    psoInit.depthStencilState = depthStencilState.get();
+    psoInit.primitiveType = pipeline::PrimitiveType::TriangleList;
+    psoInit.renderTargetsEnabled = 1u;
+    psoInit.renderTargetFormats[0] = PixelFormat::R8G8B8A8_UNorm;
+    psoInit.renderTargetFlags[0] = resource::TextureCreateFlags::RenderTargetable;
+    psoInit.numSamples = 1u;
+
+    pipeline::GraphicsPipelineStateRef pso = pipelineCache.createGraphicsPipelineState(psoInit);
+    ASSERT_TRUE(pso.isValid());
+
+    VkSamplerCreateInfo samplerInfo{};
+    samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    samplerInfo.maxLod = 1.0f;
+    pipeline::SamplerStateRef defaultSampler(new VulkanSamplerState(*m_device, samplerInfo, nullptr));
+    VulkanTextureView defaultImageView{};
+    defaultImageView.view = colorTarget->getDefaultView();
+    defaultImageView.image = colorTarget->getImage();
+    defaultImageView.viewId = 1u;
+
+    VulkanDescriptorDefaults defaults{};
+    defaults.defaultSampler = static_cast<const VulkanSamplerState*>(defaultSampler.get());
+    defaults.defaultImageView = &defaultImageView;
+
+    VulkanContextServices drawServices = m_contextServices;
+    drawServices.renderPassManager = &renderPassManager;
+    drawServices.descriptorDefaults = &defaults;
+    {
+        VulkanCommandListContext context(drawServices);
+        const command::RenderPassInfo rpInfo(colorTarget.get(), command::RenderTargetActions::ClearStore);
+
+        context.beginRenderPass(rpInfo, "IndirectCountPass");
+        context.setGraphicsPipelineState(pso.get(), 0u, true);
+        // Zero-count and non-zero-count non-indexed indirect-count draws (`vkCmdDrawIndirectCount`).
+        context.multiDrawPrimitiveIndirect(nonIndexedArgs.get(), 0u, countBuf.get(), 0u, 2u);
+        context.multiDrawPrimitiveIndirect(
+            nonIndexedArgs.get(), 0u, countBuf.get(), static_cast<gp::UInt32>(sizeof(gp::UInt32)), 2u
+        );
+        // Zero-count and non-zero-count indexed indirect-count draws (`vkCmdDrawIndexedIndirectCount`).
+        context.multiDrawIndexedPrimitiveIndirect(
+            indexBuf.get(), indexedArgs.get(), 0u, countBuf.get(), 0u, 2u, 0u, 0u
+        );
+        context.multiDrawIndexedPrimitiveIndirect(
+            indexBuf.get(),
+            indexedArgs.get(),
+            0u,
+            countBuf.get(),
+            static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            2u,
+            0u,
+            0u
+        );
+        context.endRenderPass();
+        ASSERT_TRUE(context.flushCommands(VulkanFlushFlags::WaitForCompletion));
+    }
+
+    pso.reset();
+    vertexShader.reset();
+    blendState.reset();
+    rasterizerState.reset();
+    depthStencilState.reset();
+    defaultSampler = pipeline::SamplerStateRef();
+    resource::ResourceDeletionQueue::flushPendingDeletes(true);
+}
+
 }   // namespace gp::rhi::vulkan::tests

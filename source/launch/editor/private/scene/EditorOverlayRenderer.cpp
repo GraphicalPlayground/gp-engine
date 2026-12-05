@@ -119,7 +119,7 @@ bool EditorOverlayRenderer::initialize(
     m_blendState = rhi->createBlendState(BlendStateDesc{});
     m_rasterizerState =
         rhi->createRasterizerState(RasterizerStateDesc(RasterizerFillMode::Solid, RasterizerCullMode::None, false));
-    m_depthState = rhi->createDepthStencilState(DepthStencilStateDesc(false, CompareFunction::LessEqual));
+    m_depthState = rhi->createDepthStencilState(DepthStencilStateDesc(false, CompareFunction::DepthNearOrEqual));
 
     if (!m_vertexBuffer.isValid() || !m_indexBuffer.isValid() || !m_vertexDeclaration.isValid() ||
         !m_blendState.isValid() || !m_rasterizerState.isValid() || !m_depthState.isValid())

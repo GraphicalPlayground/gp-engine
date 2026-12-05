@@ -59,8 +59,9 @@ bool CameraSystem::update(const Float32 aspectRatio, renderer::RenderView& outVi
     const math::Vector3<Float32> forward{ -m.m02, -m.m12, -m.m22 };
     const math::Vector3<Float32> up{ m.m01, m.m11, m.m21 };
     const math::Matrix4x4F viewFromWorld = math::Matrix4x4F::lookAtRH(eye, eye + forward, up);
-    const math::Matrix4x4F clipFromView =
-        math::Matrix4x4F::perspectiveRH(camera->verticalFovRadians, aspectRatio, camera->nearPlane, camera->farPlane);
+    const math::Matrix4x4F clipFromView = math::Matrix4x4F::perspectiveReverseZRH(
+        camera->verticalFovRadians, aspectRatio, camera->nearPlane, camera->farPlane
+    );
 
     copyToColumnMajor(viewFromWorld, outView.viewFromWorld);
     copyToColumnMajor(clipFromView, outView.clipFromView);

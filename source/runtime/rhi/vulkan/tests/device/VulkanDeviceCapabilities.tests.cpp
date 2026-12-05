@@ -250,6 +250,7 @@ TEST(VulkanDeviceCapabilitiesTest, PopulateRHIGlobalsFromDeviceSetsLimitsWaveOps
     extFlags.hasAccelerationStructure = 1u;
     extFlags.hasRayQuery = 1u;
     extFlags.hasBufferDeviceAddress = 1u;
+    extFlags.hasDrawIndirectCount = 1u;
     extFlags.hasDeferredHostOperations = 1u;
     extFlags.hasSPIRV_14 = 1u;
     extFlags.hasShaderFloatControls = 1u;
@@ -297,11 +298,14 @@ TEST(VulkanDeviceCapabilitiesTest, PopulateRHIGlobalsFromDeviceSetsLimitsWaveOps
     EXPECT_TRUE(globals.supportsDepthBoundsTest);
     EXPECT_TRUE(globals.supportsDualSrcBlending);
     EXPECT_TRUE(globals.supportsMultiDrawIndirect);
+    EXPECT_TRUE(globals.supportsIndirectDrawCount);
     EXPECT_TRUE(globals.supportsSplitBarriers);
     EXPECT_TRUE(globals.supportsAsyncCompute);
     EXPECT_TRUE(globals.supportsParallelRHIExecute);
     EXPECT_TRUE(globals.parallelRenderPasses.supported);
     EXPECT_TRUE(globals.supportsAtomicUInt64);
+    EXPECT_TRUE(globals.supportsBufferAtomicInt64);
+    EXPECT_TRUE(globals.supportsBufferDeviceAddress);
     EXPECT_TRUE(globals.supportsMeshShadersTier0);
     EXPECT_TRUE(globals.supportsMeshShadersTier1);
     EXPECT_TRUE(globals.supportsBindless);
@@ -350,6 +354,10 @@ TEST(VulkanDeviceCapabilitiesTest, PopulateRHIGlobalsFromDeviceSetsLimitsWaveOps
     EXPECT_EQ(fallbackGlobals.maximumWaveSize, 0u);
     EXPECT_EQ(fallbackGlobals.maxSimultaneousUAVs, 8u);
     EXPECT_FALSE(fallbackGlobals.supportsAtomicUInt64);
+    EXPECT_FALSE(fallbackGlobals.supportsIndirectDrawCount);
+    EXPECT_FALSE(fallbackGlobals.supportsBufferAtomicInt64);
+    EXPECT_FALSE(fallbackGlobals.supportsImageAtomicInt64);
+    EXPECT_FALSE(fallbackGlobals.supportsBufferDeviceAddress);
     EXPECT_FALSE(fallbackGlobals.reservedResources.supported);
     EXPECT_FALSE(fallbackGlobals.supportsTimestampQueries);
     EXPECT_FALSE(fallbackGlobals.supportsBindless);

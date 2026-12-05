@@ -415,6 +415,15 @@ public:
     /// @copydoc command::ICommandContext::drawPrimitiveIndirect()
     virtual void drawPrimitiveIndirect(resource::Buffer* argumentBuffer, gp::UInt32 argumentOffset) noexcept override;
 
+    /// @copydoc command::ICommandContext::multiDrawPrimitiveIndirect()
+    virtual void multiDrawPrimitiveIndirect(
+        resource::Buffer* argumentBuffer,
+        gp::UInt32 argumentOffset,
+        resource::Buffer* countBuffer,
+        gp::UInt32 countBufferOffset,
+        gp::UInt32 maxDrawArguments
+    ) noexcept override;
+
     /// @copydoc command::ICommandContext::drawIndexedPrimitive()
     virtual void drawIndexedPrimitive(
         resource::Buffer* indexBuffer,

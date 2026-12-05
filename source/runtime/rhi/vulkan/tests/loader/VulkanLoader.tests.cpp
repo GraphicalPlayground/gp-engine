@@ -225,7 +225,7 @@ TEST(VulkanLoaderTest, EntryPointMacroTablesAndCommandWrapperAliases)
     EXPECT_EQ(instanceCount, 151u);
     EXPECT_EQ(surfaceCount, 5u);
     EXPECT_EQ(rayTracingCount, 12u);
-    EXPECT_EQ(optionalInstanceCount, 120u);
+    EXPECT_EQ(optionalInstanceCount, 122u);
 
     // Command wrapper aliases in gp::rhi::vulkan must bind to the exact dynamic_api function pointer variables.
     EXPECT_EQ(&gp::rhi::vulkan::vkCreateInstance, &gp::rhi::vulkan::dynamic_api::vkCreateInstance);

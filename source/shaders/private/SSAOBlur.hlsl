@@ -22,7 +22,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
     }
 
     const float centerDepth = gSceneDepth.Load(int3(pixel, 0));
-    if (centerDepth >= 1.0f)
+    if (centerDepth <= 0.0f)
     {
         gSSAOBlurred[pixel] = 1.0f;
         return;

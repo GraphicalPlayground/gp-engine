@@ -575,8 +575,18 @@ struct GP_RHI_API RHIGlobals
     /// @brief True when inline 4x32-bit shader root constants are supported.
     bool supportsShaderRootConstants{ false };
 
-    /// @brief True when 64-bit integer atomics are supported in shaders.
+    /// @brief True when 64-bit integer atomics are supported in shaders (buffer or image).
     bool supportsAtomicUInt64{ false };
+
+    /// @brief True when 64-bit integer atomics on storage buffers (`shaderBufferInt64Atomics`) are supported.
+    bool supportsBufferAtomicInt64{ false };
+
+    /// @brief True when 64-bit integer atomics on `R64_UInt` storage images (`VK_EXT_shader_image_atomic_int64`) are
+    ///        supported.
+    bool supportsImageAtomicInt64{ false };
+
+    /// @brief True when 64-bit GPU Buffer Device Addresses (`Buffer::getDeviceAddress()`) are supported.
+    bool supportsBufferDeviceAddress{ false };
 
     /// @brief True when native 16-bit shader arithmetic and loads (SM 6.2+) are supported.
     bool supportsNative16BitOps{ false };

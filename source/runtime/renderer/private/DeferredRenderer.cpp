@@ -356,11 +356,11 @@ bool DeferredRenderer::ensurePipelines() noexcept
         rhi->createRasterizerState(RasterizerStateDesc(RasterizerFillMode::Wireframe, RasterizerCullMode::None, false));
 
     RasterizerStateDesc shadowRasterDesc(RasterizerFillMode::Solid, RasterizerCullMode::None, false);
-    shadowRasterDesc.depthBias = 1.5f;
-    shadowRasterDesc.slopeScaleDepthBias = 1.75f;
+    shadowRasterDesc.depthBias = -1.5f;
+    shadowRasterDesc.slopeScaleDepthBias = -1.75f;
     m_shadowRasterizerState = rhi->createRasterizerState(shadowRasterDesc);
 
-    m_depthWriteState = rhi->createDepthStencilState(DepthStencilStateDesc(true, CompareFunction::LessEqual));
+    m_depthWriteState = rhi->createDepthStencilState(DepthStencilStateDesc(true, CompareFunction::DepthNearOrEqual));
     m_depthEqualState = rhi->createDepthStencilState(DepthStencilStateDesc(false, CompareFunction::Equal));
     m_depthDisabledState = rhi->createDepthStencilState(DepthStencilStateDesc(false, CompareFunction::Always));
     m_materialSampler = rhi->createSamplerState(SamplerStateDesc(

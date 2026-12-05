@@ -100,9 +100,8 @@ public:
         return m_currentBufferAlloc.hostPtr;
     }
 
-    /// @brief Returns the GPU virtual address of the first byte.
-    /// @return Device address, or `0` without buffer device address support.
-    [[nodiscard]] VkDeviceAddress getDeviceAddress() const noexcept
+    /// @copydoc resource::Buffer::getDeviceAddress()
+    [[nodiscard]] virtual VkDeviceAddress getDeviceAddress() const noexcept override
     {
         return m_currentBufferAlloc.deviceAddress;
     }
