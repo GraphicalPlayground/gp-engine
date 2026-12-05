@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "assets/RenderAssetBridge.hpp"
 #include "CoreMinimal.hpp"
 #include "DeferredRenderer.hpp"
 #include "EngineForward.hpp"
@@ -79,6 +80,13 @@ public:
         return m_resources.get();
     }
 
+    /// @brief Cooked asset loader uploading into `getResources()`.
+    /// @return The bridge, or null before `initialize` succeeds (no GPU).
+    [[nodiscard]] RenderAssetBridge* getAssets() noexcept
+    {
+        return m_assets.get();
+    }
+
     /// @brief Gives access to the view built by `update()`; fields the camera does not own can be set after it.
     /// @return The view published this frame.
     [[nodiscard]] renderer::RenderView& getView() noexcept
@@ -104,6 +112,7 @@ private:
     renderer::RenderScene m_renderScene{};
     Scene m_scene;
     gp::UniquePtr<renderer::GpuResourceManager> m_resources{};
+    gp::UniquePtr<RenderAssetBridge> m_assets{};
     renderer::DeferredRenderer m_deferredRenderer{};
     renderer::RenderView m_view{};
     UInt32 m_frameIndex{ 0u };
