@@ -5,6 +5,9 @@
 #include "TextureEncode.hpp"
 #include "maths/color/ColorTransfer.hpp"
 #include "maths/simd/packing/PackVector4F.hpp"
+#include "threading/atomics/Atomic.hpp"
+#include "threading/jobs/JobSystem.hpp"
+#include "threading/jobs/ParallelFor.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -19,6 +22,12 @@ namespace gp::cooker
 
 namespace
 {
+
+/// @brief Minimum block count worth fanning out onto worker threads (smaller mips encode inline).
+constexpr UInt32 kMinParallelBlocks = 32u;
+
+/// @brief Maximum worker count passed to `astcenc_context_alloc`.
+constexpr UInt32 kMaxAstcThreads = 32u;
 
 /// @brief Quantizes a `[0, 1]` value to `UNorm8`.
 /// @param[in] value Value, clamped.
@@ -62,14 +71,106 @@ void toRGBA16F(
     }
 }
 
-/// @brief Encodes every 4x4 block of an RGBA image through a per-block callback.
-/// @details A partial edge block repeats the last row and column, so padding texels never bias the endpoints.
-/// @param[in] texels `width * height * 4` source values of type `InValue`.
+/// @brief Copies one 4x4 RGBA block from `texels`, repeating the last row/column on partial edge blocks.
+/// @tparam InValue Channel storage type (`UInt8` or `UInt16`).
+/// @param[in] texels `width * height * 4` source values.
+/// @param[in] width Image width.
+/// @param[in] height Image height.
+/// @param[in] blockX Block column index.
+/// @param[in] blockY Block row index.
+/// @param[out] outBlock Receives 16 RGBA texels (`64` values).
+template <typename InValue>
+void extractBlock4x4(
+    const InValue* const texels,
+    const UInt32 width,
+    const UInt32 height,
+    const UInt32 blockX,
+    const UInt32 blockY,
+    InValue (&outBlock)[16u * 4u]
+) noexcept
+{
+    for (UInt32 i = 0u; i < 16u; ++i)
+    {
+        const UInt32 x = std::min(blockX * 4u + (i % 4u), width - 1u);
+        const UInt32 y = std::min(blockY * 4u + (i / 4u), height - 1u);
+        std::memcpy(&outBlock[i * 4u], &texels[(static_cast<USize>(y) * width + x) * 4u], sizeof(InValue) * 4u);
+    }
+}
+
+/// @brief Runs a block-range encoder inline or across `jobSystem` via `ParallelFor`.
+/// @details Uses `FiberStackTier::Large512KiB` so third-party block codecs never overflow a 64 KiB standard fiber.
+/// @tparam InEncodeRange Callable `(UInt32 startBlock, UInt32 blockCount) -> bool`.
+/// @param[in] totalBlocks Number of blocks in the mip.
+/// @param[in] minBatchSize Minimum blocks per worker batch.
+/// @param[in,out] jobSystem Optional job system; nullptr runs on the calling thread.
+/// @param[in] encodeRange Per-batch encoding functor (must be thread-safe across disjoint block ranges).
+/// @return False if any batch reported an encoding error.
+template <typename InEncodeRange>
+[[nodiscard]] bool dispatchBlockRanges(
+    const UInt32 totalBlocks,
+    const UInt32 minBatchSize,
+    gp::thread::JobSystem* const jobSystem,
+    const InEncodeRange& encodeRange
+) noexcept
+{
+    if (totalBlocks == 0u)
+    {
+        return true;
+    }
+
+    if (jobSystem == nullptr || !jobSystem->isInitialized() || totalBlocks < kMinParallelBlocks)
+    {
+        return encodeRange(0u, totalBlocks);
+    }
+
+    struct BatchContext
+    {
+        const InEncodeRange* encodeRange{ nullptr };
+        gp::thread::Atomic<UInt32> hasFailure{ 0u };
+    };
+
+    BatchContext context{};
+    context.encodeRange = &encodeRange;
+
+    gp::thread::ParallelForDesc desc{};
+    desc.elementCount = totalBlocks;
+    desc.minBatchSize = minBatchSize;
+    desc.strategy = gp::thread::JobSplitStrategy::Adaptive;
+    desc.priority = gp::thread::JobPriority::Normal;
+    desc.stackTier = gp::thread::FiberStackTier::Large512KiB;
+
+    const gp::thread::JobSystemResult result = gp::thread::ParallelFor::dispatchWithDesc(
+        *jobSystem,
+        desc,
+        [](const UInt32 startIndex, const UInt32 count, void* const userData, const gp::thread::JobContext&) -> void
+    {
+        BatchContext& ctx = *static_cast<BatchContext*>(userData);
+        if (!(*ctx.encodeRange)(startIndex, count))
+        {
+            ctx.hasFailure.store(1u);
+        }
+    },
+        &context
+    );
+
+    if (result != gp::thread::JobSystemResult::Success)
+    {
+        return encodeRange(0u, totalBlocks);
+    }
+    return context.hasFailure.load() == 0u;
+}
+
+/// @brief Encodes every 4x4 block of an RGBA image through a per-block callback, parallelized on `jobSystem`.
+/// @tparam InValue Source channel type (`UInt8` or `UInt16`).
+/// @tparam InEncode Callable `(const InValue* block16x4, UInt8* outBlock) -> bool`.
+/// @param[in] texels `width * height * 4` source values.
 /// @param[in] width Image width.
 /// @param[in] height Image height.
 /// @param[in] blockBytes Encoded block size.
+/// @param[in] minBatchSize Minimum blocks per worker batch.
+/// @param[in,out] jobSystem Optional job system.
 /// @param[out] outBytes Receives the blocks, row-major.
-/// @param[in] encodeBlock `(const InValue* block16x4, UInt8* outBlock) -> bool`.
+/// @param[in] encodeBlock Per-block encoder callback.
 /// @return False if any block failed.
 template <typename InValue, typename InEncode>
 [[nodiscard]] bool encodeBlocks(
@@ -77,39 +178,106 @@ template <typename InValue, typename InEncode>
     const UInt32 width,
     const UInt32 height,
     const UInt32 blockBytes,
+    const UInt32 minBatchSize,
+    gp::thread::JobSystem* const jobSystem,
     gp::Vector<UInt8>& outBytes,
-    InEncode encodeBlock
+    const InEncode& encodeBlock
 ) noexcept
 {
     const UInt32 blocksX = (width + 3u) / 4u;
     const UInt32 blocksY = (height + 3u) / 4u;
-    outBytes.resize(static_cast<USize>(blocksX) * blocksY * blockBytes);
-    InValue block[16u * 4u]{};
-    for (UInt32 by = 0u; by < blocksY; ++by)
+    const UInt32 totalBlocks = blocksX * blocksY;
+    outBytes.resize(static_cast<USize>(totalBlocks) * blockBytes);
+
+    return dispatchBlockRanges(
+        totalBlocks,
+        minBatchSize,
+        jobSystem,
+        [texels, width, height, blocksX, blockBytes, &outBytes, &encodeBlock](
+            const UInt32 startBlock, const UInt32 blockCount
+        ) -> bool
     {
-        for (UInt32 bx = 0u; bx < blocksX; ++bx)
+        InValue block[16u * 4u]{};
+        for (UInt32 b = startBlock; b < startBlock + blockCount; ++b)
         {
-            for (UInt32 i = 0u; i < 16u; ++i)
-            {
-                const UInt32 x = std::min(bx * 4u + i % 4u, width - 1u);
-                const UInt32 y = std::min(by * 4u + i / 4u, height - 1u);
-                std::memcpy(&block[i * 4u], &texels[(static_cast<USize>(y) * width + x) * 4u], sizeof(InValue) * 4u);
-            }
-            if (!encodeBlock(block, &outBytes[(static_cast<USize>(by) * blocksX + bx) * blockBytes]))
+            extractBlock4x4(texels, width, height, b % blocksX, b / blocksX, block);
+            if (!encodeBlock(block, &outBytes[static_cast<USize>(b) * blockBytes]))
             {
                 return false;
             }
         }
+        return true;
     }
-    return true;
+    );
 }
 
-/// @brief Encodes a mip with ARM's ASTC encoder.
+/// @brief Encodes a mip to BC7 using per-batch `CMP_Core` options configured with `quality`.
+/// @param[in] texels Linear RGBA texels.
+/// @param[in] width Mip width.
+/// @param[in] height Mip height.
+/// @param[in] isSRGB True to apply sRGB encoding before compression.
+/// @param[in] quality BC7 quality in `[0, 1]`.
+/// @param[in,out] jobSystem Optional job system.
+/// @param[out] outBytes Receives 16 bytes per 4x4 block.
+/// @return False if options creation or block compression failed.
+[[nodiscard]] bool encodeBC7(
+    const Float32* const texels,
+    const UInt32 width,
+    const UInt32 height,
+    const bool isSRGB,
+    const Float32 quality,
+    gp::thread::JobSystem* const jobSystem,
+    gp::Vector<UInt8>& outBytes
+) noexcept
+{
+    gp::Vector<UInt8> rgba8{};
+    toRGBA8(texels, static_cast<USize>(width) * static_cast<USize>(height), isSRGB, rgba8);
+
+    const UInt32 blocksX = (width + 3u) / 4u;
+    const UInt32 blocksY = (height + 3u) / 4u;
+    const UInt32 totalBlocks = blocksX * blocksY;
+    const Float32 clampedQuality = std::clamp(quality, 0.0f, 1.0f);
+    outBytes.resize(static_cast<USize>(totalBlocks) * 16u);
+
+    const UInt8* const srcRgba = rgba8.data();
+    return dispatchBlockRanges(
+        totalBlocks,
+        16u,
+        jobSystem,
+        [srcRgba, width, height, blocksX, clampedQuality, &outBytes](const UInt32 startBlock, const UInt32 blockCount)
+            -> bool
+    {
+        void* options = nullptr;
+        if (CreateOptionsBC7(&options) != 0 || options == nullptr)
+        {
+            return false;
+        }
+        SetQualityBC7(options, clampedQuality);
+
+        bool isSuccess = true;
+        UInt8 block[16u * 4u]{};
+        for (UInt32 b = startBlock; b < startBlock + blockCount; ++b)
+        {
+            extractBlock4x4(srcRgba, width, height, b % blocksX, b / blocksX, block);
+            if (CompressBlockBC7(block, 16u, &outBytes[static_cast<USize>(b) * 16u], options) != 0)
+            {
+                isSuccess = false;
+                break;
+            }
+        }
+        DestroyOptionsBC7(options);
+        return isSuccess;
+    }
+    );
+}
+
+/// @brief Encodes a mip with ARM's ASTC encoder, parallelized across `jobSystem` when available.
 /// @param[in] texels Linear RGBA texels.
 /// @param[in] width Mip width.
 /// @param[in] height Mip height.
 /// @param[in] format ASTC target format.
 /// @param[in] isSRGB True to encode sRGB 8-bit values.
+/// @param[in,out] jobSystem Optional job system.
 /// @param[out] outBytes Receives 16 bytes per block.
 /// @return False if the encoder rejected the configuration or the image.
 [[nodiscard]] bool encodeASTC(
@@ -118,6 +286,7 @@ template <typename InValue, typename InEncode>
     const UInt32 height,
     const math::PixelFormat format,
     const bool isSRGB,
+    gp::thread::JobSystem* const jobSystem,
     gp::Vector<UInt8>& outBytes
 ) noexcept
 {
@@ -131,10 +300,14 @@ template <typename InValue, typename InEncode>
     {
         return false;
     }
-    // shortcut: one single-threaded context per mip, allocate once per cook and use worker threads when cook time
-    // matters.
+
+    const UInt64 totalBlocks = info.getBlockCountForWidth(width) * info.getBlockCountForHeight(height);
+    const bool useParallel = jobSystem != nullptr && jobSystem->isInitialized() && totalBlocks >= kMinParallelBlocks &&
+                             jobSystem->getTotalWorkerSlotCount() > 1u;
+    const UInt32 threadCount = useParallel ? std::min(jobSystem->getTotalWorkerSlotCount(), kMaxAstcThreads) : 1u;
+
     astcenc_context* context = nullptr;
-    if (astcenc_context_alloc(&config, 1u, &context) != ASTCENC_SUCCESS)
+    if (astcenc_context_alloc(&config, threadCount, &context) != ASTCENC_SUCCESS)
     {
         return false;
     }
@@ -157,9 +330,64 @@ template <typename InValue, typename InEncode>
 
     const astcenc_swizzle swizzle{ ASTCENC_SWZ_R, ASTCENC_SWZ_G, ASTCENC_SWZ_B, ASTCENC_SWZ_A };
     outBytes.resize(info.get2DTextureMipSizeInBytes(width, height, 0u));
-    const astcenc_error error = astcenc_compress_image(context, &image, &swizzle, outBytes.data(), outBytes.size(), 0u);
+
+    bool isSuccess = false;
+    if (threadCount == 1u)
+    {
+        isSuccess =
+            astcenc_compress_image(context, &image, &swizzle, outBytes.data(), outBytes.size(), 0u) == ASTCENC_SUCCESS;
+    }
+    else
+    {
+        struct AstcJobData
+        {
+            astcenc_context* context{ nullptr };
+            astcenc_image* image{ nullptr };
+            const astcenc_swizzle* swizzle{ nullptr };
+            UInt8* outData{ nullptr };
+            USize outSize{ 0u };
+            gp::thread::Atomic<UInt32> hasFailure{ 0u };
+        };
+
+        AstcJobData jobData{};
+        jobData.context = context;
+        jobData.image = &image;
+        jobData.swizzle = &swizzle;
+        jobData.outData = outBytes.data();
+        jobData.outSize = outBytes.size();
+
+        gp::thread::ParallelForDesc desc{};
+        desc.elementCount = threadCount;
+        desc.minBatchSize = 1u;
+        desc.maxBatchCount = threadCount;
+        desc.strategy = gp::thread::JobSplitStrategy::FixedBatchSize;
+        desc.priority = gp::thread::JobPriority::Normal;
+        desc.stackTier = gp::thread::FiberStackTier::Large512KiB;
+
+        const gp::thread::JobSystemResult result = gp::thread::ParallelFor::dispatchWithDesc(
+            *jobSystem,
+            desc,
+            [](const UInt32 startIndex, const UInt32 count, void* const userData, const gp::thread::JobContext&) -> void
+        {
+            AstcJobData& data = *static_cast<AstcJobData*>(userData);
+            for (UInt32 threadIndex = startIndex; threadIndex < startIndex + count; ++threadIndex)
+            {
+                if (astcenc_compress_image(
+                        data.context, data.image, data.swizzle, data.outData, data.outSize, threadIndex
+                    ) != ASTCENC_SUCCESS)
+                {
+                    data.hasFailure.store(1u);
+                }
+            }
+        },
+            &jobData
+        );
+
+        isSuccess = (result == gp::thread::JobSystemResult::Success) && (jobData.hasFailure.load() == 0u);
+    }
+
     astcenc_context_free(context);
-    return error == ASTCENC_SUCCESS;
+    return isSuccess;
 }
 
 }   // namespace
@@ -170,7 +398,9 @@ bool encodeTexels(
     const UInt32 height,
     const math::PixelFormat format,
     const bool isSRGB,
-    gp::Vector<UInt8>& outBytes
+    gp::Vector<UInt8>& outBytes,
+    const Float32 quality,
+    gp::thread::JobSystem* const jobSystem
 ) noexcept
 {
     const USize texelCount = static_cast<USize>(width) * static_cast<USize>(height);
@@ -187,18 +417,7 @@ bool encodeTexels(
         std::memcpy(outBytes.data(), rgba16f.data(), outBytes.size());   // Little-endian hosts only, like the runtime.
         return true;
     case math::PixelFormat::BC7_UNorm:
-        toRGBA8(texels, texelCount, isSRGB, rgba8);
-        return encodeBlocks(
-            rgba8.data(),
-            width,
-            height,
-            16u,
-            outBytes,
-            [](const UInt8* const block, UInt8* const outBlock) -> bool
-        {
-            return CompressBlockBC7(block, 16u, outBlock, nullptr) == 0;
-        }
-        );
+        return encodeBC7(texels, width, height, isSRGB, quality, jobSystem, outBytes);
     case math::PixelFormat::BC5_UNorm:
         toRGBA8(texels, texelCount, false, rgba8);
         return encodeBlocks(
@@ -206,6 +425,8 @@ bool encodeTexels(
             width,
             height,
             16u,
+            64u,
+            jobSystem,
             outBytes,
             [](const UInt8* const block, UInt8* const outBlock) -> bool
         {
@@ -226,6 +447,8 @@ bool encodeTexels(
             width,
             height,
             8u,
+            64u,
+            jobSystem,
             outBytes,
             [](const UInt8* const block, UInt8* const outBlock) -> bool
         {
@@ -244,6 +467,8 @@ bool encodeTexels(
             width,
             height,
             16u,
+            16u,
+            jobSystem,
             outBytes,
             [](const UInt16* const block, UInt8* const outBlock) -> bool
         {
@@ -261,7 +486,7 @@ bool encodeTexels(
     case math::PixelFormat::ASTC_10x10_UNorm:
     case math::PixelFormat::ASTC_12x12_UNorm:
     case math::PixelFormat::ASTC_4x4_Float:
-        return encodeASTC(texels, width, height, format, isSRGB, outBytes);
+        return encodeASTC(texels, width, height, format, isSRGB, jobSystem, outBytes);
     default:
         break;
     }
