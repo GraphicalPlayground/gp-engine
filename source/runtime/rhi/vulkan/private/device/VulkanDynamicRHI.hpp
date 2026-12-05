@@ -626,6 +626,25 @@ public:
         return m_computeQueue.get();
     }
 
+    /// @brief Returns the dedicated DMA transfer queue.
+    /// @return Queue, or `nullptr` when the device exposes no dedicated transfer queue family.
+    [[nodiscard]] VulkanQueue* getTransferQueue() const noexcept
+    {
+        return m_transferQueue.get();
+    }
+
+    /// @brief Acquires an upload context bound to the dedicated transfer queue (or graphics queue fallback).
+    /// @return Context ready for copy/transfer recording, or `nullptr` when uninitialized.
+    [[nodiscard]] VulkanUploadContext* acquireTransferContext() noexcept;
+
+    /// @brief Finalizes and submits a transfer context acquired from `acquireTransferContext()`, returning it to the
+    ///        pool.
+    /// @param[in,out] context Transfer context to submit and recycle.
+    /// @param[out] outTimelineValue Optional receiver for the transfer queue's submitted timeline semaphore value.
+    /// @return GPU completion sync point for the submitted transfer payload.
+    [[nodiscard]] VulkanSyncPointRef
+        submitTransferContext(VulkanUploadContext& context, gp::UInt64* outTimelineValue = nullptr) noexcept;
+
     /// @brief Returns the service bundle resources are created with.
     /// @return Resource services; all null when uninitialized.
     [[nodiscard]] const VulkanResourceServices& getResourceServices() const noexcept
@@ -749,6 +768,9 @@ private:
     /// @brief Dedicated async compute queue, when the device exposes one (used by presentation services).
     gp::UniquePtr<VulkanQueue> m_computeQueue{};
 
+    /// @brief Dedicated DMA transfer queue, when the device exposes a separate transfer family.
+    gp::UniquePtr<VulkanQueue> m_transferQueue{};
+
     /// @brief Hands finalized payloads to their queue.
     gp::UniquePtr<VulkanImmediatePayloadSubmitter> m_submitter{};
 
@@ -779,8 +801,11 @@ private:
     /// @brief Volatile uniform buffer blocks.
     gp::UniquePtr<VulkanTempBlockAllocator> m_tempBlockAllocator{};
 
-    /// @brief Pool of upload contexts.
+    /// @brief Pool of upload contexts (graphics queue, supports image clears and full layout transitions).
     gp::UniquePtr<VulkanUploadContextPool> m_uploadPool{};
+
+    /// @brief Pool of transfer contexts bound to `m_transferQueue` (or `m_graphicsQueue` fallback).
+    gp::UniquePtr<VulkanUploadContextPool> m_transferPool{};
 
     /// @brief Seam resources use to reach command contexts.
     gp::UniquePtr<VulkanCommandContextProvider> m_contextProvider{};
@@ -814,6 +839,10 @@ private:
 
     /// @brief `m_contextServices` retargeted at `m_computeQueue` for async compute contexts.
     VulkanContextServices m_computeContextServices{};
+
+    /// @brief `m_contextServices` retargeted at `m_transferQueue` (or `m_graphicsQueue` fallback) for transfer
+    /// contexts.
+    VulkanContextServices m_transferContextServices{};
 
     /// @brief Defaults bound where a shader declares a resource nobody set.
     VulkanDescriptorDefaults m_descriptorDefaults{};
