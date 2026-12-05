@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "EditorUI.hpp"
+#include "assets/RenderAssetBridge.hpp"
 #include "console/ConsoleEnums.hpp"
 #include "console/IConsoleManager.hpp"
 #include "console/IConsoleVariable.hpp"
@@ -892,6 +893,51 @@ void EditorUI::drawStatsPanel(const EditorUIFrame& frame) noexcept
     if (ImGui::SectionHeader("Presentation"))
     {
         drawPresentationControls(frame.mainWindow);
+    }
+
+    if (frame.streamingStats != nullptr && ImGui::SectionHeader("Asset Streaming") &&
+        ImGui::BeginTable("##streamingstats", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV))
+    {
+        const gp::engine::RenderAssetStreamingStats& stats = *frame.streamingStats;
+        const auto addCountRow = [](const char* const label, const gp::UInt32 count) -> void
+        {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%s", label);
+            ImGui::TableNextColumn();
+            ImGui::Text("%u", count);
+        };
+        const auto addBytesRow = [](const char* const label, const gp::UInt64 bytes) -> void
+        {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%s", label);
+            ImGui::TableNextColumn();
+            if (bytes >= 1024ull * 1024ull)
+            {
+                ImGui::Text("%.2f MiB", static_cast<gp::Float64>(bytes) / (1024.0 * 1024.0));
+            }
+            else if (bytes >= 1024ull)
+            {
+                ImGui::Text("%.1f KiB", static_cast<gp::Float64>(bytes) / 1024.0);
+            }
+            else
+            {
+                ImGui::Text("%llu B", static_cast<unsigned long long>(bytes));
+            }
+        };
+
+        addCountRow("Unloaded", stats.unloadedCount);
+        addCountRow("Loading", stats.loadingCount);
+        addCountRow("Loaded", stats.loadedCount);
+        addCountRow("Failed", stats.failedCount);
+        addBytesRow("Upload / frame", stats.lastFrameUploadBytes);
+        addBytesRow("Upload peak", stats.peakFrameUploadBytes);
+        addBytesRow("Upload budget", stats.uploadBudgetBytes);
+        addCountRow("Pending uploads", stats.pendingUploadCount);
+        addCountRow("In-flight uploads", stats.inFlightUploadCount);
+        addBytesRow("Resident memory", stats.residentBytes);
+        ImGui::EndTable();
     }
 
     if (ImGui::SectionHeader("Dear ImGui Renderer", false) &&
