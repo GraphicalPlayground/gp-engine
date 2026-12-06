@@ -17,8 +17,19 @@
 // | 7    | VelocityBuffer (Velocity)              | amplified screen-space motion (red = |dx|, green = |dy|)       |
 // | 8    | BloomHalf (BloomUpsample)              | tonemapped additive bloom glow                                 |
 // | 9    | ShadowCascade0..3 (ShadowCascade*)     | directional sun 3x3 PCF shadow visibility (white = lit)        |
+// | 10   | VisibilityBuffer (VisBufferPass*)      | per-cluster hash color (`ClusterID`)                           |
+// | 11   | VisibilityBuffer (VisBufferPass*)      | per-triangle hash color (`TriangleID`)                         |
 
 #include "DeferredCommon.hlsli"
+#include "VisibilityBuffer.hlsli"
+
+struct VisibleCluster
+{
+    uint instanceIndex;
+    uint meshletIndex;
+    uint materialIndex;
+    uint flags;
+};
 
 float4x4 uInvViewProj;
 float4x4 uCascadeViewProj[GP_SHADOW_CASCADE_COUNT];
@@ -42,6 +53,8 @@ uint4 uMode;              // x: 0 overview, 1 + tile for one buffer fullscreen; 
 [[vk::binding(12)]] Texture2D<float> gShadowCascade2;
 [[vk::binding(13)]] Texture2D<float> gShadowCascade3;
 [[vk::binding(14)]] SamplerState gLinearClampSampler;
+[[vk::binding(15)]] Texture2D<uint> gVisibilityBuffer;
+[[vk::binding(16)]] StructuredBuffer<VisibleCluster> gVisibleClusters;
 
 static const uint kOverviewColumns = 3;
 static const uint kOverviewRows = 2;
@@ -196,6 +209,28 @@ float3 shadeTile(uint tile, uint2 pixel, float2 uv)
         const float cameraDist = distance(worldPosition, uCameraPosition.xyz);
         const float shadow = evaluateShadowVisibility(worldPosition, N, cameraDist);
         return shadow.xxx;
+    }
+    case 10u:
+    {
+        const uint visId = gVisibilityBuffer.Load(location);
+        if (!isVisBufferValid(visId))
+        {
+            return float3(0.05f, 0.06f, 0.09f);
+        }
+        const uint clusterSlot = unpackVisBufferClusterSlot(visId);
+        const VisibleCluster vc = gVisibleClusters[clusterSlot];
+        return visBufferHashColor(vc.instanceIndex * 2654435761u ^ vc.meshletIndex);
+    }
+    case 11u:
+    {
+        const uint visId = gVisibilityBuffer.Load(location);
+        if (!isVisBufferValid(visId))
+        {
+            return float3(0.05f, 0.06f, 0.09f);
+        }
+        const uint clusterSlot = unpackVisBufferClusterSlot(visId);
+        const uint triId = unpackVisBufferTriangleId(visId);
+        return visBufferHashColor(clusterSlot * 131u + triId + 1u);
     }
     default:
         return encodeSRGB(tonemapACES(gSceneColorHDR.Load(location).rgb * uParams.z));
