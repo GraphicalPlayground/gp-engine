@@ -1287,6 +1287,62 @@ void VulkanCommandListContext::multiDrawIndexedPrimitiveIndirect(
     recordDrawStats(maxDrawArguments, 0u);
 }
 
+void VulkanCommandListContext::dispatchMeshShader(
+    const gp::UInt32 threadGroupCountX, const gp::UInt32 threadGroupCountY, const gp::UInt32 threadGroupCountZ
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (threadGroupCountX == 0u) || (threadGroupCountY == 0u) ||
+        (threadGroupCountZ == 0u))
+    {
+        return;
+    }
+    if (dynamic_api::vkCmdDrawMeshTasksEXT == nullptr)
+    {
+        GP_LOG_ERROR(LogVulkanRHI, "dispatchMeshShader requires VK_EXT_mesh_shader.");
+        return;
+    }
+    commitGraphicsResourceTables();
+    if (!m_gfxState->prepareForDraw(*commandBuffer))
+    {
+        return;
+    }
+    vkCmdDrawMeshTasksEXT(commandBuffer->getHandle(), threadGroupCountX, threadGroupCountY, threadGroupCountZ);
+    recordDrawStats(1u, 0u);
+}
+
+void VulkanCommandListContext::dispatchIndirectMeshShader(
+    resource::Buffer* const argumentBuffer, const gp::UInt32 argumentOffset
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (argumentBuffer == nullptr))
+    {
+        return;
+    }
+    if (dynamic_api::vkCmdDrawMeshTasksIndirectEXT == nullptr)
+    {
+        GP_LOG_ERROR(LogVulkanRHI, "dispatchIndirectMeshShader requires VK_EXT_mesh_shader.");
+        return;
+    }
+    commitGraphicsResourceTables();
+    if (!m_gfxState->prepareForDraw(*commandBuffer))
+    {
+        return;
+    }
+    const VulkanBuffer& arguments = *static_cast<const VulkanBuffer*>(argumentBuffer);
+    const VkDeviceSize offset =
+        static_cast<VkDeviceSize>(arguments.getOffset()) + static_cast<VkDeviceSize>(argumentOffset);
+    vkCmdDrawMeshTasksIndirectEXT(
+        commandBuffer->getHandle(),
+        arguments.getHandle(),
+        offset,
+        1u,
+        static_cast<gp::UInt32>(sizeof(VkDrawMeshTasksIndirectCommandEXT))
+    );
+    recordDrawStats(1u, 0u);
+}
+
 void VulkanCommandListContext::resetViewportToRenderArea(const VkRect2D& renderArea) noexcept
 {
     const gp::Float32 minX = static_cast<gp::Float32>(renderArea.offset.x);

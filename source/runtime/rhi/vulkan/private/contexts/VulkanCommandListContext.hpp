@@ -269,6 +269,17 @@ public:
         const gp::UInt32 maxMaterialIndex
     ) noexcept override;
 
+    /// @copydoc command::ICommandContext::dispatchMeshShader()
+    /// @note Requires `VK_EXT_mesh_shader` (`vkCmdDrawMeshTasksEXT`).
+    virtual void dispatchMeshShader(
+        gp::UInt32 threadGroupCountX, gp::UInt32 threadGroupCountY, gp::UInt32 threadGroupCountZ
+    ) noexcept override;
+
+    /// @copydoc command::ICommandContext::dispatchIndirectMeshShader()
+    /// @note Requires `VK_EXT_mesh_shader` (`vkCmdDrawMeshTasksIndirectEXT`).
+    virtual void
+        dispatchIndirectMeshShader(resource::Buffer* argumentBuffer, gp::UInt32 argumentOffset) noexcept override;
+
     /// @copydoc command::ICommandContext::beginRenderQuery()
     virtual void beginRenderQuery(sync::RenderQuery* renderQuery) noexcept override;
 
