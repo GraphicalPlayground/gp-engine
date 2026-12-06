@@ -4,6 +4,7 @@
 
 #include "EditorShaderLibrary.hpp"
 #include "device/DynamicRHI.hpp"
+#include "device/RHIGlobals.hpp"
 #include "EditorLog.hpp"
 #include "modules/ModuleManager.hpp"
 #include "platforms/base/system/FileSystem.hpp"
@@ -203,6 +204,14 @@ bool EditorShaderLibrary::initialize(
     shaders.buildHzbCS = compileAndRegister("BuildHZB.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.sceneScatterUploadCS = compileAndRegister("SceneScatterUpload.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.instanceCullCS = compileAndRegister("InstanceCull.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.clusterCullCS = compileAndRegister("ClusterCull.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.clusterGeometryVS = compileAndRegister("ClusterGeometry.hlsl", "mainVS", ShaderFrequency::Vertex);
+    shaders.clusterVelocityVS = compileAndRegister("ClusterVelocity.hlsl", "mainVS", ShaderFrequency::Vertex);
+    if (gp::rhi::getRHIGlobals().supportsMeshShadersTier0)
+    {
+        shaders.clusterGeometryMS = compileAndRegister("ClusterGeometry.hlsl", "mainMS", ShaderFrequency::Mesh);
+        shaders.clusterVelocityMS = compileAndRegister("ClusterVelocity.hlsl", "mainMS", ShaderFrequency::Mesh);
+    }
     shaders.tonemapVS = compileAndRegister("Tonemap.hlsl", "mainVS", ShaderFrequency::Vertex);
     shaders.tonemapPS = compileAndRegister("Tonemap.hlsl", "mainPS", ShaderFrequency::Pixel);
     shaders.bufferVisualizationPS = compileAndRegister("BufferVisualization.hlsl", "mainPS", ShaderFrequency::Pixel);
@@ -309,7 +318,10 @@ gp::rdg::ShaderAssetHandle EditorShaderLibrary::compileAndRegister(
     request.entryPoint = gp::String(entryPoint);
     request.frequency = frequency;
     request.targetFormat = m_targetFormat;
-    request.shaderModel = gp::shaderc::ShaderModel::SM_6_0;
+    request.shaderModel = (frequency == gp::rhi::shader::ShaderFrequency::Mesh ||
+                           frequency == gp::rhi::shader::ShaderFrequency::Amplification)
+                              ? gp::shaderc::ShaderModel::SM_6_6
+                              : gp::shaderc::ShaderModel::SM_6_0;
     request.optimizationLevel = gp::shaderc::ShaderOptimizationLevel::Level3;
     request.matrixPacking = gp::shaderc::ShaderMatrixPacking::ColumnMajor;
 
