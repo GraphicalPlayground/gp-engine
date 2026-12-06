@@ -224,6 +224,13 @@ public:
     /// @return Number of `GpuMaterial` slots covering every live material.
     [[nodiscard]] UInt32 getMaterialSlotCount() const noexcept;
 
+    /// @brief Returns the monotonic revision incremented whenever a mesh is created, marked ready, replaced, or
+    ///        released.
+    /// @details Allows `GpuScene` to stay on the fast `RenderScene::collectDirtyRanges` path during steady-state frames
+    ///          and resync immediately when an async-streamed mesh finishes uploading.
+    /// @return Monotonic mesh revision counter.
+    [[nodiscard]] UInt64 getMeshRevision() const noexcept;
+
     /// @brief Returns the combined revision of material edits and `BindlessTable` texture changes.
     /// @details Steady-state frames observe an unchanged revision and skip re-packing/uploading the GPU material table.
     /// @return Monotonic revision counter.
@@ -310,6 +317,7 @@ private:
     MeshHandle m_emptyMesh{};
     MaterialHandle m_defaultMaterial{};
     UInt32 m_nextMaterialSlot{ 0u };
+    UInt64 m_meshRevision{ 1u };
     UInt64 m_materialRevision{ 1u };
     UInt64 m_frameIndex{ 0u };
 };

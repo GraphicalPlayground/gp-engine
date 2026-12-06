@@ -240,7 +240,12 @@ MeshHandle GpuResourceManager::createMesh(const MeshUploadDesc& desc) noexcept
 
     mesh.lods.assign(desc.lods.data(), desc.lods.size());
     mesh.sections.assign(desc.sections.data(), desc.sections.size());
-    return m_meshes.insert(std::move(mesh));
+    const MeshHandle handle = m_meshes.insert(std::move(mesh));
+    if (handle.isValid())
+    {
+        ++m_meshRevision;
+    }
+    return handle;
 }
 
 TextureHandle GpuResourceManager::createTexture(const TextureUploadDesc& desc) noexcept
@@ -449,15 +454,17 @@ UploadTicket GpuResourceManager::populateMesh(
     mesh->lods.assign(desc.lods.data(), desc.lods.size());
     mesh->sections.assign(desc.sections.data(), desc.sections.size());
     mesh->ready = false;
+    ++m_meshRevision;
     return ticket;
 }
 
 void GpuResourceManager::setMeshReady(const MeshHandle handle, const bool ready) noexcept
 {
     GpuMesh* const mesh = m_meshes.get(handle);
-    if (mesh != nullptr && handle != m_emptyMesh)
+    if (mesh != nullptr && handle != m_emptyMesh && mesh->ready != ready)
     {
         mesh->ready = ready;
+        ++m_meshRevision;
     }
 }
 
@@ -547,6 +554,7 @@ void GpuResourceManager::release(const MeshHandle handle) noexcept
     pending.geometry = mesh->geometry;
     m_pendingReleases.pushBack(std::move(pending));
     static_cast<void>(m_meshes.erase(handle));
+    ++m_meshRevision;
 }
 
 void GpuResourceManager::release(const TextureHandle handle) noexcept
@@ -660,6 +668,11 @@ UInt32 GpuResourceManager::getMaterialIndex(const MaterialHandle handle) const n
 UInt32 GpuResourceManager::getMaterialSlotCount() const noexcept
 {
     return m_nextMaterialSlot;
+}
+
+UInt64 GpuResourceManager::getMeshRevision() const noexcept
+{
+    return m_meshRevision;
 }
 
 UInt64 GpuResourceManager::getMaterialTableRevision() const noexcept
