@@ -10,11 +10,13 @@
 ///          with `NeverCull`. It completes `SceneTextures::sceneColor` for callbacks registered after the renderer.
 
 #include "commands/CommandList.hpp"
+#include "core/ClearValueBinding.hpp"
 #include "DeferredRendererInternal.hpp"
 #include "RDGBuilder.hpp"
 #include "RDGResourceResolver.hpp"
 #include "shaders/PixelShader.hpp"
 #include "shaders/ShaderParameters.hpp"
+#include "VisibilityBuffer.hpp"
 #include <cstring>
 
 namespace gp::renderer::deferred
@@ -61,6 +63,8 @@ struct BufferVisualizationPassData
     RDGTextureHandle velocity{};
     RDGTextureHandle bloom{};
     RDGTextureHandle shadowCascades[DeferredRenderer::kShadowCascadeCount]{};
+    RDGTextureHandle visibilityBuffer{};
+    RDGSRVHandle visibleClusters{};
     BufferVisualizationGlobals globals{};
 };
 
@@ -140,10 +144,13 @@ void DeferredRenderer::addOutputPasses(
 
     SceneTextures& sceneTextures = builder.getBlackboard().get<SceneTextures>();
     const RDGTextureHandle sceneDepth = sceneTextures.sceneDepth;
+    const RDGTextureHandle visibilityBuffer = sceneTextures.visibilityBuffer;
     const RDGTextureHandle gbufferA = sceneTextures.gbuffers[0];
     const RDGTextureHandle gbufferB = sceneTextures.gbuffers[1];
     const RDGTextureHandle gbufferC = sceneTextures.gbuffers[2];
     const RDGTextureHandle velocityBuffer = sceneTextures.velocity;
+
+    const CullingData& culling = builder.getBlackboard().get<CullingData>();
 
     const ShadowData& shadows = builder.getBlackboard().get<ShadowData>();
     const gp::UInt32 shadowMapSize = shadows.mapSize;
@@ -282,6 +289,76 @@ void DeferredRenderer::addOutputPasses(
     }
     else if (isVisualizing && writesEveryPixel)
     {
+        RDGTextureHandle visBufferInput = visibilityBuffer;
+        if (!visBufferInput.isValid())
+        {
+            const gp::rhi::resource::TextureDesc fallbackDesc =
+                TextureCreateDesc::create2D("VisibilityBufferFallback", 1, 1, kVisBufferFormat)
+                    .setFlags(kRenderTarget)
+                    .setClearValue(gp::rhi::resource::ClearValueBinding::kTransparent);
+            visBufferInput = builder.createTexture("VisibilityBufferFallback", fallbackDesc);
+
+            struct VisBufferFallbackPassData
+            {};
+
+            static_cast<void>(builder.addPass<VisBufferFallbackPassData>(
+                "VisBufferFallbackClear",
+                RDGPassFlags::Raster,
+                [visBufferInput](RDGPassBuilder& passBuilder, [[maybe_unused]] VisBufferFallbackPassData& passData)
+                    -> void
+            {
+                static_cast<void>(passBuilder.writeRenderTarget(
+                    0u, visBufferInput, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store
+                ));
+            },
+                []([[maybe_unused]] const RDGPassExecutionContext& ctx,
+                   [[maybe_unused]] const VisBufferFallbackPassData& passData) -> void
+            {
+            }
+            ));
+        }
+
+        RDGTextureHandle visGbufferA = gbufferA;
+        RDGTextureHandle visGbufferB = gbufferB;
+        RDGTextureHandle visGbufferC = gbufferC;
+        if (!visGbufferA.isValid() || !visGbufferB.isValid() || !visGbufferC.isValid())
+        {
+            const RDGTextureHandle gbufFallback = builder.createTexture(
+                "GBufferFallback",
+                makeTargetDesc("GBufferFallback", 1u, 1u, gp::rhi::PixelFormat::R8G8B8A8_UNorm, kRenderTarget)
+            );
+
+            struct GBufferFallbackPassData
+            {};
+
+            static_cast<void>(builder.addPass<GBufferFallbackPassData>(
+                "GBufferFallbackClear",
+                RDGPassFlags::Raster,
+                [gbufFallback](RDGPassBuilder& passBuilder, [[maybe_unused]] GBufferFallbackPassData& passData) -> void
+            {
+                static_cast<void>(passBuilder.writeRenderTarget(
+                    0u, gbufFallback, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store
+                ));
+            },
+                []([[maybe_unused]] const RDGPassExecutionContext& ctx,
+                   [[maybe_unused]] const GBufferFallbackPassData& passData) -> void
+            {
+            }
+            ));
+            if (!visGbufferA.isValid())
+            {
+                visGbufferA = gbufFallback;
+            }
+            if (!visGbufferB.isValid())
+            {
+                visGbufferB = gbufFallback;
+            }
+            if (!visGbufferC.isValid())
+            {
+                visGbufferC = gbufFallback;
+            }
+        }
+
         BufferVisualizationPassData visualizationData{};
         visualizationData.resources = passResources;
         visualizationData.pipeline = tonemapData.pipeline;
@@ -310,9 +387,9 @@ void DeferredRenderer::addOutputPasses(
             "BufferVisualization",
             RDGPassFlags::Raster,
             [sceneColorTAA,
-             gbufferA,
-             gbufferB,
-             gbufferC,
+             visGbufferA,
+             visGbufferB,
+             visGbufferC,
              sceneDepth,
              lightGrid,
              ssaoBlurred,
@@ -320,11 +397,13 @@ void DeferredRenderer::addOutputPasses(
              bloomHalf,
              &shadowCascades,
              gridElementCount,
+             visBufferInput,
+             &culling,
              output,
              &visualizationData](RDGPassBuilder& passBuilder, BufferVisualizationPassData& passData) -> void
         {
             passData = visualizationData;
-            const RDGTextureHandle textures[5] = { sceneColorTAA, gbufferA, gbufferB, gbufferC, sceneDepth };
+            const RDGTextureHandle textures[5] = { sceneColorTAA, visGbufferA, visGbufferB, visGbufferC, sceneDepth };
             for (gp::UInt32 i = 0u; i < 5u; ++i)
             {
                 static_cast<void>(passBuilder.readTexture(textures[i], ResourceAccess::SRVGraphicsPixel));
@@ -345,6 +424,13 @@ void DeferredRenderer::addOutputPasses(
                 static_cast<void>(passBuilder.readTexture(shadowCascades[c], ResourceAccess::SRVGraphicsPixel));
                 passData.shadowCascades[c] = shadowCascades[c];
             }
+            static_cast<void>(passBuilder.readTexture(visBufferInput, ResourceAccess::SRVGraphicsPixel));
+            passData.visibilityBuffer = visBufferInput;
+            static_cast<void>(passBuilder.readBuffer(culling.visibleClusters, ResourceAccess::SRVGraphicsPixel));
+            passData.visibleClusters = passBuilder.createSRV(
+                culling.visibleClusters,
+                makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
+            );
             static_cast<void>(passBuilder.writeRenderTarget(
                 0u, output, RenderTargetLoadAction::NoAction, RenderTargetStoreAction::Store
             ));
@@ -377,6 +463,8 @@ void DeferredRenderer::addOutputPasses(
                 params.setShaderTexture(10u + c, ctx.resources.getTexture(passData.shadowCascades[c]));
             }
             params.setShaderSampler(14u, passData.linearClampSampler);
+            params.setShaderTexture(15u, ctx.resources.getTexture(passData.visibilityBuffer));
+            params.setShaderResourceViewParameter(16u, ctx.resources.getSRV(passData.visibleClusters));
             ctx.cmdList.setBatchedShaderParameters(pixelShader, params);
             ctx.cmdList.drawPrimitive(0u, 1u, 1u);
         }
