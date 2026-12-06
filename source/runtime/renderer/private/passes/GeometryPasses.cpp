@@ -40,15 +40,15 @@ struct VelocityViewGlobals
     gp::Float32 prevUnjitteredViewProj[16];
 };
 
-/// @brief Resource index of `gSceneMaterials` in the vertex stages: second descriptor of the set, after `$Globals`.
+/// @brief Resource index of `gVertexPositions` in the vertex stages: second descriptor of the set, after `$Globals`.
 /// @note Resource indices count descriptors in binding order within a stage's set; they are not binding numbers.
-constexpr gp::UInt32 kSceneMaterialsIndex = 1u;
+constexpr gp::UInt32 kVertexPositionsIndex = 1u;
 
-/// @brief Resource index of `gVertexPositions` in the vertex stages, right after `gSceneMaterials`.
-constexpr gp::UInt32 kVertexPositionsIndex = 2u;
+/// @brief Resource index of `gMaterialTable` in the pixel stages (binding 1, first descriptor of the pixel set).
+constexpr gp::UInt32 kMaterialTableIndex = 0u;
 
-/// @brief Resource index of `gMaterialSampler` in the pixel stages, the only descriptor of their set (binding 2).
-constexpr gp::UInt32 kMaterialSamplerIndex = 0u;
+/// @brief Resource index of `gMaterialSampler` in the pixel stages (binding 2, second descriptor of the pixel set).
+constexpr gp::UInt32 kMaterialSamplerIndex = 1u;
 
 /// @brief Pass data of the screen-space velocity pass.
 struct VelocityPassData
@@ -82,7 +82,6 @@ void setSceneGeometryParameters(
 ) noexcept
 {
     gp::UInt32 index = kVertexPositionsIndex;
-    params.setShaderResourceViewParameter(kSceneMaterialsIndex, ctx.resources.getSRV(views.materials));
     params.setShaderResourceViewParameter(index++, ctx.resources.getSRV(views.positions));
     if (!isVelocity)
     {
@@ -172,6 +171,7 @@ void drawSceneVelocity(const RDGPassExecutionContext& ctx, const VelocityPassDat
     cmdList.setBatchedShaderParameters(vertexShader, vertexParams);
 
     gp::rhi::shader::BatchedShaderParameters& pixelParams = cmdList.getScratchShaderParameters();
+    pixelParams.setShaderResourceViewParameter(kMaterialTableIndex, ctx.resources.getSRV(data.geometry.materialTable));
     pixelParams.setShaderSampler(kMaterialSamplerIndex, data.sampler);
     cmdList.setBatchedShaderParameters(pixelShader, pixelParams);
 
@@ -209,6 +209,7 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
     cmdList.setBatchedShaderParameters(vertexShader, vertexParams);
 
     gp::rhi::shader::BatchedShaderParameters& pixelParams = cmdList.getScratchShaderParameters();
+    pixelParams.setShaderResourceViewParameter(kMaterialTableIndex, ctx.resources.getSRV(data.geometry.materialTable));
     pixelParams.setShaderSampler(kMaterialSamplerIndex, data.sampler);
     cmdList.setBatchedShaderParameters(pixelShader, pixelParams);
 
@@ -223,18 +224,22 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
 SceneGeometryViews readSceneGeometry(RDGPassBuilder& passBuilder, const CullingData& culling) noexcept
 {
     SceneGeometryViews views{};
-    if (!culling.positions.isValid() || !culling.tangentFrames.isValid() || !culling.uv0.isValid())
+    if (!culling.positions.isValid() || !culling.tangentFrames.isValid() || !culling.uv0.isValid() ||
+        !culling.materialTable.isValid())
     {
         return views;
     }
-    const GpuSceneBuffer sceneBuffers[4] = { GpuSceneBuffer::Materials,
-                                             GpuSceneBuffer::WorldFromLocal,
+    static_cast<void>(passBuilder.readBuffer(culling.materialTable, ResourceAccess::SRVGraphicsPixel));
+    views.materialTable = passBuilder.createSRV(
+        culling.materialTable,
+        makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(GpuMaterial)), GpuScene::kMaxMaterials)
+    );
+
+    const GpuSceneBuffer sceneBuffers[3] = { GpuSceneBuffer::WorldFromLocal,
                                              GpuSceneBuffer::PrevWorldFromLocal,
                                              GpuSceneBuffer::InstanceData };
-    RDGSRVHandle* const sceneViews[4] = {
-        &views.materials, &views.worldFromLocal, &views.prevWorldFromLocal, &views.instanceData
-    };
-    for (gp::UInt32 i = 0u; i < 4u; ++i)
+    RDGSRVHandle* const sceneViews[3] = { &views.worldFromLocal, &views.prevWorldFromLocal, &views.instanceData };
+    for (gp::UInt32 i = 0u; i < 3u; ++i)
     {
         const RDGBufferHandle buffer = culling.getGpuScene(sceneBuffers[i]);
         static_cast<void>(passBuilder.readBuffer(buffer, ResourceAccess::SRVGraphicsNonPixel));
