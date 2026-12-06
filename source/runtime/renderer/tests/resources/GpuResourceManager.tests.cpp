@@ -282,10 +282,137 @@ TEST_F(GpuResourceManagerTest, MaterialsResolveToDefaultOnceReleased)
     ASSERT_TRUE(handle.isValid());
     EXPECT_FLOAT_EQ(manager.getMaterial(handle).roughnessFactor, 0.25f);
     EXPECT_EQ(manager.getMaterial(handle).baseColorTexture, desc.baseColorTexture);
+    EXPECT_EQ(manager.getMaterialIndex(manager.getDefaultMaterial()), 0u);
+    EXPECT_GT(manager.getMaterialIndex(handle), 0u);
 
     manager.release(handle);
     EXPECT_EQ(&manager.getMaterial(handle), &manager.getMaterial(manager.getDefaultMaterial()));
+    EXPECT_EQ(manager.getMaterialIndex(handle), 0u);
     EXPECT_FLOAT_EQ(manager.getMaterial(handle).roughnessFactor, 1.0f);
+}
+
+TEST_F(GpuResourceManagerTest, GpuMaterialPackingCapturesExtendedPathTracingFieldsAndFallbacks)
+{
+    {
+        GpuResourceManager manager(makeTestPoolDesc());
+        UInt8 pixel[4]{ 255u, 128u, 64u, 255u };
+        const gp::ConstVectorView<UInt8> mip(pixel, sizeof(pixel));
+        TextureUploadDesc texDesc{};
+        texDesc.debugName = "MatTex";
+        texDesc.layout.width = 1u;
+        texDesc.layout.height = 1u;
+        texDesc.layout.format = math::PixelFormat::R8G8B8A8_UNorm;
+        texDesc.layout.mipCount = 1u;
+        texDesc.mips = gp::ConstVectorView<gp::ConstVectorView<UInt8>>(&mip, 1u);
+
+        const TextureHandle baseTex = manager.createTexture(texDesc);
+        const TextureHandle emissiveTex = manager.createTexture(texDesc);
+        const TextureHandle transmissionTex = manager.createTexture(texDesc);
+        const TextureHandle clearcoatNormalTex = manager.createTexture(texDesc);
+        ASSERT_TRUE(
+            baseTex.isValid() && emissiveTex.isValid() && transmissionTex.isValid() && clearcoatNormalTex.isValid()
+        );
+
+        MaterialDesc desc{};
+        desc.baseColorTexture = baseTex;
+        desc.emissiveTexture = emissiveTex;
+        desc.transmissionTexture = transmissionTex;
+        desc.clearcoatNormalTexture = clearcoatNormalTex;
+        desc.baseColorFactor[0] = 0.8f;
+        desc.baseColorFactor[3] = 0.9f;
+        desc.emissiveFactor[1] = 2.5f;
+        desc.metallicFactor = 0.2f;
+        desc.roughnessFactor = 0.35f;
+        desc.alphaCutoff = 0.5f;
+        desc.normalScale = 1.25f;
+        desc.occlusionStrength = 0.75f;
+        desc.transmissionFactor = 0.6f;
+        desc.ior = 1.45f;
+        desc.clearcoatFactor = 0.85f;
+        desc.clearcoatRoughnessFactor = 0.15f;
+        desc.isDoubleSided = true;
+
+        const GpuMaterial packed = manager.packMaterial(desc);
+        EXPECT_FLOAT_EQ(packed.baseColorFactor[0], 0.8f);
+        EXPECT_FLOAT_EQ(packed.baseColorFactor[3], 0.9f);
+        EXPECT_FLOAT_EQ(packed.emissiveOcclusion[1], 2.5f);
+        EXPECT_FLOAT_EQ(packed.emissiveOcclusion[3], 0.75f);
+        EXPECT_FLOAT_EQ(packed.materialParams[0], 0.2f);
+        EXPECT_FLOAT_EQ(packed.materialParams[1], 0.35f);
+        EXPECT_FLOAT_EQ(packed.materialParams[2], 0.5f);
+        EXPECT_FLOAT_EQ(packed.materialParams[3], 1.25f);
+        EXPECT_FLOAT_EQ(packed.transmissionClearcoat[0], 0.6f);
+        EXPECT_FLOAT_EQ(packed.transmissionClearcoat[1], 1.45f);
+        EXPECT_FLOAT_EQ(packed.transmissionClearcoat[2], 0.85f);
+        EXPECT_FLOAT_EQ(packed.transmissionClearcoat[3], 0.15f);
+
+        const BindlessTable& bindless = manager.getBindlessTable();
+        EXPECT_EQ(packed.textures0[0], bindless.getTextureIndex(baseTex, FallbackTexture::White));
+        EXPECT_EQ(packed.textures0[1], bindless.getFallbackIndex(FallbackTexture::White));
+        EXPECT_EQ(packed.textures0[2], bindless.getFallbackIndex(FallbackTexture::FlatNormal));
+        EXPECT_EQ(packed.textures0[3], bindless.getFallbackIndex(FallbackTexture::White));
+        EXPECT_EQ(packed.textures1[0], bindless.getTextureIndex(emissiveTex, FallbackTexture::White));
+        EXPECT_EQ(packed.textures1[1], bindless.getTextureIndex(transmissionTex, FallbackTexture::White));
+        EXPECT_EQ(packed.textures1[2], bindless.getFallbackIndex(FallbackTexture::White));
+        EXPECT_EQ(packed.textures1[3], bindless.getFallbackIndex(FallbackTexture::White));
+        EXPECT_EQ(
+            packed.textures2AndFlags[0], bindless.getTextureIndex(clearcoatNormalTex, FallbackTexture::FlatNormal)
+        );
+
+        const GpuMaterialFlags flags = static_cast<GpuMaterialFlags>(packed.textures2AndFlags[1]);
+        EXPECT_NE(flags & GpuMaterialFlags::DoubleSided, GpuMaterialFlags::None);
+        EXPECT_NE(flags & GpuMaterialFlags::AlphaMasked, GpuMaterialFlags::None);
+        EXPECT_NE(flags & GpuMaterialFlags::HasEmissive, GpuMaterialFlags::None);
+        EXPECT_NE(flags & GpuMaterialFlags::HasTransmission, GpuMaterialFlags::None);
+        EXPECT_NE(flags & GpuMaterialFlags::HasClearcoat, GpuMaterialFlags::None);
+    }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
+TEST_F(GpuResourceManagerTest, MaterialSlotsAreDeferredRecycledAndRevisionTracksTextureResidency)
+{
+    {
+        GpuResourceManager manager(makeTestPoolDesc());
+
+        const MaterialHandle matA = manager.createMaterial(MaterialDesc{});
+        const UInt32 slotA = manager.getMaterialIndex(matA);
+        ASSERT_GT(slotA, 0u);
+
+        manager.release(matA);
+        EXPECT_EQ(manager.getMaterialIndex(matA), 0u);
+
+        // Released slot stays reserved while in-flight frames may still reference it.
+        advanceFrames(manager, rdg::kMaxFramesInFlight - 1u);
+        const MaterialHandle matB = manager.createMaterial(MaterialDesc{});
+        EXPECT_NE(manager.getMaterialIndex(matB), slotA);
+
+        manager.advanceFrame();
+        const MaterialHandle matC = manager.createMaterial(MaterialDesc{});
+        EXPECT_EQ(manager.getMaterialIndex(matC), slotA);
+
+        // Streaming a texture's first mip registers it in `BindlessTable` and bumps `getMaterialTableRevision()`.
+        const gp::ConstVectorView<UInt8> emptyMip{};
+        TextureUploadDesc unresidentDesc{};
+        unresidentDesc.debugName = "StreamedTex";
+        unresidentDesc.layout.width = 1u;
+        unresidentDesc.layout.height = 1u;
+        unresidentDesc.layout.format = math::PixelFormat::R8G8B8A8_UNorm;
+        unresidentDesc.layout.mipCount = 1u;
+        unresidentDesc.mips = gp::ConstVectorView<gp::ConstVectorView<UInt8>>(&emptyMip, 1u);
+
+        const TextureHandle streamed = manager.createTexture(unresidentDesc);
+        ASSERT_TRUE(streamed.isValid());
+        EXPECT_FALSE(manager.getBindlessTable().isRegistered(streamed));
+        const UInt32 whiteFallbackIdx = manager.getBindlessTable().getFallbackIndex(FallbackTexture::White);
+        EXPECT_EQ(manager.getTextureBindlessIndex(streamed, FallbackTexture::White), whiteFallbackIdx);
+
+        const UInt64 revisionBeforeResidency = manager.getMaterialTableRevision();
+        manager.setTextureMinResidentMip(streamed, 0u);
+        EXPECT_TRUE(manager.getBindlessTable().isRegistered(streamed));
+        EXPECT_NE(manager.getTextureBindlessIndex(streamed, FallbackTexture::White), whiteFallbackIdx);
+        EXPECT_GT(manager.getMaterialTableRevision(), revisionBeforeResidency);
+    }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
 }
 
 }   // namespace gp::renderer::tests
