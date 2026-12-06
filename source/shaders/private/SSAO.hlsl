@@ -3,8 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 // Screen-space ambient occlusion (async compute).
-// 16-tap interleaved-gradient-noise-rotated hemisphere sampling in world space around the G-buffer normal, projected
-// back into `SceneDepth` with a smooth range-check falloff to prevent foreground silhouette halos.
+// 16-tap interleaved-gradient-noise-rotated hemisphere sampling in world space around a depth-reconstructed normal,
+// projected back into `SceneDepth` with a smooth range-check falloff to prevent foreground silhouette halos.
 
 #include "DeferredCommon.hlsli"
 
@@ -13,10 +13,40 @@ float4x4 uInvViewProj;
 float4 uParams;   // x: target width, y: target height, z: world radius, w: intensity.
 
 [[vk::binding(1)]] Texture2D<float> gSceneDepth;
-[[vk::binding(2)]] Texture2D<float4> gGBufferB;
-[[vk::binding(3)]] [[vk::image_format("r8")]] RWTexture2D<unorm float> gSSAOOut;
+[[vk::binding(2)]] [[vk::image_format("r8")]] RWTexture2D<unorm float> gSSAOOut;
 
 static const uint kSSAOSampleCount = 16u;
+
+// Reconstructs a world-space geometric normal from `SceneDepth` using minimum-distance neighbor differences.
+float3 reconstructNormalFromDepth(uint2 pixel, uint2 targetSize, float2 fSize, float3 centerWorld)
+{
+    const uint2 pxR = uint2(min(pixel.x + 1u, targetSize.x - 1u), pixel.y);
+    const uint2 pxL = uint2(pixel.x > 0u ? pixel.x - 1u : 0u, pixel.y);
+    const uint2 pxD = uint2(pixel.x, min(pixel.y + 1u, targetSize.y - 1u));
+    const uint2 pxU = uint2(pixel.x, pixel.y > 0u ? pixel.y - 1u : 0u);
+
+    const float dR = gSceneDepth.Load(int3(pxR, 0));
+    const float dL = gSceneDepth.Load(int3(pxL, 0));
+    const float dD = gSceneDepth.Load(int3(pxD, 0));
+    const float dU = gSceneDepth.Load(int3(pxU, 0));
+
+    const float3 pR = reconstructWorldPosition(pxR, fSize, dR, uInvViewProj);
+    const float3 pL = reconstructWorldPosition(pxL, fSize, dL, uInvViewProj);
+    const float3 pD = reconstructWorldPosition(pxD, fSize, dD, uInvViewProj);
+    const float3 pU = reconstructWorldPosition(pxU, fSize, dU, uInvViewProj);
+
+    const float3 dPosR = pR - centerWorld;
+    const float3 dPosL = centerWorld - pL;
+    const float3 dx = (dR > 0.0f && (dL <= 0.0f || dot(dPosR, dPosR) < dot(dPosL, dPosL))) ? dPosR : dPosL;
+
+    const float3 dPosD = pD - centerWorld;
+    const float3 dPosU = centerWorld - pU;
+    const float3 dy = (dD > 0.0f && (dU <= 0.0f || dot(dPosD, dPosD) < dot(dPosU, dPosU))) ? dPosD : dPosU;
+
+    const float3 n = cross(dy, dx);
+    const float lenSq = dot(n, n);
+    return (lenSq > 1e-12f) ? (n * rsqrt(lenSq)) : float3(0.0f, 1.0f, 0.0f);
+}
 
 // Interleaved Gradient Noise (Jorge Jimenez, Next Generation Post Processing in Call of Duty: Advanced Warfare).
 float interleavedGradientNoise(float2 pixel)
@@ -55,7 +85,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
 
     const float2 fSize = uParams.xy;
     const float3 worldPos = reconstructWorldPosition(pixel, fSize, depth, uInvViewProj);
-    const float3 N = normalize(gGBufferB.Load(int3(pixel, 0)).xyz * 2.0f - 1.0f);
+    const float3 N = reconstructNormalFromDepth(pixel, targetSize, fSize, worldPos);
 
     const float3 up = (abs(N.y) < 0.999f) ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
     const float3 T = normalize(cross(up, N));
