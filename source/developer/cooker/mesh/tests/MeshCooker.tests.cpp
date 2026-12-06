@@ -205,8 +205,23 @@ void cookAndValidate(const MeshDescription& mesh, const MeshCookSettings& settin
 /// @brief Checks meshlet limits and that each meshlet's sphere holds its vertices, for every LOD.
 void expectMeshletsValid(const CookedMesh& mesh)
 {
-    for (const rendercore::MeshLod& lod: mesh.lods)
+    for (USize lodIndex = 0u; lodIndex < mesh.lods.size(); ++lodIndex)
     {
+        const rendercore::MeshLod& lod = mesh.lods[lodIndex];
+        const rendercore::MeshletFlags expectedFlags =
+            (lodIndex == 0u) ? rendercore::MeshletFlags::LeafCluster : rendercore::MeshletFlags::None;
+
+        for (UInt32 s = 0u; s < lod.sectionCount; ++s)
+        {
+            const rendercore::MeshSection& section = mesh.sections[lod.firstSection + s];
+            for (UInt32 m = 0u; m < section.meshletCount; ++m)
+            {
+                const rendercore::Meshlet& meshlet = mesh.meshlets[section.firstMeshlet + m];
+                EXPECT_EQ(meshlet.materialSlot, section.materialSlot);
+                EXPECT_EQ(meshlet.flags, expectedFlags);
+            }
+        }
+
         UInt32 triangleTotal = 0u;
         for (UInt32 m = 0u; m < lod.meshletCount; ++m)
         {
@@ -217,8 +232,10 @@ void expectMeshletsValid(const CookedMesh& mesh)
             ASSERT_LE(meshlet.triangleCount, rendercore::kMaxMeshletTriangles);
             ASSERT_EQ(meshlet.triangleOffset % rendercore::kMeshletTriangleAlignment, 0u);
             ASSERT_LE(meshlet.vertexOffset + meshlet.vertexCount, mesh.meshletVertices.size());
-            ASSERT_LE(meshlet.triangleOffset + meshlet.triangleCount * 3u, mesh.meshletTriangles.size());
-            for (UInt32 i = 0u; i < meshlet.triangleCount * 3u; ++i)
+            ASSERT_LE(
+                meshlet.triangleOffset + static_cast<UInt32>(meshlet.triangleCount) * 3u, mesh.meshletTriangles.size()
+            );
+            for (UInt32 i = 0u; i < static_cast<UInt32>(meshlet.triangleCount) * 3u; ++i)
             {
                 ASSERT_LT(mesh.meshletTriangles[meshlet.triangleOffset + i], meshlet.vertexCount);
             }
