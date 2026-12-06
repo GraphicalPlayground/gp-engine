@@ -160,6 +160,15 @@ struct DeferredRendererShaders
     ///        optional).
     gp::rdg::ShaderAssetHandle visBufferShadeCS{};
 
+    /// @brief Compute software rasterizer 64-bit buffer clear shader (`MicropolyRaster.hlsl:clearCS`, optional).
+    gp::rdg::ShaderAssetHandle swRasterClearCS{};
+
+    /// @brief Compute software rasterizer micropolygon shader (`MicropolyRaster.hlsl:mainCS`, optional).
+    gp::rdg::ShaderAssetHandle swRasterCS{};
+
+    /// @brief HW + SW Visibility Buffer fullscreen merge pixel shader (`VisBufferMerge.hlsl:mainPS`, optional).
+    gp::rdg::ShaderAssetHandle visBufferMergePS{};
+
     /// @brief Live RDG texture inspector pixel shader, drawn with `tonemapVS` (optional).
     gp::rdg::ShaderAssetHandle debugInspectPS{};
 
@@ -249,6 +258,10 @@ struct DeferredRendererSettings
     /// @brief True to rasterize packed Visibility Buffer IDs (`R32_UInt` + `D32_Float`) during Phase 9 bring-up
     ///        (also toggled by `r.Renderer.UseVisBuffer`; legacy GBuffer remains active until `RND-903`).
     bool useVisibilityBuffer{ false };
+
+    /// @brief True to route sub-pixel / 1-4 px clusters to the compute software rasterizer (`MicropolyRaster.hlsl`)
+    ///        and merge them with HW Visibility Buffer + depth (`VisBufferMerge.hlsl`) when supported.
+    bool enableSwRaster{ true };
 
     /// @brief Shaders to draw with (all invalid: the passes record clears instead of shading).
     DeferredRendererShaders shaders{};
@@ -612,6 +625,15 @@ private:
 
     /// @brief Visibility Buffer tile/material-binned indirect compute shading pipeline.
     gp::rdg::PipelineHandle m_visBufferShadePipeline{};
+
+    /// @brief Compute software rasterizer 64-bit buffer clear pipeline.
+    gp::rdg::PipelineHandle m_swRasterClearPipeline{};
+
+    /// @brief Compute software rasterizer micropolygon pipeline.
+    gp::rdg::PipelineHandle m_swRasterPipeline{};
+
+    /// @brief HW + SW Visibility Buffer fullscreen merge graphics pipeline.
+    gp::rdg::PipelineHandle m_visBufferMergePipeline{};
 
     /// @brief Temporal anti-aliasing compute pipeline.
     gp::rdg::PipelineHandle m_taaPipeline{};

@@ -49,6 +49,13 @@ gp::console::AutoConsoleVariable<bool> g_cvarUseVisBuffer(
     "Enable Visibility Buffer raster pass (packed Instance/Cluster/Triangle IDs) alongside legacy GBuffer during bring-up."
 );
 
+/// @brief Toggle HW + SW hybrid micropolygon compute rasterization (`MicropolyRaster.hlsl` + `VisBufferMerge.hlsl`).
+gp::console::AutoConsoleVariable<bool> g_cvarUseSwRaster(
+    "r.Cluster.UseSwRaster",
+    true,
+    "Route sub-pixel / 1-4 px clusters to the compute software rasterizer and merge into the unified Visibility Buffer."
+);
+
 /// @brief Evaluates the 1-based Halton radical-inverse sequence for `base` (`2` or `3`).
 [[nodiscard]] gp::Float32 computeHalton(gp::UInt32 index, const gp::UInt32 base) noexcept
 {
@@ -546,6 +553,27 @@ bool DeferredRenderer::ensurePipelines() noexcept
     {
         m_visBufferShadePipeline = cache.registerComputePipeline(m_settings.shaders.visBufferShadeCS);
     }
+    if (m_settings.shaders.swRasterClearCS.isValid())
+    {
+        m_swRasterClearPipeline = cache.registerComputePipeline(m_settings.shaders.swRasterClearCS);
+    }
+    if (m_settings.shaders.swRasterCS.isValid())
+    {
+        m_swRasterPipeline = cache.registerComputePipeline(m_settings.shaders.swRasterCS);
+    }
+    if (m_settings.shaders.visBufferMergePS.isValid())
+    {
+        GraphicsPipelineStateInitializer visMerge = geometry;
+        visMerge.rasterizerState = m_rasterizerStates[0].get();
+        visMerge.depthStencilState = m_depthWriteState.get();
+        visMerge.depthTargetLoadAction = RenderTargetLoadAction::Load;
+        visMerge.depthStencilAccess = gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop;
+        visMerge.renderTargetsEnabled = 1u;
+        visMerge.renderTargetFormats[0] = kVisBufferFormat;
+        visMerge.renderTargetFlags[0] = kRenderTarget;
+        m_visBufferMergePipeline =
+            cache.registerGraphicsPipeline(visMerge, m_settings.shaders.tonemapVS, m_settings.shaders.visBufferMergePS);
+    }
     m_taaPipeline = cache.registerComputePipeline(m_settings.shaders.taaCS);
     m_histogramClearPipeline = cache.registerComputePipeline(m_settings.shaders.histogramClearCS);
     m_histogramPipeline = cache.registerComputePipeline(m_settings.shaders.histogramCS);
@@ -575,6 +603,7 @@ bool DeferredRenderer::ensurePipelines() noexcept
         static_cast<void>(cache.resolveGraphicsPipeline(m_meshVisBufferPipelines[fill]));
         static_cast<void>(cache.resolveGraphicsPipeline(m_meshVisBufferLoadPipelines[fill]));
     }
+    static_cast<void>(cache.resolveGraphicsPipeline(m_visBufferMergePipeline));
     for (const PipelineHandle computePipe: { m_sceneScatterUploadPipeline,
                                              m_instanceCullPipeline,
                                              m_clusterCullPipeline,
@@ -587,6 +616,8 @@ bool DeferredRenderer::ensurePipelines() noexcept
                                              m_visTileClearPipeline,
                                              m_visTileClassifyPipeline,
                                              m_visBufferShadePipeline,
+                                             m_swRasterClearPipeline,
+                                             m_swRasterPipeline,
                                              m_taaPipeline,
                                              m_histogramClearPipeline,
                                              m_histogramPipeline,
@@ -678,6 +709,9 @@ void DeferredRenderer::releasePipelines() noexcept
         static_cast<void>(cache.unregisterPipeline(m_visTileClearPipeline));
         static_cast<void>(cache.unregisterPipeline(m_visTileClassifyPipeline));
         static_cast<void>(cache.unregisterPipeline(m_visBufferShadePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_swRasterClearPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_swRasterPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_visBufferMergePipeline));
         static_cast<void>(cache.unregisterPipeline(m_taaPipeline));
         static_cast<void>(cache.unregisterPipeline(m_histogramClearPipeline));
         static_cast<void>(cache.unregisterPipeline(m_histogramPipeline));
@@ -724,6 +758,9 @@ void DeferredRenderer::releasePipelines() noexcept
     m_visTileClearPipeline = PipelineHandle{};
     m_visTileClassifyPipeline = PipelineHandle{};
     m_visBufferShadePipeline = PipelineHandle{};
+    m_swRasterClearPipeline = PipelineHandle{};
+    m_swRasterPipeline = PipelineHandle{};
+    m_visBufferMergePipeline = PipelineHandle{};
     m_taaPipeline = PipelineHandle{};
     m_histogramClearPipeline = PipelineHandle{};
     m_histogramPipeline = PipelineHandle{};
@@ -780,9 +817,15 @@ void DeferredRenderer::addFrameSetup(
         gp::rhi::getRHIGlobals().supportsMeshShadersTier0 && settings.shaders.clusterGeometryMS.isValid() &&
         settings.shaders.clusterVelocityMS.isValid();
     const bool visBufferDebugRequested = canShade && (view->visualization == BufferVisualization::ClusterID ||
-                                                      view->visualization == BufferVisualization::TriangleID);
+                                                      view->visualization == BufferVisualization::TriangleID ||
+                                                      view->visualization == BufferVisualization::RasterizerPath);
     viewData.useVisibilityBuffer =
         settings.useVisibilityBuffer || g_cvarUseVisBuffer.getValueOnRenderThread() || visBufferDebugRequested;
+    viewData.useSwRaster = viewData.useVisibilityBuffer && settings.enableSwRaster &&
+                           g_cvarUseSwRaster.getValueOnRenderThread() && viewData.fill == 0u &&
+                           gp::rhi::getRHIGlobals().supportsBufferAtomicInt64 &&
+                           settings.shaders.swRasterClearCS.isValid() && settings.shaders.swRasterCS.isValid() &&
+                           settings.shaders.visBufferMergePS.isValid();
     // Disable sub-pixel Halton jitter while inspecting non-TAA buffers (G-buffer, depth, HZB, light tiles) so they do
     // not visibly stutter by +/- 0.5 pixels every frame.
     viewData.useCameraJitter = settings.enableTAA && !viewData.isVisualizing && !viewData.hasDebugInspectRequest;
