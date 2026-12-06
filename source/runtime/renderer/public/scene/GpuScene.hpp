@@ -21,8 +21,8 @@ namespace gp::renderer
 class GpuResourceManager;
 class RenderScene;
 
-/// @brief Draw range, material table index, and vertex streams of one GPU draw (`SceneInstanceData` in
-///        `GpuScene.hlsli`, 48 bytes).
+/// @brief Draw range, material table index, vertex streams, and meshlet range of one GPU draw (`SceneInstanceData` in
+///        `GpuScene.hlsli`, 64 bytes).
 /// @details Indices are mesh-local, so the draw's base vertex is 0 and the vertex stages add the per-stream offsets
 ///          themselves: each `GeometryPool` stream has its own allocator, so a mesh's streams start at different
 ///          elements (`rendercore::MeshStreamTable::vertexOffsets`). Multi-section meshes expand to one entry per
@@ -35,6 +35,8 @@ struct GpuSceneInstanceData
     UInt32 materialIndex{ 0u };   //<! Zero-based index into the global `GpuMaterial` table.
     UInt32 vertexOffsets[4]{};    //<! First element in `Position`, `TangentFrame`, `UV0`; w unused.
     Float32 uv0ScaleBias[4]{ 1.0f, 1.0f, 0.0f, 0.0f };   //<! `UV0` decode: scale U, scale V, bias U, bias V.
+    UInt32 meshletRange[4]{};   //<! x: first meshlet in pool, y: meshlet count, z: meshletVertexOffset, w:
+                                // meshletTriangleOffset.
 };
 
 /// @brief One GPU draw entry across every GPU Scene buffer: the CPU mirror entry and the body of an upload record.
@@ -46,7 +48,7 @@ struct GpuSceneInstance
     GpuSceneInstanceData instanceData{};                   //<! Draw range, material index, and stream offsets.
 };
 
-/// @brief One dirty draw in the upload buffer, scattered to its slot by `SceneScatterUpload.hlsl` (176 bytes).
+/// @brief One dirty draw in the upload buffer, scattered to its slot by `SceneScatterUpload.hlsl` (192 bytes).
 struct GpuSceneUploadRecord
 {
     UInt32 instanceIndex{ 0u };    //<! Destination slot in every GPU Scene buffer.
@@ -54,8 +56,8 @@ struct GpuSceneUploadRecord
     GpuSceneInstance instance{};   //<! Data to write.
 };
 
-static_assert(sizeof(GpuSceneInstanceData) == 48u, "Must match SceneInstanceData in GpuScene.hlsli.");
-static_assert(sizeof(GpuSceneUploadRecord) == 176u, "Must match SceneUploadRecord in SceneScatterUpload.hlsl.");
+static_assert(sizeof(GpuSceneInstanceData) == 64u, "Must match SceneInstanceData in GpuScene.hlsli.");
+static_assert(sizeof(GpuSceneUploadRecord) == 192u, "Must match SceneUploadRecord in SceneScatterUpload.hlsl.");
 
 /// @brief GPU Scene buffers, one per draw attribute (SoA): each pass binds only what it reads.
 enum class GpuSceneBuffer : UInt32
@@ -148,6 +150,10 @@ public:
     /// @param[in] index Draw slot index, below `getInstanceCount()`.
     /// @return What the GPU holds (or will hold after the pending upload) for it.
     [[nodiscard]] const GpuSceneInstance& getInstance(const UInt32 index) const noexcept;
+
+    /// @brief Returns true when at least one draw is live and every live draw carries cooked meshlet clusters.
+    /// @return True when the entire scene can be rasterized through the cluster path without missing geometry.
+    [[nodiscard]] bool hasAllMeshlets() const noexcept;
 
     /// @brief Returns the number of entries in the CPU mirror of the global GPU material table.
     /// @return Material slot count after the last `sync`.

@@ -104,6 +104,16 @@ void packInstanceSection(
             streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::TangentFrame)];
         instanceData.vertexOffsets[2] = streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::UV0)];
         std::memcpy(instanceData.uv0ScaleBias, &section.uv0ScaleBias, sizeof(instanceData.uv0ScaleBias));
+        if (section.meshletCount > 0u && streams.meshletOffset != rendercore::kInvalidStreamOffset)
+        {
+            instanceData.meshletRange[0] = streams.meshletOffset + section.firstMeshlet;
+            instanceData.meshletRange[1] = section.meshletCount;
+            instanceData.meshletRange[2] =
+                (streams.meshletVertexOffset != rendercore::kInvalidStreamOffset) ? streams.meshletVertexOffset : 0u;
+            instanceData.meshletRange[3] = (streams.meshletTriangleOffset != rendercore::kInvalidStreamOffset)
+                                               ? streams.meshletTriangleOffset
+                                               : 0u;
+        }
         materialSlot = section.materialSlot;
     }
 
@@ -485,6 +495,22 @@ void GpuScene::writeUploadRecords(GpuSceneUploadRecord* const outRecords) noexce
 const GpuSceneInstance& GpuScene::getInstance(const UInt32 index) const noexcept
 {
     return m_instances[index];
+}
+
+bool GpuScene::hasAllMeshlets() const noexcept
+{
+    if (m_instances.isEmpty())
+    {
+        return false;
+    }
+    for (gp::USize i = 0u; i < m_instances.size(); ++i)
+    {
+        if (m_instances[i].instanceData.indexCount >= 3u && m_instances[i].instanceData.meshletRange[1] == 0u)
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 UInt32 GpuScene::getMaterialCount() const noexcept
