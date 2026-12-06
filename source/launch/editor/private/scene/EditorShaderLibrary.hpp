@@ -111,9 +111,13 @@ private:
     /// @param[in] fileName File name under the shader directory (e.g. `"GBuffer.hlsl"`).
     /// @param[in] entryPoint Entry point name.
     /// @param[in] frequency Pipeline stage.
+    /// @param[in] shaderModel Optional shader model override (`SM_6_6` for mesh/BDA shaders; default `SM_6_0`).
     /// @return Registry handle, or an invalid handle on failure (logged).
     [[nodiscard]] gp::rdg::ShaderAssetHandle compileAndRegister(
-        gp::StringView fileName, gp::StringView entryPoint, gp::rhi::shader::ShaderFrequency frequency
+        gp::StringView fileName,
+        gp::StringView entryPoint,
+        gp::rhi::shader::ShaderFrequency frequency,
+        gp::shaderc::ShaderModel shaderModel = gp::shaderc::ShaderModel::SM_6_0
     ) noexcept;
 
     /// @brief Returns the registry handle fed by a tracked compile.

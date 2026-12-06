@@ -207,10 +207,22 @@ bool EditorShaderLibrary::initialize(
     shaders.clusterCullCS = compileAndRegister("ClusterCull.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.clusterGeometryVS = compileAndRegister("ClusterGeometry.hlsl", "mainVS", ShaderFrequency::Vertex);
     shaders.clusterVelocityVS = compileAndRegister("ClusterVelocity.hlsl", "mainVS", ShaderFrequency::Vertex);
+    shaders.visBufferVS = compileAndRegister("VisBufferRaster.hlsl", "mainVS", ShaderFrequency::Vertex);
+    shaders.visBufferPS = compileAndRegister("VisBufferRaster.hlsl", "mainPS", ShaderFrequency::Pixel);
+    shaders.visTileClearCS = compileAndRegister(
+        "VisBufferTileClassify.hlsl", "clearCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
+    );
+    shaders.visTileClassifyCS = compileAndRegister(
+        "VisBufferTileClassify.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
+    );
+    shaders.visBufferShadeCS =
+        compileAndRegister("VisBufferShade.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6);
     if (gp::rhi::getRHIGlobals().supportsMeshShadersTier0)
     {
         shaders.clusterGeometryMS = compileAndRegister("ClusterGeometry.hlsl", "mainMS", ShaderFrequency::Mesh);
         shaders.clusterVelocityMS = compileAndRegister("ClusterVelocity.hlsl", "mainMS", ShaderFrequency::Mesh);
+        shaders.visBufferMS = compileAndRegister("VisBufferRaster.hlsl", "mainMS", ShaderFrequency::Mesh);
+        shaders.visBufferMeshPS = compileAndRegister("VisBufferRaster.hlsl", "mainPSMesh", ShaderFrequency::Pixel);
     }
     shaders.tonemapVS = compileAndRegister("Tonemap.hlsl", "mainVS", ShaderFrequency::Vertex);
     shaders.tonemapPS = compileAndRegister("Tonemap.hlsl", "mainPS", ShaderFrequency::Pixel);
@@ -309,7 +321,10 @@ void EditorShaderLibrary::pollErrorEvents(gp::Vector<gp::rdg::ShaderReloadError>
 }
 
 gp::rdg::ShaderAssetHandle EditorShaderLibrary::compileAndRegister(
-    const gp::StringView fileName, const gp::StringView entryPoint, const gp::rhi::shader::ShaderFrequency frequency
+    const gp::StringView fileName,
+    const gp::StringView entryPoint,
+    const gp::rhi::shader::ShaderFrequency frequency,
+    const gp::shaderc::ShaderModel shaderModel
 ) noexcept
 {
     gp::shaderc::ShaderCompileRequest request{};
@@ -321,7 +336,7 @@ gp::rdg::ShaderAssetHandle EditorShaderLibrary::compileAndRegister(
     request.shaderModel = (frequency == gp::rhi::shader::ShaderFrequency::Mesh ||
                            frequency == gp::rhi::shader::ShaderFrequency::Amplification)
                               ? gp::shaderc::ShaderModel::SM_6_6
-                              : gp::shaderc::ShaderModel::SM_6_0;
+                              : shaderModel;
     request.optimizationLevel = gp::shaderc::ShaderOptimizationLevel::Level3;
     request.matrixPacking = gp::shaderc::ShaderMatrixPacking::ColumnMajor;
 
