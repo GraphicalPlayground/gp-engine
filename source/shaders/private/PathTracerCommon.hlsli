@@ -25,22 +25,23 @@ uint ptPcgHash(uint v)
     return (word >> 22u) ^ word;
 }
 
-/// Laine-Karras Owen scrambling on a 32-bit radical-inverse value.
-uint ptOwenScramble(uint x, uint seed)
+/// Laine-Karras permutation (bijection on `[0, 2^k)` for every `k` — propagates coarse low bits upward).
+uint ptLaineKarrasPermutation(uint x, uint seed)
 {
-    x = reversebits(x);
-    x ^= x * 0x3D20ADEAu;
     x += seed;
-    x *= (seed >> 16u) | 1u;
-    x ^= x * 0x05526C56u;
-    x ^= x * 0x53A22864u;
-    return reversebits(x);
+    x ^= x * 0x6C50B47Cu;
+    x ^= x * 0xB82F1E52u;
+    x ^= x * 0xC7AFE638u;
+    x ^= x * 0x8D22F6E6u;
+    return x;
 }
 
-/// Scrambled 1D Sobol / Van der Corput radical inverse in `[0, 1)`.
+/// Owen-scrambled Van der Corput / Sobol 1D radical inverse in `[0, 1)`.
+/// Note: `sampleIdx` has coarse strata in its low bits; Laine-Karras mixes low bits upward,
+/// then `reversebits` places the stratified coarse bits into the MSBs of the output mantissa.
 float ptSobol1D(uint sampleIdx, uint scrambleSeed)
 {
-    const uint scrambled = ptOwenScramble(sampleIdx, scrambleSeed);
+    const uint scrambled = reversebits(ptLaineKarrasPermutation(sampleIdx, scrambleSeed));
     return float(scrambled >> 8u) * (1.0f / 16777216.0f);
 }
 
@@ -68,11 +69,35 @@ float ptNextRand(inout PtRngState rng)
     return ptSobol1D(rng.sampleIndex, dimSeed);
 }
 
+/// Standard 2nd-dimension Sobol direction generator (MSB-first radical inverse).
+uint ptSobolDim1Msb(uint index)
+{
+    uint r = 0u;
+    uint v = 0x80000000u;
+    while (index != 0u)
+    {
+        if ((index & 1u) != 0u)
+        {
+            r ^= v;
+        }
+        index >>= 1u;
+        v ^= (v >> 1u);
+    }
+    return r;
+}
+
 float2 ptNextRand2D(inout PtRngState rng)
 {
-    const float u0 = ptNextRand(rng);
-    const float u1 = ptNextRand(rng);
-    return float2(u0, u1);
+    const uint pairSeed = ptPcgHash(rng.pixelHash ^ (rng.dim * 0x9E3779B9u));
+    const uint seed0 = ptPcgHash(pairSeed ^ 0xA511E9B3u);
+    const uint seed1 = ptPcgHash(pairSeed ^ 0x63D83595u);
+    rng.dim += 2u;
+
+    // Shuffle sample index bijectively per 2D pair (padded Sobol), then evaluate Owen-scrambled (dim0, dim1).
+    const uint shuffled = ptLaineKarrasPermutation(rng.sampleIndex, pairSeed);
+    const uint x0 = reversebits(ptLaineKarrasPermutation(shuffled, seed0));
+    const uint x1 = reversebits(ptLaineKarrasPermutation(reversebits(ptSobolDim1Msb(shuffled)), seed1));
+    return float2(float(x0 >> 8u), float(x1 >> 8u)) * (1.0f / 16777216.0f);
 }
 
 /// Branchless Pixar orthonormal basis (Duff et al. 2017) from unit normal `N`.
