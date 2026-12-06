@@ -14,6 +14,20 @@
 namespace gp::renderer
 {
 
+/// @brief Compute workgroup size (threads along X) used by `MicropolyRaster.hlsl:mainCS` (1 workgroup per SW cluster).
+inline constexpr UInt32 kSwRasterGroupSize = 128u;
+
+/// @brief Uniform buffer payload matching `$Globals` of `MicropolyRaster.hlsl:mainCS` (80 bytes).
+struct SwRasterParams
+{
+public:
+    Float32 viewProj[16]{};     ///< Current view-projection matrix (Reverse-Z).
+    UInt32 rasterParams[4]{};   ///< `x`: width, `y`: height, `z`: cullBackfaces (0/1), `w`: unused.
+};
+
+static_assert(sizeof(SwRasterParams) == 80u, "SwRasterParams must match MicropolyRaster.hlsl $Globals (80 bytes).");
+static_assert(std::is_trivially_copyable_v<SwRasterParams>);
+
 /// @brief Pixel format of the hardware-rasterized Visibility Buffer (`R32_UInt` paired with Reverse-Z `D32_Float`).
 /// @details Uses 32 bits per pixel (half the bandwidth of `R64_UInt`) for hardware rasterization while reserving
 ///          `R64_UInt` (`(asuint(depth) << 32) | visId`) for lock-free 64-bit `InterlockedMax` software rasterization.
@@ -294,6 +308,15 @@ inline constexpr UInt32 kVisTileIndirectArgsUintCount = kVisShadingModelCount * 
     }
     return VisShadingModel::StandardPbr;
 }
+
+/// @brief `$Globals` uniform block for `VisBufferMerge.hlsl:mainPS` (16 B).
+struct VisBufferMergeParams
+{
+    UInt32 params[4]{};   ///< `x`: width, `y`: height, `z`: unused, `w`: unused.
+};
+
+static_assert(sizeof(VisBufferMergeParams) == 16u);
+static_assert(std::is_trivially_copyable_v<VisBufferMergeParams>);
 
 static_assert(std::is_trivially_copyable_v<VisBufferBarycentrics>);
 static_assert(unpackVisTileX(packVisTileCoord(123u, 456u)) == 123u);
