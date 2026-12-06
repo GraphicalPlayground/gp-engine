@@ -135,22 +135,23 @@ struct ShadedView
     const GpuScene* gpuScene{ nullptr };              ///< The renderer's GPU Scene.
 };
 
-/// @brief Vertex-stage views of a scene raster pass: GPU Scene buffers and the split vertex streams it pulls from.
+/// @brief Vertex- and pixel-stage views of a scene raster pass: GPU Scene buffers, global material table, and split
+///        vertex streams.
 struct SceneGeometryViews
 {
-    RDGSRVHandle materials{};            ///< Structured `SceneMaterial`.
+    RDGSRVHandle materialTable{};        ///< Structured `GpuMaterial` table (read by pixel stages).
     RDGSRVHandle worldFromLocal{};       ///< Structured `PackedTransform3x4`.
     RDGSRVHandle prevWorldFromLocal{};   ///< Structured `PackedTransform3x4`.
     RDGSRVHandle positions{};            ///< Raw `Position` stream.
     RDGSRVHandle tangentFrames{};        ///< Raw `TangentFrame` stream.
     RDGSRVHandle uv0{};                  ///< Raw `UV0` stream.
-    RDGSRVHandle instanceData{};         ///< Structured `SceneInstanceData` (stream offsets).
+    RDGSRVHandle instanceData{};         ///< Structured `SceneInstanceData` (stream offsets + material index).
 
     /// @brief Returns true when every view exists (false on frames without a shaded view).
     [[nodiscard]] bool isValid() const noexcept
     {
-        return materials.isValid() && worldFromLocal.isValid() && prevWorldFromLocal.isValid() && positions.isValid() &&
-               tangentFrames.isValid() && uv0.isValid() && instanceData.isValid();
+        return materialTable.isValid() && worldFromLocal.isValid() && prevWorldFromLocal.isValid() &&
+               positions.isValid() && tangentFrames.isValid() && uv0.isValid() && instanceData.isValid();
     }
 };
 
@@ -247,6 +248,9 @@ struct CullingData
     {
         return gpuScene[static_cast<gp::UInt32>(buffer)];
     }
+
+    /// @brief Global AoS GPU material table buffer imported into the graph after this frame's material upload.
+    RDGBufferHandle materialTable{};
 
     /// @brief `GeometryPool` vertex streams imported into the graph (invalid without a shaded view).
     RDGBufferHandle positions{};
