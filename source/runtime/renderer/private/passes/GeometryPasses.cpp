@@ -151,9 +151,8 @@ void addSwRasterPass(
     static_cast<void>(builder.addPass<SwRasterPassData>(
         passName,
         RDGPassFlags::Compute,
-        [&culling, swVisBuffer64, pixelCount, &initData](
-            RDGPassBuilder& passBuilder, SwRasterPassData& passData
-        ) -> void
+        [&culling, swVisBuffer64, pixelCount, &initData](RDGPassBuilder& passBuilder, SwRasterPassData& passData)
+            -> void
     {
         passData = initData;
         static_cast<void>(passBuilder.useIndirectArgsBuffer(culling.swIndirectArgs));
@@ -298,7 +297,8 @@ void addVisBufferMergePass(
     },
         [](const RDGPassExecutionContext& ctx, const VisBufferMergePassData& passData) -> void
     {
-        if (passData.view == nullptr || passData.resources.pipelines == nullptr || passData.resources.shaders == nullptr)
+        if (passData.view == nullptr || passData.resources.pipelines == nullptr ||
+            passData.resources.shaders == nullptr)
         {
             return;
         }
@@ -793,9 +793,8 @@ void DeferredRenderer::addGeometryPasses(
         (shadedView == nullptr ||
          (gp::rhi::getRHIGlobals().supportsBufferDeviceAddress && settings.shaders.visTileClearCS.isValid() &&
           settings.shaders.visTileClassifyCS.isValid() && settings.shaders.visBufferShadeCS.isValid()));
-    const bool useSwRaster =
-        useVisBuffer && useClusterPath && viewData.useSwRaster && culling.swClusterIndices.isValid() &&
-        culling.swIndirectArgs.isValid();
+    const bool useSwRaster = useVisBuffer && useClusterPath && viewData.useSwRaster &&
+                             culling.swClusterIndices.isValid() && culling.swIndirectArgs.isValid();
 
     const RDGBufferHandle mainIndirectArgs = useClusterPath ? culling.clusterIndirectArgs : culling.indirectDrawArgs;
     const RDGBufferHandle mainIndirectCounts =
@@ -980,7 +979,8 @@ void DeferredRenderer::addGeometryPasses(
     //    `VisibilityBuffer` + `SceneDepth` so Pass 1 Hi-Z sees unified HW + SW depth.
     // 2. Build current-frame Pass 1 Hi-Z over unified Pass 1 depth (`BuildHZBPass1`).
     // 3. Re-test Pass-1-occluded instances & clusters against `HZBPass1` (`InstanceCullPass2` -> `ClusterCullPass2`).
-    // 4. Draw newly disoccluded HW geometry (`VisBufferPass2`) and SW clusters (`SwRasterPass2` -> `VisBufferMergePass2`).
+    // 4. Draw newly disoccluded HW geometry (`VisBufferPass2`) and SW clusters (`SwRasterPass2` ->
+    // `VisBufferMergePass2`).
     if (useSwRaster)
     {
         const gp::UInt32 pixelCount = width * height;
