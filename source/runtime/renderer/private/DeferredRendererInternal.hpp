@@ -16,6 +16,7 @@
 #include "resources/RuntimeShaderRegistry.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "RHIPixelFormat.hpp"
+#include "scene/GpuLight.hpp"
 #include "scene/GpuScene.hpp"
 #include "SceneTextures.hpp"   // IWYU pragma: keep
 #include "views/ViewDesc.hpp"
@@ -132,10 +133,12 @@ struct ShadedView
     gp::Float32 ambientIntensity{ 1.0f };              ///< Hemispherical ambient scale.
     bool isWireframe{ false };                         ///< Wireframe geometry passes.
     BufferVisualization visualization{ BufferVisualization::Off };   ///< Buffer shown instead of the lit image.
-    gp::Float32 visualizationDepthRange{ 15.0f };     ///< Eye distance the depth visualization maps to black.
-    gp::Name debugInspectTexture{};                   ///< RDG texture shown fullscreen (none: disabled).
-    ShadedPointLight lights[kMaxSceneLights]{};       ///< The scene's first point lights.
-    gp::UInt32 lightCount{ 0u };                      ///< Valid entries of `lights`.
+    gp::Float32 visualizationDepthRange{ 15.0f };   ///< Eye distance the depth visualization maps to black.
+    gp::Name debugInspectTexture{};                 ///< RDG texture shown fullscreen (none: disabled).
+    ShadedPointLight lights[kMaxSceneLights]{};     ///< Legacy capped point-light mirror for inline `$Globals`.
+    gp::UInt32 lightCount{ 0u };                    ///< Valid entries of `lights` (<= `kMaxSceneLights`).
+    gp::ConstVectorView<GpuLight>
+        analyticLights{};   ///< Unbounded view of all scene analytic lights (directional/point/spot/area).
     const RenderScene* scene{ nullptr };              ///< Instances (mirrored into `gpuScene` by `addCullingPasses`).
     const GpuResourceManager* resources{ nullptr };   ///< Geometry pool, materials and textures.
     const GpuScene* gpuScene{ nullptr };              ///< The renderer's GPU Scene.
