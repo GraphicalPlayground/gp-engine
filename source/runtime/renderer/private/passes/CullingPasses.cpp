@@ -61,6 +61,7 @@ struct SceneUploadPassData
     RDGBufferHandle clusterIndirectCounts{};
     RDGBufferHandle pass1OccludedClusterCount{};
     RDGBufferHandle clusterStats{};
+    RDGBufferHandle swIndirectArgs{};
     gp::UInt32 recordCount{ 0u };
     gp::UInt32 materialCount{ 0u };
 };
@@ -130,6 +131,8 @@ struct ClusterCullPassData
     RDGUAVHandle pass1OccludedClusters{};
     RDGUAVHandle pass1OccludedClusterCount{};
     RDGUAVHandle clusterStats{};
+    RDGUAVHandle swClusterIndices{};
+    RDGUAVHandle swIndirectArgs{};
     gp::UInt32 instanceCount{ 0u };
     gp::UInt32 maxVisibleClusters{ 1u };
     gp::UInt32 viewportWidth{ 1u };
@@ -367,6 +370,25 @@ void DeferredRenderer::addCullingPasses(
             gp::rhi::resource::BufferUsageFlags::Static | kStructuredRW
         )
     );
+    const RDGBufferHandle swClusterIndices = builder.createBuffer(
+        "SwClusterIndices",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "SwClusterIndices",
+            maxVisibleClusters * static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            kStructuredRW
+        )
+    );
+    const RDGBufferHandle swIndirectArgs = builder.createBuffer(
+        "SwRasterIndirectArgs",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "SwRasterIndirectArgs",
+            kSwClusterIndirectArgsUintCount * static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            gp::rhi::resource::BufferUsageFlags::Static | kStructuredRW |
+                gp::rhi::resource::BufferUsageFlags::DrawIndirect
+        )
+    );
 
     RDGTextureHandle hzbHistoryPrev{};
     bool hasValidHzbHistory = false;
@@ -406,6 +428,8 @@ void DeferredRenderer::addCullingPasses(
     culling.pass1OccludedClusters = pass1OccludedClusters;
     culling.pass1OccludedClusterCount = pass1OccludedClusterCount;
     culling.clusterStats = clusterStats;
+    culling.swClusterIndices = swClusterIndices;
+    culling.swIndirectArgs = swIndirectArgs;
     culling.maxVisibleClusters = maxVisibleClusters;
     culling.indirectViewStride = indirectViewStride;
     culling.gpuSceneCapacity = gpuSceneCapacity;
@@ -454,6 +478,7 @@ void DeferredRenderer::addCullingPasses(
              clusterIndirectCounts,
              pass1OccludedClusterCount,
              clusterStats,
+             swIndirectArgs,
              recordCount,
              materialUploadCount](RDGPassBuilder& passBuilder, SceneUploadPassData& passData) -> void
         {
@@ -465,6 +490,7 @@ void DeferredRenderer::addCullingPasses(
             static_cast<void>(passBuilder.writeBuffer(clusterIndirectCounts, ResourceAccess::CopyDest));
             static_cast<void>(passBuilder.writeBuffer(pass1OccludedClusterCount, ResourceAccess::CopyDest));
             static_cast<void>(passBuilder.writeBuffer(clusterStats, ResourceAccess::CopyDest));
+            static_cast<void>(passBuilder.writeBuffer(swIndirectArgs, ResourceAccess::CopyDest));
             passData.scene = &gpuScene;
             passData.upload = upload;
             passData.materialTable = materialTable;
@@ -474,6 +500,7 @@ void DeferredRenderer::addCullingPasses(
             passData.clusterIndirectCounts = clusterIndirectCounts;
             passData.pass1OccludedClusterCount = pass1OccludedClusterCount;
             passData.clusterStats = clusterStats;
+            passData.swIndirectArgs = swIndirectArgs;
             passData.recordCount = recordCount;
             passData.materialCount = materialUploadCount;
         },
@@ -567,6 +594,20 @@ void DeferredRenderer::addCullingPasses(
                 {
                     std::memset(mapped, 0, kStatsBytes);
                     ctx.cmdList.unlockBuffer(statsBuffer);
+                }
+            }
+
+            if (gp::rhi::resource::Buffer* const swArgsBuffer = ctx.resources.getBuffer(passData.swIndirectArgs);
+                swArgsBuffer != nullptr)
+            {
+                const gp::UInt32 initialSwArgs[kSwClusterIndirectArgsUintCount] = { 0u, 1u, 1u };
+                void* const mapped = ctx.cmdList.lockBuffer(
+                    swArgsBuffer, 0u, sizeof(initialSwArgs), gp::rhi::resource::ResourceLockMode::WriteOnly
+                );
+                if (mapped != nullptr)
+                {
+                    std::memcpy(mapped, initialSwArgs, sizeof(initialSwArgs));
+                    ctx.cmdList.unlockBuffer(swArgsBuffer);
                 }
             }
 
@@ -877,6 +918,7 @@ void DeferredRenderer::addCullingPasses(
          hzbHistoryPrev,
          viewWidth = viewData.width,
          viewHeight = viewData.height,
+         useSwRaster = viewData.useSwRaster,
          hzbWidth,
          hzbHeight,
          hzbMipCount,
@@ -893,6 +935,8 @@ void DeferredRenderer::addCullingPasses(
         static_cast<void>(passBuilder.writeBuffer(culling.pass1OccludedClusters, ResourceAccess::UAVCompute));
         static_cast<void>(passBuilder.writeBuffer(culling.pass1OccludedClusterCount, ResourceAccess::UAVCompute));
         static_cast<void>(passBuilder.writeBuffer(culling.clusterStats, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.swClusterIndices, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.swIndirectArgs, ResourceAccess::UAVCompute));
 
         const RDGBufferHandle instanceData = culling.getGpuScene(GpuSceneBuffer::InstanceData);
         const RDGBufferHandle worldFromLocal = culling.getGpuScene(GpuSceneBuffer::WorldFromLocal);
@@ -971,6 +1015,14 @@ void DeferredRenderer::addCullingPasses(
             culling.clusterStats,
             makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kClusterCullStatsCounterCount)
         );
+        passData.swClusterIndices = passBuilder.createUAV(
+            culling.swClusterIndices,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), maxVisibleClusters)
+        );
+        passData.swIndirectArgs = passBuilder.createUAV(
+            culling.swIndirectArgs,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kSwClusterIndirectArgsUintCount)
+        );
         passData.maxVisibleClusters = maxVisibleClusters;
         passData.viewportWidth = viewWidth;
         passData.viewportHeight = viewHeight;
@@ -986,6 +1038,10 @@ void DeferredRenderer::addCullingPasses(
             {
                 flags |= ClusterCullFlags::HZB;
             }
+        }
+        if (useSwRaster)
+        {
+            flags |= ClusterCullFlags::SplitSwRaster;
         }
         passData.cullFlags = flags;
         passData.isPass2 = false;
@@ -1041,6 +1097,8 @@ void DeferredRenderer::addCullingPasses(
         params.setUAVParameter(13u, ctx.resources.getUAV(passData.pass1OccludedClusters));
         params.setUAVParameter(14u, ctx.resources.getUAV(passData.pass1OccludedClusterCount));
         params.setUAVParameter(15u, ctx.resources.getUAV(passData.clusterStats));
+        params.setUAVParameter(16u, ctx.resources.getUAV(passData.swClusterIndices));
+        params.setUAVParameter(17u, ctx.resources.getUAV(passData.swIndirectArgs));
         ctx.cmdList.setBatchedShaderParameters(shader, params);
         ctx.cmdList.dispatchComputeShader(passData.instanceCount, 1u, 1u);
     }
@@ -1345,6 +1403,7 @@ void DeferredRenderer::addClusterCullPass2(
          hzbPass1,
          viewWidth = viewData.width,
          viewHeight = viewData.height,
+         useSwRaster = viewData.useSwRaster,
          hzbWidth,
          hzbHeight,
          hzbMipCount,
@@ -1360,6 +1419,8 @@ void DeferredRenderer::addClusterCullPass2(
         static_cast<void>(passBuilder.writeBuffer(culling.pass1OccludedClusters, ResourceAccess::UAVCompute));
         static_cast<void>(passBuilder.writeBuffer(culling.pass1OccludedClusterCount, ResourceAccess::UAVCompute));
         static_cast<void>(passBuilder.writeBuffer(culling.clusterStats, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.swClusterIndices, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.swIndirectArgs, ResourceAccess::UAVCompute));
 
         const RDGBufferHandle instanceData = culling.getGpuScene(GpuSceneBuffer::InstanceData);
         const RDGBufferHandle worldFromLocal = culling.getGpuScene(GpuSceneBuffer::WorldFromLocal);
@@ -1443,6 +1504,14 @@ void DeferredRenderer::addClusterCullPass2(
             culling.clusterStats,
             makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kClusterCullStatsCounterCount)
         );
+        passData.swClusterIndices = passBuilder.createUAV(
+            culling.swClusterIndices,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), culling.maxVisibleClusters)
+        );
+        passData.swIndirectArgs = passBuilder.createUAV(
+            culling.swIndirectArgs,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kSwClusterIndirectArgsUintCount)
+        );
         passData.maxVisibleClusters = culling.maxVisibleClusters;
         passData.viewportWidth = viewWidth;
         passData.viewportHeight = viewHeight;
@@ -1457,6 +1526,10 @@ void DeferredRenderer::addClusterCullPass2(
             {
                 flags |= ClusterCullFlags::HZB;
             }
+        }
+        if (useSwRaster)
+        {
+            flags |= ClusterCullFlags::SplitSwRaster;
         }
         passData.cullFlags = flags;
         passData.isPass2 = true;
@@ -1512,6 +1585,8 @@ void DeferredRenderer::addClusterCullPass2(
         params.setUAVParameter(13u, ctx.resources.getUAV(passData.pass1OccludedClusters));
         params.setUAVParameter(14u, ctx.resources.getUAV(passData.pass1OccludedClusterCount));
         params.setUAVParameter(15u, ctx.resources.getUAV(passData.clusterStats));
+        params.setUAVParameter(16u, ctx.resources.getUAV(passData.swClusterIndices));
+        params.setUAVParameter(17u, ctx.resources.getUAV(passData.swIndirectArgs));
         ctx.cmdList.setBatchedShaderParameters(shader, params);
         const gp::UInt32 occludedGroups = getGroupCount(passData.maxVisibleClusters, kClusterCullGroupSize);
         const gp::UInt32 groupsX = (passData.instanceCount > occludedGroups) ? passData.instanceCount : occludedGroups;
