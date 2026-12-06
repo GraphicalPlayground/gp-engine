@@ -24,6 +24,9 @@
 #define GP_VIS_SHADING_MODEL_EXTENDED  3u
 #define GP_VIS_SHADING_MODEL_COUNT     4u
 
+// Runtime routing bit stored in the high 16 bits of `VisibleCluster::flags` (`ClusterCulling.hpp`, RND-1101).
+#define GP_VISIBLE_CLUSTER_FLAG_SW_RASTER (1u << 16u)
+
 uint packVisTileCoord(uint tileX, uint tileY)
 {
     return (tileY << 16u) | (tileX & 0xFFFFu);
