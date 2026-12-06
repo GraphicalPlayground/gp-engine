@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "ClusterCulling.hpp"                // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
@@ -119,6 +120,22 @@ struct DeferredRendererShaders
     /// @brief GPU frustum + Hi-Z instance culling compute shader producing indirect draw arguments.
     gp::rdg::ShaderAssetHandle instanceCullCS{};
 
+    /// @brief GPU two-level cluster culling compute shader expanding visible instances into meshlets (optional until
+    ///        RND-805).
+    gp::rdg::ShaderAssetHandle clusterCullCS{};
+
+    /// @brief Vertex-pulling cluster geometry vertex shader (`ClusterGeometry.hlsl:mainVS`, optional).
+    gp::rdg::ShaderAssetHandle clusterGeometryVS{};
+
+    /// @brief `VK_EXT_mesh_shader` cluster geometry mesh shader (`ClusterGeometry.hlsl:mainMS`, optional).
+    gp::rdg::ShaderAssetHandle clusterGeometryMS{};
+
+    /// @brief Vertex-pulling cluster velocity vertex shader (`ClusterVelocity.hlsl:mainVS`, optional).
+    gp::rdg::ShaderAssetHandle clusterVelocityVS{};
+
+    /// @brief `VK_EXT_mesh_shader` cluster velocity mesh shader (`ClusterVelocity.hlsl:mainMS`, optional).
+    gp::rdg::ShaderAssetHandle clusterVelocityMS{};
+
     /// @brief Live RDG texture inspector pixel shader, drawn with `tonemapVS` (optional).
     gp::rdg::ShaderAssetHandle debugInspectPS{};
 
@@ -198,6 +215,13 @@ struct DeferredRendererSettings
     /// `enableGPUCulling`).
     bool enableHZBOcclusion{ true };
 
+    /// @brief True to rasterize meshlet-bearing scenes through the compacted cluster path (`RND-805`).
+    bool enableClusterRasterization{ true };
+
+    /// @brief True to select `VK_EXT_mesh_shader` over the vertex-pulling cluster baseline (also toggled by
+    ///        `r.Cluster.UseMeshShaders`).
+    bool useClusterMeshShaders{ false };
+
     /// @brief Shaders to draw with (all invalid: the passes record clears instead of shading).
     DeferredRendererShaders shaders{};
 };
@@ -248,7 +272,7 @@ class GP_RENDERER_API DeferredRenderer final : public gp::rdg::IRenderFeatureMod
 {
 public:
     /// @brief Layout version of `DeferredRendererSettings`; bump it whenever the struct changes.
-    static constexpr gp::UInt32 kSettingsVersion = 7u;
+    static constexpr gp::UInt32 kSettingsVersion = 9u;
 
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
@@ -256,10 +280,11 @@ public:
     /// @brief Maximum mip levels generated in a single compute dispatch by `BuildHZB` (`4096x4096` down to `1x1`).
     static constexpr gp::UInt32 kMaxHzbMipCount = gp::renderer::kMaxHzbMipCount;
 
-    /// @brief Number of passes added per frame (`SceneUpload + SceneScatterUpload + InstanceCull + SkyIBL + 4 CSM +
-    ///        DepthPrePass + BuildHZBPass1 + InstanceCullPass2 + DepthPrePassPass2 + BuildHZB + GBuffer + Velocity +
-    ///        LightCull + 2 SSAO + Lighting + TAA + 3 AutoExposure + 2 Bloom + Tonemap`).
-    static constexpr gp::UInt32 kPassCount = 26u;
+    /// @brief Number of passes added per frame (`SceneUpload + SceneScatterUpload + InstanceCull + ClusterCull +
+    ///        SkyIBL + 4 CSM + DepthPrePass + BuildHZBPass1 + InstanceCullPass2 + ClusterCullPass2 +
+    ///        DepthPrePassPass2 + BuildHZB + GBuffer + Velocity + LightCull + 2 SSAO + Lighting + TAA +
+    ///        3 AutoExposure + 2 Bloom + Tonemap`).
+    static constexpr gp::UInt32 kPassCount = 28u;
 
     /// @brief Number of graph-building callbacks registered in `RDGPassRegistry` (one per stage, see the class docs).
     static constexpr gp::UInt32 kFeatureStageCount = 8u;
@@ -359,6 +384,17 @@ private:
     /// @param[in,out] renderer Renderer owning the culling compute pipeline and samplers.
     /// @param[in] hzbPass1 Current-frame Pass 1 Hi-Z pyramid produced by `BuildHZBPass1`.
     static void addInstanceCullPass2(
+        gp::rdg::RDGBuilder& builder, DeferredRenderer& renderer, gp::rdg::RDGTextureHandle hzbPass1
+    ) noexcept;
+
+    /// @brief Adds Pass 2 two-level cluster culling (`ClusterCullPass2`) against `hzbPass1`.
+    /// @details Expands Pass-2-disoccluded instances and re-tests Pass-1-occluded clusters against current-frame
+    ///          `hzbPass1`, appending surviving clusters to `VisibleClusters` / `ClusterIndirectArgs` (count slot 0)
+    ///          and `DisoccludedClusterArgs` (count slot 1).
+    /// @param[in,out] builder Active frame graph builder.
+    /// @param[in,out] renderer Renderer owning the cluster culling compute pipeline and samplers.
+    /// @param[in] hzbPass1 Current-frame Pass 1 Hi-Z pyramid produced by `BuildHZBPass1`.
+    static void addClusterCullPass2(
         gp::rdg::RDGBuilder& builder, DeferredRenderer& renderer, gp::rdg::RDGTextureHandle hzbPass1
     ) noexcept;
 
@@ -476,11 +512,39 @@ private:
     /// @brief Screen-space velocity pipelines, solid (`[0]`) and wireframe (`[1]`).
     gp::rdg::PipelineHandle m_velocityPipelines[2]{};
 
+    /// @brief Vertex-pulling cluster depth pre-pass pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_clusterDepthPrePassPipelines[2]{};
+
+    /// @brief Vertex-pulling cluster Pass 2 depth pre-pass pipelines (`Load`), solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_clusterDepthPrePassLoadPipelines[2]{};
+
+    /// @brief Vertex-pulling cluster G-buffer pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_clusterGbufferPipelines[2]{};
+
+    /// @brief Vertex-pulling cluster velocity pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_clusterVelocityPipelines[2]{};
+
+    /// @brief `VK_EXT_mesh_shader` cluster depth pre-pass pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_meshDepthPrePassPipelines[2]{};
+
+    /// @brief `VK_EXT_mesh_shader` cluster Pass 2 depth pre-pass pipelines (`Load`), solid (`[0]`) and wireframe
+    /// (`[1]`).
+    gp::rdg::PipelineHandle m_meshDepthPrePassLoadPipelines[2]{};
+
+    /// @brief `VK_EXT_mesh_shader` cluster G-buffer pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_meshGbufferPipelines[2]{};
+
+    /// @brief `VK_EXT_mesh_shader` cluster velocity pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_meshVelocityPipelines[2]{};
+
     /// @brief GPU Scene scatter-upload compute pipeline.
     gp::rdg::PipelineHandle m_sceneScatterUploadPipeline{};
 
     /// @brief GPU instance frustum + Hi-Z culling compute pipeline.
     gp::rdg::PipelineHandle m_instanceCullPipeline{};
+
+    /// @brief GPU two-level cluster culling compute pipeline.
+    gp::rdg::PipelineHandle m_clusterCullPipeline{};
 
     /// @brief Single-pass full-chain conservative Hi-Z pyramid builder compute pipeline.
     gp::rdg::PipelineHandle m_buildHzbPipeline{};

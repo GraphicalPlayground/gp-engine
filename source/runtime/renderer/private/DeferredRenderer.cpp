@@ -6,9 +6,11 @@
 #include "commands/CommandListExecutor.hpp"    // IWYU pragma: keep
 #include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
 #include "commands/CommandTypes.hpp"           // IWYU pragma: keep
+#include "console/AutoConsoleVariable.hpp"
 #include "core/ClearValueBinding.hpp"
 #include "DeferredRendererInternal.hpp"
 #include "device/DynamicRHI.hpp"
+#include "device/RHIGlobals.hpp"
 #include "hotreload/RDGPassRegistry.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
 #include "pipeline/BlendStateDesc.hpp"
@@ -31,6 +33,13 @@ namespace gp::renderer::deferred
 
 namespace
 {
+
+/// @brief Toggle between `VK_EXT_mesh_shader` (`1`) and the vertex-pulling cluster rasterization baseline (`0`).
+gp::console::AutoConsoleVariable<bool> g_cvarClusterUseMeshShaders(
+    "r.Cluster.UseMeshShaders",
+    false,
+    "Use VK_EXT_mesh_shader for cluster rasterization instead of the vertex-pulling baseline."
+);
 
 /// @brief Evaluates the 1-based Halton radical-inverse sequence for `base` (`2` or `3`).
 [[nodiscard]] gp::Float32 computeHalton(gp::UInt32 index, const gp::UInt32 base) noexcept
@@ -440,10 +449,51 @@ bool DeferredRenderer::ensurePipelines() noexcept
         velocity.renderTargetFormats[0] = gp::rhi::PixelFormat::R16G16_Float;
         m_velocityPipelines[fill] =
             cache.registerGraphicsPipeline(velocity, m_settings.shaders.velocityVS, m_settings.shaders.velocityPS);
+
+        if (m_settings.shaders.clusterGeometryVS.isValid())
+        {
+            m_clusterDepthPrePassPipelines[fill] = cache.registerGraphicsPipeline(
+                depthPrePass, m_settings.shaders.clusterGeometryVS, m_settings.shaders.depthPrePassPS
+            );
+            m_clusterDepthPrePassLoadPipelines[fill] = cache.registerGraphicsPipeline(
+                depthPrePassLoad, m_settings.shaders.clusterGeometryVS, m_settings.shaders.depthPrePassPS
+            );
+            m_clusterGbufferPipelines[fill] = cache.registerGraphicsPipeline(
+                gbuffer, m_settings.shaders.clusterGeometryVS, m_settings.shaders.gbufferPS
+            );
+        }
+        if (m_settings.shaders.clusterVelocityVS.isValid())
+        {
+            m_clusterVelocityPipelines[fill] = cache.registerGraphicsPipeline(
+                velocity, m_settings.shaders.clusterVelocityVS, m_settings.shaders.velocityPS
+            );
+        }
+        if (gp::rhi::getRHIGlobals().supportsMeshShadersTier0 && m_settings.shaders.clusterGeometryMS.isValid())
+        {
+            m_meshDepthPrePassPipelines[fill] = cache.registerMeshGraphicsPipeline(
+                depthPrePass, m_settings.shaders.clusterGeometryMS, m_settings.shaders.depthPrePassPS
+            );
+            m_meshDepthPrePassLoadPipelines[fill] = cache.registerMeshGraphicsPipeline(
+                depthPrePassLoad, m_settings.shaders.clusterGeometryMS, m_settings.shaders.depthPrePassPS
+            );
+            m_meshGbufferPipelines[fill] = cache.registerMeshGraphicsPipeline(
+                gbuffer, m_settings.shaders.clusterGeometryMS, m_settings.shaders.gbufferPS
+            );
+        }
+        if (gp::rhi::getRHIGlobals().supportsMeshShadersTier0 && m_settings.shaders.clusterVelocityMS.isValid())
+        {
+            m_meshVelocityPipelines[fill] = cache.registerMeshGraphicsPipeline(
+                velocity, m_settings.shaders.clusterVelocityMS, m_settings.shaders.velocityPS
+            );
+        }
     }
 
     m_sceneScatterUploadPipeline = cache.registerComputePipeline(m_settings.shaders.sceneScatterUploadCS);
     m_instanceCullPipeline = cache.registerComputePipeline(m_settings.shaders.instanceCullCS);
+    if (m_settings.shaders.clusterCullCS.isValid())
+    {
+        m_clusterCullPipeline = cache.registerComputePipeline(m_settings.shaders.clusterCullCS);
+    }
     m_buildHzbPipeline = cache.registerComputePipeline(m_settings.shaders.buildHzbCS);
     m_skyIBLPipeline = cache.registerComputePipeline(m_settings.shaders.skyIBLCS);
     m_lightCullPipeline = cache.registerComputePipeline(m_settings.shaders.lightCullCS);
@@ -466,9 +516,18 @@ bool DeferredRenderer::ensurePipelines() noexcept
         static_cast<void>(cache.resolveGraphicsPipeline(m_depthPrePassLoadPipelines[fill]));
         static_cast<void>(cache.resolveGraphicsPipeline(m_gbufferPipelines[fill]));
         static_cast<void>(cache.resolveGraphicsPipeline(m_velocityPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_clusterDepthPrePassPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_clusterDepthPrePassLoadPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_clusterGbufferPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_clusterVelocityPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_meshDepthPrePassPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_meshDepthPrePassLoadPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_meshGbufferPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_meshVelocityPipelines[fill]));
     }
     for (const PipelineHandle computePipe: { m_sceneScatterUploadPipeline,
                                              m_instanceCullPipeline,
+                                             m_clusterCullPipeline,
                                              m_buildHzbPipeline,
                                              m_skyIBLPipeline,
                                              m_lightCullPipeline,
@@ -541,9 +600,18 @@ void DeferredRenderer::releasePipelines() noexcept
             static_cast<void>(cache.unregisterPipeline(m_depthPrePassLoadPipelines[fill]));
             static_cast<void>(cache.unregisterPipeline(m_gbufferPipelines[fill]));
             static_cast<void>(cache.unregisterPipeline(m_velocityPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_clusterDepthPrePassPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_clusterDepthPrePassLoadPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_clusterGbufferPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_clusterVelocityPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_meshDepthPrePassPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_meshDepthPrePassLoadPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_meshGbufferPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_meshVelocityPipelines[fill]));
         }
         static_cast<void>(cache.unregisterPipeline(m_sceneScatterUploadPipeline));
         static_cast<void>(cache.unregisterPipeline(m_instanceCullPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_clusterCullPipeline));
         static_cast<void>(cache.unregisterPipeline(m_buildHzbPipeline));
         static_cast<void>(cache.unregisterPipeline(m_skyIBLPipeline));
         static_cast<void>(cache.unregisterPipeline(m_lightCullPipeline));
@@ -569,11 +637,20 @@ void DeferredRenderer::releasePipelines() noexcept
         m_depthPrePassLoadPipelines[fill] = PipelineHandle{};
         m_gbufferPipelines[fill] = PipelineHandle{};
         m_velocityPipelines[fill] = PipelineHandle{};
+        m_clusterDepthPrePassPipelines[fill] = PipelineHandle{};
+        m_clusterDepthPrePassLoadPipelines[fill] = PipelineHandle{};
+        m_clusterGbufferPipelines[fill] = PipelineHandle{};
+        m_clusterVelocityPipelines[fill] = PipelineHandle{};
+        m_meshDepthPrePassPipelines[fill] = PipelineHandle{};
+        m_meshDepthPrePassLoadPipelines[fill] = PipelineHandle{};
+        m_meshGbufferPipelines[fill] = PipelineHandle{};
+        m_meshVelocityPipelines[fill] = PipelineHandle{};
         m_rasterizerStates[fill].reset();
     }
     m_shadowRasterizerState.reset();
     m_sceneScatterUploadPipeline = PipelineHandle{};
     m_instanceCullPipeline = PipelineHandle{};
+    m_clusterCullPipeline = PipelineHandle{};
     m_buildHzbPipeline = PipelineHandle{};
     m_skyIBLPipeline = PipelineHandle{};
     m_lightCullPipeline = PipelineHandle{};
@@ -631,6 +708,10 @@ void DeferredRenderer::addFrameSetup(
         canShade && view->visualization != BufferVisualization::Off && settings.shaders.bufferVisualizationPS.isValid();
     viewData.hasDebugInspectRequest =
         canShade && !view->debugInspectTexture.isNone() && settings.shaders.debugInspectPS.isValid();
+    viewData.useClusterMeshShaders =
+        (settings.useClusterMeshShaders || g_cvarClusterUseMeshShaders.getValueOnRenderThread()) &&
+        gp::rhi::getRHIGlobals().supportsMeshShadersTier0 && settings.shaders.clusterGeometryMS.isValid() &&
+        settings.shaders.clusterVelocityMS.isValid();
     // Disable sub-pixel Halton jitter while inspecting non-TAA buffers (G-buffer, depth, HZB, light tiles) so they do
     // not visibly stutter by +/- 0.5 pixels every frame.
     viewData.useCameraJitter = settings.enableTAA && !viewData.isVisualizing && !viewData.hasDebugInspectRequest;
