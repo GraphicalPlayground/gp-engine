@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "geometry/ClusterDag.hpp"
+#include "geometry/ClusterPage.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "geometry/Meshlet.hpp"
 #include "geometry/VertexStreams.hpp"
@@ -516,6 +517,83 @@ TEST(LayoutsClusterDagTest, MonotonicErrorAndScreenSpaceProjection)
     EXPECT_FLOAT_EQ(computeProjectedClusterError(kClusterDagInfiniteError, 10.0f, 500.0f), kClusterDagInfiniteError);
     EXPECT_FLOAT_EQ(computeProjectedClusterError(0.1f, 0.0f, 500.0f), kClusterDagInfiniteError);
     EXPECT_FLOAT_EQ(computeProjectedClusterError(0.02f, 10.0f, 500.0f), 1.0f);
+}
+
+TEST(LayoutsClusterPageTest, ClusterPageStructsGoldenBytesAndValidation)
+{
+    ClusterPageHeader pageHdr{};
+    pageHdr.pageIndex = 0u;
+    pageHdr.clusterCount = 4u;
+    pageHdr.vertexCount = 128u;
+    pageHdr.triangleBytes = 512u;
+    pageHdr.clusterTableOffset = 48u;
+    pageHdr.boundsTableOffset = 112u;
+    pageHdr.quantTableOffset = 240u;
+    pageHdr.positionStreamOffset = 304u;
+    pageHdr.triangleStreamOffset = 816u;
+    pageHdr.payloadBytes = 1328u;
+    pageHdr.flags = ClusterPageFlags::RootPage;
+    pageHdr.reserved = 0u;
+
+    EXPECT_TRUE(validateClusterPageHeader(pageHdr, kClusterPageMaxBytes));
+    EXPECT_FALSE(validateClusterPageHeader(pageHdr, 1024u));
+
+    GoldenBytes()
+        .u32(0u)
+        .u32(4u)
+        .u32(128u)
+        .u32(512u)
+        .u32(48u)
+        .u32(112u)
+        .u32(240u)
+        .u32(304u)
+        .u32(816u)
+        .u32(1328u)
+        .u32(1u)
+        .u32(0u)
+        .expectMatches(pageHdr);
+
+    ClusterPageDirectoryEntry dir{};
+    dir.byteOffset = 1328u;
+    dir.byteSize = 4096u;
+    dir.firstCluster = 4u;
+    dir.clusterCount = 8u;
+    dir.groupOffset = 1u;
+    dir.groupCount = 2u;
+    dir.minLodLevel = 0u;
+    dir.maxLodLevel = 1u;
+    dir.flags = ClusterPageFlags::StreamingPage;
+
+    GoldenBytes().u32(1328u).u32(4096u).u32(4u).u32(8u).u32(1u).u32(2u).u16(0u).u16(1u).u32(2u).expectMatches(dir);
+
+    ClusterPageFixupEntry fixup{};
+    fixup.pageIndex = 2u;
+    fixup.localClusterIndex = 5u;
+    fixup.groupIndex = 7u;
+    fixup.parentPageIndex = 0u;
+
+    GoldenBytes().u32(2u).u32(5u).u32(7u).u32(0u).expectMatches(fixup);
+
+    ClusterPagesChunkHeader chunkHdr{};
+    chunkHdr.pageCount = 4u;
+    chunkHdr.rootPageCount = 1u;
+    chunkHdr.clusterCount = 32u;
+    chunkHdr.groupCount = 8u;
+    chunkHdr.maxPageBytes = kClusterPageMaxBytes;
+    chunkHdr.directoryByteOffset = 32u;
+    chunkHdr.fixupByteOffset = 160u;
+    chunkHdr.pagesByteOffset = 672u;
+
+    GoldenBytes()
+        .u32(4u)
+        .u32(1u)
+        .u32(32u)
+        .u32(8u)
+        .u32(kClusterPageMaxBytes)
+        .u32(32u)
+        .u32(160u)
+        .u32(672u)
+        .expectMatches(chunkHdr);
 }
 
 }   // namespace gp::rendercore::tests
