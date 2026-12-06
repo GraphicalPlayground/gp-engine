@@ -9,6 +9,10 @@
 
 void mainPS(VSOutput input)
 {
-    const float alpha = sampleBindless(input.textures.x, gMaterialSampler, input.uv).a * input.baseColorFactor.a;
-    clip(alpha - input.materialParams.z);
+    const GpuMaterial material = gMaterialTable[input.materialIndex];
+    if (material.materialParams.z > 0.0f)
+    {
+        const float alpha = sampleBindless(material.textures0.x, gMaterialSampler, input.uv).a * material.baseColorFactor.a;
+        clip(alpha - material.materialParams.z);
+    }
 }

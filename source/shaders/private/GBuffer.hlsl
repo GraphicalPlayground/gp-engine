@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 // G-buffer pass: writes the surface attributes the lighting pass needs, once per visible pixel (4 MRTs).
+// Reads `GpuMaterial` by index from `gMaterialTable` and samples textures from the global bindless heap (set 5).
 //
 // | Target   | Format             | RGB                                   | A      |
 // | :------- | :----------------- | :------------------------------------ | :----- |
@@ -24,24 +25,26 @@ struct GBufferOutput
 
 GBufferOutput mainPS(VSOutput input)
 {
-    const float4 baseColorSample = sampleBindless(input.textures.x, gMaterialSampler, input.uv);
-    clip(baseColorSample.a * input.baseColorFactor.a - input.materialParams.z);
+    const GpuMaterial material = gMaterialTable[input.materialIndex];
+
+    const float4 baseColorSample = sampleBindless(material.textures0.x, gMaterialSampler, input.uv);
+    clip(baseColorSample.a * material.baseColorFactor.a - material.materialParams.z);
 
     // glTF stores base color and emissive as sRGB-encoded UNorm textures: decode them to linear here.
-    const float3 baseColor = decodeSRGB(baseColorSample.rgb) * input.baseColorFactor.rgb;
+    const float3 baseColor = decodeSRGB(baseColorSample.rgb) * material.baseColorFactor.rgb;
 
     // glTF packs roughness in G and metallic in B; the material factors scale them.
-    const float4 metallicRoughness = sampleBindless(input.textures.y, gMaterialSampler, input.uv);
-    const float metallic = saturate(metallicRoughness.b * input.materialParams.x);
-    const float roughness = saturate(metallicRoughness.g * input.materialParams.y);
+    const float4 metallicRoughness = sampleBindless(material.textures0.y, gMaterialSampler, input.uv);
+    const float metallic = saturate(metallicRoughness.b * material.materialParams.x);
+    const float roughness = saturate(metallicRoughness.g * material.materialParams.y);
 
     // Baked ambient occlusion lives in the R channel, blended toward 1.0 by `occlusionStrength`.
-    const float rawAO = sampleBindless(input.textures.w, gMaterialSampler, input.uv).r;
-    const float bakedAO = lerp(1.0f, rawAO, saturate(input.emissiveOcclusion.w));
+    const float rawAO = sampleBindless(material.textures0.w, gMaterialSampler, input.uv).r;
+    const float bakedAO = lerp(1.0f, rawAO, saturate(material.emissiveOcclusion.w));
 
     // Linear HDR emissive radiance (preserved in RGBA16F so HDR emissive strength feeds bloom cleanly).
-    const float3 emissiveSample = decodeSRGB(sampleBindless(input.emissiveTexture, gMaterialSampler, input.uv).rgb);
-    const float3 emissive = emissiveSample * input.emissiveOcclusion.xyz;
+    const float3 emissiveSample = decodeSRGB(sampleBindless(material.textures1.x, gMaterialSampler, input.uv).rgb);
+    const float3 emissive = emissiveSample * material.emissiveOcclusion.xyz;
 
     // Tangent-space normal mapping with Gram-Schmidt TBN orthogonalization; maps 128/255 to exact 0.0.
     const float normalLength = length(input.worldNormal);
@@ -58,9 +61,10 @@ GBufferOutput mainPS(VSOutput input)
 
         // Cooked normal maps are two-channel (BC5 or RG of RGBA8): Z is rebuilt from the unit-length constraint.
         float3 tsNormal;
-        tsNormal.xy = sampleBindless(input.textures.z, gMaterialSampler, input.uv).xy * (255.0f / 127.0f) - (128.0f / 127.0f);
+        tsNormal.xy =
+            sampleBindless(material.textures0.z, gMaterialSampler, input.uv).xy * (255.0f / 127.0f) - (128.0f / 127.0f);
         tsNormal.z = sqrt(saturate(1.0f - dot(tsNormal.xy, tsNormal.xy)));
-        tsNormal.xy *= input.materialParams.w;
+        tsNormal.xy *= material.materialParams.w;
         const float tsLen = length(tsNormal);
         if (tsLen > 0.0001f)
         {

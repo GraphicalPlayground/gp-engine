@@ -7,7 +7,7 @@
 
 #include "GpuScene.hlsli"
 
-/// One dirty instance (`GpuSceneUploadRecord` in `scene/GpuScene.hpp`, 256 B).
+/// One dirty instance (`GpuSceneUploadRecord` in `scene/GpuScene.hpp`, 176 B).
 struct SceneUploadRecord
 {
     uint4 header;                       // x: destination instance index.
@@ -15,7 +15,6 @@ struct SceneUploadRecord
     PackedTransform3x4 worldFromLocal;
     PackedTransform3x4 prevWorldFromLocal;
     SceneInstanceData instanceData;
-    SceneMaterial material;
 };
 
 uint4 uScatterParams;   // x: record count.
@@ -25,7 +24,6 @@ uint4 uScatterParams;   // x: record count.
 [[vk::binding(3)]] RWStructuredBuffer<PackedTransform3x4> gWorldFromLocal;
 [[vk::binding(4)]] RWStructuredBuffer<PackedTransform3x4> gPrevWorldFromLocal;
 [[vk::binding(5)]] RWStructuredBuffer<SceneInstanceData> gInstanceData;
-[[vk::binding(6)]] RWStructuredBuffer<SceneMaterial> gSceneMaterials;
 
 [numthreads(64, 1, 1)]
 void mainCS(uint3 dtid : SV_DispatchThreadID)
@@ -40,5 +38,4 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
     gWorldFromLocal[instance] = record.worldFromLocal;
     gPrevWorldFromLocal[instance] = record.prevWorldFromLocal;
     gInstanceData[instance] = record.instanceData;
-    gSceneMaterials[instance] = record.material;
 }
