@@ -58,6 +58,9 @@ struct SceneUploadPassData
     RDGBufferHandle indirectCounts{};
     RDGBufferHandle pass1OccludedCount{};
     RDGBufferHandle hzbSpdCounter{};
+    RDGBufferHandle clusterIndirectCounts{};
+    RDGBufferHandle pass1OccludedClusterCount{};
+    RDGBufferHandle clusterStats{};
     gp::UInt32 recordCount{ 0u };
     gp::UInt32 materialCount{ 0u };
 };
@@ -99,6 +102,42 @@ struct InstanceCullPassData
     gp::UInt32 hzbMipCount{ 1u };
     bool enableFrustum{ true };
     bool enableHZB{ false };
+    bool isPass2{ false };
+};
+
+/// @brief Pass data of the GPU two-level cluster culling pass (Pass 1 or Pass 2).
+struct ClusterCullPassData
+{
+    PassResources resources{};
+    const ShadedView* view{ nullptr };
+    gp::Float32 unjitteredViewProj[16]{};
+    gp::Float32 hzbViewProj[16]{};
+    gp::Float32 cameraPosition[3]{};
+    PipelineHandle pipeline{};
+    ShaderAssetHandle computeShader{};
+    gp::rhi::pipeline::SamplerState* pointClampSampler{ nullptr };
+    RDGTextureHandle hzb{};
+    RDGSRVHandle visibleInstanceArgs{};
+    RDGSRVHandle instanceCounts{};
+    RDGSRVHandle instanceData{};
+    RDGSRVHandle worldFromLocal{};
+    RDGSRVHandle meshlets{};
+    RDGSRVHandle meshletBounds{};
+    RDGUAVHandle visibleClusters{};
+    RDGUAVHandle clusterIndirectArgs{};
+    RDGUAVHandle disoccludedClusterArgs{};
+    RDGUAVHandle clusterIndirectCounts{};
+    RDGUAVHandle pass1OccludedClusters{};
+    RDGUAVHandle pass1OccludedClusterCount{};
+    RDGUAVHandle clusterStats{};
+    gp::UInt32 instanceCount{ 0u };
+    gp::UInt32 maxVisibleClusters{ 1u };
+    gp::UInt32 viewportWidth{ 1u };
+    gp::UInt32 viewportHeight{ 1u };
+    gp::UInt32 hzbWidth{ 1u };
+    gp::UInt32 hzbHeight{ 1u };
+    gp::UInt32 hzbMipCount{ 1u };
+    ClusterCullFlags cullFlags{ ClusterCullFlags::None };
     bool isPass2{ false };
 };
 
@@ -268,6 +307,67 @@ void DeferredRenderer::addCullingPasses(
         )
     );
 
+    const gp::UInt32 maxVisibleClusters = (instanceCount > 0u) ? kDefaultMaxVisibleClusters : 1u;
+    constexpr gp::UInt32 kClusterIndirectStride =
+        static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndirectParameters));
+    const RDGBufferHandle visibleClusters = builder.createBuffer(
+        "VisibleClusters",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "VisibleClusters",
+            maxVisibleClusters * static_cast<gp::UInt32>(sizeof(VisibleCluster)),
+            static_cast<gp::UInt32>(sizeof(VisibleCluster)),
+            kStructuredRW
+        )
+    );
+    const RDGBufferHandle clusterIndirectArgs = builder.createBuffer(
+        "ClusterIndirectArgs",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "ClusterIndirectArgs", maxVisibleClusters * kClusterIndirectStride, kClusterIndirectStride, kIndirectRW
+        )
+    );
+    const RDGBufferHandle disoccludedClusterArgs = builder.createBuffer(
+        "DisoccludedClusterArgs",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "DisoccludedClusterArgs", maxVisibleClusters * kClusterIndirectStride, kClusterIndirectStride, kIndirectRW
+        )
+    );
+    const RDGBufferHandle clusterIndirectCounts = builder.createBuffer(
+        "ClusterIndirectCounts",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "ClusterIndirectCounts",
+            kClusterCullCountSlotCount * static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            gp::rhi::resource::BufferUsageFlags::Static | kIndirectRW
+        )
+    );
+    const RDGBufferHandle pass1OccludedClusters = builder.createBuffer(
+        "Pass1OccludedClusters",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "Pass1OccludedClusters",
+            maxVisibleClusters * static_cast<gp::UInt32>(sizeof(OccludedClusterRecord)),
+            static_cast<gp::UInt32>(sizeof(OccludedClusterRecord)),
+            kStructuredRW
+        )
+    );
+    const RDGBufferHandle pass1OccludedClusterCount = builder.createBuffer(
+        "Pass1OccludedClusterCount",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "Pass1OccludedClusterCount",
+            static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            gp::rhi::resource::BufferUsageFlags::Static | kStructuredRW
+        )
+    );
+    const RDGBufferHandle clusterStats = builder.createBuffer(
+        "ClusterStats",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "ClusterStats",
+            kClusterCullStatsCounterCount * static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            gp::rhi::resource::BufferUsageFlags::Static | kStructuredRW
+        )
+    );
+
     RDGTextureHandle hzbHistoryPrev{};
     bool hasValidHzbHistory = false;
     if (renderer.m_host != nullptr && renderer.m_hzbHistory.isValid())
@@ -299,6 +399,14 @@ void DeferredRenderer::addCullingPasses(
     culling.pass1OccludedCount = pass1OccludedCount;
     culling.instanceCount = instanceCount;
     culling.hzbSpdCounter = hzbSpdCounter;
+    culling.visibleClusters = visibleClusters;
+    culling.clusterIndirectArgs = clusterIndirectArgs;
+    culling.disoccludedClusterArgs = disoccludedClusterArgs;
+    culling.clusterIndirectCounts = clusterIndirectCounts;
+    culling.pass1OccludedClusters = pass1OccludedClusters;
+    culling.pass1OccludedClusterCount = pass1OccludedClusterCount;
+    culling.clusterStats = clusterStats;
+    culling.maxVisibleClusters = maxVisibleClusters;
     culling.indirectViewStride = indirectViewStride;
     culling.gpuSceneCapacity = gpuSceneCapacity;
     culling.materialTableCapacity = materialTableCapacity;
@@ -343,6 +451,9 @@ void DeferredRenderer::addCullingPasses(
              indirectDrawCounts,
              pass1OccludedCount,
              hzbSpdCounter,
+             clusterIndirectCounts,
+             pass1OccludedClusterCount,
+             clusterStats,
              recordCount,
              materialUploadCount](RDGPassBuilder& passBuilder, SceneUploadPassData& passData) -> void
         {
@@ -351,12 +462,18 @@ void DeferredRenderer::addCullingPasses(
             static_cast<void>(passBuilder.writeBuffer(indirectDrawCounts, ResourceAccess::CopyDest));
             static_cast<void>(passBuilder.writeBuffer(pass1OccludedCount, ResourceAccess::CopyDest));
             static_cast<void>(passBuilder.writeBuffer(hzbSpdCounter, ResourceAccess::CopyDest));
+            static_cast<void>(passBuilder.writeBuffer(clusterIndirectCounts, ResourceAccess::CopyDest));
+            static_cast<void>(passBuilder.writeBuffer(pass1OccludedClusterCount, ResourceAccess::CopyDest));
+            static_cast<void>(passBuilder.writeBuffer(clusterStats, ResourceAccess::CopyDest));
             passData.scene = &gpuScene;
             passData.upload = upload;
             passData.materialTable = materialTable;
             passData.indirectCounts = indirectDrawCounts;
             passData.pass1OccludedCount = pass1OccludedCount;
             passData.hzbSpdCounter = hzbSpdCounter;
+            passData.clusterIndirectCounts = clusterIndirectCounts;
+            passData.pass1OccludedClusterCount = pass1OccludedClusterCount;
+            passData.clusterStats = clusterStats;
             passData.recordCount = recordCount;
             passData.materialCount = materialUploadCount;
         },
@@ -403,6 +520,53 @@ void DeferredRenderer::addCullingPasses(
                 {
                     std::memset(mappedCounter, 0, kCounterBytes);
                     ctx.cmdList.unlockBuffer(spdCounterBuffer);
+                }
+            }
+
+            if (gp::rhi::resource::Buffer* const clusterCountsBuffer =
+                    ctx.resources.getBuffer(passData.clusterIndirectCounts);
+                clusterCountsBuffer != nullptr)
+            {
+                // Two VkDrawMeshTasksIndirectCommandEXT triples: `{ 0, 1, 1, 0, 1, 1 }`.
+                const gp::UInt32 initialCounts[kClusterCullCountSlotCount] = { 0u, 1u, 1u, 0u, 1u, 1u };
+                constexpr gp::UInt32 kClusterCountsBytes = sizeof(initialCounts);
+                void* const mapped = ctx.cmdList.lockBuffer(
+                    clusterCountsBuffer, 0u, kClusterCountsBytes, gp::rhi::resource::ResourceLockMode::WriteOnly
+                );
+                if (mapped != nullptr)
+                {
+                    std::memcpy(mapped, initialCounts, kClusterCountsBytes);
+                    ctx.cmdList.unlockBuffer(clusterCountsBuffer);
+                }
+            }
+
+            if (gp::rhi::resource::Buffer* const occludedClusterCountBuffer =
+                    ctx.resources.getBuffer(passData.pass1OccludedClusterCount);
+                occludedClusterCountBuffer != nullptr)
+            {
+                constexpr gp::UInt32 kCountBytes = static_cast<gp::UInt32>(sizeof(gp::UInt32));
+                void* const mapped = ctx.cmdList.lockBuffer(
+                    occludedClusterCountBuffer, 0u, kCountBytes, gp::rhi::resource::ResourceLockMode::WriteOnly
+                );
+                if (mapped != nullptr)
+                {
+                    std::memset(mapped, 0, kCountBytes);
+                    ctx.cmdList.unlockBuffer(occludedClusterCountBuffer);
+                }
+            }
+
+            if (gp::rhi::resource::Buffer* const statsBuffer = ctx.resources.getBuffer(passData.clusterStats);
+                statsBuffer != nullptr)
+            {
+                constexpr gp::UInt32 kStatsBytes =
+                    kClusterCullStatsCounterCount * static_cast<gp::UInt32>(sizeof(gp::UInt32));
+                void* const mapped = ctx.cmdList.lockBuffer(
+                    statsBuffer, 0u, kStatsBytes, gp::rhi::resource::ResourceLockMode::WriteOnly
+                );
+                if (mapped != nullptr)
+                {
+                    std::memset(mapped, 0, kStatsBytes);
+                    ctx.cmdList.unlockBuffer(statsBuffer);
                 }
             }
 
@@ -662,7 +826,225 @@ void DeferredRenderer::addCullingPasses(
                 "GeometryPool.UV0", uv0, ResourceAccess::SRVGraphicsNonPixel, ResourceAccess::SRVGraphicsNonPixel
             );
         }
+
+        gp::rhi::resource::Buffer* const meshlets = pool.getBuffer(GeometryArena::Meshlet);
+        gp::rhi::resource::Buffer* const meshletBounds = pool.getBuffer(GeometryArena::MeshletBounds);
+        gp::rhi::resource::Buffer* const meshletVertices = pool.getBuffer(GeometryArena::MeshletVertex);
+        gp::rhi::resource::Buffer* const meshletTriangles = pool.getBuffer(GeometryArena::MeshletTriangle);
+        if (meshlets != nullptr && meshletBounds != nullptr)
+        {
+            culling.meshlets = builder.importExternalBuffer(
+                "GeometryPool.Meshlet", meshlets, ResourceAccess::SRVCompute, ResourceAccess::SRVCompute
+            );
+            culling.meshletBounds = builder.importExternalBuffer(
+                "GeometryPool.MeshletBounds", meshletBounds, ResourceAccess::SRVCompute, ResourceAccess::SRVCompute
+            );
+            culling.meshletCapacity =
+                static_cast<gp::UInt32>(meshlets->getSize() / GeometryPool::getArenaStride(GeometryArena::Meshlet));
+        }
+        if (meshletVertices != nullptr && meshletTriangles != nullptr)
+        {
+            culling.meshletVertices = builder.importExternalBuffer(
+                "GeometryPool.MeshletVertex",
+                meshletVertices,
+                ResourceAccess::SRVGraphicsNonPixel,
+                ResourceAccess::SRVGraphicsNonPixel
+            );
+            culling.meshletTriangles = builder.importExternalBuffer(
+                "GeometryPool.MeshletTriangle",
+                meshletTriangles,
+                ResourceAccess::SRVGraphicsNonPixel,
+                ResourceAccess::SRVGraphicsNonPixel
+            );
+        }
+        culling.allInstancesHaveMeshlets = gpuScene.hasAllMeshlets();
     }
+
+    // Wave 2b: ClusterCull (Pass 1, Async), expanding visible instances from `InstanceCull` into compacted visible
+    // clusters via frustum, normal-cone backface, subpixel, and previous-frame Hi-Z tests.
+    static_cast<void>(builder.addPass<ClusterCullPassData>(
+        "ClusterCull",
+        RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
+        [&renderer,
+         &passResources,
+         &culling,
+         shadedView,
+         instanceCount,
+         gpuSceneCapacity,
+         indirectArgCount,
+         maxVisibleClusters,
+         &prevUnjitteredVP,
+         hzbHistoryPrev,
+         viewWidth = viewData.width,
+         viewHeight = viewData.height,
+         hzbWidth,
+         hzbHeight,
+         hzbMipCount,
+         hasValidHzbHistory,
+         &settings](RDGPassBuilder& passBuilder, ClusterCullPassData& passData) -> void
+    {
+        static_cast<void>(passBuilder.readTexture(hzbHistoryPrev, ResourceAccess::SRVCompute));
+        static_cast<void>(passBuilder.readBuffer(culling.indirectDrawArgs, ResourceAccess::SRVCompute));
+        static_cast<void>(passBuilder.readBuffer(culling.indirectDrawCounts, ResourceAccess::SRVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.visibleClusters, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.clusterIndirectArgs, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.disoccludedClusterArgs, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.clusterIndirectCounts, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.pass1OccludedClusters, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.pass1OccludedClusterCount, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.clusterStats, ResourceAccess::UAVCompute));
+
+        const RDGBufferHandle instanceData = culling.getGpuScene(GpuSceneBuffer::InstanceData);
+        const RDGBufferHandle worldFromLocal = culling.getGpuScene(GpuSceneBuffer::WorldFromLocal);
+        if (instanceData.isValid() && worldFromLocal.isValid() && culling.meshlets.isValid() &&
+            culling.meshletBounds.isValid())
+        {
+            static_cast<void>(passBuilder.readBuffer(instanceData, ResourceAccess::SRVCompute));
+            static_cast<void>(passBuilder.readBuffer(worldFromLocal, ResourceAccess::SRVCompute));
+            static_cast<void>(passBuilder.readBuffer(culling.meshlets, ResourceAccess::SRVCompute));
+            static_cast<void>(passBuilder.readBuffer(culling.meshletBounds, ResourceAccess::SRVCompute));
+            passData.instanceData = passBuilder.createSRV(
+                instanceData,
+                makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::InstanceData), gpuSceneCapacity)
+            );
+            passData.worldFromLocal = passBuilder.createSRV(
+                worldFromLocal,
+                makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::WorldFromLocal), gpuSceneCapacity)
+            );
+            const GeometryPool& pool = shadedView->resources->getGeometryPool();
+            const gp::UInt32 meshletCapacity = static_cast<gp::UInt32>(
+                pool.getBuffer(GeometryArena::Meshlet)->getSize() / GeometryPool::getArenaStride(GeometryArena::Meshlet)
+            );
+            passData.meshlets = passBuilder.createSRV(
+                culling.meshlets,
+                makeStructuredBufferSRVDesc(GeometryPool::getArenaStride(GeometryArena::Meshlet), meshletCapacity)
+            );
+            passData.meshletBounds = passBuilder.createSRV(
+                culling.meshletBounds,
+                makeStructuredBufferSRVDesc(GeometryPool::getArenaStride(GeometryArena::MeshletBounds), meshletCapacity)
+            );
+            passData.instanceCount = instanceCount;
+        }
+
+        passData.resources = passResources;
+        passData.view = shadedView;
+        if (shadedView != nullptr)
+        {
+            std::memcpy(passData.unjitteredViewProj, shadedView->viewProjection, sizeof(passData.unjitteredViewProj));
+            std::memcpy(passData.cameraPosition, shadedView->cameraPosition, sizeof(passData.cameraPosition));
+        }
+        std::memcpy(passData.hzbViewProj, prevUnjitteredVP, sizeof(passData.hzbViewProj));
+        passData.pipeline = renderer.m_clusterCullPipeline;
+        passData.computeShader = settings.shaders.clusterCullCS;
+        passData.pointClampSampler = renderer.m_clampPointSampler.get();
+        passData.hzb = hzbHistoryPrev;
+        passData.visibleInstanceArgs = passBuilder.createSRV(
+            culling.indirectDrawArgs, makeStructuredBufferSRVDesc(kIndirectArgStride, indirectArgCount)
+        );
+        passData.instanceCounts = passBuilder.createSRV(
+            culling.indirectDrawCounts,
+            makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kIndirectCountSlotCount)
+        );
+        passData.visibleClusters = passBuilder.createUAV(
+            culling.visibleClusters,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), maxVisibleClusters)
+        );
+        passData.clusterIndirectArgs = passBuilder.createUAV(
+            culling.clusterIndirectArgs, makeStructuredBufferUAVDesc(kClusterIndirectStride, maxVisibleClusters)
+        );
+        passData.disoccludedClusterArgs = passBuilder.createUAV(
+            culling.disoccludedClusterArgs, makeStructuredBufferUAVDesc(kClusterIndirectStride, maxVisibleClusters)
+        );
+        passData.clusterIndirectCounts = passBuilder.createUAV(
+            culling.clusterIndirectCounts,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kClusterCullCountSlotCount)
+        );
+        passData.pass1OccludedClusters = passBuilder.createUAV(
+            culling.pass1OccludedClusters,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(OccludedClusterRecord)), maxVisibleClusters)
+        );
+        passData.pass1OccludedClusterCount = passBuilder.createUAV(
+            culling.pass1OccludedClusterCount,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), 1u)
+        );
+        passData.clusterStats = passBuilder.createUAV(
+            culling.clusterStats,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kClusterCullStatsCounterCount)
+        );
+        passData.maxVisibleClusters = maxVisibleClusters;
+        passData.viewportWidth = viewWidth;
+        passData.viewportHeight = viewHeight;
+        passData.hzbWidth = hzbWidth;
+        passData.hzbHeight = hzbHeight;
+        passData.hzbMipCount = hzbMipCount;
+        ClusterCullFlags flags = ClusterCullFlags::None;
+        if (settings.enableGPUCulling)
+        {
+            flags |= ClusterCullFlags::Frustum | ClusterCullFlags::NormalCone | ClusterCullFlags::Subpixel;
+            if (settings.enableHZBOcclusion && hasValidHzbHistory && (shadedView != nullptr) &&
+                shadedView->hasPrevViewProjection)
+            {
+                flags |= ClusterCullFlags::HZB;
+            }
+        }
+        passData.cullFlags = flags;
+        passData.isPass2 = false;
+    },
+        [](const RDGPassExecutionContext& ctx, const ClusterCullPassData& passData) -> void
+    {
+        if (passData.view == nullptr || passData.instanceCount == 0u || !passData.meshlets.isValid() ||
+            !passData.pipeline.isValid() || passData.resources.pipelines == nullptr ||
+            passData.resources.shaders == nullptr)
+        {
+            return;
+        }
+        gp::rhi::pipeline::ComputePipelineState* const pipeline =
+            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
+        gp::rhi::shader::ComputeShader* const shader =
+            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
+        if (pipeline == nullptr || shader == nullptr)
+        {
+            return;
+        }
+
+        ClusterCullParams globals{};
+        std::memcpy(globals.viewProj, passData.unjitteredViewProj, sizeof(globals.viewProj));
+        std::memcpy(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
+        extractFrustumPlanes(passData.unjitteredViewProj, globals.frustumPlanes);
+        globals.cameraPosition[0] = passData.cameraPosition[0];
+        globals.cameraPosition[1] = passData.cameraPosition[1];
+        globals.cameraPosition[2] = passData.cameraPosition[2];
+        globals.viewportSize[0] = static_cast<gp::Float32>(passData.viewportWidth);
+        globals.viewportSize[1] = static_cast<gp::Float32>(passData.viewportHeight);
+        globals.viewportSize[2] = static_cast<gp::Float32>(passData.hzbWidth);
+        globals.viewportSize[3] = static_cast<gp::Float32>(passData.hzbHeight);
+        globals.cullFlags[0] = static_cast<gp::UInt32>(passData.cullFlags);
+        globals.cullFlags[1] = (passData.hzbMipCount > 0u) ? (passData.hzbMipCount - 1u) : 0u;
+        globals.cullFlags[2] = passData.maxVisibleClusters;
+        globals.cullFlags[3] = 0u;
+
+        ctx.cmdList.setComputePipelineState(pipeline);
+        gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
+        params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
+        params.setShaderTexture(1u, ctx.resources.getTexture(passData.hzb));
+        params.setShaderSampler(2u, passData.pointClampSampler);
+        params.setShaderResourceViewParameter(3u, ctx.resources.getSRV(passData.visibleInstanceArgs));
+        params.setShaderResourceViewParameter(4u, ctx.resources.getSRV(passData.instanceCounts));
+        params.setShaderResourceViewParameter(5u, ctx.resources.getSRV(passData.instanceData));
+        params.setShaderResourceViewParameter(6u, ctx.resources.getSRV(passData.worldFromLocal));
+        params.setShaderResourceViewParameter(7u, ctx.resources.getSRV(passData.meshlets));
+        params.setShaderResourceViewParameter(8u, ctx.resources.getSRV(passData.meshletBounds));
+        params.setUAVParameter(9u, ctx.resources.getUAV(passData.visibleClusters));
+        params.setUAVParameter(10u, ctx.resources.getUAV(passData.clusterIndirectArgs));
+        params.setUAVParameter(11u, ctx.resources.getUAV(passData.disoccludedClusterArgs));
+        params.setUAVParameter(12u, ctx.resources.getUAV(passData.clusterIndirectCounts));
+        params.setUAVParameter(13u, ctx.resources.getUAV(passData.pass1OccludedClusters));
+        params.setUAVParameter(14u, ctx.resources.getUAV(passData.pass1OccludedClusterCount));
+        params.setUAVParameter(15u, ctx.resources.getUAV(passData.clusterStats));
+        ctx.cmdList.setBatchedShaderParameters(shader, params);
+        ctx.cmdList.dispatchComputeShader(passData.instanceCount, 1u, 1u);
+    }
+    ));
 }
 
 gp::rdg::RDGTextureHandle DeferredRenderer::addBuildHzbPass(
@@ -932,6 +1314,208 @@ void DeferredRenderer::addInstanceCullPass2(
         params.setUAVParameter(9u, ctx.resources.getUAV(passData.disoccludedIndirectArgs));
         ctx.cmdList.setBatchedShaderParameters(shader, params);
         ctx.cmdList.dispatchComputeShader(getGroupCount(drawCount, 64u), 1u, 1u);
+    }
+    ));
+}
+
+void DeferredRenderer::addClusterCullPass2(
+    gp::rdg::RDGBuilder& builder, DeferredRenderer& renderer, const RDGTextureHandle hzbPass1
+) noexcept
+{
+    const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
+    const DeferredRendererSettings& settings = viewData.settings;
+    const PassResources& passResources = viewData.resources;
+    const ShadedView* const shadedView = viewData.view;
+    const CullingData& culling = builder.getBlackboard().get<CullingData>();
+    const gp::UInt32 hzbWidth = getHzbExtent(viewData.width);
+    const gp::UInt32 hzbHeight = getHzbExtent(viewData.height);
+    const gp::UInt32 hzbMipCount = computeHzbMipCount(hzbWidth, hzbHeight);
+    constexpr gp::UInt32 kIndirectArgStride =
+        static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndexedIndirectParameters));
+    constexpr gp::UInt32 kClusterIndirectStride =
+        static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndirectParameters));
+
+    static_cast<void>(builder.addPass<ClusterCullPassData>(
+        "ClusterCullPass2",
+        RDGPassFlags::Compute | RDGPassFlags::NeverCull,
+        [&renderer,
+         &passResources,
+         &culling,
+         shadedView,
+         hzbPass1,
+         viewWidth = viewData.width,
+         viewHeight = viewData.height,
+         hzbWidth,
+         hzbHeight,
+         hzbMipCount,
+         &settings](RDGPassBuilder& passBuilder, ClusterCullPassData& passData) -> void
+    {
+        static_cast<void>(passBuilder.readTexture(hzbPass1, ResourceAccess::SRVCompute));
+        static_cast<void>(passBuilder.readBuffer(culling.disoccludedIndirectArgs, ResourceAccess::SRVCompute));
+        static_cast<void>(passBuilder.readBuffer(culling.indirectDrawCounts, ResourceAccess::SRVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.visibleClusters, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.clusterIndirectArgs, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.disoccludedClusterArgs, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.clusterIndirectCounts, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.pass1OccludedClusters, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.pass1OccludedClusterCount, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.clusterStats, ResourceAccess::UAVCompute));
+
+        const RDGBufferHandle instanceData = culling.getGpuScene(GpuSceneBuffer::InstanceData);
+        const RDGBufferHandle worldFromLocal = culling.getGpuScene(GpuSceneBuffer::WorldFromLocal);
+        if (instanceData.isValid() && worldFromLocal.isValid() && culling.meshlets.isValid() &&
+            culling.meshletBounds.isValid())
+        {
+            static_cast<void>(passBuilder.readBuffer(instanceData, ResourceAccess::SRVCompute));
+            static_cast<void>(passBuilder.readBuffer(worldFromLocal, ResourceAccess::SRVCompute));
+            static_cast<void>(passBuilder.readBuffer(culling.meshlets, ResourceAccess::SRVCompute));
+            static_cast<void>(passBuilder.readBuffer(culling.meshletBounds, ResourceAccess::SRVCompute));
+            passData.instanceData = passBuilder.createSRV(
+                instanceData,
+                makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::InstanceData), culling.gpuSceneCapacity)
+            );
+            passData.worldFromLocal = passBuilder.createSRV(
+                worldFromLocal,
+                makeStructuredBufferSRVDesc(
+                    GpuScene::getStride(GpuSceneBuffer::WorldFromLocal), culling.gpuSceneCapacity
+                )
+            );
+            const GeometryPool& pool = shadedView->resources->getGeometryPool();
+            const gp::UInt32 meshletCapacity = static_cast<gp::UInt32>(
+                pool.getBuffer(GeometryArena::Meshlet)->getSize() / GeometryPool::getArenaStride(GeometryArena::Meshlet)
+            );
+            passData.meshlets = passBuilder.createSRV(
+                culling.meshlets,
+                makeStructuredBufferSRVDesc(GeometryPool::getArenaStride(GeometryArena::Meshlet), meshletCapacity)
+            );
+            passData.meshletBounds = passBuilder.createSRV(
+                culling.meshletBounds,
+                makeStructuredBufferSRVDesc(GeometryPool::getArenaStride(GeometryArena::MeshletBounds), meshletCapacity)
+            );
+            passData.instanceCount = culling.instanceCount;
+        }
+
+        passData.resources = passResources;
+        passData.view = shadedView;
+        if (shadedView != nullptr)
+        {
+            std::memcpy(passData.unjitteredViewProj, shadedView->viewProjection, sizeof(passData.unjitteredViewProj));
+            std::memcpy(passData.hzbViewProj, shadedView->viewProjection, sizeof(passData.hzbViewProj));
+            std::memcpy(passData.cameraPosition, shadedView->cameraPosition, sizeof(passData.cameraPosition));
+        }
+        passData.pipeline = renderer.m_clusterCullPipeline;
+        passData.computeShader = settings.shaders.clusterCullCS;
+        passData.pointClampSampler = renderer.m_clampPointSampler.get();
+        passData.hzb = hzbPass1;
+        passData.visibleInstanceArgs = passBuilder.createSRV(
+            culling.disoccludedIndirectArgs, makeStructuredBufferSRVDesc(kIndirectArgStride, culling.indirectViewStride)
+        );
+        passData.instanceCounts = passBuilder.createSRV(
+            culling.indirectDrawCounts,
+            makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kIndirectCountSlotCount)
+        );
+        passData.visibleClusters = passBuilder.createUAV(
+            culling.visibleClusters,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
+        );
+        passData.clusterIndirectArgs = passBuilder.createUAV(
+            culling.clusterIndirectArgs, makeStructuredBufferUAVDesc(kClusterIndirectStride, culling.maxVisibleClusters)
+        );
+        passData.disoccludedClusterArgs = passBuilder.createUAV(
+            culling.disoccludedClusterArgs,
+            makeStructuredBufferUAVDesc(kClusterIndirectStride, culling.maxVisibleClusters)
+        );
+        passData.clusterIndirectCounts = passBuilder.createUAV(
+            culling.clusterIndirectCounts,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kClusterCullCountSlotCount)
+        );
+        passData.pass1OccludedClusters = passBuilder.createUAV(
+            culling.pass1OccludedClusters,
+            makeStructuredBufferUAVDesc(
+                static_cast<gp::UInt32>(sizeof(OccludedClusterRecord)), culling.maxVisibleClusters
+            )
+        );
+        passData.pass1OccludedClusterCount = passBuilder.createUAV(
+            culling.pass1OccludedClusterCount,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), 1u)
+        );
+        passData.clusterStats = passBuilder.createUAV(
+            culling.clusterStats,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kClusterCullStatsCounterCount)
+        );
+        passData.maxVisibleClusters = culling.maxVisibleClusters;
+        passData.viewportWidth = viewWidth;
+        passData.viewportHeight = viewHeight;
+        passData.hzbWidth = hzbWidth;
+        passData.hzbHeight = hzbHeight;
+        passData.hzbMipCount = hzbMipCount;
+        ClusterCullFlags flags = ClusterCullFlags::None;
+        if (settings.enableGPUCulling)
+        {
+            flags |= ClusterCullFlags::Frustum | ClusterCullFlags::NormalCone | ClusterCullFlags::Subpixel;
+            if (settings.enableHZBOcclusion && (shadedView != nullptr))
+            {
+                flags |= ClusterCullFlags::HZB;
+            }
+        }
+        passData.cullFlags = flags;
+        passData.isPass2 = true;
+    },
+        [](const RDGPassExecutionContext& ctx, const ClusterCullPassData& passData) -> void
+    {
+        if (passData.view == nullptr || passData.instanceCount == 0u || !passData.meshlets.isValid() ||
+            !passData.pipeline.isValid() || passData.resources.pipelines == nullptr ||
+            passData.resources.shaders == nullptr)
+        {
+            return;
+        }
+        gp::rhi::pipeline::ComputePipelineState* const pipeline =
+            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
+        gp::rhi::shader::ComputeShader* const shader =
+            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
+        if (pipeline == nullptr || shader == nullptr)
+        {
+            return;
+        }
+
+        ClusterCullParams globals{};
+        std::memcpy(globals.viewProj, passData.unjitteredViewProj, sizeof(globals.viewProj));
+        std::memcpy(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
+        extractFrustumPlanes(passData.unjitteredViewProj, globals.frustumPlanes);
+        globals.cameraPosition[0] = passData.cameraPosition[0];
+        globals.cameraPosition[1] = passData.cameraPosition[1];
+        globals.cameraPosition[2] = passData.cameraPosition[2];
+        globals.viewportSize[0] = static_cast<gp::Float32>(passData.viewportWidth);
+        globals.viewportSize[1] = static_cast<gp::Float32>(passData.viewportHeight);
+        globals.viewportSize[2] = static_cast<gp::Float32>(passData.hzbWidth);
+        globals.viewportSize[3] = static_cast<gp::Float32>(passData.hzbHeight);
+        globals.cullFlags[0] = static_cast<gp::UInt32>(passData.cullFlags);
+        globals.cullFlags[1] = (passData.hzbMipCount > 0u) ? (passData.hzbMipCount - 1u) : 0u;
+        globals.cullFlags[2] = passData.maxVisibleClusters;
+        globals.cullFlags[3] = 1u;
+
+        ctx.cmdList.setComputePipelineState(pipeline);
+        gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
+        params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
+        params.setShaderTexture(1u, ctx.resources.getTexture(passData.hzb));
+        params.setShaderSampler(2u, passData.pointClampSampler);
+        params.setShaderResourceViewParameter(3u, ctx.resources.getSRV(passData.visibleInstanceArgs));
+        params.setShaderResourceViewParameter(4u, ctx.resources.getSRV(passData.instanceCounts));
+        params.setShaderResourceViewParameter(5u, ctx.resources.getSRV(passData.instanceData));
+        params.setShaderResourceViewParameter(6u, ctx.resources.getSRV(passData.worldFromLocal));
+        params.setShaderResourceViewParameter(7u, ctx.resources.getSRV(passData.meshlets));
+        params.setShaderResourceViewParameter(8u, ctx.resources.getSRV(passData.meshletBounds));
+        params.setUAVParameter(9u, ctx.resources.getUAV(passData.visibleClusters));
+        params.setUAVParameter(10u, ctx.resources.getUAV(passData.clusterIndirectArgs));
+        params.setUAVParameter(11u, ctx.resources.getUAV(passData.disoccludedClusterArgs));
+        params.setUAVParameter(12u, ctx.resources.getUAV(passData.clusterIndirectCounts));
+        params.setUAVParameter(13u, ctx.resources.getUAV(passData.pass1OccludedClusters));
+        params.setUAVParameter(14u, ctx.resources.getUAV(passData.pass1OccludedClusterCount));
+        params.setUAVParameter(15u, ctx.resources.getUAV(passData.clusterStats));
+        ctx.cmdList.setBatchedShaderParameters(shader, params);
+        const gp::UInt32 occludedGroups = getGroupCount(passData.maxVisibleClusters, kClusterCullGroupSize);
+        const gp::UInt32 groupsX = (passData.instanceCount > occludedGroups) ? passData.instanceCount : occludedGroups;
+        ctx.cmdList.dispatchComputeShader(groupsX, 2u, 1u);
     }
     ));
 }
