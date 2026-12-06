@@ -50,6 +50,12 @@ enum class BufferVisualization : gp::UInt8
 
     /// @brief Directional sun shadow visibility across the four cascades.
     ShadowMask,
+
+    /// @brief Visibility Buffer per-cluster hash color (`ClusterID`).
+    ClusterID,
+
+    /// @brief Visibility Buffer per-triangle hash color (`TriangleID`).
+    TriangleID,
 };
 
 /// @brief Number of buffers `BufferVisualization::Overview` shows.
