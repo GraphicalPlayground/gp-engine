@@ -241,6 +241,10 @@ struct DeferredViewData
     ///        rasterization into `SceneTextures::visibilityBuffer`.
     bool useVisibilityBuffer{ false };
 
+    /// @brief True when HW + SW hybrid cluster rasterization (`MicropolyRaster.hlsl` + `VisBufferMerge.hlsl`) is
+    ///        active this frame (requires `useVisibilityBuffer`, `supportsBufferAtomicInt64`, and non-wireframe fill).
+    bool useSwRaster{ false };
+
     /// @brief Jittered view-projection of the raster passes.
     gp::Float32 jitteredViewProj[16]{};
 
@@ -348,6 +352,13 @@ struct CullingData
 
     /// @brief `ClusterCullStats` GPU atomic counters (8 `UInt32` entries).
     RDGBufferHandle clusterStats{};
+
+    /// @brief Compacted `VisibleCluster` slot indices routed to compute software rasterization (`RND-1101`).
+    RDGBufferHandle swClusterIndices{};
+
+    /// @brief Indirect compute dispatch args `{ swClusterCount, 1, 1 }` for `MicropolyRaster` (`RND-1101` /
+    /// `RND-1102`).
+    RDGBufferHandle swIndirectArgs{};
 
     /// @brief Allocated capacity of `visibleClusters`, `clusterIndirectArgs`, and `pass1OccludedClusters`.
     gp::UInt32 maxVisibleClusters{ kDefaultMaxVisibleClusters };
