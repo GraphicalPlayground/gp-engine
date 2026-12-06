@@ -48,6 +48,8 @@ enum class BufferUsageFlags : gp::UInt32
     ReservedResource = 1u << 22,
     /// @brief Exposes a 64-bit GPU virtual address (`Buffer::getDeviceAddress()`) for shader Buffer Device Address.
     ShaderDeviceAddress = 1u << 23,
+    /// @brief Shader Binding Table storage (`VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR`).
+    ShaderBindingTable = 1u << 24,
 
     AnyDynamic = (1u << 1) | (1u << 2)
 };
