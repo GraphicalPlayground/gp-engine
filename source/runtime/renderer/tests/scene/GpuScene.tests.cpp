@@ -153,9 +153,20 @@ TEST_F(GpuSceneTest, FirstSyncPacksMeshMaterialAndTransform)
     EXPECT_FLOAT_EQ(instance.prevWorldFromLocal.rows[0][3], 2.0f);   // New instance: no motion.
     EXPECT_FLOAT_EQ(instance.bounds[0], 2.0f);
     EXPECT_FLOAT_EQ(instance.bounds[3], 6.0f);                       // Mesh radius 2, scaled by 3.
-    EXPECT_FLOAT_EQ(instance.material.baseColorFactor[1], 0.25f);
-    EXPECT_FLOAT_EQ(instance.material.materialParams[1], 0.5f);
+    EXPECT_EQ(instance.instanceData.materialIndex, resources.getMaterialIndex(material));
+    EXPECT_EQ(records[0].instance.instanceData.materialIndex, instance.instanceData.materialIndex);
+    EXPECT_FLOAT_EQ(instance.instanceData.uv0ScaleBias[0], 1.0f);
+    EXPECT_FLOAT_EQ(instance.instanceData.uv0ScaleBias[1], 1.0f);
     EXPECT_EQ(gpuScene.getDirtyCount(), 0u);
+
+    ASSERT_TRUE(gpuScene.hasDirtyMaterials());
+    ASSERT_GT(gpuScene.getMaterialCount(), instance.instanceData.materialIndex);
+    std::vector<GpuMaterial> materials(gpuScene.getMaterialCount());
+    gpuScene.writeMaterialTable(materials.data());
+    EXPECT_FALSE(gpuScene.hasDirtyMaterials());
+    const GpuMaterial& packed = materials[instance.instanceData.materialIndex];
+    EXPECT_FLOAT_EQ(packed.baseColorFactor[1], 0.25f);
+    EXPECT_FLOAT_EQ(packed.materialParams[1], 0.5f);
 }
 
 TEST_F(GpuSceneTest, OnlyChangedInstancesAreUploaded)
@@ -220,12 +231,55 @@ TEST_F(GpuSceneTest, UnsupportedMeshesAndMaterialsFallBack)
     gpuScene.sync(scene, resources);
     const std::vector<GpuSceneUploadRecord> records = takeRecords(gpuScene);
     ASSERT_EQ(records.size(), 2u);
+    ASSERT_GE(gpuScene.getMaterialCount(), 1u);
     const MaterialDesc& defaultMaterial = resources.getMaterial(resources.getDefaultMaterial());
+    EXPECT_FLOAT_EQ(gpuScene.getMaterial(0u).materialParams[1], defaultMaterial.roughnessFactor);
     for (const GpuSceneUploadRecord& record: records)
     {
         EXPECT_EQ(record.instance.instanceData.indexCount, 0u);   // Drawn as nothing.
-        EXPECT_FLOAT_EQ(record.instance.material.materialParams[1], defaultMaterial.roughnessFactor);
+        EXPECT_EQ(record.instance.instanceData.materialIndex, 0u);
     }
+}
+
+TEST_F(GpuSceneTest, MaterialTableSyncsOnlyWhenMaterialsOrTexturesChange)
+{
+    GpuResourceManager resources(makeTestPoolDesc());
+    const TriangleMesh triangle(rendercore::IndexFormat::UInt32);
+    const MeshHandle mesh = resources.createMesh(triangle.desc);
+    MaterialDesc matDesc{};
+    matDesc.transmissionFactor = 0.4f;
+    matDesc.ior = 1.33f;
+    const MaterialHandle material = resources.createMaterial(matDesc);
+
+    RenderScene scene{};
+    static_cast<void>(scene.addInstance(makeInstance(mesh, 0.0f, gp::ConstVectorView<MaterialHandle>(&material, 1u))));
+
+    GpuScene gpuScene{};
+    gpuScene.sync(scene, resources);
+    static_cast<void>(takeRecords(gpuScene));
+    ASSERT_TRUE(gpuScene.hasDirtyMaterials());
+    std::vector<GpuMaterial> table(gpuScene.getMaterialCount());
+    gpuScene.writeMaterialTable(table.data());
+    EXPECT_FALSE(gpuScene.hasDirtyMaterials());
+
+    // Steady-state frame: neither instances nor materials are dirty.
+    gpuScene.sync(scene, resources);
+    EXPECT_EQ(gpuScene.getDirtyCount(), 0u);
+    EXPECT_FALSE(gpuScene.hasDirtyMaterials());
+
+    // Updating a material dirties only the material table, NOT the referencing instance.
+    matDesc.clearcoatFactor = 0.75f;
+    ASSERT_TRUE(resources.updateMaterial(material, matDesc));
+    gpuScene.sync(scene, resources);
+    EXPECT_EQ(gpuScene.getDirtyCount(), 0u);
+    EXPECT_TRUE(gpuScene.hasDirtyMaterials());
+
+    table.resize(gpuScene.getMaterialCount());
+    gpuScene.writeMaterialTable(table.data());
+    const UInt32 matIdx = resources.getMaterialIndex(material);
+    EXPECT_FLOAT_EQ(table[matIdx].transmissionClearcoat[0], 0.4f);
+    EXPECT_FLOAT_EQ(table[matIdx].transmissionClearcoat[1], 1.33f);
+    EXPECT_FLOAT_EQ(table[matIdx].transmissionClearcoat[2], 0.75f);
 }
 
 }   // namespace gp::renderer::tests
