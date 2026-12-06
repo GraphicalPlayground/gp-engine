@@ -2,6 +2,7 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "geometry/ClusterDag.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "geometry/Meshlet.hpp"
 #include "geometry/VertexStreams.hpp"
@@ -383,6 +384,138 @@ TEST(LayoutsTextureTest, MipTailStartsAtFirstMipBelow64KiB)
     TextureLayoutHeader truncated = bc7;
     truncated.mipCount = 2u;
     EXPECT_EQ(computeFirstTailMip(truncated), 2u);
+}
+
+TEST(LayoutsClusterDagTest, ClusterGroupGoldenBytes)
+{
+    ClusterGroup group{};
+    group.boundsCenter = math::Vector3<Float32>{ 1.0f, 2.0f, 3.0f };
+    group.boundsRadius = 4.0f;
+    group.parentBoundsCenter = math::Vector3<Float32>{ 1.5f, 2.5f, 3.5f };
+    group.parentBoundsRadius = 6.0f;
+    group.clusterError = 0.05f;
+    group.parentError = 0.25f;
+    group.firstCluster = 12u;
+    group.clusterCount = 6u;
+    group.lodLevel = 2u;
+
+    GoldenBytes()
+        .f32(1.0f)
+        .f32(2.0f)
+        .f32(3.0f)
+        .f32(4.0f)
+        .f32(1.5f)
+        .f32(2.5f)
+        .f32(3.5f)
+        .f32(6.0f)
+        .f32(0.05f)
+        .f32(0.25f)
+        .u32(12u)
+        .u16(6u)
+        .u16(2u)
+        .expectMatches(group);
+    EXPECT_TRUE(isClusterErrorMonotonic(group));
+}
+
+TEST(LayoutsClusterDagTest, ClusterHierarchyNodeGoldenBytes)
+{
+    ClusterHierarchyNode node{};
+    node.boundsCenter = math::Vector3<Float32>{ -1.0f, 0.5f, 2.0f };
+    node.boundsRadius = 10.0f;
+    node.maxParentError = 1.5f;
+    node.minClusterError = 0.125f;
+    node.childOffset = 32u;
+    node.childCount = 4u;
+    node.flags = ClusterHierarchyNodeFlags::Leaf;
+
+    GoldenBytes()
+        .f32(-1.0f)
+        .f32(0.5f)
+        .f32(2.0f)
+        .f32(10.0f)
+        .f32(1.5f)
+        .f32(0.125f)
+        .u32(32u)
+        .u16(4u)
+        .u16(static_cast<UInt16>(ClusterHierarchyNodeFlags::Leaf))
+        .expectMatches(node);
+    EXPECT_NE(node.flags & ClusterHierarchyNodeFlags::Leaf, ClusterHierarchyNodeFlags::None);
+}
+
+TEST(LayoutsClusterDagTest, ClusterDagHeaderGoldenBytes)
+{
+    ClusterDagHeader header{};
+    header.nodeCount = 17u;
+    header.groupCount = 64u;
+    header.clusterCount = 256u;
+    header.maxLodLevel = 4u;
+    header.rootNodeIndex = 0u;
+    header.rootGroupIndex = 63u;
+
+    GoldenBytes().u32(17u).u32(64u).u32(256u).u32(4u).u32(0u).u32(63u).u32(0u).u32(0u).expectMatches(header);
+}
+
+TEST(LayoutsClusterDagTest, ClusterPositionQuantizationRoundTripAndSharedGridParity)
+{
+    const math::Vector3<Float32> aabbMin{ -2.0f, 0.5f, -1.0f };
+    const math::Vector3<Float32> aabbMax{ 2.0f, 3.5f, 1.0f };
+    const ClusterPositionQuantization quant = computeClusterPositionQuantization(aabbMin, aabbMax);
+    EXPECT_GT(quant.stepSize, 0.0f);
+
+    GoldenBytes().f32(quant.origin.x).f32(quant.origin.y).f32(quant.origin.z).f32(quant.stepSize).expectMatches(quant);
+
+    const math::Vector3<Float32> sample{ 0.37f, 2.13f, -0.42f };
+    const QuantizedClusterPosition packed = packClusterPosition(sample, quant);
+    GoldenBytes().u32(packed.packed).expectMatches(packed);
+
+    const math::Vector3<Float32> decoded = unpackClusterPosition(packed, quant);
+    const Float32 maxErr = 0.5f * quant.stepSize + 1e-5f;
+    EXPECT_NEAR(decoded.x, sample.x, maxErr);
+    EXPECT_NEAR(decoded.y, sample.y, maxErr);
+    EXPECT_NEAR(decoded.z, sample.z, maxErr);
+
+    // Adjacent clusters sharing a power-of-two stepSize with snapped origins reconstruct bit-identical border vertices.
+    const Float32 sharedStep = 1.0f / 256.0f;
+    const ClusterPositionQuantization clusterA{
+        math::Vector3<Float32>{ 0.0f, 0.0f, 0.0f },
+        sharedStep
+    };
+    const ClusterPositionQuantization clusterB{
+        math::Vector3<Float32>{ 100.0f * sharedStep, 50.0f * sharedStep, 25.0f * sharedStep },
+        sharedStep
+    };
+    const math::Vector3<Float32> borderVertex{ 123.0f * sharedStep, 77.0f * sharedStep, 40.0f * sharedStep };
+    const math::Vector3<Float32> decA = unpackClusterPosition(packClusterPosition(borderVertex, clusterA), clusterA);
+    const math::Vector3<Float32> decB = unpackClusterPosition(packClusterPosition(borderVertex, clusterB), clusterB);
+    EXPECT_FLOAT_EQ(decA.x, decB.x);
+    EXPECT_FLOAT_EQ(decA.y, decB.y);
+    EXPECT_FLOAT_EQ(decA.z, decB.z);
+
+    // Degenerate zero-extent cluster decodes cleanly to origin.
+    const ClusterPositionQuantization pointQuant = computeClusterPositionQuantization(aabbMin, aabbMin);
+    EXPECT_FLOAT_EQ(pointQuant.stepSize, 0.0f);
+    const math::Vector3<Float32> pointDec = unpackClusterPosition(packClusterPosition(aabbMin, pointQuant), pointQuant);
+    EXPECT_FLOAT_EQ(pointDec.x, aabbMin.x);
+    EXPECT_FLOAT_EQ(pointDec.y, aabbMin.y);
+    EXPECT_FLOAT_EQ(pointDec.z, aabbMin.z);
+}
+
+TEST(LayoutsClusterDagTest, MonotonicErrorAndScreenSpaceProjection)
+{
+    EXPECT_FLOAT_EQ(makeMonotonicParentError(0.02f, 0.05f), 0.05f);
+    EXPECT_FLOAT_EQ(makeMonotonicParentError(0.08f, 0.05f), 0.08f);
+    EXPECT_FLOAT_EQ(makeMonotonicParentError(-1.0f, -2.0f), 0.0f);
+
+    ClusterGroup invalidGroup{};
+    invalidGroup.clusterError = 0.5f;
+    invalidGroup.parentError = 0.25f;
+    EXPECT_FALSE(isClusterErrorMonotonic(invalidGroup));
+
+    // Screen-space projection: leaf error = 0, root error = FLT_MAX, camera inside sphere -> FLT_MAX.
+    EXPECT_FLOAT_EQ(computeProjectedClusterError(0.0f, 10.0f, 500.0f), 0.0f);
+    EXPECT_FLOAT_EQ(computeProjectedClusterError(kClusterDagInfiniteError, 10.0f, 500.0f), kClusterDagInfiniteError);
+    EXPECT_FLOAT_EQ(computeProjectedClusterError(0.1f, 0.0f, 500.0f), kClusterDagInfiniteError);
+    EXPECT_FLOAT_EQ(computeProjectedClusterError(0.02f, 10.0f, 500.0f), 1.0f);
 }
 
 }   // namespace gp::rendercore::tests
