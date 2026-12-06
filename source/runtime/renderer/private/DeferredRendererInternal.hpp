@@ -141,8 +141,8 @@ struct ShadedView
     const GpuScene* gpuScene{ nullptr };              ///< The renderer's GPU Scene.
 };
 
-/// @brief Vertex- and pixel-stage views of a scene raster pass: GPU Scene buffers, global material table, and split
-///        vertex streams.
+/// @brief Vertex- and pixel-stage views of a scene raster pass: GPU Scene buffers, global material table, split
+///        vertex streams, and optional cluster rasterization streams (`RND-805`).
 struct SceneGeometryViews
 {
     RDGSRVHandle materialTable{};        ///< Structured `GpuMaterial` table (read by pixel stages).
@@ -152,12 +152,24 @@ struct SceneGeometryViews
     RDGSRVHandle tangentFrames{};        ///< Raw `TangentFrame` stream.
     RDGSRVHandle uv0{};                  ///< Raw `UV0` stream.
     RDGSRVHandle instanceData{};         ///< Structured `SceneInstanceData` (stream offsets + material index).
+    RDGSRVHandle meshlets{};             ///< Structured `Meshlet` descriptors (cluster path).
+    RDGSRVHandle meshletVertices{};      ///< Raw `UInt32` meshlet vertex remap (cluster path).
+    RDGSRVHandle meshletTriangles{};     ///< Raw `UInt8` packed local triangles (cluster path).
+    RDGSRVHandle visibleClusters{};      ///< Structured `VisibleCluster` compacted table (cluster path).
+    RDGSRVHandle drawClusterArgs{};      ///< Structured `DrawIndirectParameters` table (mesh shader path).
 
     /// @brief Returns true when every view exists (false on frames without a shaded view).
     [[nodiscard]] bool isValid() const noexcept
     {
         return materialTable.isValid() && worldFromLocal.isValid() && prevWorldFromLocal.isValid() &&
                positions.isValid() && tangentFrames.isValid() && uv0.isValid() && instanceData.isValid();
+    }
+
+    /// @brief Returns true when every cluster rasterization view exists.
+    [[nodiscard]] bool isClusterValid() const noexcept
+    {
+        return isValid() && meshlets.isValid() && meshletVertices.isValid() && meshletTriangles.isValid() &&
+               visibleClusters.isValid();
     }
 };
 
@@ -179,6 +191,8 @@ struct GeometryPassData
     gp::UInt32 indirectViewStride{ 1u };
     gp::UInt32 width{ 0u };
     gp::UInt32 height{ 0u };
+    bool useClusterPath{ false };
+    bool useMeshShader{ false };
 };
 
 /// @brief Per-frame view contract published by `addFrameSetup`, read by every other stage.
@@ -217,6 +231,10 @@ struct DeferredViewData
 
     /// @brief True when an RDG texture inspect was requested (and its shader exists).
     bool hasDebugInspectRequest{ false };
+
+    /// @brief True when `r.Cluster.UseMeshShaders` (or settings) requests `VK_EXT_mesh_shader` cluster rasterization
+    ///        and the active RHI supports mesh shaders.
+    bool useClusterMeshShaders{ false };
 
     /// @brief Jittered view-projection of the raster passes.
     gp::Float32 jitteredViewProj[16]{};
@@ -295,6 +313,39 @@ struct CullingData
     RDGBufferHandle positions{};
     RDGBufferHandle tangentFrames{};
     RDGBufferHandle uv0{};
+
+    /// @brief `GeometryPool` meshlet descriptors, bounds, vertex remap, and local triangles imported for cluster
+    /// passes.
+    RDGBufferHandle meshlets{};
+    RDGBufferHandle meshletBounds{};
+    RDGBufferHandle meshletVertices{};
+    RDGBufferHandle meshletTriangles{};
+    gp::UInt32 meshletCapacity{ 0u };
+    bool allInstancesHaveMeshlets{ false };
+
+    /// @brief Compacted `VisibleCluster` records emitted by `ClusterCull` (Pass 1 + Pass 2).
+    RDGBufferHandle visibleClusters{};
+
+    /// @brief Compacted `DrawIndirectParameters` for all visible clusters (`kClusterCullCountSlotVisible`).
+    RDGBufferHandle clusterIndirectArgs{};
+
+    /// @brief Compacted `DrawIndirectParameters` for Pass 2 disoccluded clusters (`kClusterCullCountSlotDisoccluded`).
+    RDGBufferHandle disoccludedClusterArgs{};
+
+    /// @brief `UInt32` atomic cluster counts (`kClusterCullCountSlotCount` entries) for `drawIndirectCount`.
+    RDGBufferHandle clusterIndirectCounts{};
+
+    /// @brief `OccludedClusterRecord` list written by Pass 1 `ClusterCull` and re-tested by `ClusterCullPass2`.
+    RDGBufferHandle pass1OccludedClusters{};
+
+    /// @brief Single `UInt32` atomic count of Pass-1-occluded clusters.
+    RDGBufferHandle pass1OccludedClusterCount{};
+
+    /// @brief `ClusterCullStats` GPU atomic counters (8 `UInt32` entries).
+    RDGBufferHandle clusterStats{};
+
+    /// @brief Allocated capacity of `visibleClusters`, `clusterIndirectArgs`, and `pass1OccludedClusters`.
+    gp::UInt32 maxVisibleClusters{ kDefaultMaxVisibleClusters };
 };
 
 /// @brief Returns the number of draws a frame renders: one per GPU Scene instance.
