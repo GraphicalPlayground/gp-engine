@@ -449,3 +449,87 @@ PackedTransform3x4 loadPackedTransformBda(uint64_t transformBufferAddress, uint 
     return result;
 }
 #endif
+
+// Virtual Geometry Streaming Page layouts (RC-1201, mirroring `geometry/ClusterPage.hpp`).
+#define GP_CLUSTER_PAGE_MIN_BYTES (64u * 1024u)
+#define GP_CLUSTER_PAGE_MAX_BYTES (128u * 1024u)
+#define GP_CLUSTER_PAGE_ROOT_INDEX 0u
+#define GP_CLUSTER_PAGE_INVALID_INDEX 0xFFFFFFFFu
+#define GP_CLUSTER_PAGE_FLAG_ROOT (1u << 0u)
+#define GP_CLUSTER_PAGE_FLAG_STREAMING (1u << 1u)
+
+/// Mirrors `gp::rendercore::ClusterPageHeader` (48 bytes).
+struct ClusterPageHeader
+{
+    uint pageIndex;
+    uint clusterCount;
+    uint vertexCount;
+    uint triangleBytes;
+    uint clusterTableOffset;
+    uint boundsTableOffset;
+    uint quantTableOffset;
+    uint positionStreamOffset;
+    uint triangleStreamOffset;
+    uint payloadBytes;
+    uint flags;
+    uint reserved;
+};
+
+/// Mirrors `gp::rendercore::ClusterPageDirectoryEntry` (32 bytes).
+struct ClusterPageDirectoryEntry
+{
+    uint byteOffset;
+    uint byteSize;
+    uint firstCluster;
+    uint clusterCount;
+    uint groupOffset;
+    uint groupCount;
+    uint lodMinMax;   // Low 16 bits: minLodLevel; high 16 bits: maxLodLevel.
+    uint flags;
+};
+
+/// Mirrors `gp::rendercore::ClusterPageFixupEntry` (16 bytes).
+struct ClusterPageFixupEntry
+{
+    uint pageIndex;
+    uint localClusterIndex;
+    uint groupIndex;
+    uint parentPageIndex;
+};
+
+/// Mirrors `gp::rendercore::ClusterPagesChunkHeader` (32 bytes).
+struct ClusterPagesChunkHeader
+{
+    uint pageCount;
+    uint rootPageCount;
+    uint clusterCount;
+    uint groupCount;
+    uint maxPageBytes;
+    uint directoryByteOffset;
+    uint fixupByteOffset;
+    uint pagesByteOffset;
+};
+
+#if defined(__spirv__)
+/// Loads a `ClusterPageHeader` (48 B) from the start of a resident page via Buffer Device Address.
+ClusterPageHeader loadClusterPageHeaderBda(uint64_t pageBaseAddress)
+{
+    const uint4 w0 = bdaLoadUint4(pageBaseAddress);
+    const uint4 w1 = bdaLoadUint4(bdaOffset(pageBaseAddress, uint64_t(16)));
+    const uint4 w2 = bdaLoadUint4(bdaOffset(pageBaseAddress, uint64_t(32)));
+    ClusterPageHeader result;
+    result.pageIndex = w0.x;
+    result.clusterCount = w0.y;
+    result.vertexCount = w0.z;
+    result.triangleBytes = w0.w;
+    result.clusterTableOffset = w1.x;
+    result.boundsTableOffset = w1.y;
+    result.quantTableOffset = w1.z;
+    result.positionStreamOffset = w1.w;
+    result.triangleStreamOffset = w2.x;
+    result.payloadBytes = w2.y;
+    result.flags = w2.z;
+    result.reserved = w2.w;
+    return result;
+}
+#endif
