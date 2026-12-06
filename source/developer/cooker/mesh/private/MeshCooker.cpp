@@ -318,6 +318,10 @@ void emitLod(
     streams.indices.append(lodIndices.data(), lodIndices.size());
     streams.maxLodVertexCount = std::max(streams.maxLodVertexCount, lod.vertexCount);
 
+    const bool isLeafLod = streams.lods.isEmpty();
+    const rendercore::MeshletFlags baseClusterFlags =
+        isLeafLod ? rendercore::MeshletFlags::LeafCluster : rendercore::MeshletFlags::None;
+
     const Float32* const lodPositions = &lodVertices[0].position.x;
     gp::Vector<meshopt_Meshlet> meshlets{};
     gp::Vector<UInt32> meshletVertices{};
@@ -370,8 +374,10 @@ void emitLod(
             rendercore::Meshlet meshlet{};
             meshlet.vertexOffset = static_cast<UInt32>(streams.meshletVertices.size());
             meshlet.triangleOffset = static_cast<UInt32>(streams.meshletTriangles.size());
-            meshlet.vertexCount = source.vertex_count;
-            meshlet.triangleCount = source.triangle_count;
+            meshlet.vertexCount = static_cast<UInt8>(source.vertex_count);
+            meshlet.triangleCount = static_cast<UInt8>(source.triangle_count);
+            meshlet.flags = baseClusterFlags;
+            meshlet.materialSlot = section.materialSlot;
             streams.meshlets.pushBack(meshlet);
 
             rendercore::MeshletBounds culling{};
