@@ -55,12 +55,13 @@ struct SceneScatterUploadGlobals
     gp::UInt32 scatterParams[4];   ///< x: record count.
 };
 
-/// @brief Pass data of the GPU Scene + material table upload copy.
+/// @brief Pass data of the GPU Scene + material table upload and indirect draw-count clear.
 struct SceneUploadPassData
 {
     GpuScene* scene{ nullptr };
     RDGBufferHandle upload{};
     RDGBufferHandle materialTable{};
+    RDGBufferHandle indirectCounts{};
     gp::UInt32 recordCount{ 0u };
     gp::UInt32 materialCount{ 0u };
 };
@@ -89,9 +90,11 @@ struct InstanceCullPassData
     gp::rhi::pipeline::SamplerState* pointClampSampler{ nullptr };
     RDGTextureHandle prevHzb{};
     RDGUAVHandle indirectArgs{};
+    RDGUAVHandle indirectCounts{};
     RDGSRVHandle bounds{};
     RDGSRVHandle instanceData{};
     gp::UInt32 instanceCount{ 0u };
+    gp::UInt32 indirectViewStride{ 1u };
     gp::UInt32 hzbWidth{ 16u };
     gp::UInt32 hzbHeight{ 16u };
     bool enableFrustum{ true };
@@ -192,13 +195,39 @@ void DeferredRenderer::addCullingPasses(
         }
     }
 
-    constexpr gp::UInt32 kIndirectArgCount = (1u + kShadowCascadeCount) * kMaxCulledDraws;
+    // GPU Scene: mirror the host's scene (via dirty ranges, auto-growing past 4096), then size indirect buffers.
+    GpuScene& gpuScene = *renderer.m_gpuScene;
+    const bool hasGpuScene = gpuScene.initialize();
+    if (hasGpuScene && shadedView != nullptr)
+    {
+        gpuScene.sync(*shadedView->scene, *shadedView->resources);
+    }
+    const gp::UInt32 instanceCount = (hasGpuScene && shadedView != nullptr) ? gpuScene.getInstanceCount() : 0u;
+    const gp::UInt32 recordCount = hasGpuScene ? gpuScene.getDirtyCount() : 0u;
+    const gp::UInt32 materialUploadCount =
+        (hasGpuScene && gpuScene.hasDirtyMaterials()) ? gpuScene.getMaterialCount() : 0u;
+    const gp::UInt32 gpuSceneCapacity = hasGpuScene ? gpuScene.getCapacity() : GpuScene::kInitialCapacity;
+    const gp::UInt32 materialTableCapacity =
+        hasGpuScene ? gpuScene.getMaterialCapacity() : GpuScene::kInitialMaterialCapacity;
+
+    constexpr gp::UInt32 kCullViewCount = 1u + kShadowCascadeCount;
+    const gp::UInt32 indirectViewStride = (instanceCount > 0u) ? instanceCount : 1u;
+    const gp::UInt32 indirectArgCount = kCullViewCount * indirectViewStride;
     constexpr gp::UInt32 kIndirectArgStride =
         static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndexedIndirectParameters));
     const RDGBufferHandle indirectDrawArgs = builder.createBuffer(
         "IndirectDrawArgs",
         gp::rhi::resource::BufferCreateDesc::create(
-            "IndirectDrawArgs", kIndirectArgCount * kIndirectArgStride, kIndirectArgStride, kIndirectRW
+            "IndirectDrawArgs", indirectArgCount * kIndirectArgStride, kIndirectArgStride, kIndirectRW
+        )
+    );
+    const RDGBufferHandle indirectDrawCounts = builder.createBuffer(
+        "IndirectDrawCounts",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "IndirectDrawCounts",
+            kCullViewCount * static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            gp::rhi::resource::BufferUsageFlags::Static | kIndirectRW
         )
     );
 
@@ -225,23 +254,16 @@ void DeferredRenderer::addCullingPasses(
         );
     }
 
-    // GPU Scene: mirror the host's scene, then scatter the changed instances into the persistent buffers.
-    GpuScene& gpuScene = *renderer.m_gpuScene;
-    const bool hasGpuScene = gpuScene.initialize();
-    if (hasGpuScene && shadedView != nullptr)
-    {
-        gpuScene.sync(*shadedView->scene, *shadedView->resources);
-    }
-    const gp::UInt32 instanceCount = (hasGpuScene && shadedView != nullptr) ? gpuScene.getInstanceCount() : 0u;
-    const gp::UInt32 recordCount = hasGpuScene ? gpuScene.getDirtyCount() : 0u;
-    const gp::UInt32 materialUploadCount =
-        (hasGpuScene && gpuScene.hasDirtyMaterials()) ? gpuScene.getMaterialCount() : 0u;
-
     CullingData& culling = builder.getBlackboard().create<CullingData>();
     culling.indirectDrawArgs = indirectDrawArgs;
+    culling.indirectDrawCounts = indirectDrawCounts;
+    culling.indirectViewStride = indirectViewStride;
+    culling.gpuSceneCapacity = gpuSceneCapacity;
+    culling.materialTableCapacity = materialTableCapacity;
     if (hasGpuScene)
     {
         const bool isNew = gpuScene.consumeIsNew();
+        const bool isMaterialTableNew = gpuScene.consumeIsMaterialTableNew();
         for (gp::UInt32 i = 0u; i < static_cast<gp::UInt32>(GpuSceneBuffer::Count); ++i)
         {
             const GpuSceneBuffer buffer = static_cast<GpuSceneBuffer>(i);
@@ -258,7 +280,7 @@ void DeferredRenderer::addCullingPasses(
         culling.materialTable = builder.importExternalBuffer(
             "GpuMaterialTable",
             gpuScene.getMaterialTableBuffer(),
-            isNew ? ResourceAccess::Discard : ResourceAccess::SRVGraphicsPixel,
+            isMaterialTableNew ? ResourceAccess::Discard : ResourceAccess::SRVGraphicsPixel,
             ResourceAccess::SRVGraphicsPixel
         );
         const RDGBufferHandle upload = builder.importExternalBuffer(
@@ -268,25 +290,42 @@ void DeferredRenderer::addCullingPasses(
             ResourceAccess::SRVCompute
         );
 
-        // Wave 0: dirty instances -> upload buffer, and dirty GPU material table -> material buffer (copy pass).
+        // Wave 0: dirty instances -> upload buffer, dirty GPU material table -> material buffer, zero indirect counts.
         const RDGBufferHandle materialTable = culling.materialTable;
         static_cast<void>(builder.addPass<SceneUploadPassData>(
             "SceneUpload",
             RDGPassFlags::Copy,
-            [&gpuScene, upload, materialTable, recordCount, materialUploadCount](
+            [&gpuScene, upload, materialTable, indirectDrawCounts, recordCount, materialUploadCount](
                 RDGPassBuilder& passBuilder, SceneUploadPassData& passData
             ) -> void
         {
             static_cast<void>(passBuilder.writeBuffer(upload, ResourceAccess::CopyDest));
             static_cast<void>(passBuilder.writeBuffer(materialTable, ResourceAccess::CopyDest));
+            static_cast<void>(passBuilder.writeBuffer(indirectDrawCounts, ResourceAccess::CopyDest));
             passData.scene = &gpuScene;
             passData.upload = upload;
             passData.materialTable = materialTable;
+            passData.indirectCounts = indirectDrawCounts;
             passData.recordCount = recordCount;
             passData.materialCount = materialUploadCount;
         },
             [](const RDGPassExecutionContext& ctx, const SceneUploadPassData& passData) -> void
         {
+            if (gp::rhi::resource::Buffer* const countsBuffer = ctx.resources.getBuffer(passData.indirectCounts);
+                countsBuffer != nullptr)
+            {
+                constexpr gp::UInt32 kCountsBytes =
+                    (1u + DeferredRenderer::kShadowCascadeCount) * static_cast<gp::UInt32>(sizeof(gp::UInt32));
+                void* const mappedCounts = ctx.cmdList.lockBuffer(
+                    countsBuffer, 0u, kCountsBytes, gp::rhi::resource::ResourceLockMode::WriteOnly
+                );
+                if (mappedCounts != nullptr)
+                {
+                    std::memset(mappedCounts, 0, kCountsBytes);
+                    ctx.cmdList.unlockBuffer(countsBuffer);
+                }
+            }
+
             if (passData.recordCount > 0u)
             {
                 gp::rhi::resource::Buffer* const buffer = ctx.resources.getBuffer(passData.upload);
@@ -331,23 +370,21 @@ void DeferredRenderer::addCullingPasses(
         static_cast<void>(builder.addPass<SceneScatterUploadPassData>(
             "SceneScatterUpload",
             RDGPassFlags::Compute,
-            [&renderer, &passResources, &settings, &culling, upload, recordCount](
+            [&renderer, &passResources, &settings, &culling, upload, recordCount, gpuSceneCapacity](
                 RDGPassBuilder& passBuilder, SceneScatterUploadPassData& passData
             ) -> void
         {
             static_cast<void>(passBuilder.readBuffer(upload, ResourceAccess::SRVCompute));
             passData.records = passBuilder.createSRV(
                 upload,
-                makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(GpuSceneUploadRecord)), GpuScene::kCapacity)
+                makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(GpuSceneUploadRecord)), gpuSceneCapacity)
             );
             for (gp::UInt32 i = 0u; i < static_cast<gp::UInt32>(GpuSceneBuffer::Count); ++i)
             {
                 static_cast<void>(passBuilder.writeBuffer(culling.gpuScene[i], ResourceAccess::UAVCompute));
                 passData.targets[i] = passBuilder.createUAV(
                     culling.gpuScene[i],
-                    makeStructuredBufferUAVDesc(
-                        GpuScene::getStride(static_cast<GpuSceneBuffer>(i)), GpuScene::kCapacity
-                    )
+                    makeStructuredBufferUAVDesc(GpuScene::getStride(static_cast<GpuSceneBuffer>(i)), gpuSceneCapacity)
                 );
             }
             passData.resources = passResources;
@@ -387,7 +424,7 @@ void DeferredRenderer::addCullingPasses(
         ));
     }
 
-    // Wave 2: InstanceCull (Async), feeding the shadow, depth, G-buffer, and velocity passes.
+    // Wave 2: InstanceCull (Async), feeding compacted indirect draw args + counts to shadow, depth, G-buffer, velocity.
     static_cast<void>(builder.addPass<InstanceCullPassData>(
         "InstanceCull",
         RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
@@ -396,10 +433,14 @@ void DeferredRenderer::addCullingPasses(
          &culling,
          shadedView,
          instanceCount,
+         gpuSceneCapacity,
+         indirectViewStride,
+         indirectArgCount,
          &prevUnjitteredVP,
          &cascadeVP,
          hzbHistoryPrev,
          indirectDrawArgs,
+         indirectDrawCounts,
          hzbWidth,
          hzbHeight,
          hasValidHzbHistory,
@@ -407,6 +448,7 @@ void DeferredRenderer::addCullingPasses(
     {
         static_cast<void>(passBuilder.readTexture(hzbHistoryPrev, ResourceAccess::SRVCompute));
         static_cast<void>(passBuilder.writeBuffer(indirectDrawArgs, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(indirectDrawCounts, ResourceAccess::UAVCompute));
         const RDGBufferHandle bounds = culling.getGpuScene(GpuSceneBuffer::Bounds);
         const RDGBufferHandle instanceData = culling.getGpuScene(GpuSceneBuffer::InstanceData);
         if (bounds.isValid() && instanceData.isValid())
@@ -414,11 +456,11 @@ void DeferredRenderer::addCullingPasses(
             static_cast<void>(passBuilder.readBuffer(bounds, ResourceAccess::SRVCompute));
             static_cast<void>(passBuilder.readBuffer(instanceData, ResourceAccess::SRVCompute));
             passData.bounds = passBuilder.createSRV(
-                bounds, makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::Bounds), GpuScene::kCapacity)
+                bounds, makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::Bounds), gpuSceneCapacity)
             );
             passData.instanceData = passBuilder.createSRV(
                 instanceData,
-                makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::InstanceData), GpuScene::kCapacity)
+                makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::InstanceData), gpuSceneCapacity)
             );
             passData.instanceCount = instanceCount;
         }
@@ -435,7 +477,11 @@ void DeferredRenderer::addCullingPasses(
         passData.pointClampSampler = renderer.m_clampPointSampler.get();
         passData.prevHzb = hzbHistoryPrev;
         passData.indirectArgs =
-            passBuilder.createUAV(indirectDrawArgs, makeStructuredBufferUAVDesc(kIndirectArgStride, kIndirectArgCount));
+            passBuilder.createUAV(indirectDrawArgs, makeStructuredBufferUAVDesc(kIndirectArgStride, indirectArgCount));
+        passData.indirectCounts = passBuilder.createUAV(
+            indirectDrawCounts, makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kCullViewCount)
+        );
+        passData.indirectViewStride = indirectViewStride;
         passData.hzbWidth = hzbWidth;
         passData.hzbHeight = hzbHeight;
         passData.enableFrustum = settings.enableGPUCulling;
@@ -457,8 +503,7 @@ void DeferredRenderer::addCullingPasses(
             return;
         }
 
-        const gp::UInt32 drawCount =
-            (passData.instanceCount < kMaxCulledDraws) ? passData.instanceCount : kMaxCulledDraws;
+        const gp::UInt32 drawCount = passData.instanceCount;
         InstanceCullGlobals globals{};
         std::memcpy(globals.prevViewProj, passData.prevViewProj, sizeof(globals.prevViewProj));
         std::memcpy(globals.cascadeViewProj, passData.cascadeViewProj, sizeof(globals.cascadeViewProj));
@@ -469,6 +514,7 @@ void DeferredRenderer::addCullingPasses(
         globals.cullParams[3] = static_cast<gp::Float32>(kHzbMipCount - 1u);
         globals.hzbSize[0] = static_cast<gp::Float32>(passData.hzbWidth);
         globals.hzbSize[1] = static_cast<gp::Float32>(passData.hzbHeight);
+        globals.hzbSize[2] = static_cast<gp::Float32>(passData.indirectViewStride);
 
         ctx.cmdList.setComputePipelineState(pipeline);
         gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
@@ -478,6 +524,7 @@ void DeferredRenderer::addCullingPasses(
         params.setUAVParameter(3u, ctx.resources.getUAV(passData.indirectArgs));
         params.setShaderResourceViewParameter(4u, ctx.resources.getSRV(passData.bounds));
         params.setShaderResourceViewParameter(5u, ctx.resources.getSRV(passData.instanceData));
+        params.setUAVParameter(6u, ctx.resources.getUAV(passData.indirectCounts));
         ctx.cmdList.setBatchedShaderParameters(shader, params);
         ctx.cmdList.dispatchComputeShader(getGroupCount(drawCount, 64u), 1u, 1u);
     }
