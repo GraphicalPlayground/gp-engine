@@ -10,6 +10,7 @@
 #include "resources/TextureCreateDesc.hpp"
 #include "resources/TextureInitializer.hpp"
 #include "sync/SyncEnums.hpp"
+#include <cstring>
 #include <utility>
 
 namespace gp::renderer
@@ -178,10 +179,15 @@ GpuResourceManager::GpuResourceManager(const GeometryPoolDesc& geometryPoolDesc)
         desc.layout.usage = rendercore::TextureUsage::UI;
         desc.mips = gp::ConstVectorView<gp::ConstVectorView<UInt8>>(&mip, 1u);
         m_fallbackTextures[i] = createTexture(desc);
+        m_bindlessTable.setFallbackTexture(static_cast<FallbackTexture>(i), m_fallbackTextures[i]);
     }
 
     m_emptyMesh = m_meshes.insert(GpuMesh{});
-    m_defaultMaterial = m_materials.insert(MaterialDesc{});
+    MaterialRecord defaultRecord{};
+    defaultRecord.desc = MaterialDesc{};
+    defaultRecord.gpuSlot = allocateMaterialSlot();
+    m_defaultMaterial = m_materials.insert(defaultRecord);
+    ++m_materialRevision;
 }
 
 GpuResourceManager::~GpuResourceManager() noexcept = default;
@@ -279,7 +285,14 @@ TextureHandle GpuResourceManager::createTexture(const TextureUploadDesc& desc) n
         }
     }
     flushUploads();
-    return m_textures.insert(std::move(texture));
+    rhi::resource::Texture* const rawTexture = texture.texture.get();
+    const bool isResident = (texture.minResidentMip != kInvalidMipIndex);
+    const TextureHandle handle = m_textures.insert(std::move(texture));
+    if (handle.isValid() && isResident)
+    {
+        static_cast<void>(m_bindlessTable.registerTexture(handle, rawTexture));
+    }
+    return handle;
 }
 
 bool GpuResourceManager::uploadTextureMip(
@@ -298,13 +311,24 @@ bool GpuResourceManager::uploadTextureMip(
     {
         texture->minResidentMip = mipIndex;
     }
+    if (!m_bindlessTable.isRegistered(handle))
+    {
+        static_cast<void>(m_bindlessTable.registerTexture(handle, texture->texture.get()));
+    }
     return true;
 }
 
 MaterialHandle GpuResourceManager::createMaterial(const MaterialDesc& desc) noexcept
 {
-    // shortcut: CPU table only; the 64-byte GPU material table with bindless texture indices lands with RHI-701.
-    return m_materials.insert(desc);
+    MaterialRecord record{};
+    record.desc = desc;
+    record.gpuSlot = allocateMaterialSlot();
+    const MaterialHandle handle = m_materials.insert(record);
+    if (handle.isValid())
+    {
+        ++m_materialRevision;
+    }
+    return handle;
 }
 
 MeshHandle GpuResourceManager::createPlaceholderMesh() noexcept
@@ -480,6 +504,7 @@ UploadTicket GpuResourceManager::populateTexture(
 
     if (texture->texture.isValid())
     {
+        m_bindlessTable.unregisterTexture(handle);
         PendingRelease pending{};
         pending.retireFrame = m_frameIndex + rdg::kMaxFramesInFlight;
         pending.texture = std::move(texture->texture);
@@ -495,17 +520,18 @@ UploadTicket GpuResourceManager::populateTexture(
 
 MaterialHandle GpuResourceManager::createPlaceholderMaterial() noexcept
 {
-    return m_materials.insert(MaterialDesc{});
+    return createMaterial(MaterialDesc{});
 }
 
 bool GpuResourceManager::updateMaterial(const MaterialHandle handle, const MaterialDesc& desc) noexcept
 {
-    MaterialDesc* const material = m_materials.get(handle);
-    if (material == nullptr || handle == m_defaultMaterial)
+    MaterialRecord* const record = m_materials.get(handle);
+    if (record == nullptr || handle == m_defaultMaterial)
     {
         return false;
     }
-    *material = desc;
+    record->desc = desc;
+    ++m_materialRevision;
     return true;
 }
 
@@ -530,6 +556,7 @@ void GpuResourceManager::release(const TextureHandle handle) noexcept
     {
         return;
     }
+    m_bindlessTable.unregisterTexture(handle);
     PendingRelease pending{};
     pending.retireFrame = m_frameIndex + rdg::kMaxFramesInFlight;
     pending.texture = std::move(texture->texture);
@@ -539,16 +566,23 @@ void GpuResourceManager::release(const TextureHandle handle) noexcept
 
 void GpuResourceManager::release(const MaterialHandle handle) noexcept
 {
-    // A material is CPU data read while recording: nothing on the GPU references it yet, so it goes at once.
-    if (handle != m_defaultMaterial)
+    MaterialRecord* const record = m_materials.get(handle);
+    if (record == nullptr || handle == m_defaultMaterial)
     {
-        static_cast<void>(m_materials.erase(handle));
+        return;
     }
+    PendingRelease pending{};
+    pending.retireFrame = m_frameIndex + rdg::kMaxFramesInFlight;
+    pending.materialSlot = record->gpuSlot;
+    m_pendingReleases.pushBack(std::move(pending));
+    static_cast<void>(m_materials.erase(handle));
+    ++m_materialRevision;
 }
 
 void GpuResourceManager::advanceFrame() noexcept
 {
     ++m_frameIndex;
+    m_bindlessTable.advanceFrame();
     for (gp::USize i = 0u; i < m_pendingReleases.size();)
     {
         if (m_pendingReleases[i].retireFrame > m_frameIndex)
@@ -557,6 +591,10 @@ void GpuResourceManager::advanceFrame() noexcept
             continue;
         }
         m_geometryPool.free(m_pendingReleases[i].geometry);
+        if (m_pendingReleases[i].materialSlot != kInvalidMaterialSlot)
+        {
+            m_freeMaterialSlots.pushBack(m_pendingReleases[i].materialSlot);
+        }
         m_pendingReleases[i] = std::move(m_pendingReleases.back());   // Order does not matter: swap-remove.
         m_pendingReleases.popBack();
     }
@@ -600,13 +638,126 @@ void GpuResourceManager::setTextureMinResidentMip(const TextureHandle handle, co
     if (minResidentMip < texture->minResidentMip)
     {
         texture->minResidentMip = minResidentMip;
+        if (!m_bindlessTable.isRegistered(handle) && texture->texture.isValid())
+        {
+            static_cast<void>(m_bindlessTable.registerTexture(handle, texture->texture.get()));
+        }
     }
 }
 
 const MaterialDesc& GpuResourceManager::getMaterial(const MaterialHandle handle) const noexcept
 {
-    const MaterialDesc* const material = m_materials.get(handle);
-    return material != nullptr ? *material : *m_materials.get(m_defaultMaterial);
+    const MaterialRecord* const record = m_materials.get(handle);
+    return (record != nullptr) ? record->desc : m_materials.get(m_defaultMaterial)->desc;
+}
+
+UInt32 GpuResourceManager::getMaterialIndex(const MaterialHandle handle) const noexcept
+{
+    const MaterialRecord* const record = m_materials.get(handle);
+    return (record != nullptr) ? record->gpuSlot : m_materials.get(m_defaultMaterial)->gpuSlot;
+}
+
+UInt32 GpuResourceManager::getMaterialSlotCount() const noexcept
+{
+    return m_nextMaterialSlot;
+}
+
+UInt64 GpuResourceManager::getMaterialTableRevision() const noexcept
+{
+    return m_materialRevision + m_bindlessTable.getRevision();
+}
+
+GpuMaterial GpuResourceManager::packMaterial(const MaterialDesc& desc) const noexcept
+{
+    GpuMaterial gpu{};
+    std::memcpy(gpu.baseColorFactor, desc.baseColorFactor, sizeof(gpu.baseColorFactor));
+    gpu.emissiveOcclusion[0] = desc.emissiveFactor[0];
+    gpu.emissiveOcclusion[1] = desc.emissiveFactor[1];
+    gpu.emissiveOcclusion[2] = desc.emissiveFactor[2];
+    gpu.emissiveOcclusion[3] = desc.occlusionStrength;
+    gpu.materialParams[0] = desc.metallicFactor;
+    gpu.materialParams[1] = desc.roughnessFactor;
+    gpu.materialParams[2] = desc.alphaCutoff;
+    gpu.materialParams[3] = desc.normalScale;
+    gpu.transmissionClearcoat[0] = desc.transmissionFactor;
+    gpu.transmissionClearcoat[1] = desc.ior;
+    gpu.transmissionClearcoat[2] = desc.clearcoatFactor;
+    gpu.transmissionClearcoat[3] = desc.clearcoatRoughnessFactor;
+
+    gpu.textures0[0] = m_bindlessTable.getTextureIndex(desc.baseColorTexture, FallbackTexture::White);
+    gpu.textures0[1] = m_bindlessTable.getTextureIndex(desc.metallicRoughnessTexture, FallbackTexture::White);
+    gpu.textures0[2] = m_bindlessTable.getTextureIndex(desc.normalTexture, FallbackTexture::FlatNormal);
+    gpu.textures0[3] = m_bindlessTable.getTextureIndex(desc.occlusionTexture, FallbackTexture::White);
+
+    gpu.textures1[0] = m_bindlessTable.getTextureIndex(desc.emissiveTexture, FallbackTexture::White);
+    gpu.textures1[1] = m_bindlessTable.getTextureIndex(desc.transmissionTexture, FallbackTexture::White);
+    gpu.textures1[2] = m_bindlessTable.getTextureIndex(desc.clearcoatTexture, FallbackTexture::White);
+    gpu.textures1[3] = m_bindlessTable.getTextureIndex(desc.clearcoatRoughnessTexture, FallbackTexture::White);
+
+    GpuMaterialFlags flags = GpuMaterialFlags::None;
+    if (desc.isDoubleSided)
+    {
+        flags = flags | GpuMaterialFlags::DoubleSided;
+    }
+    if (desc.alphaCutoff > 0.0f)
+    {
+        flags = flags | GpuMaterialFlags::AlphaMasked;
+    }
+    if (desc.emissiveFactor[0] > 0.0f || desc.emissiveFactor[1] > 0.0f || desc.emissiveFactor[2] > 0.0f)
+    {
+        flags = flags | GpuMaterialFlags::HasEmissive;
+    }
+    if (desc.transmissionFactor > 0.0f)
+    {
+        flags = flags | GpuMaterialFlags::HasTransmission;
+    }
+    if (desc.clearcoatFactor > 0.0f)
+    {
+        flags = flags | GpuMaterialFlags::HasClearcoat;
+    }
+
+    gpu.textures2AndFlags[0] =
+        m_bindlessTable.getTextureIndex(desc.clearcoatNormalTexture, FallbackTexture::FlatNormal);
+    gpu.textures2AndFlags[1] = static_cast<UInt32>(flags);
+    gpu.textures2AndFlags[2] = 0u;
+    gpu.textures2AndFlags[3] = 0u;
+    return gpu;
+}
+
+UInt32 GpuResourceManager::copyGpuMaterials(GpuMaterial* const outMaterials, const UInt32 maxCount) const noexcept
+{
+    if (outMaterials == nullptr || maxCount == 0u)
+    {
+        return 0u;
+    }
+
+    const UInt32 count = (m_nextMaterialSlot < maxCount) ? m_nextMaterialSlot : maxCount;
+    const GpuMaterial defaultGpu = packMaterial(m_materials.get(m_defaultMaterial)->desc);
+    for (UInt32 i = 0u; i < count; ++i)
+    {
+        outMaterials[i] = defaultGpu;
+    }
+
+    for (const MaterialRecord& record: m_materials)
+    {
+        if (record.gpuSlot < count)
+        {
+            outMaterials[record.gpuSlot] = packMaterial(record.desc);
+        }
+    }
+    return count;
+}
+
+const BindlessTable& GpuResourceManager::getBindlessTable() const noexcept
+{
+    return m_bindlessTable;
+}
+
+UInt32 GpuResourceManager::getTextureBindlessIndex(
+    const TextureHandle handle, const FallbackTexture fallback
+) const noexcept
+{
+    return m_bindlessTable.getTextureIndex(handle, fallback);
 }
 
 TextureHandle GpuResourceManager::getFallbackTexture(const FallbackTexture fallback) const noexcept
@@ -633,6 +784,17 @@ const GeometryPool& GpuResourceManager::getGeometryPool() const noexcept
 UInt32 GpuResourceManager::getPendingReleaseCount() const noexcept
 {
     return static_cast<UInt32>(m_pendingReleases.size());
+}
+
+UInt32 GpuResourceManager::allocateMaterialSlot() noexcept
+{
+    if (!m_freeMaterialSlots.isEmpty())
+    {
+        const UInt32 slot = m_freeMaterialSlots.back();
+        m_freeMaterialSlots.popBack();
+        return slot;
+    }
+    return m_nextMaterialSlot++;
 }
 
 bool GpuResourceManager::isFallbackTexture(const TextureHandle handle) const noexcept
