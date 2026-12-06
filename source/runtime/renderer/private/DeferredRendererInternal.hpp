@@ -60,6 +60,12 @@ using gp::rhi::resource::TextureCreateDesc;
 using gp::rhi::resource::TextureCreateFlags;
 using gp::rhi::sync::ResourceAccess;
 
+/// @brief `IndirectDrawCounts` slot index holding the Pass 2 newly disoccluded draw count (`1 + 4 = 5`).
+inline constexpr gp::UInt32 kDisoccludedCountSlot = 1u + DeferredRenderer::kShadowCascadeCount;
+
+/// @brief Total `UInt32` entries in `IndirectDrawCounts` (main view + 4 shadow cascades + Pass 2 disoccluded).
+inline constexpr gp::UInt32 kIndirectCountSlotCount = kDisoccludedCountSlot + 1u;
+
 /// @brief Screen tile edge, in pixels, of the light culling grid (`GP_LIGHT_TILE_SIZE`).
 inline constexpr gp::UInt32 kLightTileSize = 16u;
 
@@ -169,6 +175,7 @@ struct GeometryPassData
     RDGBufferHandle indirectCounts{};
     SceneGeometryViews geometry{};
     gp::UInt32 viewSlot{ 0u };
+    gp::UInt32 countSlot{ 0u };
     gp::UInt32 indirectViewStride{ 1u };
     gp::UInt32 width{ 0u };
     gp::UInt32 height{ 0u };
@@ -239,8 +246,26 @@ struct CullingData
     ///        `[(1 + c) * indirectViewStride, ...)`. Each record's `startInstanceLocation` is its GPU Scene draw index.
     RDGBufferHandle indirectDrawArgs{};
 
-    /// @brief `UInt32` draw counts per view (`1 + kShadowCascadeCount` entries), consumed by `drawIndirectCount`.
+    /// @brief `UInt32` draw counts per view (`kIndirectCountSlotCount` entries: main + 4 cascades + Pass 2
+    /// disoccluded),
+    ///        consumed by `drawIndirectCount`.
     RDGBufferHandle indirectDrawCounts{};
+
+    /// @brief Compacted `DrawIndexedIndirectParameters` for Pass 2 newly disoccluded draws (`DepthPrePassPass2`).
+    RDGBufferHandle disoccludedIndirectArgs{};
+
+    /// @brief `UInt32` GPU Scene draw indices occluded in Pass 1 and re-tested by `InstanceCullPass2`.
+    RDGBufferHandle pass1OccludedIndices{};
+
+    /// @brief Single `UInt32` atomic count of Pass-1-occluded draws in `pass1OccludedIndices`.
+    RDGBufferHandle pass1OccludedCount{};
+
+    /// @brief Number of live GPU Scene draws for this frame.
+    gp::UInt32 instanceCount{ 0u };
+
+    /// @brief Single `UInt32` atomic workgroup completion counter for single-pass full-chain `BuildHZB`, zeroed by
+    ///        `SceneUpload` and reset by the final workgroup inside `BuildHZB.hlsl`.
+    RDGBufferHandle hzbSpdCounter{};
 
     /// @brief Allocated indirect argument slots per view (`>= max(1, drawCount)`).
     gp::UInt32 indirectViewStride{ 1u };
@@ -292,12 +317,12 @@ struct CullingData
     return getGroupCount(pixels, kLightTileSize);
 }
 
-/// @brief Returns the Hi-Z pyramid mip-0 extent: half the render extent, rounded down to 16 texels, at least 16.
+/// @brief Returns the power-of-two Hi-Z pyramid mip-0 extent for `pixels`.
 /// @param[in] pixels Render width or height.
-/// @return HZB edge in texels.
+/// @return HZB mip-0 edge in texels (`[1, kMaxHzbExtent]`).
 [[nodiscard]] constexpr gp::UInt32 getHzbExtent(const gp::UInt32 pixels) noexcept
 {
-    return ((pixels / 2u) & ~15u) >= 16u ? ((pixels / 2u) & ~15u) : 16u;
+    return computeHzbExtent(pixels);
 }
 
 /// @brief Column-major 4x4 product `lhs * rhs`.
