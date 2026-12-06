@@ -55,12 +55,14 @@ struct SceneScatterUploadGlobals
     gp::UInt32 scatterParams[4];   ///< x: record count.
 };
 
-/// @brief Pass data of the GPU Scene upload copy.
+/// @brief Pass data of the GPU Scene + material table upload copy.
 struct SceneUploadPassData
 {
     GpuScene* scene{ nullptr };
     RDGBufferHandle upload{};
+    RDGBufferHandle materialTable{};
     gp::UInt32 recordCount{ 0u };
+    gp::UInt32 materialCount{ 0u };
 };
 
 /// @brief Pass data of the GPU Scene scatter.
@@ -232,6 +234,8 @@ void DeferredRenderer::addCullingPasses(
     }
     const gp::UInt32 instanceCount = (hasGpuScene && shadedView != nullptr) ? gpuScene.getInstanceCount() : 0u;
     const gp::UInt32 recordCount = hasGpuScene ? gpuScene.getDirtyCount() : 0u;
+    const gp::UInt32 materialUploadCount =
+        (hasGpuScene && gpuScene.hasDirtyMaterials()) ? gpuScene.getMaterialCount() : 0u;
 
     CullingData& culling = builder.getBlackboard().create<CullingData>();
     culling.indirectDrawArgs = indirectDrawArgs;
@@ -251,6 +255,12 @@ void DeferredRenderer::addCullingPasses(
                 restAccess
             );
         }
+        culling.materialTable = builder.importExternalBuffer(
+            "GpuMaterialTable",
+            gpuScene.getMaterialTableBuffer(),
+            isNew ? ResourceAccess::Discard : ResourceAccess::SRVGraphicsPixel,
+            ResourceAccess::SRVGraphicsPixel
+        );
         const RDGBufferHandle upload = builder.importExternalBuffer(
             "GpuSceneUpload",
             gpuScene.getUploadBuffer(),
@@ -258,36 +268,62 @@ void DeferredRenderer::addCullingPasses(
             ResourceAccess::SRVCompute
         );
 
-        // Wave 0: dirty instances -> upload buffer (staging copy, outside any render pass).
+        // Wave 0: dirty instances -> upload buffer, and dirty GPU material table -> material buffer (copy pass).
+        const RDGBufferHandle materialTable = culling.materialTable;
         static_cast<void>(builder.addPass<SceneUploadPassData>(
             "SceneUpload",
             RDGPassFlags::Copy,
-            [&gpuScene, upload, recordCount](RDGPassBuilder& passBuilder, SceneUploadPassData& passData) -> void
+            [&gpuScene, upload, materialTable, recordCount, materialUploadCount](
+                RDGPassBuilder& passBuilder, SceneUploadPassData& passData
+            ) -> void
         {
             static_cast<void>(passBuilder.writeBuffer(upload, ResourceAccess::CopyDest));
+            static_cast<void>(passBuilder.writeBuffer(materialTable, ResourceAccess::CopyDest));
             passData.scene = &gpuScene;
             passData.upload = upload;
+            passData.materialTable = materialTable;
             passData.recordCount = recordCount;
+            passData.materialCount = materialUploadCount;
         },
             [](const RDGPassExecutionContext& ctx, const SceneUploadPassData& passData) -> void
         {
-            gp::rhi::resource::Buffer* const buffer = ctx.resources.getBuffer(passData.upload);
-            if (passData.recordCount == 0u || buffer == nullptr)
+            if (passData.recordCount > 0u)
             {
-                return;
+                gp::rhi::resource::Buffer* const buffer = ctx.resources.getBuffer(passData.upload);
+                if (buffer != nullptr)
+                {
+                    GpuSceneUploadRecord* const records = static_cast<GpuSceneUploadRecord*>(ctx.cmdList.lockBuffer(
+                        buffer,
+                        0u,
+                        passData.recordCount * static_cast<gp::UInt32>(sizeof(GpuSceneUploadRecord)),
+                        gp::rhi::resource::ResourceLockMode::WriteOnly
+                    ));
+                    if (records != nullptr)
+                    {
+                        passData.scene->writeUploadRecords(records);
+                        ctx.cmdList.unlockBuffer(buffer);
+                    }
+                }
             }
-            GpuSceneUploadRecord* const records = static_cast<GpuSceneUploadRecord*>(ctx.cmdList.lockBuffer(
-                buffer,
-                0u,
-                passData.recordCount * static_cast<gp::UInt32>(sizeof(GpuSceneUploadRecord)),
-                gp::rhi::resource::ResourceLockMode::WriteOnly
-            ));
-            if (records == nullptr)
+
+            if (passData.materialCount > 0u)
             {
-                return;
+                gp::rhi::resource::Buffer* const materialBuffer = ctx.resources.getBuffer(passData.materialTable);
+                if (materialBuffer != nullptr)
+                {
+                    GpuMaterial* const materials = static_cast<GpuMaterial*>(ctx.cmdList.lockBuffer(
+                        materialBuffer,
+                        0u,
+                        passData.materialCount * static_cast<gp::UInt32>(sizeof(GpuMaterial)),
+                        gp::rhi::resource::ResourceLockMode::WriteOnly
+                    ));
+                    if (materials != nullptr)
+                    {
+                        passData.scene->writeMaterialTable(materials);
+                        ctx.cmdList.unlockBuffer(materialBuffer);
+                    }
+                }
             }
-            passData.scene->writeUploadRecords(records);
-            ctx.cmdList.unlockBuffer(buffer);
         }
         ));
 
