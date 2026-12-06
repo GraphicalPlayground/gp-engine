@@ -215,6 +215,7 @@ void DeferredRenderer::addShadowPasses(
     const gp::UInt32 shadowMapSize = viewData.shadowMapSize;
     const CullingData& culling = builder.getBlackboard().get<CullingData>();
     const RDGBufferHandle indirectDrawArgs = culling.indirectDrawArgs;
+    const RDGBufferHandle indirectDrawCounts = culling.indirectDrawCounts;
 
     ShadowData& shadows = builder.getBlackboard().create<ShadowData>();
     shadows.mapSize = shadowMapSize;
@@ -245,7 +246,9 @@ void DeferredRenderer::addShadowPasses(
         shadowData.pixelShader = settings.shaders.depthPrePassPS;
         shadowData.sampler = renderer.m_materialSampler.get();
         shadowData.indirectArgs = indirectDrawArgs;
-        shadowData.indirectBaseSlot = (1u + c) * kMaxCulledDraws;
+        shadowData.indirectCounts = indirectDrawCounts;
+        shadowData.viewSlot = 1u + c;
+        shadowData.indirectViewStride = culling.indirectViewStride;
         shadowData.width = shadowMapSize;
         shadowData.height = shadowMapSize;
 
@@ -253,11 +256,12 @@ void DeferredRenderer::addShadowPasses(
         static_cast<void>(builder.addPass<GeometryPassData>(
             kShadowCascadeNames[c],
             RDGPassFlags::Raster,
-            [cascadeTarget, indirectDrawArgs, &culling, &shadowData](
+            [cascadeTarget, indirectDrawArgs, indirectDrawCounts, &culling, &shadowData](
                 RDGPassBuilder& passBuilder, GeometryPassData& passData
             ) -> void
         {
             static_cast<void>(passBuilder.useIndirectArgsBuffer(indirectDrawArgs));
+            static_cast<void>(passBuilder.useIndirectArgsBuffer(indirectDrawCounts));
             static_cast<void>(passBuilder.writeDepthStencil(
                 cascadeTarget,
                 RenderTargetLoadAction::Clear,

@@ -2,10 +2,11 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-// GPU-driven instance frustum + previous-frame Hi-Z occlusion culling.
-// Writes `DrawIndexedIndirectParameters` into `gIndirectArgs`:
-//   - slots [0 .. GP_MAX_CULLED_DRAWS - 1]: main camera view (DepthPrePass, GBuffer, Velocity)
-//   - slots [(1 + c) * GP_MAX_CULLED_DRAWS .. + GP_MAX_CULLED_DRAWS - 1]: directional shadow cascades c = 0..3.
+// GPU-driven instance frustum + previous-frame Hi-Z occlusion culling with indirect draw compaction.
+// Writes compacted `DrawIndexedIndirectParameters` into `gIndirectArgs` and exact per-view visible counts into
+// `gIndirectCounts` (consumed by `vkCmdDrawIndexedIndirectCount`):
+//   - view 0: main camera view (`DepthPrePass`, `GBuffer`, `Velocity`), args at `[0 .. viewStride - 1]`
+//   - views 1..4: directional shadow cascades `c = 0..3`, args at `[(1 + c) * viewStride .. + viewStride - 1]`.
 
 #include "DeferredCommon.hlsli"
 #include "GpuScene.hlsli"
@@ -23,13 +24,14 @@ float4x4 uPrevViewProj;
 float4x4 uCascadeViewProj[GP_SHADOW_CASCADE_COUNT];
 float4 uFrustumPlanes[6];                       // Inward-pointing unit planes: dot(p, xyz) + w >= -r is inside.
 float4 uCullParams;                             // x: drawCount, y: enableFrustum, z: enableHZB, w: hzbMaxMip.
-float4 uHzbSize;                                // xy: HZB mip-0 width/height, zw: unused.
+float4 uHzbSize;                                // xy: HZB mip-0 width/height, z: indirectViewStride, w: unused.
 
 [[vk::binding(1)]] Texture2D<float> gPrevHZB;
 [[vk::binding(2)]] SamplerState gPointClampSampler;
 [[vk::binding(3)]] RWStructuredBuffer<DrawIndexedIndirectArgs> gIndirectArgs;
 [[vk::binding(4)]] StructuredBuffer<float4> gInstanceBounds;   // xyz: world sphere center, w: radius (<= 0: no cull).
 [[vk::binding(5)]] StructuredBuffer<SceneInstanceData> gInstanceData;
+[[vk::binding(6)]] RWStructuredBuffer<uint> gIndirectCounts;
 
 bool isSphereInMainFrustum(float3 center, float radius)
 {
@@ -132,19 +134,25 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
 {
     const uint drawIndex = dtid.x;
     const uint drawCount = uint(uCullParams.x);
-    if (drawIndex >= drawCount || drawIndex >= GP_MAX_CULLED_DRAWS)
+    if (drawIndex >= drawCount)
     {
         return;
     }
 
     const SceneInstanceData instance = gInstanceData[drawIndex];
+    if (instance.indexCount < 3u)
+    {
+        return;
+    }
+
+    const uint viewStride = max(uint(uHzbSize.z), 1u);
     const float4 sphere = gInstanceBounds[drawIndex];
     const float3 center = sphere.xyz;
     const float radius = sphere.w;
     const bool frustumEnabled = (uCullParams.y > 0.5f) && (radius > 0.0f);
     const bool hzbEnabled = (uCullParams.z > 0.5f) && (radius > 0.0f);
 
-    // Main camera visibility.
+    // Main camera visibility -> compacted into view 0.
     bool mainVisible = true;
     if (frustumEnabled)
     {
@@ -157,16 +165,21 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
             mainVisible = false;
         }
     }
+    if (mainVisible)
+    {
+        uint outSlot = 0u;
+        InterlockedAdd(gIndirectCounts[0u], 1u, outSlot);
 
-    DrawIndexedIndirectArgs mainArgs;
-    mainArgs.indexCountPerInstance = instance.indexCount;
-    mainArgs.instanceCount = mainVisible ? 1u : 0u;
-    mainArgs.startIndexLocation = instance.firstIndex;
-    mainArgs.baseVertexLocation = 0;   // Mesh-local indices: the vertex stages add the stream offsets.
-    mainArgs.startInstanceLocation = drawIndex;   // Read back as `BaseInstance`: the draw's GPU Scene slot.
-    gIndirectArgs[drawIndex] = mainArgs;
+        DrawIndexedIndirectArgs mainArgs;
+        mainArgs.indexCountPerInstance = instance.indexCount;
+        mainArgs.instanceCount = 1u;
+        mainArgs.startIndexLocation = instance.firstIndex;
+        mainArgs.baseVertexLocation = 0;   // Mesh-local indices: the vertex stages add the stream offsets.
+        mainArgs.startInstanceLocation = drawIndex;   // Read back as `BaseInstance`: the draw's GPU Scene slot.
+        gIndirectArgs[outSlot] = mainArgs;
+    }
 
-    // Shadow cascade visibility (cascades 0..3).
+    // Shadow cascade visibility (cascades 0..3) -> compacted into views 1..4.
     [unroll]
     for (uint c = 0u; c < GP_SHADOW_CASCADE_COUNT; ++c)
     {
@@ -175,13 +188,19 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
         {
             cascadeVisible = isSphereInOrthoCascade(center, radius, uCascadeViewProj[c]);
         }
+        if (cascadeVisible)
+        {
+            const uint viewIndex = 1u + c;
+            uint outSlot = 0u;
+            InterlockedAdd(gIndirectCounts[viewIndex], 1u, outSlot);
 
-        DrawIndexedIndirectArgs cascadeArgs;
-        cascadeArgs.indexCountPerInstance = instance.indexCount;
-        cascadeArgs.instanceCount = cascadeVisible ? 1u : 0u;
-        cascadeArgs.startIndexLocation = instance.firstIndex;
-        cascadeArgs.baseVertexLocation = 0;
-        cascadeArgs.startInstanceLocation = drawIndex;
-        gIndirectArgs[(1u + c) * GP_MAX_CULLED_DRAWS + drawIndex] = cascadeArgs;
+            DrawIndexedIndirectArgs cascadeArgs;
+            cascadeArgs.indexCountPerInstance = instance.indexCount;
+            cascadeArgs.instanceCount = 1u;
+            cascadeArgs.startIndexLocation = instance.firstIndex;
+            cascadeArgs.baseVertexLocation = 0;
+            cascadeArgs.startInstanceLocation = drawIndex;
+            gIndirectArgs[viewIndex * viewStride + outSlot] = cascadeArgs;
+        }
     }
 }

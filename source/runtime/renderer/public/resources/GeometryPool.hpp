@@ -38,6 +38,13 @@ enum class GeometryArena : UInt8
 /// @brief Number of `GeometryArena` values.
 inline constexpr UInt32 kGeometryArenaCount = static_cast<UInt32>(GeometryArena::Count);
 
+/// @brief 64-bit GPU Buffer Device Addresses (BDA) for every `GeometryPool` arena (`0` when unallocated or
+///        unsupported).
+struct GeometryPoolAddresses
+{
+    UInt64 arenas[kGeometryArenaCount]{};
+};
+
 /// @brief Capacities of a `GeometryPool`, in elements of each arena. A capacity of 0 creates no buffer, so a mesh
 ///        needing that arena fails to allocate.
 struct GeometryPoolDesc
@@ -120,6 +127,15 @@ public:
     /// @param[in] arena Arena to query.
     /// @return The buffer, or null when the arena has a capacity of 0.
     [[nodiscard]] rhi::resource::Buffer* getBuffer(const GeometryArena arena) const noexcept;
+
+    /// @brief Returns the 64-bit GPU Buffer Device Address (BDA) of `arena`'s buffer.
+    /// @param[in] arena Arena to query.
+    /// @return Non-zero device address when allocated on a BDA-capable backend, or `0` otherwise.
+    [[nodiscard]] UInt64 getBufferDeviceAddress(const GeometryArena arena) const noexcept;
+
+    /// @brief Returns the 64-bit GPU Buffer Device Addresses of every arena in `GeometryArena` order.
+    /// @return Table of BDA pointers (`0` for unallocated arenas or non-BDA backends).
+    [[nodiscard]] GeometryPoolAddresses getBufferDeviceAddresses() const noexcept;
 
     /// @brief Returns the element byte stride of `arena`.
     /// @param[in] arena Arena to query.

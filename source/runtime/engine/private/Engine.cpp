@@ -66,6 +66,7 @@ void Engine::update(const Float32 deltaSeconds) noexcept
     {
         m_assets->update();
     }
+    m_renderScene.clearDirty();
     m_renderScene.beginFrame();
 
     const renderer::DeferredRendererSettings& settings = m_deferredRenderer.getRendererSettings();

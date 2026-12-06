@@ -135,22 +135,23 @@ struct ShadedView
     const GpuScene* gpuScene{ nullptr };              ///< The renderer's GPU Scene.
 };
 
-/// @brief Vertex-stage views of a scene raster pass: GPU Scene buffers and the split vertex streams it pulls from.
+/// @brief Vertex- and pixel-stage views of a scene raster pass: GPU Scene buffers, global material table, and split
+///        vertex streams.
 struct SceneGeometryViews
 {
-    RDGSRVHandle materials{};            ///< Structured `SceneMaterial`.
+    RDGSRVHandle materialTable{};        ///< Structured `GpuMaterial` table (read by pixel stages).
     RDGSRVHandle worldFromLocal{};       ///< Structured `PackedTransform3x4`.
     RDGSRVHandle prevWorldFromLocal{};   ///< Structured `PackedTransform3x4`.
     RDGSRVHandle positions{};            ///< Raw `Position` stream.
     RDGSRVHandle tangentFrames{};        ///< Raw `TangentFrame` stream.
     RDGSRVHandle uv0{};                  ///< Raw `UV0` stream.
-    RDGSRVHandle instanceData{};         ///< Structured `SceneInstanceData` (stream offsets).
+    RDGSRVHandle instanceData{};         ///< Structured `SceneInstanceData` (stream offsets + material index).
 
     /// @brief Returns true when every view exists (false on frames without a shaded view).
     [[nodiscard]] bool isValid() const noexcept
     {
-        return materials.isValid() && worldFromLocal.isValid() && prevWorldFromLocal.isValid() && positions.isValid() &&
-               tangentFrames.isValid() && uv0.isValid() && instanceData.isValid();
+        return materialTable.isValid() && worldFromLocal.isValid() && prevWorldFromLocal.isValid() &&
+               positions.isValid() && tangentFrames.isValid() && uv0.isValid() && instanceData.isValid();
     }
 };
 
@@ -165,8 +166,10 @@ struct GeometryPassData
     ShaderAssetHandle pixelShader{};
     gp::rhi::pipeline::SamplerState* sampler{ nullptr };
     RDGBufferHandle indirectArgs{};
+    RDGBufferHandle indirectCounts{};
     SceneGeometryViews geometry{};
-    gp::UInt32 indirectBaseSlot{ 0u };
+    gp::UInt32 viewSlot{ 0u };
+    gp::UInt32 indirectViewStride{ 1u };
     gp::UInt32 width{ 0u };
     gp::UInt32 height{ 0u };
 };
@@ -232,9 +235,21 @@ struct CullingData
 {
     GP_RDG_BLACKBOARD_STRUCT(CullingData);
 
-    /// @brief `DrawIndexedIndirectParameters`: main view at `[0, kMaxCulledDraws)`, cascade `c` at
-    ///        `[(1 + c) * kMaxCulledDraws, ...)`. Each record's `startInstanceLocation` is its draw index.
+    /// @brief Compacted `DrawIndexedIndirectParameters`: main view at `[0, indirectViewStride)`, cascade `c` at
+    ///        `[(1 + c) * indirectViewStride, ...)`. Each record's `startInstanceLocation` is its GPU Scene draw index.
     RDGBufferHandle indirectDrawArgs{};
+
+    /// @brief `UInt32` draw counts per view (`1 + kShadowCascadeCount` entries), consumed by `drawIndirectCount`.
+    RDGBufferHandle indirectDrawCounts{};
+
+    /// @brief Allocated indirect argument slots per view (`>= max(1, drawCount)`).
+    gp::UInt32 indirectViewStride{ 1u };
+
+    /// @brief Current allocated capacity of the GPU Scene instance SoA buffers.
+    gp::UInt32 gpuSceneCapacity{ GpuScene::kInitialCapacity };
+
+    /// @brief Current allocated capacity of the global GPU material table buffer.
+    gp::UInt32 materialTableCapacity{ GpuScene::kInitialMaterialCapacity };
 
     /// @brief GPU Scene buffers imported into the graph, indexed by `GpuSceneBuffer`, after this frame's scatter
     /// upload.
@@ -247,6 +262,9 @@ struct CullingData
     {
         return gpuScene[static_cast<gp::UInt32>(buffer)];
     }
+
+    /// @brief Global AoS GPU material table buffer imported into the graph after this frame's material upload.
+    RDGBufferHandle materialTable{};
 
     /// @brief `GeometryPool` vertex streams imported into the graph (invalid without a shaded view).
     RDGBufferHandle positions{};

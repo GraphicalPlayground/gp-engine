@@ -252,9 +252,6 @@ public:
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
 
-    /// @brief Maximum opaque draws handled by the GPU indirect culling pass (`GP_MAX_CULLED_DRAWS`).
-    static constexpr gp::UInt32 kMaxCulledDraws = 256u;
-
     /// @brief Mip levels generated in a single compute dispatch by `BuildHZB`.
     static constexpr gp::UInt32 kHzbMipCount = 5u;
 
