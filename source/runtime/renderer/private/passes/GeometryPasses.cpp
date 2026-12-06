@@ -11,6 +11,7 @@
 #include "commands/CommandList.hpp"
 #include "core/ClearValueBinding.hpp"
 #include "DeferredRendererInternal.hpp"
+#include "device/RHIGlobals.hpp"
 #include "pipeline/PipelineEnums.hpp"   // IWYU pragma: keep
 #include "RDGBuilder.hpp"
 #include "RDGResourceResolver.hpp"
@@ -19,6 +20,7 @@
 #include "shaders/PixelShader.hpp"
 #include "shaders/ShaderParameters.hpp"
 #include "shaders/VertexShader.hpp"
+#include "VisibilityBuffer.hpp"
 #include <cstring>
 
 namespace gp::renderer::deferred
@@ -71,18 +73,20 @@ struct VelocityPassData
     bool useMeshShader{ false };
 };
 
-/// @brief Sets the cluster vertex/mesh stage resources matching `ClusterGeometry.hlsl` and `ClusterVelocity.hlsl`.
+/// @brief Sets the cluster vertex/mesh stage resources matching `ClusterGeometry.hlsl`, `ClusterVelocity.hlsl`,
+///        and `VisBufferRaster.hlsl`.
 void setClusterGeometryParameters(
     gp::rhi::shader::BatchedShaderParameters& params,
     const RDGPassExecutionContext& ctx,
     const SceneGeometryViews& views,
     const bool isVelocity,
-    const bool isMeshShader
+    const bool isMeshShader,
+    const bool isVisBuffer = false
 ) noexcept
 {
     gp::UInt32 index = kVertexPositionsIndex;
     params.setShaderResourceViewParameter(index++, ctx.resources.getSRV(views.positions));
-    if (!isVelocity)
+    if (!isVelocity && !isVisBuffer)
     {
         params.setShaderResourceViewParameter(index++, ctx.resources.getSRV(views.tangentFrames));
     }
@@ -377,7 +381,7 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
         std::memcpy(globals.viewProj, data.viewProjection, sizeof(globals.viewProj));
         gp::rhi::shader::BatchedShaderParameters& meshParams = cmdList.getScratchShaderParameters();
         meshParams.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
-        setClusterGeometryParameters(meshParams, ctx, data.geometry, false, true);
+        setClusterGeometryParameters(meshParams, ctx, data.geometry, false, true, data.isVisBuffer);
         cmdList.setBatchedShaderParameters(meshShader, meshParams);
 
         gp::rhi::shader::BatchedShaderParameters& pixelParams = cmdList.getScratchShaderParameters();
@@ -420,7 +424,7 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
     vertexParams.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
     if (data.useClusterPath)
     {
-        setClusterGeometryParameters(vertexParams, ctx, data.geometry, false, false);
+        setClusterGeometryParameters(vertexParams, ctx, data.geometry, false, false, data.isVisBuffer);
     }
     else
     {
@@ -524,6 +528,16 @@ void DeferredRenderer::addGeometryPasses(
                                 settings.shaders.clusterVelocityVS.isValid() && culling.meshlets.isValid() &&
                                 culling.meshletVertices.isValid() && culling.meshletTriangles.isValid();
     const bool useMeshShader = useClusterPath && viewData.useClusterMeshShaders;
+    const bool useVisBuffer = viewData.useVisibilityBuffer &&
+                              (shadedView == nullptr || (useClusterPath && settings.shaders.visBufferVS.isValid() &&
+                                                         settings.shaders.visBufferPS.isValid()));
+    const bool useVisBufferMeshShader = useVisBuffer && useMeshShader && settings.shaders.visBufferMS.isValid() &&
+                                        settings.shaders.visBufferMeshPS.isValid();
+    const bool retireGBuffer =
+        useVisBuffer &&
+        (shadedView == nullptr ||
+         (gp::rhi::getRHIGlobals().supportsBufferDeviceAddress && settings.shaders.visTileClearCS.isValid() &&
+          settings.shaders.visTileClassifyCS.isValid() && settings.shaders.visBufferShadeCS.isValid()));
 
     const RDGBufferHandle mainIndirectArgs = useClusterPath ? culling.clusterIndirectArgs : culling.indirectDrawArgs;
     const RDGBufferHandle mainIndirectCounts =
@@ -541,31 +555,97 @@ void DeferredRenderer::addGeometryPasses(
             .setFlags(TextureCreateFlags::DepthStencilTargetable | TextureCreateFlags::ShaderResource)
             .setClearValue(gp::rhi::resource::ClearValueBinding::kDepthFar);
     const RDGTextureHandle sceneDepth = builder.createTexture("SceneDepth", depthDesc);
-    const RDGTextureHandle gbufferA =
-        builder.createTexture("GBufferA", makeTargetDesc("GBufferA", width, height, kGBufferFormats[0], kRenderTarget));
-    const RDGTextureHandle gbufferB =
-        builder.createTexture("GBufferB", makeTargetDesc("GBufferB", width, height, kGBufferFormats[1], kRenderTarget));
-    const RDGTextureHandle gbufferC =
-        builder.createTexture("GBufferC", makeTargetDesc("GBufferC", width, height, kGBufferFormats[2], kRenderTarget));
-    const RDGTextureHandle gbufferD =
-        builder.createTexture("GBufferD", makeTargetDesc("GBufferD", width, height, kGBufferFormats[3], kRenderTarget));
-    const RDGTextureHandle velocityBuffer = builder.createTexture(
-        "VelocityBuffer",
-        makeTargetDesc("VelocityBuffer", width, height, gp::rhi::PixelFormat::R16G16_Float, kRenderTarget)
-    );
+    RDGTextureHandle visibilityBuffer{};
+    if (useVisBuffer)
+    {
+        const gp::rhi::resource::TextureDesc visBufferDesc =
+            TextureCreateDesc::create2D(
+                "VisibilityBuffer", static_cast<gp::Int32>(width), static_cast<gp::Int32>(height), kVisBufferFormat
+            )
+                .setFlags(kRenderTarget)
+                .setClearValue(gp::rhi::resource::ClearValueBinding::kTransparent);
+        visibilityBuffer = builder.createTexture("VisibilityBuffer", visBufferDesc);
+    }
+    RDGTextureHandle gbufferA{};
+    RDGTextureHandle gbufferB{};
+    RDGTextureHandle gbufferC{};
+    RDGTextureHandle gbufferD{};
+    RDGTextureHandle linearDepth{};
+    RDGTextureHandle velocityBuffer{};
+    if (!retireGBuffer)
+    {
+        gbufferA = builder.createTexture(
+            "GBufferA", makeTargetDesc("GBufferA", width, height, kGBufferFormats[0], kRenderTarget)
+        );
+        gbufferB = builder.createTexture(
+            "GBufferB", makeTargetDesc("GBufferB", width, height, kGBufferFormats[1], kRenderTarget)
+        );
+        gbufferC = builder.createTexture(
+            "GBufferC", makeTargetDesc("GBufferC", width, height, kGBufferFormats[2], kRenderTarget)
+        );
+        gbufferD = builder.createTexture(
+            "GBufferD", makeTargetDesc("GBufferD", width, height, kGBufferFormats[3], kRenderTarget)
+        );
+        velocityBuffer = builder.createTexture(
+            "VelocityBuffer",
+            makeTargetDesc("VelocityBuffer", width, height, gp::rhi::PixelFormat::R16G16_Float, kRenderTarget)
+        );
+    }
+    else
+    {
+        // Demodulated AOVs populated by `VisBufferShade` (RND-904): baseColor, worldNormal, roughnessMetallic,
+        // linearDepth, and motionVectors (retiring both the fat 4-MRT `GBuffer` and raster `Velocity` passes).
+        gbufferA = builder.createTexture(
+            "AovBaseColor",
+            makeTargetDesc("AovBaseColor", width, height, gp::rhi::PixelFormat::R8G8B8A8_UNorm, kStorage)
+        );
+        gbufferB = builder.createTexture(
+            "AovWorldNormal",
+            makeTargetDesc("AovWorldNormal", width, height, gp::rhi::PixelFormat::R16G16B16A16_Float, kStorage)
+        );
+        gbufferC = builder.createTexture(
+            "AovRoughnessMetallic",
+            makeTargetDesc("AovRoughnessMetallic", width, height, gp::rhi::PixelFormat::R8G8B8A8_UNorm, kStorage)
+        );
+        linearDepth = builder.createTexture(
+            "AovLinearDepth", makeTargetDesc("AovLinearDepth", width, height, gp::rhi::PixelFormat::R32_Float, kStorage)
+        );
+        velocityBuffer = builder.createTexture(
+            "VelocityBuffer",
+            makeTargetDesc("VelocityBuffer", width, height, gp::rhi::PixelFormat::R16G16_Float, kStorage)
+        );
+    }
 
-    // Wave 1: DepthPrePass (indirect).
+    // Wave 1: DepthPrePass (or VisBufferPass1 when `r.Renderer.UseVisBuffer` is enabled).
     GeometryPassData depthPassData{};
     depthPassData.resources = passResources;
     depthPassData.view = shadedView;
     std::memcpy(depthPassData.viewProjection, jitteredVP, sizeof(depthPassData.viewProjection));
-    depthPassData.pipeline = useMeshShader ? renderer.m_meshDepthPrePassPipelines[fill]
-                                           : (useClusterPath ? renderer.m_clusterDepthPrePassPipelines[fill]
-                                                             : renderer.m_depthPrePassPipelines[fill]);
-    depthPassData.vertexShader =
-        useMeshShader ? settings.shaders.clusterGeometryMS
-                      : (useClusterPath ? settings.shaders.clusterGeometryVS : settings.shaders.depthPrePassVS);
-    depthPassData.pixelShader = settings.shaders.depthPrePassPS;
+    if (useVisBuffer)
+    {
+        depthPassData.pipeline =
+            useVisBufferMeshShader ? renderer.m_meshVisBufferPipelines[fill] : renderer.m_visBufferPipelines[fill];
+        depthPassData.vertexShader =
+            useVisBufferMeshShader ? settings.shaders.visBufferMS : settings.shaders.visBufferVS;
+        depthPassData.pixelShader =
+            useVisBufferMeshShader ? settings.shaders.visBufferMeshPS : settings.shaders.visBufferPS;
+        depthPassData.useClusterPath = useClusterPath;
+        depthPassData.useMeshShader = useVisBufferMeshShader;
+        depthPassData.isVisBuffer = true;
+    }
+    else
+    {
+        depthPassData.pipeline = useMeshShader ? renderer.m_meshDepthPrePassPipelines[fill]
+                                               : (useClusterPath ? renderer.m_clusterDepthPrePassPipelines[fill]
+                                                                 : renderer.m_depthPrePassPipelines[fill]);
+        depthPassData.vertexShader =
+            useMeshShader ? settings.shaders.clusterGeometryMS
+                          : (useClusterPath ? settings.shaders.clusterGeometryVS : settings.shaders.depthPrePassVS);
+        depthPassData.pixelShader = settings.shaders.depthPrePassPS;
+        depthPassData.useClusterPath = useClusterPath;
+        depthPassData.useMeshShader = useMeshShader;
+        depthPassData.isVisBuffer = false;
+    }
     depthPassData.sampler = renderer.m_materialSampler.get();
     depthPassData.indirectArgs = mainIndirectArgs;
     depthPassData.indirectCounts = mainIndirectCounts;
@@ -574,20 +654,31 @@ void DeferredRenderer::addGeometryPasses(
     depthPassData.indirectViewStride = mainDrawStride;
     depthPassData.width = width;
     depthPassData.height = height;
-    depthPassData.useClusterPath = useClusterPath;
-    depthPassData.useMeshShader = useMeshShader;
+    const bool depthPass1UseMesh = depthPassData.useMeshShader;
     static_cast<void>(builder.addPass<GeometryPassData>(
-        "DepthPrePass",
+        useVisBuffer ? "VisBufferPass1" : "DepthPrePass",
         RDGPassFlags::Raster,
-        [sceneDepth, mainIndirectArgs, mainIndirectCounts, useClusterPath, useMeshShader, &culling, &depthPassData](
-            RDGPassBuilder& passBuilder, GeometryPassData& passData
-        ) -> void
+        [sceneDepth,
+         visibilityBuffer,
+         mainIndirectArgs,
+         mainIndirectCounts,
+         useClusterPath,
+         depthPass1UseMesh,
+         useVisBuffer,
+         &culling,
+         &depthPassData](RDGPassBuilder& passBuilder, GeometryPassData& passData) -> void
     {
-        if (!useMeshShader)
+        if (!depthPass1UseMesh)
         {
             static_cast<void>(passBuilder.useIndirectArgsBuffer(mainIndirectArgs));
         }
         static_cast<void>(passBuilder.useIndirectArgsBuffer(mainIndirectCounts));
+        if (useVisBuffer)
+        {
+            static_cast<void>(passBuilder.writeRenderTarget(
+                0u, visibilityBuffer, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store
+            ));
+        }
         static_cast<void>(passBuilder.writeDepthStencil(
             sceneDepth,
             RenderTargetLoadAction::Clear,
@@ -600,7 +691,7 @@ void DeferredRenderer::addGeometryPasses(
         passData.geometry = readSceneGeometry(passBuilder, culling);
         if (useClusterPath)
         {
-            readClusterGeometryViews(passBuilder, culling, mainIndirectArgs, useMeshShader, passData.geometry);
+            readClusterGeometryViews(passBuilder, culling, mainIndirectArgs, depthPass1UseMesh, passData.geometry);
         }
     },
         [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
@@ -615,32 +706,53 @@ void DeferredRenderer::addGeometryPasses(
     // Two-Pass Hi-Z Occlusion Loop:
     // 1. Build current-frame Pass 1 Hi-Z over Pass 1 depth (`BuildHZBPass1`).
     // 2. Re-test Pass-1-occluded instances & clusters against `HZBPass1` (`InstanceCullPass2` -> `ClusterCullPass2`).
-    // 3. Draw newly disoccluded geometry into `SceneDepth` with `LoadAction::Load` (`DepthPrePassPass2`).
+    // 3. Draw newly disoccluded geometry into `SceneDepth` (and `VisibilityBuffer` when active) with
+    // `LoadAction::Load`.
     const RDGTextureHandle hzbPass1 =
         addBuildHzbPass(builder, renderer, sceneDepth, "BuildHZBPass1", "HZBPass1", nullptr);
     addInstanceCullPass2(builder, renderer, hzbPass1);
     addClusterCullPass2(builder, renderer, hzbPass1);
 
     GeometryPassData depthPass2Data = depthPassData;
-    depthPass2Data.pipeline = useMeshShader ? renderer.m_meshDepthPrePassLoadPipelines[fill]
-                                            : (useClusterPath ? renderer.m_clusterDepthPrePassLoadPipelines[fill]
-                                                              : renderer.m_depthPrePassLoadPipelines[fill]);
+    if (useVisBuffer)
+    {
+        depthPass2Data.pipeline = useVisBufferMeshShader ? renderer.m_meshVisBufferLoadPipelines[fill]
+                                                         : renderer.m_visBufferLoadPipelines[fill];
+    }
+    else
+    {
+        depthPass2Data.pipeline = useMeshShader ? renderer.m_meshDepthPrePassLoadPipelines[fill]
+                                                : (useClusterPath ? renderer.m_clusterDepthPrePassLoadPipelines[fill]
+                                                                  : renderer.m_depthPrePassLoadPipelines[fill]);
+    }
     depthPass2Data.indirectArgs = pass2IndirectArgs;
     depthPass2Data.indirectCounts = mainIndirectCounts;
     depthPass2Data.viewSlot = 0u;
     depthPass2Data.countSlot = pass2CountSlot;
     static_cast<void>(builder.addPass<GeometryPassData>(
-        "DepthPrePassPass2",
+        useVisBuffer ? "VisBufferPass2" : "DepthPrePassPass2",
         RDGPassFlags::Raster,
-        [sceneDepth, pass2IndirectArgs, mainIndirectCounts, useClusterPath, useMeshShader, &culling, &depthPass2Data](
-            RDGPassBuilder& passBuilder, GeometryPassData& passData
-        ) -> void
+        [sceneDepth,
+         visibilityBuffer,
+         pass2IndirectArgs,
+         mainIndirectCounts,
+         useClusterPath,
+         depthPass1UseMesh,
+         useVisBuffer,
+         &culling,
+         &depthPass2Data](RDGPassBuilder& passBuilder, GeometryPassData& passData) -> void
     {
-        if (!useMeshShader)
+        if (!depthPass1UseMesh)
         {
             static_cast<void>(passBuilder.useIndirectArgsBuffer(pass2IndirectArgs));
         }
         static_cast<void>(passBuilder.useIndirectArgsBuffer(mainIndirectCounts));
+        if (useVisBuffer)
+        {
+            static_cast<void>(passBuilder.writeRenderTarget(
+                0u, visibilityBuffer, RenderTargetLoadAction::Load, RenderTargetStoreAction::Store
+            ));
+        }
         static_cast<void>(passBuilder.writeDepthStencil(
             sceneDepth,
             RenderTargetLoadAction::Load,
@@ -653,7 +765,7 @@ void DeferredRenderer::addGeometryPasses(
         passData.geometry = readSceneGeometry(passBuilder, culling);
         if (useClusterPath)
         {
-            readClusterGeometryViews(passBuilder, culling, pass2IndirectArgs, useMeshShader, passData.geometry);
+            readClusterGeometryViews(passBuilder, culling, pass2IndirectArgs, depthPass1UseMesh, passData.geometry);
         }
     },
         [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
@@ -665,153 +777,164 @@ void DeferredRenderer::addGeometryPasses(
     }
     ));
 
-    // Wave 2: GBuffer + Velocity (raster, depth-equal).
-    GeometryPassData gbufferPassData = depthPassData;
-    gbufferPassData.pipeline =
-        useMeshShader ? renderer.m_meshGbufferPipelines[fill]
-                      : (useClusterPath ? renderer.m_clusterGbufferPipelines[fill] : renderer.m_gbufferPipelines[fill]);
-    gbufferPassData.vertexShader =
-        useMeshShader ? settings.shaders.clusterGeometryMS
-                      : (useClusterPath ? settings.shaders.clusterGeometryVS : settings.shaders.gbufferVS);
-    gbufferPassData.pixelShader = settings.shaders.gbufferPS;
-    static_cast<void>(builder.addPass<GeometryPassData>(
-        "GBuffer",
-        RDGPassFlags::Raster,
-        [sceneDepth,
-         gbufferA,
-         gbufferB,
-         gbufferC,
-         gbufferD,
-         mainIndirectArgs,
-         mainIndirectCounts,
-         useClusterPath,
-         useMeshShader,
-         &culling,
-         &gbufferPassData](RDGPassBuilder& passBuilder, GeometryPassData& passData) -> void
+    // Wave 2: Legacy GBuffer (retired when Visibility Buffer tile-binned shading is active) + Velocity (depth-equal).
+    if (!retireGBuffer)
     {
-        if (!useMeshShader)
+        GeometryPassData gbufferPassData = depthPassData;
+        gbufferPassData.pipeline = useMeshShader ? renderer.m_meshGbufferPipelines[fill]
+                                                 : (useClusterPath ? renderer.m_clusterGbufferPipelines[fill]
+                                                                   : renderer.m_gbufferPipelines[fill]);
+        gbufferPassData.vertexShader =
+            useMeshShader ? settings.shaders.clusterGeometryMS
+                          : (useClusterPath ? settings.shaders.clusterGeometryVS : settings.shaders.gbufferVS);
+        gbufferPassData.pixelShader = settings.shaders.gbufferPS;
+        gbufferPassData.useClusterPath = useClusterPath;
+        gbufferPassData.useMeshShader = useMeshShader;
+        gbufferPassData.isVisBuffer = false;
+        static_cast<void>(builder.addPass<GeometryPassData>(
+            "GBuffer",
+            RDGPassFlags::Raster,
+            [sceneDepth,
+             gbufferA,
+             gbufferB,
+             gbufferC,
+             gbufferD,
+             mainIndirectArgs,
+             mainIndirectCounts,
+             useClusterPath,
+             useMeshShader,
+             &culling,
+             &gbufferPassData](RDGPassBuilder& passBuilder, GeometryPassData& passData) -> void
         {
-            static_cast<void>(passBuilder.useIndirectArgsBuffer(mainIndirectArgs));
+            if (!useMeshShader)
+            {
+                static_cast<void>(passBuilder.useIndirectArgsBuffer(mainIndirectArgs));
+            }
+            static_cast<void>(passBuilder.useIndirectArgsBuffer(mainIndirectCounts));
+            static_cast<void>(passBuilder.writeRenderTarget(
+                0u, gbufferA, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store
+            ));
+            static_cast<void>(passBuilder.writeRenderTarget(
+                1u, gbufferB, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store
+            ));
+            static_cast<void>(passBuilder.writeRenderTarget(
+                2u, gbufferC, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store
+            ));
+            static_cast<void>(passBuilder.writeRenderTarget(
+                3u, gbufferD, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store
+            ));
+            static_cast<void>(passBuilder.writeDepthStencil(
+                sceneDepth,
+                RenderTargetLoadAction::Load,
+                RenderTargetStoreAction::Store,
+                RenderTargetLoadAction::NoAction,
+                RenderTargetStoreAction::NoAction,
+                gp::rhi::resource::ExclusiveDepthStencil::kDepthReadStencilNop
+            ));
+            passData = gbufferPassData;
+            passData.geometry = readSceneGeometry(passBuilder, culling);
+            if (useClusterPath)
+            {
+                readClusterGeometryViews(passBuilder, culling, mainIndirectArgs, useMeshShader, passData.geometry);
+            }
+        },
+            [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
+        {
+            if (passData.view != nullptr)
+            {
+                drawSceneGeometry(ctx, passData);
+            }
         }
-        static_cast<void>(passBuilder.useIndirectArgsBuffer(mainIndirectCounts));
-        static_cast<void>(
-            passBuilder.writeRenderTarget(0u, gbufferA, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store)
-        );
-        static_cast<void>(
-            passBuilder.writeRenderTarget(1u, gbufferB, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store)
-        );
-        static_cast<void>(
-            passBuilder.writeRenderTarget(2u, gbufferC, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store)
-        );
-        static_cast<void>(
-            passBuilder.writeRenderTarget(3u, gbufferD, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store)
-        );
-        static_cast<void>(passBuilder.writeDepthStencil(
-            sceneDepth,
-            RenderTargetLoadAction::Load,
-            RenderTargetStoreAction::Store,
-            RenderTargetLoadAction::NoAction,
-            RenderTargetStoreAction::NoAction,
-            gp::rhi::resource::ExclusiveDepthStencil::kDepthReadStencilNop
         ));
-        passData = gbufferPassData;
-        passData.geometry = readSceneGeometry(passBuilder, culling);
-        if (useClusterPath)
-        {
-            readClusterGeometryViews(passBuilder, culling, mainIndirectArgs, useMeshShader, passData.geometry);
-        }
-    },
-        [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
-    {
-        if (passData.view != nullptr)
-        {
-            drawSceneGeometry(ctx, passData);
-        }
     }
-    ));
 
-    VelocityPassData velocityData{};
-    velocityData.resources = passResources;
-    velocityData.view = shadedView;
-    VelocityViewGlobals& velocityGlobals = velocityData.globals;
-    std::memcpy(velocityGlobals.jitteredViewProj, jitteredVP, sizeof(velocityGlobals.jitteredViewProj));
-    if (shadedView != nullptr)
+    if (!retireGBuffer)
     {
+        VelocityPassData velocityData{};
+        velocityData.resources = passResources;
+        velocityData.view = shadedView;
+        VelocityViewGlobals& velocityGlobals = velocityData.globals;
+        std::memcpy(velocityGlobals.jitteredViewProj, jitteredVP, sizeof(velocityGlobals.jitteredViewProj));
+        if (shadedView != nullptr)
+        {
+            std::memcpy(
+                velocityGlobals.currUnjitteredViewProj,
+                shadedView->viewProjection,
+                sizeof(velocityGlobals.currUnjitteredViewProj)
+            );
+        }
         std::memcpy(
-            velocityGlobals.currUnjitteredViewProj,
-            shadedView->viewProjection,
-            sizeof(velocityGlobals.currUnjitteredViewProj)
+            velocityGlobals.prevUnjitteredViewProj, prevUnjitteredVP, sizeof(velocityGlobals.prevUnjitteredViewProj)
         );
-    }
-    std::memcpy(
-        velocityGlobals.prevUnjitteredViewProj, prevUnjitteredVP, sizeof(velocityGlobals.prevUnjitteredViewProj)
-    );
-    velocityData.pipeline = useMeshShader ? renderer.m_meshVelocityPipelines[fill]
-                                          : (useClusterPath ? renderer.m_clusterVelocityPipelines[fill]
-                                                            : renderer.m_velocityPipelines[fill]);
-    velocityData.vertexShader =
-        useMeshShader ? settings.shaders.clusterVelocityMS
-                      : (useClusterPath ? settings.shaders.clusterVelocityVS : settings.shaders.velocityVS);
-    velocityData.pixelShader = settings.shaders.velocityPS;
-    velocityData.sampler = renderer.m_materialSampler.get();
-    velocityData.indirectArgs = mainIndirectArgs;
-    velocityData.indirectCounts = mainIndirectCounts;
-    velocityData.indirectViewStride = mainDrawStride;
-    velocityData.width = width;
-    velocityData.height = height;
-    velocityData.useClusterPath = useClusterPath;
-    velocityData.useMeshShader = useMeshShader;
-    static_cast<void>(builder.addPass<VelocityPassData>(
-        "Velocity",
-        RDGPassFlags::Raster,
-        [sceneDepth,
-         velocityBuffer,
-         mainIndirectArgs,
-         mainIndirectCounts,
-         useClusterPath,
-         useMeshShader,
-         &culling,
-         &velocityData](RDGPassBuilder& passBuilder, VelocityPassData& passData) -> void
-    {
-        if (!useMeshShader)
+        velocityData.pipeline = useMeshShader ? renderer.m_meshVelocityPipelines[fill]
+                                              : (useClusterPath ? renderer.m_clusterVelocityPipelines[fill]
+                                                                : renderer.m_velocityPipelines[fill]);
+        velocityData.vertexShader =
+            useMeshShader ? settings.shaders.clusterVelocityMS
+                          : (useClusterPath ? settings.shaders.clusterVelocityVS : settings.shaders.velocityVS);
+        velocityData.pixelShader = settings.shaders.velocityPS;
+        velocityData.sampler = renderer.m_materialSampler.get();
+        velocityData.indirectArgs = mainIndirectArgs;
+        velocityData.indirectCounts = mainIndirectCounts;
+        velocityData.indirectViewStride = mainDrawStride;
+        velocityData.width = width;
+        velocityData.height = height;
+        velocityData.useClusterPath = useClusterPath;
+        velocityData.useMeshShader = useMeshShader;
+        static_cast<void>(builder.addPass<VelocityPassData>(
+            "Velocity",
+            RDGPassFlags::Raster,
+            [sceneDepth,
+             velocityBuffer,
+             mainIndirectArgs,
+             mainIndirectCounts,
+             useClusterPath,
+             useMeshShader,
+             &culling,
+             &velocityData](RDGPassBuilder& passBuilder, VelocityPassData& passData) -> void
         {
-            static_cast<void>(passBuilder.useIndirectArgsBuffer(mainIndirectArgs));
+            if (!useMeshShader)
+            {
+                static_cast<void>(passBuilder.useIndirectArgsBuffer(mainIndirectArgs));
+            }
+            static_cast<void>(passBuilder.useIndirectArgsBuffer(mainIndirectCounts));
+            static_cast<void>(passBuilder.writeRenderTarget(
+                0u, velocityBuffer, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store
+            ));
+            static_cast<void>(passBuilder.writeDepthStencil(
+                sceneDepth,
+                RenderTargetLoadAction::Load,
+                RenderTargetStoreAction::Store,
+                RenderTargetLoadAction::NoAction,
+                RenderTargetStoreAction::NoAction,
+                gp::rhi::resource::ExclusiveDepthStencil::kDepthReadStencilNop
+            ));
+            passData = velocityData;
+            passData.geometry = readSceneGeometry(passBuilder, culling);
+            if (useClusterPath)
+            {
+                readClusterGeometryViews(passBuilder, culling, mainIndirectArgs, useMeshShader, passData.geometry);
+            }
+        },
+            [](const RDGPassExecutionContext& ctx, const VelocityPassData& passData) -> void
+        {
+            if (passData.view != nullptr)
+            {
+                drawSceneVelocity(ctx, passData);
+            }
         }
-        static_cast<void>(passBuilder.useIndirectArgsBuffer(mainIndirectCounts));
-        static_cast<void>(passBuilder.writeRenderTarget(
-            0u, velocityBuffer, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store
         ));
-        static_cast<void>(passBuilder.writeDepthStencil(
-            sceneDepth,
-            RenderTargetLoadAction::Load,
-            RenderTargetStoreAction::Store,
-            RenderTargetLoadAction::NoAction,
-            RenderTargetStoreAction::NoAction,
-            gp::rhi::resource::ExclusiveDepthStencil::kDepthReadStencilNop
-        ));
-        passData = velocityData;
-        passData.geometry = readSceneGeometry(passBuilder, culling);
-        if (useClusterPath)
-        {
-            readClusterGeometryViews(passBuilder, culling, mainIndirectArgs, useMeshShader, passData.geometry);
-        }
-    },
-        [](const RDGPassExecutionContext& ctx, const VelocityPassData& passData) -> void
-    {
-        if (passData.view != nullptr)
-        {
-            drawSceneVelocity(ctx, passData);
-        }
     }
-    ));
 
     SceneTextures& sceneTextures = builder.getBlackboard().create<SceneTextures>();
     sceneTextures.sceneDepth = sceneDepth;
+    sceneTextures.visibilityBuffer = visibilityBuffer;
     sceneTextures.gbuffers[0] = gbufferA;
     sceneTextures.gbuffers[1] = gbufferB;
     sceneTextures.gbuffers[2] = gbufferC;
     sceneTextures.gbuffers[3] = gbufferD;
     sceneTextures.velocity = velocityBuffer;
+    sceneTextures.linearDepth = linearDepth;
 }
 
 }   // namespace gp::renderer
