@@ -10,6 +10,7 @@
 #include "CoreMinimal.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "Renderer.hpp"
+#include "resources/BindlessTable.hpp"
 #include "resources/GeometryPool.hpp"
 #include "resources/GpuUploader.hpp"
 #include "resources/MaterialDesc.hpp"
@@ -21,15 +22,6 @@
 
 namespace gp::renderer
 {
-
-/// @brief Built-in 1x1 textures a missing or released texture handle resolves to.
-enum class FallbackTexture : UInt8
-{
-    White = 0,        //<! `(1, 1, 1, 1)`: base color, occlusion, metallic-roughness, emissive.
-    Black = 1,        //<! `(0, 0, 0, 1)`.
-    FlatNormal = 2,   //<! `(0.5, 0.5, 1)`: an unperturbed tangent-space normal.
-    Count = 3         //<! Number of fallbacks.
-};
 
 /// @brief A mesh resident in the `GeometryPool`, plus the tables draws read on the CPU.
 struct GpuMesh
@@ -218,10 +210,46 @@ public:
     /// @param[in] minResidentMip New minimum resident mip index (`< layout.mipCount`).
     void setTextureMinResidentMip(const TextureHandle handle, const UInt32 minResidentMip) noexcept;
 
-    /// @brief Returns a material, or the default material for a stale or invalid handle.
+    /// @brief Returns the material, or the default material for a stale or invalid handle.
     /// @param[in] handle Material to read.
     /// @return The material; valid until the next `create*`, `release` or `advanceFrame` call.
     [[nodiscard]] const MaterialDesc& getMaterial(const MaterialHandle handle) const noexcept;
+
+    /// @brief Returns the GPU material table slot index of `handle`, or `0` (default material) for stale/invalid.
+    /// @param[in] handle Material handle to resolve.
+    /// @return Zero-based index into `GpuMaterial[]`.
+    [[nodiscard]] UInt32 getMaterialIndex(const MaterialHandle handle) const noexcept;
+
+    /// @brief Returns the high-water slot count of the GPU material table (always at least `1` for the default slot).
+    /// @return Number of `GpuMaterial` slots covering every live material.
+    [[nodiscard]] UInt32 getMaterialSlotCount() const noexcept;
+
+    /// @brief Returns the combined revision of material edits and `BindlessTable` texture changes.
+    /// @details Steady-state frames observe an unchanged revision and skip re-packing/uploading the GPU material table.
+    /// @return Monotonic revision counter.
+    [[nodiscard]] UInt64 getMaterialTableRevision() const noexcept;
+
+    /// @brief Packs a `MaterialDesc` into its 128-byte AoS `GpuMaterial` representation using `BindlessTable`.
+    /// @param[in] desc Material parameters and texture handles.
+    /// @return Packed GPU material ready for upload.
+    [[nodiscard]] GpuMaterial packMaterial(const MaterialDesc& desc) const noexcept;
+
+    /// @brief Copies every live material packed into `outMaterials[gpuSlot]`, filling unused slots with the default.
+    /// @param[out] outMaterials Destination array of at least `min(getMaterialSlotCount(), maxCount)` entries.
+    /// @param[in] maxCount Maximum number of entries to write.
+    /// @return Number of entries written.
+    UInt32 copyGpuMaterials(GpuMaterial* const outMaterials, const UInt32 maxCount) const noexcept;
+
+    /// @brief Returns the renderer's bindless texture table (`TextureHandle` -> bindless heap index).
+    /// @return Const reference to `BindlessTable`.
+    [[nodiscard]] const BindlessTable& getBindlessTable() const noexcept;
+
+    /// @brief Resolves `handle` to its live bindless texture heap index, or `fallback`'s index if unregistered/stale.
+    /// @param[in] handle Texture handle to resolve.
+    /// @param[in] fallback Built-in fallback texture used when `handle` is invalid, stale, or not yet resident.
+    /// @return Bindless heap index suitable for indexing `gBindlessTextures[]` in HLSL.
+    [[nodiscard]] UInt32
+        getTextureBindlessIndex(const TextureHandle handle, const FallbackTexture fallback) const noexcept;
 
     /// @brief Returns the handle of a fallback texture.
     /// @param[in] fallback Fallback to query.
@@ -245,25 +273,44 @@ public:
     [[nodiscard]] UInt32 getPendingReleaseCount() const noexcept;
 
 private:
+    /// @brief Sentinel indicating a `PendingRelease` does not carry a material table slot.
+    static constexpr UInt32 kInvalidMaterialSlot = 0xFFFFFFFFu;
+
+    /// @brief Stored material description paired with its stable GPU material table slot index.
+    struct MaterialRecord
+    {
+        MaterialDesc desc{};
+        UInt32 gpuSlot{ 0u };
+    };
+
     /// @brief GPU memory kept alive until no frame in flight can read it.
     struct PendingRelease
     {
-        UInt64 retireFrame{ 0u };              //<! `m_frameIndex` value at which it is destroyed.
-        GeometryAllocation geometry{};         //<! Ranges to give back to the pool (invalid for a texture).
-        rhi::resource::TextureRef texture{};   //<! Texture to drop (null for a mesh).
+        UInt64 retireFrame{ 0u };                      //<! `m_frameIndex` value at which it is destroyed.
+        GeometryAllocation geometry{};                 //<! Ranges to give back to the pool (invalid for a texture).
+        rhi::resource::TextureRef texture{};           //<! Texture to drop (null for a mesh).
+        UInt32 materialSlot{ kInvalidMaterialSlot };   //<! GPU material table slot to recycle after frames in flight.
     };
+
+    /// @brief Allocates a GPU material table slot, reusing a retired slot when available.
+    /// @return Zero-based material table slot index.
+    [[nodiscard]] UInt32 allocateMaterialSlot() noexcept;
 
     /// @brief Returns true if `handle` names a fallback texture.
     [[nodiscard]] bool isFallbackTexture(const TextureHandle handle) const noexcept;
 
     GeometryPool m_geometryPool;
+    BindlessTable m_bindlessTable{};
     gp::SlotMap<GpuMesh, MeshTag> m_meshes{};
     gp::SlotMap<GpuTexture, TextureTag> m_textures{};
-    gp::SlotMap<MaterialDesc, MaterialTag> m_materials{};
+    gp::SlotMap<MaterialRecord, MaterialTag> m_materials{};
+    gp::Vector<UInt32> m_freeMaterialSlots{};
     gp::Vector<PendingRelease> m_pendingReleases{};
     TextureHandle m_fallbackTextures[static_cast<UInt32>(FallbackTexture::Count)]{};
     MeshHandle m_emptyMesh{};
     MaterialHandle m_defaultMaterial{};
+    UInt32 m_nextMaterialSlot{ 0u };
+    UInt64 m_materialRevision{ 1u };
     UInt64 m_frameIndex{ 0u };
 };
 
