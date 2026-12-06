@@ -7,6 +7,7 @@
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
+#include "HzbPyramid.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "memory/pointers/UniquePtr.hpp"
 #include "pipeline/BlendState.hpp"             // IWYU pragma: keep
@@ -109,7 +110,7 @@ struct DeferredRendererShaders
     /// @brief Buffer visualization pixel shader, drawn with `tonemapVS` (optional: invalid keeps the lit output).
     gp::rdg::ShaderAssetHandle bufferVisualizationPS{};
 
-    /// @brief Single-pass 5-mip conservative Hi-Z pyramid builder compute shader.
+    /// @brief Single-pass full-chain conservative Hi-Z pyramid builder compute shader (up to 13 mips down to 1x1).
     gp::rdg::ShaderAssetHandle buildHzbCS{};
 
     /// @brief GPU Scene scatter-upload compute shader: writes each dirty instance into its slot.
@@ -252,13 +253,13 @@ public:
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
 
-    /// @brief Mip levels generated in a single compute dispatch by `BuildHZB`.
-    static constexpr gp::UInt32 kHzbMipCount = 5u;
+    /// @brief Maximum mip levels generated in a single compute dispatch by `BuildHZB` (`4096x4096` down to `1x1`).
+    static constexpr gp::UInt32 kMaxHzbMipCount = gp::renderer::kMaxHzbMipCount;
 
     /// @brief Number of passes added per frame (`SceneUpload + SceneScatterUpload + InstanceCull + SkyIBL + 4 CSM +
-    /// Depth + BuildHZB + GBuffer +
-    ///        Velocity + LightCull + 2 SSAO + Lighting + TAA + 3 AutoExposure + 2 Bloom + Tonemap`).
-    static constexpr gp::UInt32 kPassCount = 23u;
+    ///        DepthPrePass + BuildHZBPass1 + InstanceCullPass2 + DepthPrePassPass2 + BuildHZB + GBuffer + Velocity +
+    ///        LightCull + 2 SSAO + Lighting + TAA + 3 AutoExposure + 2 Bloom + Tonemap`).
+    static constexpr gp::UInt32 kPassCount = 26u;
 
     /// @brief Number of graph-building callbacks registered in `RDGPassRegistry` (one per stage, see the class docs).
     static constexpr gp::UInt32 kFeatureStageCount = 8u;
@@ -328,10 +329,38 @@ private:
     static void
         addGeometryPasses(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
 
-    /// @brief Stage 5 (`passes/CullingPasses.cpp`): adds `BuildHZB` and queues the pyramid for the next frame.
+    /// @brief Stage 5 (`passes/CullingPasses.cpp`): adds final `BuildHZB` and queues the pyramid for the next frame.
     /// @copydetails addFrameSetup()
     static void
         addHZBPasses(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
+
+    /// @brief Adds one single-pass full-chain Hi-Z downsample (`BuildHZB.hlsl`) over `sceneDepth`.
+    /// @param[in,out] builder Active frame graph builder.
+    /// @param[in,out] renderer Renderer owning the Hi-Z compute pipeline and history dimensions.
+    /// @param[in] sceneDepth Depth texture (`D32_Float`) to downsample.
+    /// @param[in] passName Graph pass name (`"BuildHZBPass1"` or `"BuildHZB"`).
+    /// @param[in] textureName Graph texture name (`"HZBPass1"` or `"HZB"`).
+    /// @param[out] outExtractTarget Optional cross-frame extraction slot (non-null for the final frame Hi-Z).
+    /// @return Created full-chain Hi-Z texture handle.
+    [[nodiscard]] static gp::rdg::RDGTextureHandle addBuildHzbPass(
+        gp::rdg::RDGBuilder& builder,
+        DeferredRenderer& renderer,
+        gp::rdg::RDGTextureHandle sceneDepth,
+        const char* passName,
+        const char* textureName,
+        gp::rdg::RDGPooledTextureHandle* outExtractTarget
+    ) noexcept;
+
+    /// @brief Adds Pass 2 Hi-Z disocclusion re-test (`InstanceCullPass2`) against `hzbPass1`.
+    /// @details Re-tests only Pass-1-occluded instances against current-frame `hzbPass1`, emitting newly disoccluded
+    ///          draws into both `DisoccludedIndirectArgs` (for `DepthPrePassPass2`) and `IndirectDrawArgs` view 0 (for
+    ///          `GBuffer` and `Velocity`).
+    /// @param[in,out] builder Active frame graph builder.
+    /// @param[in,out] renderer Renderer owning the culling compute pipeline and samplers.
+    /// @param[in] hzbPass1 Current-frame Pass 1 Hi-Z pyramid produced by `BuildHZBPass1`.
+    static void addInstanceCullPass2(
+        gp::rdg::RDGBuilder& builder, DeferredRenderer& renderer, gp::rdg::RDGTextureHandle hzbPass1
+    ) noexcept;
 
     /// @brief Stage 6 (`passes/LightingPasses.cpp`): adds `SkyIBL`, `LightCull`, `SSAO`, `SSAOBlur`, and
     ///        `DeferredLighting`.
@@ -434,8 +463,12 @@ private:
     /// @brief Shadow-cascade depth pipeline.
     gp::rdg::PipelineHandle m_shadowPipeline{};
 
-    /// @brief Depth pre-pass pipelines, solid (`[0]`) and wireframe (`[1]`).
+    /// @brief Depth pre-pass Pass 1 (`Clear`) pipelines, solid (`[0]`) and wireframe (`[1]`).
     gp::rdg::PipelineHandle m_depthPrePassPipelines[2]{};
+
+    /// @brief Depth pre-pass Pass 2 (`Load`, newly disoccluded geometry) pipelines, solid (`[0]`) and wireframe
+    /// (`[1]`).
+    gp::rdg::PipelineHandle m_depthPrePassLoadPipelines[2]{};
 
     /// @brief G-buffer pipelines, solid (`[0]`) and wireframe (`[1]`).
     gp::rdg::PipelineHandle m_gbufferPipelines[2]{};
@@ -449,7 +482,7 @@ private:
     /// @brief GPU instance frustum + Hi-Z culling compute pipeline.
     gp::rdg::PipelineHandle m_instanceCullPipeline{};
 
-    /// @brief 5-mip conservative Hi-Z pyramid builder compute pipeline.
+    /// @brief Single-pass full-chain conservative Hi-Z pyramid builder compute pipeline.
     gp::rdg::PipelineHandle m_buildHzbPipeline{};
 
     /// @brief Procedural sky and prefiltered IBL compute pipeline.
@@ -509,7 +542,7 @@ private:
     /// @brief Extraction slot populated when the active frame's auto-exposure pass executes.
     gp::rdg::RDGPooledBufferHandle m_pendingExposureHistory{};
 
-    /// @brief Extracted 5-mip Hi-Z depth pyramid from the previous frame.
+    /// @brief Extracted full-chain Hi-Z depth pyramid from the previous frame.
     gp::rdg::RDGPooledTextureHandle m_hzbHistory{};
 
     /// @brief Extraction slot populated when the active frame's `BuildHZB` pass executes.
