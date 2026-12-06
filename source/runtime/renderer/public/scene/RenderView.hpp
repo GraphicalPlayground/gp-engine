@@ -56,6 +56,9 @@ enum class BufferVisualization : gp::UInt8
 
     /// @brief Visibility Buffer per-triangle hash color (`TriangleID`).
     TriangleID,
+
+    /// @brief HW (green) vs. SW compute (magenta) cluster rasterizer classification (`RND-1101`).
+    RasterizerPath,
 };
 
 /// @brief Number of buffers `BufferVisualization::Overview` shows.
