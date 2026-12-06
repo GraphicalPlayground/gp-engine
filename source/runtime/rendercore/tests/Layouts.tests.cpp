@@ -138,8 +138,22 @@ TEST(LayoutsVertexStreamTest, ElementGoldenBytes)
 
 TEST(LayoutsMeshletTest, MeshletGoldenBytes)
 {
-    const Meshlet meshlet{ 0x01020304u, 0x10u, kMaxMeshletVertices, kMaxMeshletTriangles };
-    GoldenBytes().u32(0x01020304u).u32(0x10u).u32(64u).u32(124u).expectMatches(meshlet);
+    const MeshletFlags flags = MeshletFlags::AlphaMasked | MeshletFlags::LeafCluster;
+    const Meshlet meshlet{
+        0x01020304u, 0x10u,      static_cast<UInt8>(kMaxMeshletVertices), static_cast<UInt8>(kMaxMeshletTriangles),
+        flags,       0x0000002Au
+    };
+    GoldenBytes()
+        .u32(0x01020304u)
+        .u32(0x10u)
+        .u8(64u)
+        .u8(124u)
+        .u16(static_cast<UInt16>(flags))
+        .u32(42u)
+        .expectMatches(meshlet);
+    EXPECT_NE(flags & MeshletFlags::AlphaMasked, MeshletFlags::None);
+    EXPECT_NE(flags & MeshletFlags::LeafCluster, MeshletFlags::None);
+    EXPECT_EQ(flags & MeshletFlags::DoubleSided, MeshletFlags::None);
 }
 
 TEST(LayoutsMeshletTest, MeshletBoundsGoldenBytes)
