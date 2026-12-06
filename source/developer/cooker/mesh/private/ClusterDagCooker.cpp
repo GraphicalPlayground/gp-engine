@@ -1,0 +1,927 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#include "ClusterDagCooker.hpp"
+#include "meshoptimizer.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace gp::cooker
+{
+
+namespace
+{
+
+using Vec3 = math::Vector3<Float32>;
+
+/// @brief Bounding sphere helper in local space.
+struct LocalSphere
+{
+public:
+    Vec3 center{ 0.0f };
+    Float32 radius{ 0.0f };
+};
+
+/// @brief Active cluster carried between DAG levels while building bottom-up.
+struct WorkingCluster
+{
+public:
+    UInt32 clusterIndex{ 0u };   ///< Index into `ClusterDagData::clusters`.
+    UInt32 sourceGroupIndex{ kClusterDagLeafSourceGroup };
+    Float32 error{ 0.0f };       ///< Conservative monotonic error of this cluster (`0.0f` for leaves).
+    LocalSphere errorSphere{};   ///< Enclosing sphere used when projecting `error`.
+    UInt32 materialSlot{ 0u };
+};
+
+/// @brief Serialized trailer counts written between fixed-size per-cluster tables and variable-size vertex/triangle
+/// pools.
+struct ClusterDagPoolCounts
+{
+public:
+    UInt32 clusterVertexCount{ 0u };
+    UInt32 clusterTriangleByteCount{ 0u };
+};
+
+static_assert(sizeof(ClusterDagPoolCounts) == 8u);
+
+/// @brief Merges two bounding spheres into a minimal conservative sphere enclosing both.
+[[nodiscard]] LocalSphere mergeSpheres(const LocalSphere& a, const LocalSphere& b) noexcept
+{
+    const Vec3 delta = b.center - a.center;
+    const Float32 distSq = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+    const Float32 dist = std::sqrt(distSq);
+
+    if (a.radius >= dist + b.radius)
+    {
+        return a;
+    }
+    if (b.radius >= dist + a.radius)
+    {
+        return b;
+    }
+
+    const Float32 newRadius = 0.5f * (dist + a.radius + b.radius);
+    const Float32 t = (dist > 1e-6f) ? ((newRadius - a.radius) / dist) : 0.0f;
+    return LocalSphere{ a.center + delta * t, newRadius };
+}
+
+/// @brief Computes a conservative bounding sphere enclosing a list of spheres.
+[[nodiscard]] LocalSphere computeEnclosingSphere(const gp::ConstVectorView<LocalSphere> spheres) noexcept
+{
+    if (spheres.isEmpty())
+    {
+        return LocalSphere{};
+    }
+    if (spheres.size() == 1u)
+    {
+        return spheres[0u];
+    }
+
+    // Use `meshopt_computeSphereBounds` for a tight initial enclosing sphere, then inflate conservatively for float
+    // safety.
+    gp::Vector<Float32> centersAndRadii{};
+    centersAndRadii.resize(spheres.size() * 4u, 0.0f);
+    for (USize i = 0u; i < spheres.size(); ++i)
+    {
+        centersAndRadii[i * 4u + 0u] = spheres[i].center.x;
+        centersAndRadii[i * 4u + 1u] = spheres[i].center.y;
+        centersAndRadii[i * 4u + 2u] = spheres[i].center.z;
+        centersAndRadii[i * 4u + 3u] = spheres[i].radius;
+    }
+
+    const meshopt_Bounds merged = meshopt_computeSphereBounds(
+        centersAndRadii.data(), spheres.size(), sizeof(Float32) * 4u, centersAndRadii.data() + 3u, sizeof(Float32) * 4u
+    );
+    LocalSphere result{
+        Vec3{ merged.center[0], merged.center[1], merged.center[2] },
+        merged.radius
+    };
+
+    // Guarantee exact containment of every input sphere (prevents floating-point rounding from shrinking a parent
+    // sphere).
+    for (USize i = 0u; i < spheres.size(); ++i)
+    {
+        const Vec3 d = spheres[i].center - result.center;
+        const Float32 needed = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) + spheres[i].radius;
+        if (needed > result.radius)
+        {
+            result.radius = needed;
+        }
+    }
+    return result;
+}
+
+/// @brief Builds meshlets from a triangle index list and appends them to `outDag` + `outWorking`.
+void appendMeshletsFromTriangles(
+    const gp::ConstVectorView<rendercore::VertexPosition> positions,
+    const gp::ConstVectorView<UInt32> triIndices,
+    const UInt32 materialSlot,
+    const rendercore::MeshletFlags flags,
+    const Float32 coneWeight,
+    const UInt32 sourceGroupIndex,
+    const Float32 inheritedError,
+    const LocalSphere* const overrideErrorSphere,
+    ClusterDagData& outDag,
+    gp::Vector<WorkingCluster>& outWorking
+) noexcept
+{
+    if (triIndices.size() < 3u)
+    {
+        return;
+    }
+
+    const USize maxMeshlets = meshopt_buildMeshletsBound(
+        triIndices.size(), rendercore::kMaxMeshletVertices, rendercore::kMaxMeshletTriangles
+    );
+    gp::Vector<meshopt_Meshlet> meshlets{};
+    gp::Vector<UInt32> meshletVertices{};
+    gp::Vector<UInt8> meshletTriangles{};
+    meshlets.resize(maxMeshlets);
+    meshletVertices.resize(maxMeshlets * rendercore::kMaxMeshletVertices);
+    meshletTriangles.resize(maxMeshlets * rendercore::kMaxMeshletTriangles * 3u);
+
+    const USize meshletCount = meshopt_buildMeshlets(
+        meshlets.data(),
+        meshletVertices.data(),
+        meshletTriangles.data(),
+        triIndices.data(),
+        triIndices.size(),
+        &positions[0u].x,
+        positions.size(),
+        sizeof(rendercore::VertexPosition),
+        rendercore::kMaxMeshletVertices,
+        rendercore::kMaxMeshletTriangles,
+        coneWeight
+    );
+
+    for (USize m = 0u; m < meshletCount; ++m)
+    {
+        const meshopt_Meshlet& src = meshlets[m];
+        const meshopt_Bounds b = meshopt_computeMeshletBounds(
+            meshletVertices.data() + src.vertex_offset,
+            meshletTriangles.data() + src.triangle_offset,
+            src.triangle_count,
+            &positions[0u].x,
+            positions.size(),
+            sizeof(rendercore::VertexPosition)
+        );
+
+        rendercore::Meshlet dst{};
+        dst.vertexOffset = static_cast<UInt32>(outDag.clusterVertices.size());
+        dst.triangleOffset = static_cast<UInt32>(outDag.clusterTriangles.size());
+        dst.vertexCount = static_cast<UInt8>(src.vertex_count);
+        dst.triangleCount = static_cast<UInt8>(src.triangle_count);
+        dst.flags = flags;
+        dst.materialSlot = materialSlot;
+
+        rendercore::MeshletBounds bounds{};
+        bounds.center = Vec3{ b.center[0], b.center[1], b.center[2] };
+        bounds.radius = b.radius;
+        bounds.coneAxis = Vec3{ b.cone_axis[0], b.cone_axis[1], b.cone_axis[2] };
+        bounds.coneCutoff = b.cone_cutoff;
+
+        const UInt32 clusterIdx = static_cast<UInt32>(outDag.clusters.size());
+        outDag.clusters.pushBack(dst);
+        outDag.clusterBounds.pushBack(bounds);
+        outDag.clusterSourceGroups.pushBack(sourceGroupIndex);
+
+        outDag.clusterVertices.append(meshletVertices.data() + src.vertex_offset, src.vertex_count);
+        const USize triBytes = static_cast<USize>(src.triangle_count) * 3u;
+        outDag.clusterTriangles.append(meshletTriangles.data() + src.triangle_offset, triBytes);
+        const USize aligned = (outDag.clusterTriangles.size() + rendercore::kMeshletTriangleAlignment - 1u) &
+                              ~static_cast<USize>(rendercore::kMeshletTriangleAlignment - 1u);
+        outDag.clusterTriangles.resize(aligned, 0u);
+
+        WorkingCluster wc{};
+        wc.clusterIndex = clusterIdx;
+        wc.sourceGroupIndex = sourceGroupIndex;
+        wc.error = inheritedError;
+        wc.errorSphere =
+            (overrideErrorSphere != nullptr) ? *overrideErrorSphere : LocalSphere{ bounds.center, bounds.radius };
+        wc.materialSlot = materialSlot;
+        outWorking.pushBack(wc);
+    }
+}
+
+/// @brief Extracts global triangle indices for a single cluster in `dag`.
+void extractClusterTriangles(
+    const ClusterDagData& dag, const UInt32 clusterIdx, gp::Vector<UInt32>& outIndices
+) noexcept
+{
+    const rendercore::Meshlet& m = dag.clusters[clusterIdx];
+    const USize triCount = m.triangleCount;
+    for (USize t = 0u; t < triCount; ++t)
+    {
+        const USize base = static_cast<USize>(m.triangleOffset) + t * 3u;
+        outIndices.pushBack(dag.clusterVertices[m.vertexOffset + dag.clusterTriangles[base + 0u]]);
+        outIndices.pushBack(dag.clusterVertices[m.vertexOffset + dag.clusterTriangles[base + 1u]]);
+        outIndices.pushBack(dag.clusterVertices[m.vertexOffset + dag.clusterTriangles[base + 2u]]);
+    }
+}
+
+/// @brief Builds a top-down 4-wide BVH (`ClusterHierarchyNode`s) over `outDag.groups` with root at `nodes[0]`.
+void buildHierarchyBvh(ClusterDagData& outDag) noexcept
+{
+    outDag.nodes.clear();
+    const USize groupCount = outDag.groups.size();
+    if (groupCount == 0u)
+    {
+        return;
+    }
+
+    // Build levels bottom-up first, then reverse into top-down order so `nodes[0]` is always the root.
+    gp::Vector<gp::Vector<rendercore::ClusterHierarchyNode>> levels{};
+
+    // Level 0 (BVH leaves): pack contiguous groups in chunks of `kClusterHierarchyBranchingFactor`.
+    gp::Vector<rendercore::ClusterHierarchyNode> leafLevel{};
+    for (USize g = 0u; g < groupCount; g += rendercore::kClusterHierarchyBranchingFactor)
+    {
+        const USize count = std::min<USize>(rendercore::kClusterHierarchyBranchingFactor, groupCount - g);
+        gp::Vector<LocalSphere> childSpheres{};
+        childSpheres.reserve(count);
+        Float32 maxParentErr = 0.0f;
+        Float32 minClusterErr = rendercore::kClusterDagInfiniteError;
+
+        for (USize k = 0u; k < count; ++k)
+        {
+            const rendercore::ClusterGroup& grp = outDag.groups[g + k];
+            const LocalSphere sA{ grp.boundsCenter, grp.boundsRadius };
+            const LocalSphere sB{ grp.parentBoundsCenter, grp.parentBoundsRadius };
+            childSpheres.pushBack(mergeSpheres(sA, sB));
+            if (grp.parentError > maxParentErr)
+            {
+                maxParentErr = grp.parentError;
+            }
+            if (grp.clusterError < minClusterErr)
+            {
+                minClusterErr = grp.clusterError;
+            }
+        }
+
+        const LocalSphere nodeSphere = computeEnclosingSphere(childSpheres);
+        rendercore::ClusterHierarchyNode leaf{};
+        leaf.boundsCenter = nodeSphere.center;
+        leaf.boundsRadius = nodeSphere.radius;
+        leaf.maxParentError = maxParentErr;
+        leaf.minClusterError = minClusterErr;
+        leaf.childOffset = static_cast<UInt32>(g);
+        leaf.childCount = static_cast<UInt16>(count);
+        leaf.flags = rendercore::ClusterHierarchyNodeFlags::Leaf;
+        leafLevel.pushBack(leaf);
+    }
+    levels.pushBack(leafLevel);
+
+    // Build internal levels bottom-up until a single root node remains.
+    while (levels[levels.size() - 1u].size() > 1u)
+    {
+        const gp::Vector<rendercore::ClusterHierarchyNode>& prev = levels[levels.size() - 1u];
+        gp::Vector<rendercore::ClusterHierarchyNode> next{};
+        for (USize i = 0u; i < prev.size(); i += rendercore::kClusterHierarchyBranchingFactor)
+        {
+            const USize count = std::min<USize>(rendercore::kClusterHierarchyBranchingFactor, prev.size() - i);
+            gp::Vector<LocalSphere> childSpheres{};
+            childSpheres.reserve(count);
+            Float32 maxParentErr = 0.0f;
+            Float32 minClusterErr = rendercore::kClusterDagInfiniteError;
+
+            for (USize k = 0u; k < count; ++k)
+            {
+                const rendercore::ClusterHierarchyNode& child = prev[i + k];
+                childSpheres.pushBack(LocalSphere{ child.boundsCenter, child.boundsRadius });
+                if (child.maxParentError > maxParentErr)
+                {
+                    maxParentErr = child.maxParentError;
+                }
+                if (child.minClusterError < minClusterErr)
+                {
+                    minClusterErr = child.minClusterError;
+                }
+            }
+
+            const LocalSphere nodeSphere = computeEnclosingSphere(childSpheres);
+            rendercore::ClusterHierarchyNode node{};
+            node.boundsCenter = nodeSphere.center;
+            node.boundsRadius = nodeSphere.radius;
+            node.maxParentError = maxParentErr;
+            node.minClusterError = minClusterErr;
+            node.childOffset = static_cast<UInt32>(i);   // Patched below once top-down offsets are known.
+            node.childCount = static_cast<UInt16>(count);
+            node.flags = rendercore::ClusterHierarchyNodeFlags::None;
+            next.pushBack(node);
+        }
+        levels.pushBack(next);
+    }
+
+    // Flatten top-down (`levels[top]` at index 0, `levels[0]` at the end) and fix up internal `childOffset`s.
+    gp::Vector<UInt32> levelBaseOffsets{};
+    levelBaseOffsets.resize(levels.size(), 0u);
+    UInt32 runningOffset = 0u;
+    for (USize rev = levels.size(); rev > 0u; --rev)
+    {
+        const USize lvl = rev - 1u;
+        levelBaseOffsets[lvl] = runningOffset;
+        runningOffset += static_cast<UInt32>(levels[lvl].size());
+    }
+
+    outDag.nodes.reserve(runningOffset);
+    for (USize rev = levels.size(); rev > 0u; --rev)
+    {
+        const USize lvl = rev - 1u;
+        const gp::Vector<rendercore::ClusterHierarchyNode>& srcLevel = levels[lvl];
+        for (USize i = 0u; i < srcLevel.size(); ++i)
+        {
+            rendercore::ClusterHierarchyNode node = srcLevel[i];
+            if ((node.flags & rendercore::ClusterHierarchyNodeFlags::Leaf) ==
+                rendercore::ClusterHierarchyNodeFlags::None)
+            {
+                node.childOffset += levelBaseOffsets[lvl - 1u];
+            }
+            outDag.nodes.pushBack(node);
+        }
+    }
+}
+
+/// @brief Appends raw bytes of a trivially copyable array into `outBytes`.
+template <typename InType>
+void appendPodArray(gp::Vector<UInt8>& outBytes, const gp::ConstVectorView<InType> items) noexcept
+{
+    static_assert(std::is_trivially_copyable_v<InType>);
+    if (items.isEmpty())
+    {
+        return;
+    }
+    const UInt8* const src = reinterpret_cast<const UInt8*>(items.data());
+    outBytes.append(src, items.size() * sizeof(InType));
+}
+
+/// @brief Reads a trivially copyable array of `count` items from `bytes` at `cursor`, advancing `cursor`.
+template <typename InType>
+[[nodiscard]] bool readPodArray(
+    const gp::ConstVectorView<UInt8> bytes, USize& cursor, const USize count, gp::Vector<InType>& outItems
+) noexcept
+{
+    static_assert(std::is_trivially_copyable_v<InType>);
+    const USize byteSize = count * sizeof(InType);
+    if (cursor > bytes.size() || byteSize > bytes.size() - cursor)
+    {
+        return false;
+    }
+    outItems.resize(count);
+    if (byteSize > 0u)
+    {
+        std::memcpy(outItems.data(), bytes.data() + cursor, byteSize);
+    }
+    cursor += byteSize;
+    return true;
+}
+
+/// @brief Evaluates projected pixel error of a sphere/error pair from `cameraPosition`.
+[[nodiscard]] Float32 evaluateProjectedError(
+    const Vec3& sphereCenter,
+    const Float32 sphereRadius,
+    const Float32 error,
+    const Vec3& cameraPosition,
+    const Float32 projScale
+) noexcept
+{
+    const Vec3 d = sphereCenter - cameraPosition;
+    const Float32 distToCenter = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    const Float32 distToSurface = (distToCenter > sphereRadius) ? (distToCenter - sphereRadius) : 0.0f;
+    return rendercore::computeProjectedClusterError(error, distToSurface, projScale);
+}
+
+}   // namespace
+
+bool buildClusterDag(
+    const gp::ConstVectorView<rendercore::VertexPosition> positions,
+    const gp::ConstVectorView<UInt32> indices,
+    const gp::ConstVectorView<UInt32> triangleMaterialSlots,
+    const ClusterDagCookSettings& settings,
+    ClusterDagData& outDag
+) noexcept
+{
+    outDag = ClusterDagData{};
+
+    if (positions.isEmpty() || indices.size() < 3u || (indices.size() % 3u) != 0u)
+    {
+        return false;
+    }
+    const USize triCount = indices.size() / 3u;
+    if (!triangleMaterialSlots.isEmpty() && triangleMaterialSlots.size() != triCount)
+    {
+        return false;
+    }
+    if (settings.targetGroupSize < 2u || settings.simplifyRatio <= 0.0f || settings.simplifyRatio >= 1.0f)
+    {
+        return false;
+    }
+    for (USize i = 0u; i < indices.size(); ++i)
+    {
+        if (indices[i] >= positions.size())
+        {
+            return false;
+        }
+    }
+
+    // 1. Build LOD 0 leaf meshlets grouped by material slot.
+    gp::Vector<WorkingCluster> currentLevel{};
+    if (triangleMaterialSlots.isEmpty())
+    {
+        appendMeshletsFromTriangles(
+            positions,
+            indices,
+            0u,
+            rendercore::MeshletFlags::LeafCluster,
+            settings.meshletConeWeight,
+            kClusterDagLeafSourceGroup,
+            0.0f,
+            nullptr,
+            outDag,
+            currentLevel
+        );
+    }
+    else
+    {
+        gp::Vector<UInt32> uniqueMaterials{};
+        for (USize t = 0u; t < triCount; ++t)
+        {
+            const UInt32 slot = triangleMaterialSlots[t];
+            bool found = false;
+            for (USize m = 0u; m < uniqueMaterials.size(); ++m)
+            {
+                if (uniqueMaterials[m] == slot)
+                {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+            {
+                uniqueMaterials.pushBack(slot);
+            }
+        }
+        gp::Vector<UInt32> matIndices{};
+        for (USize m = 0u; m < uniqueMaterials.size(); ++m)
+        {
+            const UInt32 slot = uniqueMaterials[m];
+            matIndices.clear();
+            for (USize t = 0u; t < triCount; ++t)
+            {
+                if (triangleMaterialSlots[t] == slot)
+                {
+                    matIndices.pushBack(indices[t * 3u + 0u]);
+                    matIndices.pushBack(indices[t * 3u + 1u]);
+                    matIndices.pushBack(indices[t * 3u + 2u]);
+                }
+            }
+            appendMeshletsFromTriangles(
+                positions,
+                matIndices,
+                slot,
+                rendercore::MeshletFlags::LeafCluster,
+                settings.meshletConeWeight,
+                kClusterDagLeafSourceGroup,
+                0.0f,
+                nullptr,
+                outDag,
+                currentLevel
+            );
+        }
+    }
+
+    if (currentLevel.isEmpty())
+    {
+        return false;
+    }
+
+    // Reorder `outDag.clusters` per group so each `ClusterGroup` owns a contiguous `[firstCluster, firstCluster +
+    // count)` range! We build into a fresh ordered cluster storage as each level's groups are finalized.
+    const Float32 simplifyScale =
+        meshopt_simplifyScale(&positions[0u].x, positions.size(), sizeof(rendercore::VertexPosition));
+
+    UInt16 lodLevel = 0u;
+    UInt32 activeTargetGroupSize = settings.targetGroupSize;
+    constexpr UInt16 kMaxDagLevels = 32u;
+
+    while (currentLevel.size() > 1u && lodLevel < kMaxDagLevels)
+    {
+        // Build a compact view of the current level's meshlets for `partitionClusters`.
+        gp::Vector<rendercore::Meshlet> levelMeshlets{};
+        levelMeshlets.reserve(currentLevel.size());
+        for (USize i = 0u; i < currentLevel.size(); ++i)
+        {
+            levelMeshlets.pushBack(outDag.clusters[currentLevel[i].clusterIndex]);
+        }
+
+        ClusterPartitionSettings partSettings{};
+        partSettings.targetGroupSize = activeTargetGroupSize;
+        partSettings.useSpatialBounds = true;
+        partSettings.respectMaterialSlots = (currentLevel.size() > activeTargetGroupSize);
+
+        ClusterPartitionResult partResult{};
+        if (!partitionClusters(levelMeshlets, outDag.clusterVertices, positions, partSettings, partResult))
+        {
+            return false;
+        }
+
+        // If partitioning produced a single group covering all remaining clusters, allow full root convergence.
+        const bool isFinalMerge = (partResult.groups.size() == 1u);
+
+        gp::Vector<WorkingCluster> nextLevel{};
+        for (USize g = 0u; g < partResult.groups.size(); ++g)
+        {
+            const ClusterPartitionGroup& pg = partResult.groups[g];
+            const UInt32 groupIndex = static_cast<UInt32>(outDag.groups.size());
+
+            // Compact the group's clusters into a contiguous slice at the end of `outDag.clusters` so
+            // `ClusterGroup::firstCluster` + `clusterCount` is always contiguous!
+            // Note: leaf clusters already sit in `outDag.clusters`; we copy/append them in group order only if
+            // non-contiguous, or better: record group's contiguous range by compacting into `orderedClusters` at the
+            // end. Even cleaner: append the group's clusters in contiguous order right now? No, we can swap-reorder in
+            // place or maintain contiguous ranges per level! Let's reorder the current level's contiguous slice
+            // in-place!
+            gp::Vector<UInt32> groupIndices{};
+            gp::Vector<LocalSphere> childErrorSpheres{};
+            gp::Vector<LocalSphere> childMeshletSpheres{};
+            childErrorSpheres.reserve(pg.clusterCount);
+            childMeshletSpheres.reserve(pg.clusterCount);
+            Float32 maxChildError = 0.0f;
+
+            for (UInt32 k = 0u; k < pg.clusterCount; ++k)
+            {
+                const WorkingCluster& wc = currentLevel[partResult.groupedClusterIndices[pg.firstCluster + k]];
+                extractClusterTriangles(outDag, wc.clusterIndex, groupIndices);
+                childErrorSpheres.pushBack(wc.errorSphere);
+                const rendercore::MeshletBounds& mb = outDag.clusterBounds[wc.clusterIndex];
+                childMeshletSpheres.pushBack(LocalSphere{ mb.center, mb.radius });
+                if (wc.error > maxChildError)
+                {
+                    maxChildError = wc.error;
+                }
+            }
+
+            const LocalSphere groupBounds = computeEnclosingSphere(childMeshletSpheres);
+            const LocalSphere groupErrorSphere = computeEnclosingSphere(childErrorSpheres);
+
+            // Simplify the group's interior by `simplifyRatio` (50%) with `meshopt_SimplifyLockBorder`.
+            const USize srcTriCount = groupIndices.size() / 3u;
+            const USize targetTriCount =
+                isFinalMerge
+                    ? std::min<USize>(
+                          static_cast<USize>(rendercore::kMaxMeshletTriangles),
+                          std::max<USize>(
+                              1u, static_cast<USize>(static_cast<Float32>(srcTriCount) * settings.simplifyRatio)
+                          )
+                      )
+                    : std::max<USize>(
+                          1u, static_cast<USize>(static_cast<Float32>(srcTriCount) * settings.simplifyRatio)
+                      );
+            const USize targetIndexCount = targetTriCount * 3u;
+
+            gp::Vector<UInt32> simplifiedIndices{};
+            simplifiedIndices.resize(groupIndices.size(), 0u);
+            Float32 simpError = 0.0f;
+
+            const UInt32 simplifyOptions =
+                meshopt_SimplifyLockBorder | meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute;
+            USize outIndexCount = meshopt_simplify(
+                simplifiedIndices.data(),
+                groupIndices.data(),
+                groupIndices.size(),
+                &positions[0u].x,
+                positions.size(),
+                sizeof(rendercore::VertexPosition),
+                targetIndexCount,
+                rendercore::kClusterDagInfiniteError,
+                simplifyOptions,
+                &simpError
+            );
+
+            // If this is the final root merge and border-locked simplification still exceeds 1 meshlet (e.g. open
+            // mesh), relax with `meshopt_simplifySloppy` to guarantee convergence to 1 root cluster while keeping
+            // conservative error.
+            if (isFinalMerge && outIndexCount > static_cast<USize>(rendercore::kMaxMeshletTriangles) * 3u)
+            {
+                Float32 sloppyRelError = 0.0f;
+                const USize sloppyCount = meshopt_simplifySloppy(
+                    simplifiedIndices.data(),
+                    groupIndices.data(),
+                    groupIndices.size(),
+                    &positions[0u].x,
+                    positions.size(),
+                    sizeof(rendercore::VertexPosition),
+                    nullptr,
+                    static_cast<USize>(rendercore::kMaxMeshletTriangles) * 3u,
+                    1.0f,
+                    &sloppyRelError
+                );
+                if (sloppyCount >= 3u && sloppyCount < outIndexCount)
+                {
+                    outIndexCount = sloppyCount;
+                    simpError = sloppyRelError * simplifyScale;
+                }
+            }
+
+            simplifiedIndices.resize(outIndexCount);
+
+            // Conservative strictly monotonic parent error: `parentError > maxChildError`.
+            Float32 parentError = rendercore::makeMonotonicParentError(simpError, maxChildError);
+            if (parentError <= maxChildError)
+            {
+                parentError = (maxChildError > 0.0f)
+                                  ? std::nextafter(maxChildError, rendercore::kClusterDagInfiniteError)
+                                  : 1e-6f;
+            }
+
+            // Enclosing parent sphere must contain BOTH `groupErrorSphere` and `groupBounds` so screen-space projected
+            // error is guaranteed monotonically non-decreasing up the DAG for every camera position!
+            const LocalSphere parentSphere = mergeSpheres(groupBounds, groupErrorSphere);
+
+            // Record the group descriptor (`firstCluster` will be compacted cleanly after this level).
+            rendercore::ClusterGroup cg{};
+            cg.boundsCenter = groupBounds.center;
+            cg.boundsRadius = groupBounds.radius;
+            cg.parentBoundsCenter = parentSphere.center;
+            cg.parentBoundsRadius = parentSphere.radius;
+            cg.clusterError = maxChildError;
+            cg.parentError = parentError;
+            cg.firstCluster = 0u;   // Assigned below when compacting this level's cluster slice.
+            cg.clusterCount = static_cast<UInt16>(pg.clusterCount);
+            cg.lodLevel = lodLevel;
+            outDag.groups.pushBack(cg);
+
+            // Re-split simplified triangles into parent clusters for the next level.
+            if (!simplifiedIndices.isEmpty())
+            {
+                appendMeshletsFromTriangles(
+                    positions,
+                    simplifiedIndices,
+                    pg.materialSlot,
+                    rendercore::MeshletFlags::None,
+                    settings.meshletConeWeight,
+                    groupIndex,
+                    parentError,
+                    &parentSphere,
+                    outDag,
+                    nextLevel
+                );
+            }
+        }
+
+        // Reorder this level's clusters in-place so every `ClusterGroup` created on this level owns a contiguous
+        // `[firstCluster, firstCluster + clusterCount)` range in `outDag.clusters`!
+        const UInt32 levelFirstCluster = currentLevel[0u].clusterIndex;
+        gp::Vector<rendercore::Meshlet> reorderedClusters{};
+        gp::Vector<rendercore::MeshletBounds> reorderedBounds{};
+        gp::Vector<UInt32> reorderedSources{};
+        reorderedClusters.reserve(currentLevel.size());
+        reorderedBounds.reserve(currentLevel.size());
+        reorderedSources.reserve(currentLevel.size());
+
+        const USize levelFirstGroup = outDag.groups.size() - partResult.groups.size();
+        UInt32 writeCursor = levelFirstCluster;
+        for (USize g = 0u; g < partResult.groups.size(); ++g)
+        {
+            const ClusterPartitionGroup& pg = partResult.groups[g];
+            outDag.groups[levelFirstGroup + g].firstCluster = writeCursor;
+            for (UInt32 k = 0u; k < pg.clusterCount; ++k)
+            {
+                const UInt32 oldIdx = currentLevel[partResult.groupedClusterIndices[pg.firstCluster + k]].clusterIndex;
+                reorderedClusters.pushBack(outDag.clusters[oldIdx]);
+                reorderedBounds.pushBack(outDag.clusterBounds[oldIdx]);
+                reorderedSources.pushBack(outDag.clusterSourceGroups[oldIdx]);
+                ++writeCursor;
+            }
+        }
+        for (USize i = 0u; i < currentLevel.size(); ++i)
+        {
+            outDag.clusters[levelFirstCluster + i] = reorderedClusters[i];
+            outDag.clusterBounds[levelFirstCluster + i] = reorderedBounds[i];
+            outDag.clusterSourceGroups[levelFirstCluster + i] = reorderedSources[i];
+        }
+
+        if (nextLevel.isEmpty())
+        {
+            return false;
+        }
+
+        // Guarantee convergence even on pathological high-border meshes by growing group size if cluster count stalled.
+        if (nextLevel.size() >= currentLevel.size())
+        {
+            activeTargetGroupSize = std::min<UInt32>(activeTargetGroupSize * 2u, rendercore::kMaxClustersPerGroup);
+        }
+        else
+        {
+            activeTargetGroupSize = settings.targetGroupSize;
+        }
+
+        currentLevel = nextLevel;
+        ++lodLevel;
+    }
+
+    // Emit the final root group (1 root cluster, `parentError = FLT_MAX` so root never disappears).
+    if (currentLevel.size() != 1u)
+    {
+        return false;
+    }
+
+    const WorkingCluster& rootWc = currentLevel[0u];
+    const rendercore::MeshletBounds& rootMb = outDag.clusterBounds[rootWc.clusterIndex];
+    const LocalSphere rootSphere = mergeSpheres(LocalSphere{ rootMb.center, rootMb.radius }, rootWc.errorSphere);
+
+    const UInt32 rootGroupIndex = static_cast<UInt32>(outDag.groups.size());
+    rendercore::ClusterGroup rootGroup{};
+    rootGroup.boundsCenter = rootSphere.center;
+    rootGroup.boundsRadius = rootSphere.radius;
+    rootGroup.parentBoundsCenter = rootSphere.center;
+    rootGroup.parentBoundsRadius = rootSphere.radius;
+    rootGroup.clusterError = rootWc.error;
+    rootGroup.parentError = rendercore::kClusterDagInfiniteError;
+    rootGroup.firstCluster = rootWc.clusterIndex;
+    rootGroup.clusterCount = 1u;
+    rootGroup.lodLevel = lodLevel;
+    outDag.groups.pushBack(rootGroup);
+
+    // Build 4-wide BVH over all groups (`nodes[0]` = root).
+    buildHierarchyBvh(outDag);
+
+    outDag.header.nodeCount = static_cast<UInt32>(outDag.nodes.size());
+    outDag.header.groupCount = static_cast<UInt32>(outDag.groups.size());
+    outDag.header.clusterCount = static_cast<UInt32>(outDag.clusters.size());
+    outDag.header.maxLodLevel = static_cast<UInt32>(lodLevel);
+    outDag.header.rootNodeIndex = 0u;
+    outDag.header.rootGroupIndex = rootGroupIndex;
+    outDag.header.flags = 0u;
+    outDag.header.reserved = 0u;
+    return true;
+}
+
+bool serializeClusterDag(const ClusterDagData& dag, gp::Vector<UInt8>& outBytes) noexcept
+{
+    outBytes.clear();
+
+    if (dag.nodes.size() != dag.header.nodeCount || dag.groups.size() != dag.header.groupCount ||
+        dag.clusters.size() != dag.header.clusterCount || dag.clusterBounds.size() != dag.header.clusterCount ||
+        dag.clusterSourceGroups.size() != dag.header.clusterCount)
+    {
+        return false;
+    }
+
+    const ClusterDagPoolCounts poolCounts{ static_cast<UInt32>(dag.clusterVertices.size()),
+                                           static_cast<UInt32>(dag.clusterTriangles.size()) };
+
+    const USize totalBytes =
+        sizeof(rendercore::ClusterDagHeader) + dag.nodes.size() * sizeof(rendercore::ClusterHierarchyNode) +
+        dag.groups.size() * sizeof(rendercore::ClusterGroup) + dag.clusters.size() * sizeof(rendercore::Meshlet) +
+        dag.clusterBounds.size() * sizeof(rendercore::MeshletBounds) + dag.clusterSourceGroups.size() * sizeof(UInt32) +
+        sizeof(ClusterDagPoolCounts) + dag.clusterVertices.size() * sizeof(UInt32) +
+        dag.clusterTriangles.size() * sizeof(UInt8);
+    outBytes.reserve(totalBytes);
+
+    appendPodArray(outBytes, gp::ConstVectorView<rendercore::ClusterDagHeader>(&dag.header, 1u));
+    appendPodArray(outBytes, gp::ConstVectorView<rendercore::ClusterHierarchyNode>(dag.nodes));
+    appendPodArray(outBytes, gp::ConstVectorView<rendercore::ClusterGroup>(dag.groups));
+    appendPodArray(outBytes, gp::ConstVectorView<rendercore::Meshlet>(dag.clusters));
+    appendPodArray(outBytes, gp::ConstVectorView<rendercore::MeshletBounds>(dag.clusterBounds));
+    appendPodArray(outBytes, gp::ConstVectorView<UInt32>(dag.clusterSourceGroups));
+    appendPodArray(outBytes, gp::ConstVectorView<ClusterDagPoolCounts>(&poolCounts, 1u));
+    appendPodArray(outBytes, gp::ConstVectorView<UInt32>(dag.clusterVertices));
+    appendPodArray(outBytes, gp::ConstVectorView<UInt8>(dag.clusterTriangles));
+    return true;
+}
+
+bool deserializeClusterDag(const gp::ConstVectorView<UInt8> bytes, ClusterDagData& outDag) noexcept
+{
+    outDag = ClusterDagData{};
+    if (bytes.size() < sizeof(rendercore::ClusterDagHeader))
+    {
+        return false;
+    }
+
+    USize cursor = 0u;
+    std::memcpy(&outDag.header, bytes.data(), sizeof(outDag.header));
+    cursor += sizeof(outDag.header);
+
+    if (!readPodArray(bytes, cursor, outDag.header.nodeCount, outDag.nodes) ||
+        !readPodArray(bytes, cursor, outDag.header.groupCount, outDag.groups) ||
+        !readPodArray(bytes, cursor, outDag.header.clusterCount, outDag.clusters) ||
+        !readPodArray(bytes, cursor, outDag.header.clusterCount, outDag.clusterBounds) ||
+        !readPodArray(bytes, cursor, outDag.header.clusterCount, outDag.clusterSourceGroups))
+    {
+        outDag = ClusterDagData{};
+        return false;
+    }
+
+    if (cursor > bytes.size() || sizeof(ClusterDagPoolCounts) > bytes.size() - cursor)
+    {
+        outDag = ClusterDagData{};
+        return false;
+    }
+    ClusterDagPoolCounts poolCounts{};
+    std::memcpy(&poolCounts, bytes.data() + cursor, sizeof(poolCounts));
+    cursor += sizeof(poolCounts);
+
+    if (!readPodArray(bytes, cursor, poolCounts.clusterVertexCount, outDag.clusterVertices) ||
+        !readPodArray(bytes, cursor, poolCounts.clusterTriangleByteCount, outDag.clusterTriangles) ||
+        cursor != bytes.size())
+    {
+        outDag = ClusterDagData{};
+        return false;
+    }
+
+    return true;
+}
+
+bool writeClusterDagChunk(const ClusterDagData& dag, AssetBlobWriter& writer) noexcept
+{
+    gp::Vector<UInt8> bytes{};
+    if (!serializeClusterDag(dag, bytes))
+    {
+        return false;
+    }
+    writer.addChunk(asset::ChunkType::ClusterDag, bytes);
+    return true;
+}
+
+void selectClusterDagCut(
+    const ClusterDagData& dag,
+    const Vec3& cameraPosition,
+    const Float32 projScale,
+    const Float32 pixelErrorThreshold,
+    gp::Vector<UInt32>& outClusterIndices
+) noexcept
+{
+    outClusterIndices.clear();
+    if (dag.nodes.isEmpty() || dag.groups.isEmpty() || dag.clusters.isEmpty())
+    {
+        return;
+    }
+
+    gp::Vector<UInt32> nodeStack{};
+    nodeStack.pushBack(dag.header.rootNodeIndex);
+
+    while (!nodeStack.isEmpty())
+    {
+        const UInt32 nodeIdx = nodeStack[nodeStack.size() - 1u];
+        nodeStack.popBack();
+        const rendercore::ClusterHierarchyNode& node = dag.nodes[nodeIdx];
+
+        // Conservative subtree early-out: if even the largest `parentError` in this subtree projects <= threshold,
+        // every group in this subtree has already been superseded by a coarser ancestor.
+        const Float32 maxProjParentErr = evaluateProjectedError(
+            node.boundsCenter, node.boundsRadius, node.maxParentError, cameraPosition, projScale
+        );
+        if (maxProjParentErr <= pixelErrorThreshold)
+        {
+            continue;
+        }
+
+        if ((node.flags & rendercore::ClusterHierarchyNodeFlags::Leaf) == rendercore::ClusterHierarchyNodeFlags::None)
+        {
+            for (UInt32 k = 0u; k < node.childCount; ++k)
+            {
+                nodeStack.pushBack(node.childOffset + k);
+            }
+            continue;
+        }
+
+        // Leaf node: test each `ClusterGroup` and its member clusters using the exact dual cut predicate.
+        for (UInt32 k = 0u; k < node.childCount; ++k)
+        {
+            const rendercore::ClusterGroup& group = dag.groups[node.childOffset + k];
+            const Float32 projParentErr = evaluateProjectedError(
+                group.parentBoundsCenter, group.parentBoundsRadius, group.parentError, cameraPosition, projScale
+            );
+            if (projParentErr <= pixelErrorThreshold)
+            {
+                continue;
+            }
+
+            for (UInt32 c = 0u; c < group.clusterCount; ++c)
+            {
+                const UInt32 clusterIdx = group.firstCluster + c;
+                const UInt32 srcGroupIdx = dag.clusterSourceGroups[clusterIdx];
+                Float32 projSelfErr = 0.0f;
+                if (srcGroupIdx != kClusterDagLeafSourceGroup)
+                {
+                    const rendercore::ClusterGroup& srcGroup = dag.groups[srcGroupIdx];
+                    projSelfErr = evaluateProjectedError(
+                        srcGroup.parentBoundsCenter,
+                        srcGroup.parentBoundsRadius,
+                        srcGroup.parentError,
+                        cameraPosition,
+                        projScale
+                    );
+                }
+                if (projSelfErr <= pixelErrorThreshold)
+                {
+                    outClusterIndices.pushBack(clusterIdx);
+                }
+            }
+        }
+    }
+}
+
+}   // namespace gp::cooker
