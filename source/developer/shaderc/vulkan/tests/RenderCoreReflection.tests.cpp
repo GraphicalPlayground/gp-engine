@@ -64,24 +64,29 @@ std::vector<ExpectedLayout> getExpectedLayouts()
     using rendercore::MeshStreamTable;
 
     return {
-        ExpectedLayout{"gMeshlets",
-                       sizeof(Meshlet),
+        ExpectedLayout{
+                       "gMeshlets",sizeof(Meshlet),
                        { GP_MEMBER(Meshlet, vertexOffset),
                        GP_MEMBER(Meshlet, triangleOffset),
-                       GP_MEMBER(Meshlet, vertexCount),
-                       GP_MEMBER(Meshlet, triangleCount) }                                                                                            },
+                       // `vertexCount` (bits 0..7), `triangleCount` (bits 8..15), and `flags` (bits 16..31) in one `uint`.
+                       ExpectedMember{ "countsAndFlags",
+                       static_cast<UInt32>(offsetof(Meshlet, vertexCount)),
+                       static_cast<UInt32>(
+                       sizeof(Meshlet::vertexCount) + sizeof(Meshlet::triangleCount) + sizeof(Meshlet::flags)
+                       ) },
+                       GP_MEMBER(Meshlet, materialSlot) }                                                                                            },
         ExpectedLayout{   "gMeshletBounds",
                        sizeof(MeshletBounds),
                        { GP_MEMBER(MeshletBounds, center),
                        GP_MEMBER(MeshletBounds, radius),
                        GP_MEMBER(MeshletBounds, coneAxis),
-                       GP_MEMBER(MeshletBounds, coneCutoff) }                                                                                         },
+                       GP_MEMBER(MeshletBounds, coneCutoff) }                                                                                        },
         ExpectedLayout{      "gMeshBounds",
                        sizeof(MeshBounds),
                        { GP_MEMBER(MeshBounds, center),
                        GP_MEMBER(MeshBounds, sphereRadius),
                        GP_MEMBER(MeshBounds, extent),
-                       GP_MEMBER(MeshBounds, reserved) }                                                                                              },
+                       GP_MEMBER(MeshBounds, reserved) }                                                                                             },
         ExpectedLayout{
                        "gMeshLods",                        sizeof(MeshLod),
                        { GP_MEMBER(MeshLod, firstVertex),
@@ -94,7 +99,7 @@ std::vector<ExpectedLayout> getExpectedLayouts()
                        ExpectedMember{ "sectionRange",
                        static_cast<UInt32>(offsetof(MeshLod, firstSection)),
                        static_cast<UInt32>(sizeof(MeshLod::firstSection) + sizeof(MeshLod::sectionCount)) },
-                       GP_MEMBER(MeshLod, geometricError) }                                                                                           },
+                       GP_MEMBER(MeshLod, geometricError) }                                                                                          },
         ExpectedLayout{    "gMeshSections",
                        sizeof(MeshSection),
                        { GP_MEMBER(MeshSection, uv0ScaleBias),
@@ -104,7 +109,7 @@ std::vector<ExpectedLayout> getExpectedLayouts()
                        GP_MEMBER(MeshSection, firstMeshlet),
                        GP_MEMBER(MeshSection, meshletCount),
                        GP_MEMBER(MeshSection, materialSlot),
-                       GP_MEMBER(MeshSection, reserved) }                                                                                             },
+                       GP_MEMBER(MeshSection, reserved) }                                                                                            },
         ExpectedLayout{
                        "gMeshStreamTables",                sizeof(MeshStreamTable),
                        { GP_MEMBER(MeshStreamTable, vertexOffsets),
@@ -114,9 +119,9 @@ std::vector<ExpectedLayout> getExpectedLayouts()
                        GP_MEMBER(MeshStreamTable, meshletTriangleOffset),
                        // The `IndexFormat` byte plus 3 reserved bytes as one `uint`, then the last 4 reserved bytes.
                        ExpectedMember{ "indexFormat", static_cast<UInt32>(offsetof(MeshStreamTable, indexFormat)), 4u },
-                       ExpectedMember{ "reserved", static_cast<UInt32>(offsetof(MeshStreamTable, indexFormat)) + 4u, 4u } }                           },
+                       ExpectedMember{ "reserved", static_cast<UInt32>(offsetof(MeshStreamTable, indexFormat)) + 4u, 4u } }                          },
         ExpectedLayout{
-                       "gTransforms", sizeof(rendercore::PackedTransform3x4),                      { GP_MEMBER(rendercore::PackedTransform3x4, rows) } },
+                       "gTransforms", sizeof(rendercore::PackedTransform3x4),                     { GP_MEMBER(rendercore::PackedTransform3x4, rows) } },
     };
 }
 
@@ -130,23 +135,28 @@ std::vector<ExpectedConstant> getExpectedConstants()
     using rendercore::VertexStream;
 
     return {
-        {      "GP_VERTEX_STREAM_POSITION",       static_cast<UInt32>(VertexStream::Position) },
-        { "GP_VERTEX_STREAM_TANGENT_FRAME",   static_cast<UInt32>(VertexStream::TangentFrame) },
-        {           "GP_VERTEX_STREAM_UV0",            static_cast<UInt32>(VertexStream::UV0) },
-        {           "GP_VERTEX_STREAM_UV1",            static_cast<UInt32>(VertexStream::UV1) },
-        {         "GP_VERTEX_STREAM_COLOR",          static_cast<UInt32>(VertexStream::Color) },
-        {          "GP_VERTEX_STREAM_SKIN",           static_cast<UInt32>(VertexStream::Skin) },
-        {         "GP_VERTEX_STREAM_COUNT",                    rendercore::kVertexStreamCount },
-        {      "GP_VERTEX_POSITION_STRIDE",     getVertexStreamStride(VertexStream::Position) },
-        { "GP_VERTEX_TANGENT_FRAME_STRIDE", getVertexStreamStride(VertexStream::TangentFrame) },
-        {            "GP_VERTEX_UV_STRIDE",          getVertexStreamStride(VertexStream::UV0) },
-        {         "GP_VERTEX_COLOR_STRIDE",        getVertexStreamStride(VertexStream::Color) },
-        {          "GP_VERTEX_SKIN_STRIDE",         getVertexStreamStride(VertexStream::Skin) },
-        {         "GP_INDEX_FORMAT_UINT16",          static_cast<UInt32>(IndexFormat::UInt16) },
-        {         "GP_INDEX_FORMAT_UINT32",          static_cast<UInt32>(IndexFormat::UInt32) },
-        {        "GP_MAX_MESHLET_VERTICES",                   rendercore::kMaxMeshletVertices },
-        {       "GP_MAX_MESHLET_TRIANGLES",                  rendercore::kMaxMeshletTriangles },
-        {     "GP_MESHLET_TRIANGLE_STRIDE",                rendercore::kMeshletTriangleStride },
+        {      "GP_VERTEX_STREAM_POSITION",                static_cast<UInt32>(VertexStream::Position) },
+        { "GP_VERTEX_STREAM_TANGENT_FRAME",            static_cast<UInt32>(VertexStream::TangentFrame) },
+        {           "GP_VERTEX_STREAM_UV0",                     static_cast<UInt32>(VertexStream::UV0) },
+        {           "GP_VERTEX_STREAM_UV1",                     static_cast<UInt32>(VertexStream::UV1) },
+        {         "GP_VERTEX_STREAM_COLOR",                   static_cast<UInt32>(VertexStream::Color) },
+        {          "GP_VERTEX_STREAM_SKIN",                    static_cast<UInt32>(VertexStream::Skin) },
+        {         "GP_VERTEX_STREAM_COUNT",                             rendercore::kVertexStreamCount },
+        {      "GP_VERTEX_POSITION_STRIDE",              getVertexStreamStride(VertexStream::Position) },
+        { "GP_VERTEX_TANGENT_FRAME_STRIDE",          getVertexStreamStride(VertexStream::TangentFrame) },
+        {            "GP_VERTEX_UV_STRIDE",                   getVertexStreamStride(VertexStream::UV0) },
+        {         "GP_VERTEX_COLOR_STRIDE",                 getVertexStreamStride(VertexStream::Color) },
+        {          "GP_VERTEX_SKIN_STRIDE",                  getVertexStreamStride(VertexStream::Skin) },
+        {         "GP_INDEX_FORMAT_UINT16",                   static_cast<UInt32>(IndexFormat::UInt16) },
+        {         "GP_INDEX_FORMAT_UINT32",                   static_cast<UInt32>(IndexFormat::UInt32) },
+        {        "GP_MAX_MESHLET_VERTICES",                            rendercore::kMaxMeshletVertices },
+        {       "GP_MAX_MESHLET_TRIANGLES",                           rendercore::kMaxMeshletTriangles },
+        {     "GP_MESHLET_TRIANGLE_STRIDE",                         rendercore::kMeshletTriangleStride },
+        {           "GP_MESHLET_FLAG_NONE",        static_cast<UInt32>(rendercore::MeshletFlags::None) },
+        {   "GP_MESHLET_FLAG_ALPHA_MASKED", static_cast<UInt32>(rendercore::MeshletFlags::AlphaMasked) },
+        {   "GP_MESHLET_FLAG_DOUBLE_SIDED", static_cast<UInt32>(rendercore::MeshletFlags::DoubleSided) },
+        {   "GP_MESHLET_FLAG_LEAF_CLUSTER", static_cast<UInt32>(rendercore::MeshletFlags::LeafCluster) },
+        {   "GP_MESHLET_FLAG_HAS_BOUNDARY", static_cast<UInt32>(rendercore::MeshletFlags::HasBoundary) },
     };
 }
 
@@ -171,7 +181,7 @@ std::string buildProbeSource()
               "[numthreads(1, 1, 1)]\n"
               "void mainCS()\n"
               "{\n"
-              "    uint sum = gMeshlets[0].vertexCount + asuint(gMeshletBounds[0].radius);\n"
+              "    uint sum = getMeshletVertexCount(gMeshlets[0]) + gMeshlets[0].materialSlot + asuint(gMeshletBounds[0].radius);\n"
               "    sum += asuint(gMeshBounds[0].sphereRadius) + gMeshLods[0].sectionRange;\n"
               "    sum += gMeshSections[0].materialSlot + gMeshStreamTables[0].vertexOffsets[5];\n"
               "    sum += asuint(gTransforms[0].rows[2].w);\n"
@@ -347,7 +357,7 @@ TEST(RenderCoreReflectionTest, BdaHelpersCompileToSpirv14PlusWithPhysicalStorage
         "    const Meshlet m = loadMeshletBda(gMeshletAddr, 0u);\n"
         "    const PackedTransform3x4 xf = loadPackedTransformBda(gTransformAddr, 0u);\n"
         "    const float3 worldPos = transformPoint(xf, pos + frame.normal + float3(uv, 0.0f));\n"
-        "    bdaStoreUint64(gOutAddr, uint64_t(asuint(worldPos.x) + m.vertexCount));\n"
+        "    bdaStoreUint64(gOutAddr, uint64_t(asuint(worldPos.x) + getMeshletVertexCount(m) + m.materialSlot));\n"
         "}\n";
 
     dxc::DxcCompileOutput output{};
