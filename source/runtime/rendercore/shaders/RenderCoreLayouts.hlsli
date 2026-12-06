@@ -166,6 +166,106 @@ struct MeshletBounds
     float coneCutoff;       // 1: never cone-culled.
 };
 
+// Cluster DAG constants (`ClusterDag.hpp`, RC-1002).
+#define GP_MAX_CLUSTERS_PER_GROUP           32u
+#define GP_CLUSTER_HIERARCHY_BRANCH_FACTOR  4u
+#define GP_CLUSTER_NODE_FLAG_NONE           0u
+#define GP_CLUSTER_NODE_FLAG_LEAF           1u
+#define GP_CLUSTER_POS_BITS_X               11u
+#define GP_CLUSTER_POS_BITS_Y               11u
+#define GP_CLUSTER_POS_BITS_Z               10u
+#define GP_CLUSTER_POS_SHIFT_Y              11u
+#define GP_CLUSTER_POS_SHIFT_Z              22u
+#define GP_CLUSTER_POS_MAX_X                2047u
+#define GP_CLUSTER_POS_MAX_Y                2047u
+#define GP_CLUSTER_POS_MAX_Z                1023u
+
+/// `ClusterGroup` (48 B, three `float4` loads): sibling clusters sharing one crack-free LOD cut boundary.
+struct ClusterGroup
+{
+    float3 boundsCenter;        // Conservative bounding sphere center of this group.
+    float boundsRadius;         // Conservative bounding sphere radius of this group.
+    float3 parentBoundsCenter;  // Conservative bounding sphere center of the parent group.
+    float parentBoundsRadius;   // Conservative bounding sphere radius of the parent group.
+    float clusterError;         // Monotonic geometric error of this group (0 for leaf groups).
+    float parentError;          // Monotonic parent geometric error (FLT_MAX for root).
+    uint firstCluster;          // First cluster index in the DAG's flat `Meshlet` array.
+    uint countAndLevel;         // Low 16 bits: `clusterCount`, high 16 bits: `lodLevel`.
+};
+
+/// Unpacks `ClusterGroup::clusterCount`.
+uint getClusterGroupCount(ClusterGroup g)
+{
+    return g.countAndLevel & 0xFFFFu;
+}
+
+/// Unpacks `ClusterGroup::lodLevel`.
+uint getClusterGroupLodLevel(ClusterGroup g)
+{
+    return g.countAndLevel >> 16u;
+}
+
+/// `ClusterHierarchyNode` (32 B, two `float4` loads): BVH node for GPU Cluster DAG traversal.
+struct ClusterHierarchyNode
+{
+    float3 boundsCenter;        // Conservative subtree bounding sphere center.
+    float boundsRadius;         // Conservative subtree bounding sphere radius.
+    float maxParentError;       // Upper bound of `parentError` across this subtree.
+    float minClusterError;      // Lower bound of `clusterError` across this subtree.
+    uint childOffset;           // First child node index (internal) or first `ClusterGroup` index (leaf).
+    uint countAndFlags;         // Low 16 bits: `childCount`, high 16 bits: `GP_CLUSTER_NODE_FLAG_*`.
+};
+
+/// Unpacks `ClusterHierarchyNode::childCount`.
+uint getClusterNodeChildCount(ClusterHierarchyNode n)
+{
+    return n.countAndFlags & 0xFFFFu;
+}
+
+/// Unpacks `ClusterHierarchyNode::flags` (`GP_CLUSTER_NODE_FLAG_*`).
+uint getClusterNodeFlags(ClusterHierarchyNode n)
+{
+    return n.countAndFlags >> 16u;
+}
+
+/// `ClusterPositionQuantization` (16 B, one `float4` load): uniform quantization frame for cluster-local vertices.
+struct ClusterPositionQuantization
+{
+    float3 origin;              // Quantized local-space origin (AABB min).
+    float stepSize;             // Uniform quantization step size in mesh-local units.
+};
+
+/// `QuantizedClusterPosition` (4 B): cluster-local vertex position packed as `11-11-10` bits.
+struct QuantizedClusterPosition
+{
+    uint packed;                // Bits [0..10]: X, [11..21]: Y, [22..31]: Z.
+};
+
+/// Projects a mesh-space geometric error onto screen pixels (mirrors `computeProjectedClusterError` in `ClusterDag.hpp`).
+float computeProjectedClusterError(float error, float distance, float projScale)
+{
+    if (error <= 0.0f)
+    {
+        return 0.0f;
+    }
+    if (distance <= 1e-6f)
+    {
+        return 3.402823466e+38f;
+    }
+    return (error * projScale) / distance;
+}
+
+/// Decodes a 32-bit `QuantizedClusterPosition` (`11-11-10`) back to mesh-local `float3`.
+float3 decodeQuantizedClusterPosition(uint packed, ClusterPositionQuantization quant)
+{
+    const float3 q = float3(
+        float(packed & GP_CLUSTER_POS_MAX_X),
+        float((packed >> GP_CLUSTER_POS_SHIFT_Y) & GP_CLUSTER_POS_MAX_Y),
+        float((packed >> GP_CLUSTER_POS_SHIFT_Z) & GP_CLUSTER_POS_MAX_Z)
+    );
+    return quant.origin + q * quant.stepSize;
+}
+
 /// `MeshBounds` (32 B): box and sphere sharing `center`.
 struct MeshBounds
 {
