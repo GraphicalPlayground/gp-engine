@@ -7,7 +7,7 @@
 
 #include "GpuScene.hlsli"
 
-/// One dirty instance (`GpuSceneUploadRecord` in `scene/GpuScene.hpp`, 176 B).
+/// One dirty instance (`GpuSceneUploadRecord` in `scene/GpuScene.hpp`, 192 B).
 struct SceneUploadRecord
 {
     uint4 header;                       // x: destination instance index.
