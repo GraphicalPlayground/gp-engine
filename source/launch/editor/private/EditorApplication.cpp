@@ -6,6 +6,7 @@
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
 #include "console/IConsoleManager.hpp"
+#include "console/IConsoleVariable.hpp"
 #include "core/ResourceDeletionQueue.hpp"
 #include "device/DeviceEnums.hpp"
 #include "device/DynamicRHI.hpp"
@@ -118,6 +119,15 @@ bool EditorApplication::onInitialize() noexcept
     else
     {
         GP_LOG_INFO(LogEditor, "Editor UI skipped (no active Vulkan presentation).");
+    }
+
+    if (gp::rhi::getRHIGlobals().supportsBufferDeviceAddress)
+    {
+        if (gp::console::IConsoleVariable* const visVar =
+                getConsoleManager().findConsoleVariable("r.Renderer.UseVisBuffer"))
+        {
+            static_cast<void>(visVar->set(true));
+        }
     }
 
     GP_LOG_INFO(
