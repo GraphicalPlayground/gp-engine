@@ -33,11 +33,19 @@ struct SceneTextures
     /// @brief Scene depth (`D32_Float`, render resolution), complete after the depth pre-pass.
     gp::rdg::RDGTextureHandle sceneDepth{};
 
+    /// @brief Visibility Buffer (`R32_UInt`, render resolution) storing packed `(visibleClusterSlot + 1, triangleId)`
+    ///        when `r.Renderer.UseVisBuffer` (or a Visibility Buffer debug view) is active; invalid otherwise.
+    gp::rdg::RDGTextureHandle visibilityBuffer{};
+
     /// @brief G-buffer MRTs: albedo, normal, metallic/roughness/AO, emissive (see `GBuffer.hlsl`).
     gp::rdg::RDGTextureHandle gbuffers[4]{};
 
     /// @brief Screen-space UV motion vectors (`R16G16_Float`).
     gp::rdg::RDGTextureHandle velocity{};
+
+    /// @brief Demodulated linear eye-space distance AOV (`R32_Float`, meters; `0` for sky), produced by
+    ///        `VisBufferShade` for post-FX and Phase 14 path-tracing denoising (`RND-904`).
+    gp::rdg::RDGTextureHandle linearDepth{};
 
     /// @brief Final LDR color the renderer wrote: `SceneViewOutput::colorTarget`, the backbuffer, or a transient target
     ///        when headless.
