@@ -186,4 +186,26 @@ TEST_F(GeometryPoolTest, FailedAllocationRollsBack)
     EXPECT_EQ(getFreeSpace(pool, GeometryArena::TangentFrame), 64u);
 }
 
+TEST_F(GeometryPoolTest, ExposesBufferDeviceAddressesForEveryArena)
+{
+    {
+        const GeometryPool pool(makeTestDesc());
+        const GeometryPoolAddresses addresses = pool.getBufferDeviceAddresses();
+
+        for (UInt32 i = 0u; i < kGeometryArenaCount; ++i)
+        {
+            const GeometryArena arena = static_cast<GeometryArena>(i);
+            const rhi::resource::Buffer* const buffer = pool.getBuffer(arena);
+            const UInt64 expected = (buffer != nullptr) ? buffer->getDeviceAddress() : 0ull;
+            EXPECT_EQ(pool.getBufferDeviceAddress(arena), expected);
+            EXPECT_EQ(addresses.arenas[i], expected);
+        }
+
+        EXPECT_EQ(pool.getBufferDeviceAddress(GeometryArena::Color), 0ull);
+        EXPECT_EQ(pool.getBufferDeviceAddress(GeometryArena::Skin), 0ull);
+        EXPECT_EQ(pool.getBufferDeviceAddress(GeometryArena::Count), 0ull);
+    }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
 }   // namespace gp::renderer::tests
