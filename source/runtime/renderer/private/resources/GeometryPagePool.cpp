@@ -1,0 +1,538 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#include "resources/GeometryPagePool.hpp"
+#include "commands/CommandListExecutor.hpp"
+#include "commands/CommandListImmediate.hpp"
+#include "device/RHIGlobals.hpp"
+#include "resources/BufferCreateDesc.hpp"
+#include "sync/SyncEnums.hpp"
+#include <cstring>
+#include <limits>
+
+namespace gp::renderer
+{
+
+GeometryPagePool::GeometryPagePool(const PagePoolDesc& desc) noexcept
+{
+    if (desc.pageSlotBytes < kMinPagePoolSlotBytes || desc.pageSlotBytes > rendercore::kClusterPageMaxBytes ||
+        (desc.pageSlotBytes % rendercore::kClusterPageSectionAlignment) != 0u || desc.maxPhysicalPages == 0u ||
+        desc.maxVirtualPages == 0u)
+    {
+        return;
+    }
+
+    const UInt64 pageBufferBytes = static_cast<UInt64>(desc.maxPhysicalPages) * desc.pageSlotBytes;
+    const UInt64 residencyBufferBytes = static_cast<UInt64>(desc.maxVirtualPages) * sizeof(PageResidencyEntry);
+    if (pageBufferBytes > std::numeric_limits<UInt32>::max() ||
+        residencyBufferBytes > std::numeric_limits<UInt32>::max())
+    {
+        return;
+    }
+
+    rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+    const rhi::resource::BufferUsageFlags bdaFlag = rhi::getRHIGlobals().supportsBufferDeviceAddress
+                                                        ? rhi::resource::BufferUsageFlags::ShaderDeviceAddress
+                                                        : rhi::resource::BufferUsageFlags::None;
+    const rhi::resource::BufferUsageFlags commonFlags =
+        rhi::resource::BufferUsageFlags::ShaderResource | rhi::resource::BufferUsageFlags::Static | bdaFlag;
+
+    m_pageBuffer = cmdList.createBuffer(
+        rhi::resource::BufferCreateDesc::createByteAddress(
+            "GeometryPagePool.Pages", static_cast<UInt32>(pageBufferBytes), 4u
+        )
+            .addUsage(commonFlags)
+            .setInitialState(rhi::sync::ResourceAccess::SRVCompute | rhi::sync::ResourceAccess::SRVGraphicsNonPixel)
+    );
+    m_residencyBuffer = cmdList.createBuffer(
+        rhi::resource::BufferCreateDesc::createStructured(
+            "GeometryPagePool.ResidencyTable",
+            static_cast<UInt32>(residencyBufferBytes),
+            static_cast<UInt32>(sizeof(PageResidencyEntry))
+        )
+            .addUsage(commonFlags)
+            .setInitialState(rhi::sync::ResourceAccess::SRVCompute | rhi::sync::ResourceAccess::SRVGraphicsNonPixel)
+    );
+    if (!m_pageBuffer.isValid() || !m_residencyBuffer.isValid())
+    {
+        m_pageBuffer.reset();
+        m_residencyBuffer.reset();
+        return;
+    }
+
+    m_pageSlotBytes = desc.pageSlotBytes;
+    m_maxPhysicalPages = desc.maxPhysicalPages;
+    m_maxVirtualPages = desc.maxVirtualPages;
+
+    const UInt32 allocLimit = (desc.maxMeshRegistrations > 0u) ? desc.maxMeshRegistrations : 1u;
+    m_virtualPageAllocator = gp::makeUnique<memory::OffsetAllocator>(m_maxVirtualPages, allocLimit);
+
+    m_slots.resize(m_maxPhysicalPages);
+    m_freeSlots.reserve(m_maxPhysicalPages);
+    // Push in reverse so slot 0 is popped first (deterministic slot order).
+    for (UInt32 i = m_maxPhysicalPages; i > 0u; --i)
+    {
+        m_freeSlots.pushBack(i - 1u);
+    }
+
+    m_residencyCpu.resize(m_maxVirtualPages);
+    m_dirtyMinVirtualPage = 0u;
+    m_dirtyMaxVirtualPage = m_maxVirtualPages - 1u;
+    static_cast<void>(syncResidencyTableToGpu());
+}
+
+GeometryPagePool::~GeometryPagePool() noexcept = default;
+
+bool GeometryPagePool::isValid() const noexcept
+{
+    return m_pageBuffer.isValid() && m_residencyBuffer.isValid() && (m_virtualPageAllocator != nullptr);
+}
+
+bool GeometryPagePool::registerMeshPages(const UInt32 pageCount, VirtualPageRange& outRange) noexcept
+{
+    outRange = VirtualPageRange{};
+    if (!isValid() || pageCount == 0u)
+    {
+        return false;
+    }
+
+    const memory::OffsetAllocation alloc = m_virtualPageAllocator->allocate(pageCount);
+    if (!alloc.isValid())
+    {
+        return false;
+    }
+
+    outRange.baseVirtualPageId = alloc.offset;
+    outRange.pageCount = pageCount;
+    outRange.allocation = alloc;
+    m_registeredVirtualPages += pageCount;
+
+    for (UInt32 i = 0u; i < pageCount; ++i)
+    {
+        const UInt32 vpId = alloc.offset + i;
+        m_residencyCpu[vpId] = PageResidencyEntry{};
+        markResidencyDirty(vpId);
+    }
+    return true;
+}
+
+void GeometryPagePool::unregisterMeshPages(VirtualPageRange& range) noexcept
+{
+    if (!isValid() || !range.isValid())
+    {
+        return;
+    }
+
+    for (UInt32 i = 0u; i < range.pageCount; ++i)
+    {
+        freePage(range.baseVirtualPageId + i);
+    }
+    m_virtualPageAllocator->free(range.allocation);
+    if (m_registeredVirtualPages >= range.pageCount)
+    {
+        m_registeredVirtualPages -= range.pageCount;
+    }
+    else
+    {
+        m_registeredVirtualPages = 0u;
+    }
+    range = VirtualPageRange{};
+}
+
+bool GeometryPagePool::allocatePage(
+    const UInt32 virtualPageId,
+    const PageKey key,
+    const bool pinned,
+    const UInt64 frameIndex,
+    UInt32& outPhysicalSlot,
+    PageEvictionRecord* const outEvicted
+) noexcept
+{
+    outPhysicalSlot = kInvalidPhysicalPageSlot;
+    if (outEvicted != nullptr)
+    {
+        *outEvicted = PageEvictionRecord{};
+    }
+    if (!isValid() || virtualPageId >= m_maxVirtualPages)
+    {
+        return false;
+    }
+
+    // Already resident or pending upload: promote in LRU and update pin state if requested.
+    PageResidencyEntry& existing = m_residencyCpu[virtualPageId];
+    if (((existing.flags & (PageResidencyFlags::Resident | PageResidencyFlags::PendingUpload)) !=
+         PageResidencyFlags::None) &&
+        existing.physicalSlot < m_maxPhysicalPages)
+    {
+        const UInt32 slotIdx = existing.physicalSlot;
+        PhysicalSlot& slot = m_slots[slotIdx];
+        slot.lastUsedFrame = frameIndex;
+        if (pinned && !slot.pinned)
+        {
+            lruRemove(slotIdx);
+            slot.pinned = true;
+            ++m_pinnedPhysicalPages;
+            existing.flags |= PageResidencyFlags::Pinned;
+            markResidencyDirty(virtualPageId);
+        }
+        else if (!slot.pinned)
+        {
+            lruRemove(slotIdx);
+            lruPushFront(slotIdx);
+        }
+        outPhysicalSlot = slotIdx;
+        return true;
+    }
+
+    // Acquire a physical slot from the free list, or evict the LRU non-pinned tail under VRAM pressure.
+    UInt32 slotIdx = kInvalidPhysicalPageSlot;
+    if (!m_freeSlots.isEmpty())
+    {
+        slotIdx = m_freeSlots[m_freeSlots.size() - 1u];
+        m_freeSlots.popBack();
+        ++m_usedPhysicalPages;
+    }
+    else
+    {
+        if (m_lruTail == kInvalidPhysicalPageSlot)
+        {
+            // Every physical slot is pinned (root pages exhausted VRAM budget).
+            return false;
+        }
+        slotIdx = m_lruTail;
+        lruRemove(slotIdx);
+
+        PhysicalSlot& victim = m_slots[slotIdx];
+        const UInt32 victimVpId = victim.virtualPageId;
+        if (outEvicted != nullptr)
+        {
+            outEvicted->virtualPageId = victimVpId;
+            outEvicted->physicalSlot = slotIdx;
+            outEvicted->key = victim.key;
+        }
+        if (victimVpId < m_maxVirtualPages)
+        {
+            m_residencyCpu[victimVpId] = PageResidencyEntry{};
+            markResidencyDirty(victimVpId);
+        }
+        ++m_evictionCount;
+    }
+
+    PhysicalSlot& slot = m_slots[slotIdx];
+    slot.virtualPageId = virtualPageId;
+    slot.key = key;
+    slot.lastUsedFrame = frameIndex;
+    slot.lruPrev = kInvalidPhysicalPageSlot;
+    slot.lruNext = kInvalidPhysicalPageSlot;
+    slot.inUse = true;
+    slot.pinned = pinned;
+
+    if (pinned)
+    {
+        ++m_pinnedPhysicalPages;
+    }
+    else
+    {
+        lruPushFront(slotIdx);
+    }
+
+    PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
+    entry.physicalSlot = slotIdx;
+    entry.byteOffset = slotIdx * m_pageSlotBytes;
+    entry.byteSize = 0u;
+    entry.flags = PageResidencyFlags::Resident | (pinned ? PageResidencyFlags::Pinned : PageResidencyFlags::None);
+    markResidencyDirty(virtualPageId);
+
+    outPhysicalSlot = slotIdx;
+    return true;
+}
+
+void GeometryPagePool::touchPage(const UInt32 virtualPageId, const UInt64 frameIndex) noexcept
+{
+    if (!isValid() || virtualPageId >= m_maxVirtualPages)
+    {
+        return;
+    }
+    const PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
+    if ((entry.flags & PageResidencyFlags::Resident) == PageResidencyFlags::None ||
+        entry.physicalSlot >= m_maxPhysicalPages)
+    {
+        return;
+    }
+    PhysicalSlot& slot = m_slots[entry.physicalSlot];
+    slot.lastUsedFrame = frameIndex;
+    if (!slot.pinned)
+    {
+        lruRemove(entry.physicalSlot);
+        lruPushFront(entry.physicalSlot);
+    }
+}
+
+void GeometryPagePool::markPagePendingUpload(const UInt32 virtualPageId) noexcept
+{
+    if (!isValid() || virtualPageId >= m_maxVirtualPages)
+    {
+        return;
+    }
+    PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
+    if (entry.physicalSlot >= m_maxPhysicalPages)
+    {
+        return;
+    }
+    // Exclude in-flight DMA upload slots from LRU eviction until `markPageUploadComplete` retires them.
+    lruRemove(entry.physicalSlot);
+    entry.flags = (entry.flags & ~PageResidencyFlags::Resident) | PageResidencyFlags::PendingUpload;
+    markResidencyDirty(virtualPageId);
+}
+
+void GeometryPagePool::markPageUploadComplete(const UInt32 virtualPageId, const UInt32 byteSize) noexcept
+{
+    if (!isValid() || virtualPageId >= m_maxVirtualPages)
+    {
+        return;
+    }
+    PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
+    if (entry.physicalSlot >= m_maxPhysicalPages)
+    {
+        return;
+    }
+    PhysicalSlot& slot = m_slots[entry.physicalSlot];
+    if (!slot.pinned)
+    {
+        lruRemove(entry.physicalSlot);
+        lruPushFront(entry.physicalSlot);
+    }
+    entry.byteSize = byteSize;
+    entry.flags = (entry.flags & ~PageResidencyFlags::PendingUpload) | PageResidencyFlags::Resident;
+    markResidencyDirty(virtualPageId);
+}
+
+void GeometryPagePool::freePage(const UInt32 virtualPageId) noexcept
+{
+    if (!isValid() || virtualPageId >= m_maxVirtualPages)
+    {
+        return;
+    }
+    PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
+    if (((entry.flags & (PageResidencyFlags::Resident | PageResidencyFlags::PendingUpload)) ==
+         PageResidencyFlags::None) ||
+        entry.physicalSlot >= m_maxPhysicalPages)
+    {
+        return;
+    }
+
+    const UInt32 slotIdx = entry.physicalSlot;
+    PhysicalSlot& slot = m_slots[slotIdx];
+    if (slot.pinned)
+    {
+        if (m_pinnedPhysicalPages > 0u)
+        {
+            --m_pinnedPhysicalPages;
+        }
+    }
+    else
+    {
+        lruRemove(slotIdx);
+    }
+
+    slot = PhysicalSlot{};
+    m_freeSlots.pushBack(slotIdx);
+    if (m_usedPhysicalPages > 0u)
+    {
+        --m_usedPhysicalPages;
+    }
+
+    entry = PageResidencyEntry{};
+    markResidencyDirty(virtualPageId);
+}
+
+bool GeometryPagePool::writePageData(const UInt32 physicalSlot, const gp::ConstVectorView<UInt8> bytes) noexcept
+{
+    if (!isValid() || physicalSlot >= m_maxPhysicalPages || bytes.size() > m_pageSlotBytes)
+    {
+        return false;
+    }
+    const PhysicalSlot& slot = m_slots[physicalSlot];
+    if (!slot.inUse)
+    {
+        return false;
+    }
+    if (bytes.size() == 0u)
+    {
+        return true;
+    }
+
+    const UInt32 byteOffset = physicalSlot * m_pageSlotBytes;
+    rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+    void* const mapped = cmdList.lockBuffer(
+        m_pageBuffer.get(), byteOffset, static_cast<UInt32>(bytes.size()), rhi::resource::ResourceLockMode::WriteOnly
+    );
+    if (mapped == nullptr)
+    {
+        return false;
+    }
+    std::memcpy(mapped, bytes.data(), bytes.size());
+    cmdList.unlockBuffer(m_pageBuffer.get());
+
+    if (slot.virtualPageId < m_maxVirtualPages)
+    {
+        m_residencyCpu[slot.virtualPageId].byteSize = static_cast<UInt32>(bytes.size());
+        markResidencyDirty(slot.virtualPageId);
+    }
+    return true;
+}
+
+bool GeometryPagePool::syncResidencyTableToGpu() noexcept
+{
+    if (!isValid())
+    {
+        return false;
+    }
+    if (!isResidencyDirty())
+    {
+        return true;
+    }
+
+    const UInt32 first = m_dirtyMinVirtualPage;
+    const UInt32 count = (m_dirtyMaxVirtualPage - first) + 1u;
+    const UInt32 byteOffset = first * static_cast<UInt32>(sizeof(PageResidencyEntry));
+    const UInt32 byteSize = count * static_cast<UInt32>(sizeof(PageResidencyEntry));
+
+    rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+    void* const mapped =
+        cmdList.lockBuffer(m_residencyBuffer.get(), byteOffset, byteSize, rhi::resource::ResourceLockMode::WriteOnly);
+    if (mapped == nullptr)
+    {
+        return false;
+    }
+    std::memcpy(mapped, m_residencyCpu.data() + first, byteSize);
+    cmdList.unlockBuffer(m_residencyBuffer.get());
+
+    m_dirtyMinVirtualPage = kInvalidVirtualPageId;
+    m_dirtyMaxVirtualPage = 0u;
+    return true;
+}
+
+rhi::resource::Buffer* GeometryPagePool::getPageBuffer() const noexcept
+{
+    return m_pageBuffer.get();
+}
+
+UInt64 GeometryPagePool::getPageBufferDeviceAddress() const noexcept
+{
+    return m_pageBuffer.isValid() ? m_pageBuffer->getDeviceAddress() : 0u;
+}
+
+rhi::resource::Buffer* GeometryPagePool::getResidencyBuffer() const noexcept
+{
+    return m_residencyBuffer.get();
+}
+
+UInt64 GeometryPagePool::getResidencyBufferDeviceAddress() const noexcept
+{
+    return m_residencyBuffer.isValid() ? m_residencyBuffer->getDeviceAddress() : 0u;
+}
+
+PageResidencyEntry GeometryPagePool::getResidencyEntry(const UInt32 virtualPageId) const noexcept
+{
+    return (virtualPageId < m_residencyCpu.size()) ? m_residencyCpu[virtualPageId] : PageResidencyEntry{};
+}
+
+bool GeometryPagePool::isPageResident(const UInt32 virtualPageId) const noexcept
+{
+    if (virtualPageId >= m_residencyCpu.size())
+    {
+        return false;
+    }
+    const PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
+    return ((entry.flags & PageResidencyFlags::Resident) != PageResidencyFlags::None) &&
+           (entry.physicalSlot < m_maxPhysicalPages);
+}
+
+bool GeometryPagePool::isResidencyDirty() const noexcept
+{
+    return m_dirtyMinVirtualPage != kInvalidVirtualPageId;
+}
+
+PagePoolStats GeometryPagePool::getStats() const noexcept
+{
+    PagePoolStats stats{};
+    stats.pageSlotBytes = m_pageSlotBytes;
+    stats.maxPhysicalPages = m_maxPhysicalPages;
+    stats.usedPhysicalPages = m_usedPhysicalPages;
+    stats.pinnedPhysicalPages = m_pinnedPhysicalPages;
+    stats.freePhysicalPages = m_maxPhysicalPages - m_usedPhysicalPages;
+    stats.maxVirtualPages = m_maxVirtualPages;
+    stats.registeredVirtualPages = m_registeredVirtualPages;
+    stats.evictionCount = m_evictionCount;
+    stats.totalVramBytes = static_cast<UInt64>(m_maxPhysicalPages) * m_pageSlotBytes;
+    stats.usedVramBytes = static_cast<UInt64>(m_usedPhysicalPages) * m_pageSlotBytes;
+    return stats;
+}
+
+void GeometryPagePool::lruPushFront(const UInt32 slotIdx) noexcept
+{
+    PhysicalSlot& node = m_slots[slotIdx];
+    node.lruPrev = kInvalidPhysicalPageSlot;
+    node.lruNext = m_lruHead;
+    if (m_lruHead != kInvalidPhysicalPageSlot)
+    {
+        m_slots[m_lruHead].lruPrev = slotIdx;
+    }
+    else
+    {
+        m_lruTail = slotIdx;
+    }
+    m_lruHead = slotIdx;
+}
+
+void GeometryPagePool::lruRemove(const UInt32 slotIdx) noexcept
+{
+    PhysicalSlot& node = m_slots[slotIdx];
+    const UInt32 prev = node.lruPrev;
+    const UInt32 next = node.lruNext;
+
+    if (prev != kInvalidPhysicalPageSlot)
+    {
+        m_slots[prev].lruNext = next;
+    }
+    else if (m_lruHead == slotIdx)
+    {
+        m_lruHead = next;
+    }
+
+    if (next != kInvalidPhysicalPageSlot)
+    {
+        m_slots[next].lruPrev = prev;
+    }
+    else if (m_lruTail == slotIdx)
+    {
+        m_lruTail = prev;
+    }
+
+    node.lruPrev = kInvalidPhysicalPageSlot;
+    node.lruNext = kInvalidPhysicalPageSlot;
+}
+
+void GeometryPagePool::markResidencyDirty(const UInt32 virtualPageId) noexcept
+{
+    if (m_dirtyMinVirtualPage == kInvalidVirtualPageId)
+    {
+        m_dirtyMinVirtualPage = virtualPageId;
+        m_dirtyMaxVirtualPage = virtualPageId;
+    }
+    else
+    {
+        if (virtualPageId < m_dirtyMinVirtualPage)
+        {
+            m_dirtyMinVirtualPage = virtualPageId;
+        }
+        if (virtualPageId > m_dirtyMaxVirtualPage)
+        {
+            m_dirtyMaxVirtualPage = virtualPageId;
+        }
+    }
+}
+
+}   // namespace gp::renderer
