@@ -193,6 +193,7 @@ struct GeometryPassData
     gp::UInt32 height{ 0u };
     bool useClusterPath{ false };
     bool useMeshShader{ false };
+    bool isVisBuffer{ false };
 };
 
 /// @brief Per-frame view contract published by `addFrameSetup`, read by every other stage.
@@ -235,6 +236,10 @@ struct DeferredViewData
     /// @brief True when `r.Cluster.UseMeshShaders` (or settings) requests `VK_EXT_mesh_shader` cluster rasterization
     ///        and the active RHI supports mesh shaders.
     bool useClusterMeshShaders{ false };
+
+    /// @brief True when `r.Renderer.UseVisBuffer` (or settings / VisBuffer debug view) enables Visibility Buffer
+    ///        rasterization into `SceneTextures::visibilityBuffer`.
+    bool useVisibilityBuffer{ false };
 
     /// @brief Jittered view-projection of the raster passes.
     gp::Float32 jitteredViewProj[16]{};
