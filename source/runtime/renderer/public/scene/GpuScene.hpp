@@ -11,6 +11,7 @@
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "Renderer.hpp"
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
+#include "resources/MaterialDesc.hpp"
 #include "scene/PackedTransform.hpp"
 
 namespace gp::renderer
@@ -19,7 +20,8 @@ namespace gp::renderer
 class GpuResourceManager;
 class RenderScene;
 
-/// @brief Draw range and vertex streams of one instance (`SceneInstanceData` in `GpuScene.hlsli`, 32 bytes).
+/// @brief Draw range, material table index, and vertex streams of one instance (`SceneInstanceData` in
+///        `GpuScene.hlsli`, 48 bytes).
 /// @details Indices are mesh-local, so the draw's base vertex is 0 and the vertex stages add the per-stream offsets
 ///          themselves: each `GeometryPool` stream has its own allocator, so a mesh's streams start at different
 ///          elements (`rendercore::MeshStreamTable::vertexOffsets`).
@@ -27,22 +29,11 @@ class RenderScene;
 ///       walk once the GPU mesh table lands (`RND-703`).
 struct GpuSceneInstanceData
 {
-    UInt32 indexCount{ 0u };     //<! Indices drawn (0: nothing to draw).
-    UInt32 firstIndex{ 0u };     //<! First index in the pool's `Index32` buffer.
-    UInt32 flags{ 0u };          //<! `RenderInstanceFlags` bits.
-    UInt32 reserved{ 0u };       //<! Always 0.
-    UInt32 vertexOffsets[4]{};   //<! First element in the `Position`, `TangentFrame` and `UV0` pools; w unused.
-};
-
-/// @brief Material of one instance (`SceneMaterial` in `GpuScene.hlsli`, 96 bytes).
-/// @note shortcut: one record per instance; replaced by the GPU material table indexed by material slot (`RND-702`).
-struct GpuSceneMaterial
-{
-    Float32 baseColorFactor[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
-    Float32 materialParams[4]{};      //<! x: metallic, y: roughness, z: alpha cutoff, w: normal scale.
-    Float32 emissiveOcclusion[4]{};   //<! xyz: emissive factor, w: occlusion strength.
-    UInt32 textures[4]{};             //<! Bindless slots: base color, metallic-roughness, normal, occlusion.
-    UInt32 emissiveTexture[4]{};      //<! x: bindless slot of the emissive texture.
+    UInt32 indexCount{ 0u };      //<! Indices drawn (0: nothing to draw).
+    UInt32 firstIndex{ 0u };      //<! First index in the pool's `Index32` buffer.
+    UInt32 flags{ 0u };           //<! `RenderInstanceFlags` bits.
+    UInt32 materialIndex{ 0u };   //<! Zero-based index into the global `GpuMaterial` table.
+    UInt32 vertexOffsets[4]{};    //<! First element in `Position`, `TangentFrame`, `UV0`; w unused.
     Float32 uv0ScaleBias[4]{ 1.0f, 1.0f, 0.0f, 0.0f };   //<! `UV0` decode: scale U, scale V, bias U, bias V.
 };
 
@@ -52,11 +43,10 @@ struct GpuSceneInstance
     Float32 bounds[4]{};                                   //<! World bounding sphere: xyz center, w radius.
     rendercore::PackedTransform3x4 worldFromLocal{};       //<! This frame's transform.
     rendercore::PackedTransform3x4 prevWorldFromLocal{};   //<! Last frame's transform (velocity).
-    GpuSceneInstanceData instanceData{};                   //<! Draw range and flags.
-    GpuSceneMaterial material{};                           //<! Material factors and textures.
+    GpuSceneInstanceData instanceData{};                   //<! Draw range, material index, and stream offsets.
 };
 
-/// @brief One dirty instance in the upload buffer, scattered to its slot by `SceneScatterUpload.hlsl` (256 bytes).
+/// @brief One dirty instance in the upload buffer, scattered to its slot by `SceneScatterUpload.hlsl` (176 bytes).
 struct GpuSceneUploadRecord
 {
     UInt32 instanceIndex{ 0u };    //<! Destination slot in every GPU Scene buffer.
@@ -64,9 +54,8 @@ struct GpuSceneUploadRecord
     GpuSceneInstance instance{};   //<! Data to write.
 };
 
-static_assert(sizeof(GpuSceneInstanceData) == 32u, "Must match SceneInstanceData in GpuScene.hlsli.");
-static_assert(sizeof(GpuSceneMaterial) == 96u, "Must match SceneMaterial in GpuScene.hlsli.");
-static_assert(sizeof(GpuSceneUploadRecord) == 256u, "Must match SceneUploadRecord in SceneScatterUpload.hlsl.");
+static_assert(sizeof(GpuSceneInstanceData) == 48u, "Must match SceneInstanceData in GpuScene.hlsli.");
+static_assert(sizeof(GpuSceneUploadRecord) == 176u, "Must match SceneUploadRecord in SceneScatterUpload.hlsl.");
 
 /// @brief GPU Scene buffers, one per instance attribute (SoA): each pass binds only what it reads.
 enum class GpuSceneBuffer : UInt32
@@ -75,37 +64,41 @@ enum class GpuSceneBuffer : UInt32
     WorldFromLocal = 1,       //<! `PackedTransform3x4`, read by every scene vertex stage.
     PrevWorldFromLocal = 2,   //<! `PackedTransform3x4`, read by `Velocity`.
     InstanceData = 3,         //<! `GpuSceneInstanceData`, read by `InstanceCull` and every scene vertex stage.
-    Materials = 4,            //<! `GpuSceneMaterial`, read by every scene vertex stage.
-    Count = 5
+    Count = 4
 };
 
-/// @brief The persistent GPU Scene: instance buffers that live across frames, updated by scattering only the
-///        instances that changed (ADR-0064).
-/// @details `sync` packs every `RenderScene` instance (resolving its mesh and material through the
+/// @brief The persistent GPU Scene: instance SoA buffers and global AoS GPU material table that live across frames,
+///        updated incrementally when instances, materials, or bindless texture residencies change (ADR-0064, RND-702).
+/// @details `sync` packs every `RenderScene` instance (resolving its mesh and material table index through
 ///          `GpuResourceManager`), compares it with a CPU mirror of what the GPU holds, and marks the differences
-///          dirty. The `SceneUpload` copy pass writes one `GpuSceneUploadRecord` per dirty instance into the upload
-///          buffer, and the `SceneScatterUpload` compute pass writes each record into its slot of every buffer.
-///          Instance `i` is draw `i`, so the vertex stages find it through `BaseInstance`.
+///          dirty. When `GpuResourceManager::getMaterialTableRevision()` advances (material created/updated/released or
+///          a streamed texture became resident), `sync` refreshes the CPU mirror of the global `GpuMaterial` table.
+///          The `SceneUpload` copy pass writes dirty `GpuSceneUploadRecord`s and, when dirty, the `GpuMaterial` table;
+///          `SceneScatterUpload` scatters dirty instance records into the persistent SoA buffers.
 /// @note shortcut: `sync` packs every instance each frame to find the changes (a CPU diff, the upload stays
 ///       incremental): the renderer only gets a `const RenderScene`, and a handle's mesh or material can change
-///       behind it. Drive it from `RenderScene::collectDirtyRanges` once the render thread owns the scene's updates.
-///       Render thread only: `sync` runs at graph setup, `writeUploadRecords` in the frame's `SceneUpload` pass.
+///       behind it. Drive it from `RenderScene::collectDirtyRanges` in `RND-703`.
+///       Render thread only: `sync` runs at graph setup, `writeUploadRecords` and `writeMaterialTable` in
+///       `SceneUpload`.
 class GP_RENDERER_API GpuScene final
 {
 public:
     /// @brief Most instances the buffers hold; draws past it are not rendered.
-    /// @note shortcut: fixed capacity, grow the buffers on demand once scenes exceed it.
+    /// @note shortcut: fixed capacity, grow the buffers on demand in `RND-703`.
     static constexpr UInt32 kCapacity = 4096u;
 
+    /// @brief Most materials the global GPU material table buffer holds.
+    static constexpr UInt32 kMaxMaterials = 4096u;
+
 public:
-    /// @brief Creates the GPU buffers (empty scene). Idempotent.
+    /// @brief Creates the GPU Scene and material table buffers (empty scene). Idempotent.
     /// @return True when every buffer exists.
     [[nodiscard]] bool initialize() noexcept;
 
-    /// @brief Releases the GPU buffers and forgets every instance (the next `sync` uploads them all again).
+    /// @brief Releases the GPU buffers and forgets every instance and material (next `sync` uploads them again).
     void release() noexcept;
 
-    /// @brief Returns true when the GPU buffers exist.
+    /// @brief Returns true when every GPU buffer exists.
     /// @return True after a successful `initialize`.
     [[nodiscard]] bool isInitialized() const noexcept;
 
@@ -115,14 +108,16 @@ public:
     /// @return True when this is the buffers' first import.
     [[nodiscard]] bool consumeIsNew() noexcept;
 
-    /// @brief Mirrors a scene: dense instance `i` becomes draw `i`, changed instances turn dirty.
-    /// @details Each instance draws section 0 of its mesh's LOD 0 with material slot 0. World bounds come from the
-    ///          mesh bounds and the transform. Dirty instances stay dirty until a `writeUploadRecords` consumes them,
-    ///          so a frame built but never executed loses no update.
+    /// @brief Mirrors a scene and its material table: dense instance `i` becomes draw `i`, changed instances turn
+    /// dirty.
+    /// @details Each instance draws section 0 of its mesh's LOD 0 and references its material by `materialIndex` in the
+    ///          global GPU material table. Dirty instances and dirty material table snapshots stay dirty until
+    ///          `writeUploadRecords` / `writeMaterialTable` consume them, so a frame built but never executed loses no
+    ///          update.
     /// @note shortcut: one draw per instance (section 0, LOD 0), and meshes with 16-bit indices draw nothing (the
     ///       passes bind the `Index32` pool only); both go away with per-section draws in `RND-703`.
     /// @param[in] scene Instances; entries past `kCapacity` are ignored.
-    /// @param[in] resources Meshes, materials and textures the instances reference.
+    /// @param[in] resources Meshes, materials, and bindless textures the instances reference.
     void sync(const RenderScene& scene, const GpuResourceManager& resources) noexcept;
 
     /// @brief Returns the number of instances.
@@ -142,7 +137,24 @@ public:
     /// @return What the GPU holds (or will hold after the pending upload) for it.
     [[nodiscard]] const GpuSceneInstance& getInstance(const UInt32 index) const noexcept;
 
-    /// @brief Returns one GPU Scene buffer.
+    /// @brief Returns the number of entries in the CPU mirror of the global GPU material table.
+    /// @return Material slot count after the last `sync`.
+    [[nodiscard]] UInt32 getMaterialCount() const noexcept;
+
+    /// @brief Reports whether the GPU material table changed since the last `writeMaterialTable`.
+    /// @return True when `SceneUpload` must upload `getMaterialCount()` entries to `getMaterialTableBuffer()`.
+    [[nodiscard]] bool hasDirtyMaterials() const noexcept;
+
+    /// @brief Copies the packed GPU material table into `outMaterials` and clears the dirty flag.
+    /// @param[out] outMaterials Receives `getMaterialCount()` `GpuMaterial` entries.
+    void writeMaterialTable(GpuMaterial* outMaterials) noexcept;
+
+    /// @brief Returns the CPU mirror of one material table entry.
+    /// @param[in] index Material index, below `getMaterialCount()`.
+    /// @return Packed `GpuMaterial`.
+    [[nodiscard]] const GpuMaterial& getMaterial(const UInt32 index) const noexcept;
+
+    /// @brief Returns one GPU Scene instance buffer.
     /// @param[in] buffer Which buffer.
     /// @return The buffer, or null before `initialize`.
     [[nodiscard]] gp::rhi::resource::Buffer* getBuffer(const GpuSceneBuffer buffer) const noexcept;
@@ -150,6 +162,10 @@ public:
     /// @brief Returns the upload buffer `SceneUpload` writes and `SceneScatterUpload` reads.
     /// @return The buffer, or null before `initialize`.
     [[nodiscard]] gp::rhi::resource::Buffer* getUploadBuffer() const noexcept;
+
+    /// @brief Returns the persistent GPU material table buffer (`StructuredBuffer<GpuMaterial>`).
+    /// @return The buffer, or null before `initialize`.
+    [[nodiscard]] gp::rhi::resource::Buffer* getMaterialTableBuffer() const noexcept;
 
     /// @brief Returns the debug name of one GPU Scene buffer.
     /// @param[in] buffer Which buffer.
@@ -165,9 +181,13 @@ private:
     gp::Vector<GpuSceneInstance> m_instances{};
     gp::BitArray<> m_dirtyInstances{};
     UInt32 m_dirtyCount{ 0u };
+    gp::Vector<GpuMaterial> m_materials{};
+    UInt64 m_materialTableRevision{ 0u };
+    bool m_hasDirtyMaterials{ false };
     bool m_isNew{ false };
     gp::rhi::resource::BufferRef m_buffers[static_cast<UInt32>(GpuSceneBuffer::Count)]{};
     gp::rhi::resource::BufferRef m_uploadBuffer{};
+    gp::rhi::resource::BufferRef m_materialTableBuffer{};
 };
 
 }   // namespace gp::renderer
