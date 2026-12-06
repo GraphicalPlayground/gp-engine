@@ -39,8 +39,8 @@ constexpr gp::Float32 kBottomDockHeight = 260.0f;
 
 /// @brief Display names of `gp::renderer::BufferVisualization`, indexed by enumerator value.
 constexpr const char* kBufferVisualizationNames[] = {
-    "Off",         "Overview", "Lit",      "Base Color", "World Normal", "Scene Depth", "Metallic / Roughness",
-    "Light Tiles", "SSAO",     "Velocity", "Bloom",      "Shadow Mask",  "Cluster ID",  "Triangle ID"
+    "Off",  "Overview", "Lit",   "Base Color",  "World Normal", "Scene Depth", "Metallic / Roughness", "Light Tiles",
+    "SSAO", "Velocity", "Bloom", "Shadow Mask", "Cluster ID",   "Triangle ID", "HW vs SW Raster"
 };
 
 /// @brief Returns the display name of a buffer visualization mode.
