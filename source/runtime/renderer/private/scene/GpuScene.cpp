@@ -7,9 +7,7 @@
 #include "commands/CommandListImmediate.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/GpuResourceManager.hpp"
-#include "resources/Texture.hpp"
 #include "scene/RenderScene.hpp"
-#include "views/DescriptorHandle.hpp"
 #include <cstring>
 
 namespace gp::renderer
@@ -19,25 +17,9 @@ namespace
 {
 
 /// @brief Debug names of the GPU Scene buffers, in `GpuSceneBuffer` order.
-constexpr const char* kBufferNames[static_cast<UInt32>(GpuSceneBuffer::Count)] = { "GpuSceneBounds",
-                                                                                   "GpuSceneWorldFromLocal",
-                                                                                   "GpuScenePrevWorldFromLocal",
-                                                                                   "GpuSceneInstanceData",
-                                                                                   "GpuSceneMaterials" };
-
-/// @brief Returns the bindless heap slot of `texture`.
-/// @param[in] texture Material texture; may be null.
-/// @return Heap slot of its default view.
-[[nodiscard]] UInt32 getBindlessSlot(const gp::rhi::resource::Texture* const texture) noexcept
-{
-    // shortcut: a missing texture reads slot 0 (whichever texture owns it); reserve a default slot if that shows.
-    if (texture == nullptr)
-    {
-        return 0u;
-    }
-    const gp::rhi::view::DescriptorHandle handle = texture->getDefaultBindlessHandle();
-    return handle.isValid() ? handle.getIndex() : 0u;
-}
+constexpr const char* kBufferNames[static_cast<UInt32>(GpuSceneBuffer::Count)] = {
+    "GpuSceneBounds", "GpuSceneWorldFromLocal", "GpuScenePrevWorldFromLocal", "GpuSceneInstanceData"
+};
 
 /// @brief Copies a row-major affine transform into the GPU row layout.
 /// @param[in] matrix Object-to-world transform.
@@ -58,7 +40,7 @@ constexpr const char* kBufferNames[static_cast<UInt32>(GpuSceneBuffer::Count)] =
 /// @brief Packs the GPU Scene entry of one `RenderScene` instance.
 /// @param[in] scene Scene holding the instance.
 /// @param[in] index Dense instance index.
-/// @param[in] resources Resolves the instance's mesh, material and textures.
+/// @param[in] resources Resolves the instance's mesh and material table index.
 /// @param[out] outInstance Entry to fill.
 void packInstance(
     const RenderScene& scene, const UInt32 index, const GpuResourceManager& resources, GpuSceneInstance& outInstance
@@ -82,8 +64,6 @@ void packInstance(
     GpuSceneInstanceData& instanceData = outInstance.instanceData;
     instanceData = GpuSceneInstanceData{};
     instanceData.flags = static_cast<UInt32>(data.flags);
-    GpuSceneMaterial& material = outInstance.material;
-    material = GpuSceneMaterial{};
     UInt32 materialSlot = 0u;
     const rendercore::MeshStreamTable& streams = mesh.geometry.streamTable;
     if (!mesh.lods.isEmpty() && mesh.lods[0].sectionCount > 0u &&
@@ -96,28 +76,16 @@ void packInstance(
         instanceData.vertexOffsets[1] =
             streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::TangentFrame)];
         instanceData.vertexOffsets[2] = streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::UV0)];
-        std::memcpy(material.uv0ScaleBias, &section.uv0ScaleBias, sizeof(material.uv0ScaleBias));
+        std::memcpy(instanceData.uv0ScaleBias, &section.uv0ScaleBias, sizeof(instanceData.uv0ScaleBias));
         materialSlot = section.materialSlot;
     }
 
-    // A slot outside the table resolves to the default material, like a stale handle.
+    // A slot outside the table resolves to the default material (slot 0), like a stale handle.
     const gp::ConstVectorView<MaterialHandle> slots = scene.getMaterialSlots();
     const USize slotIndex = static_cast<USize>(data.materialOffset) + materialSlot;
-    const MaterialDesc& desc = resources.getMaterial((slotIndex < slots.size()) ? slots[slotIndex] : MaterialHandle{});
-    std::memcpy(material.baseColorFactor, desc.baseColorFactor, sizeof(material.baseColorFactor));
-    material.materialParams[0] = desc.metallicFactor;
-    material.materialParams[1] = desc.roughnessFactor;
-    material.materialParams[2] = desc.alphaCutoff;
-    material.materialParams[3] = desc.normalScale;
-    material.emissiveOcclusion[0] = desc.emissiveFactor[0];
-    material.emissiveOcclusion[1] = desc.emissiveFactor[1];
-    material.emissiveOcclusion[2] = desc.emissiveFactor[2];
-    material.emissiveOcclusion[3] = desc.occlusionStrength;
-    material.textures[0] = getBindlessSlot(resources.getTexture(desc.baseColorTexture, FallbackTexture::White));
-    material.textures[1] = getBindlessSlot(resources.getTexture(desc.metallicRoughnessTexture, FallbackTexture::White));
-    material.textures[2] = getBindlessSlot(resources.getTexture(desc.normalTexture, FallbackTexture::FlatNormal));
-    material.textures[3] = getBindlessSlot(resources.getTexture(desc.occlusionTexture, FallbackTexture::White));
-    material.emissiveTexture[0] = getBindlessSlot(resources.getTexture(desc.emissiveTexture, FallbackTexture::White));
+    const MaterialHandle materialHandle = (slotIndex < slots.size()) ? slots[slotIndex] : MaterialHandle{};
+    const UInt32 gpuMaterialIndex = resources.getMaterialIndex(materialHandle);
+    instanceData.materialIndex = (gpuMaterialIndex < GpuScene::kMaxMaterials) ? gpuMaterialIndex : 0u;
 }
 
 }   // namespace
@@ -152,6 +120,15 @@ bool GpuScene::initialize() noexcept
             BufferUsageFlags::Static | BufferUsageFlags::StructuredBuffer | BufferUsageFlags::ShaderResource
         )
     );
+    constexpr UInt32 kMaterialStride = static_cast<UInt32>(sizeof(GpuMaterial));
+    m_materialTableBuffer = cmdList.createBuffer(
+        gp::rhi::resource::BufferCreateDesc::create(
+            "GpuMaterialTable",
+            kMaxMaterials * kMaterialStride,
+            kMaterialStride,
+            BufferUsageFlags::Static | BufferUsageFlags::StructuredBuffer | BufferUsageFlags::ShaderResource
+        )
+    );
     if (!isInitialized())
     {
         release();
@@ -175,10 +152,14 @@ void GpuScene::release() noexcept
         buffer.reset();
     }
     m_uploadBuffer.reset();
+    m_materialTableBuffer.reset();
     m_instances.clear();
     m_dirtyInstances.clearAll();
     m_dirtyInstances.resize(0u);
     m_dirtyCount = 0u;
+    m_materials.clear();
+    m_materialTableRevision = 0u;
+    m_hasDirtyMaterials = false;
 }
 
 bool GpuScene::isInitialized() const noexcept
@@ -190,7 +171,7 @@ bool GpuScene::isInitialized() const noexcept
             return false;
         }
     }
-    return m_uploadBuffer.isValid();
+    return m_uploadBuffer.isValid() && m_materialTableBuffer.isValid();
 }
 
 void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resources) noexcept
@@ -216,6 +197,17 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
          i = m_dirtyInstances.findFirstSet(i + 1u))
     {
         ++m_dirtyCount;
+    }
+
+    const UInt64 revision = resources.getMaterialTableRevision();
+    if (revision != m_materialTableRevision || m_materials.isEmpty())
+    {
+        const UInt32 slotCount = resources.getMaterialSlotCount();
+        const UInt32 clampedCount = (slotCount < kMaxMaterials) ? slotCount : kMaxMaterials;
+        m_materials.resize(clampedCount);
+        static_cast<void>(resources.copyGpuMaterials(m_materials.data(), clampedCount));
+        m_materialTableRevision = revision;
+        m_hasDirtyMaterials = true;
     }
 }
 
@@ -248,6 +240,30 @@ const GpuSceneInstance& GpuScene::getInstance(const UInt32 index) const noexcept
     return m_instances[index];
 }
 
+UInt32 GpuScene::getMaterialCount() const noexcept
+{
+    return static_cast<UInt32>(m_materials.size());
+}
+
+bool GpuScene::hasDirtyMaterials() const noexcept
+{
+    return m_hasDirtyMaterials && !m_materials.isEmpty();
+}
+
+void GpuScene::writeMaterialTable(GpuMaterial* const outMaterials) noexcept
+{
+    if (outMaterials != nullptr && !m_materials.isEmpty())
+    {
+        std::memcpy(outMaterials, m_materials.data(), m_materials.size() * sizeof(GpuMaterial));
+    }
+    m_hasDirtyMaterials = false;
+}
+
+const GpuMaterial& GpuScene::getMaterial(const UInt32 index) const noexcept
+{
+    return m_materials[index];
+}
+
 gp::rhi::resource::Buffer* GpuScene::getBuffer(const GpuSceneBuffer buffer) const noexcept
 {
     return m_buffers[static_cast<UInt32>(buffer)].get();
@@ -256,6 +272,11 @@ gp::rhi::resource::Buffer* GpuScene::getBuffer(const GpuSceneBuffer buffer) cons
 gp::rhi::resource::Buffer* GpuScene::getUploadBuffer() const noexcept
 {
     return m_uploadBuffer.get();
+}
+
+gp::rhi::resource::Buffer* GpuScene::getMaterialTableBuffer() const noexcept
+{
+    return m_materialTableBuffer.get();
 }
 
 const char* GpuScene::getName(const GpuSceneBuffer buffer) noexcept
@@ -274,8 +295,6 @@ UInt32 GpuScene::getStride(const GpuSceneBuffer buffer) noexcept
         return static_cast<UInt32>(sizeof(rendercore::PackedTransform3x4));
     case GpuSceneBuffer::InstanceData:
         return static_cast<UInt32>(sizeof(GpuSceneInstanceData));
-    case GpuSceneBuffer::Materials:
-        return static_cast<UInt32>(sizeof(GpuSceneMaterial));
     default:
         break;
     }
