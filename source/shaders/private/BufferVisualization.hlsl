@@ -19,6 +19,7 @@
 // | 9    | ShadowCascade0..3 (ShadowCascade*)     | directional sun 3x3 PCF shadow visibility (white = lit)        |
 // | 10   | VisibilityBuffer (VisBufferPass*)      | per-cluster hash color (`ClusterID`)                           |
 // | 11   | VisibilityBuffer (VisBufferPass*)      | per-triangle hash color (`TriangleID`)                         |
+// | 12   | VisibilityBuffer (VisBufferPass*)      | HW (green) vs. SW compute (magenta) cluster routing            |
 
 #include "DeferredCommon.hlsli"
 #include "VisibilityBuffer.hlsli"
@@ -231,6 +232,20 @@ float3 shadeTile(uint tile, uint2 pixel, float2 uv)
         const uint clusterSlot = unpackVisBufferClusterSlot(visId);
         const uint triId = unpackVisBufferTriangleId(visId);
         return visBufferHashColor(clusterSlot * 131u + triId + 1u);
+    }
+    case 12u:
+    {
+        const uint visId = gVisibilityBuffer.Load(location);
+        if (!isVisBufferValid(visId))
+        {
+            return float3(0.05f, 0.06f, 0.09f);
+        }
+        const uint clusterSlot = unpackVisBufferClusterSlot(visId);
+        const VisibleCluster vc = gVisibleClusters[clusterSlot];
+        const bool isSwRaster = (vc.flags & GP_VISIBLE_CLUSTER_FLAG_SW_RASTER) != 0u;
+        const float3 baseColor = isSwRaster ? float3(0.92f, 0.15f, 0.85f) : float3(0.15f, 0.85f, 0.25f);
+        const float shade = 0.80f + 0.20f * frac(float(vc.meshletIndex) * 0.61803399f);
+        return baseColor * shade;
     }
     default:
         return encodeSRGB(tonemapACES(gSceneColorHDR.Load(location).rgb * uParams.z));
