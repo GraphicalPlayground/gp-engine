@@ -24,6 +24,11 @@ static const uint kCullFlagFrustum = 1u << 0u;
 static const uint kCullFlagNormalCone = 1u << 1u;
 static const uint kCullFlagHZB = 1u << 2u;
 static const uint kCullFlagSubpixel = 1u << 3u;
+static const uint kCullFlagSplitSwRaster = 1u << 4u;
+
+static const uint kVisibleClusterFlagSwRaster = 1u << 16u;
+static const float kSwRasterMaxTriEdgePxSq = 16.0f;
+static const float kSwRasterMaxClusterBoundsPx = 64.0f;
 
 static const uint kStatNodesVisited = 0u;
 static const uint kStatNodesPrunedByError = 1u;
@@ -100,6 +105,7 @@ uint4 uCullFlags;
 [[vk::binding(5)]] RWStructuredBuffer<uint> gClusterIndirectCounts;
 [[vk::binding(6)]] RWStructuredBuffer<uint> gPass1OccludedNodeArgs;
 [[vk::binding(7)]] RWStructuredBuffer<uint> gDagStats;
+[[vk::binding(8)]] RWStructuredBuffer<uint> gSwIndirectArgs;
 
 [numthreads(64, 1, 1)]
 void seedCS(uint3 dtid : SV_DispatchThreadID)
@@ -128,6 +134,10 @@ void seedCS(uint3 dtid : SV_DispatchThreadID)
         gClusterIndirectCounts[3] = 0u;
         gClusterIndirectCounts[4] = 1u;
         gClusterIndirectCounts[5] = 1u;
+
+        gSwIndirectArgs[0] = 0u;
+        gSwIndirectArgs[1] = 1u;
+        gSwIndirectArgs[2] = 1u;
 
         [unroll]
         for (uint s = 0u; s < 8u; ++s)
@@ -179,6 +189,8 @@ uint4 uCullFlags;       // x: enableMask, y: hzbMaxMip, z: maxVisibleClusters, w
 [[vk::binding(16)]] RWStructuredBuffer<DrawIndirectArgs> gClusterIndirectArgs;
 [[vk::binding(17)]] RWStructuredBuffer<uint> gClusterIndirectCounts;
 [[vk::binding(18)]] RWStructuredBuffer<uint> gDagStats;
+[[vk::binding(19)]] RWStructuredBuffer<uint> gSwClusterIndices;
+[[vk::binding(20)]] RWStructuredBuffer<uint> gSwIndirectArgs;
 
 float getTransformMaxScale(PackedTransform3x4 worldFromLocal)
 {
@@ -279,6 +291,45 @@ bool isSphereSubpixel(float3 center, float radius)
     return any(floor(maxPx - 0.5f) < ceil(minPx - 0.5f));
 }
 
+bool isClusterSwRasterCandidate(float3 center, float radius, uint triangleCount, uint meshletFlags)
+{
+    if (triangleCount == 0u || (meshletFlags & GP_MESHLET_FLAG_ALPHA_MASKED) != 0u)
+    {
+        return false;
+    }
+
+    float2 minNDC = float2(1.0e9f, 1.0e9f);
+    float2 maxNDC = float2(-1.0e9f, -1.0e9f);
+    [unroll]
+    for (uint corner = 0u; corner < 8u; ++corner)
+    {
+        const float3 offset = float3(
+            (corner & 1u) != 0u ? radius : -radius,
+            (corner & 2u) != 0u ? radius : -radius,
+            (corner & 4u) != 0u ? radius : -radius
+        );
+        const float4 clip = mul(uViewProj, float4(center + offset, 1.0f));
+        if (clip.w <= 0.001f)
+        {
+            return false;
+        }
+        const float2 ndc = clip.xy / clip.w;
+        minNDC = min(minNDC, ndc);
+        maxNDC = max(maxNDC, ndc);
+    }
+
+    const float2 uvA = ndcToUV(minNDC);
+    const float2 uvB = ndcToUV(maxNDC);
+    const float2 screenSizePx = abs(uvB - uvA) * uViewportSize.xy;
+    if (max(screenSizePx.x, screenSizePx.y) > kSwRasterMaxClusterBoundsPx)
+    {
+        return false;
+    }
+    const float areaPx = max(screenSizePx.x, 1.0f) * max(screenSizePx.y, 1.0f);
+    const float avgTriEdgeSq = (2.0f * areaPx) / float(triangleCount);
+    return avgTriEdgeSq <= kSwRasterMaxTriEdgePxSq;
+}
+
 bool isSphereOccludedByHZB(float3 center, float radius)
 {
     float2 minNDC = float2(1.0e9f, 1.0e9f);
@@ -359,11 +410,14 @@ void enqueuePass1OccludedNode(ClusterDagQueueItem item)
 }
 
 void emitVisibleCluster(
-    uint instanceIndex, uint clusterIndex, uint materialIndex, uint meshletFlags, uint triangleCount
+    uint instanceIndex, uint clusterIndex, uint materialIndex, uint meshletFlags, uint triangleCount, bool isSwRaster
 )
 {
+    const bool splitSwOnly = ((uCullFlags.x & kCullFlagSplitSwRaster) != 0u) && isSwRaster;
+    const uint packedFlags = meshletFlags | (isSwRaster ? kVisibleClusterFlagSwRaster : 0u);
+
     uint outSlot = 0u;
-    InterlockedAdd(gClusterIndirectCounts[kClusterCountSlotVisible], 1u, outSlot);
+    InterlockedAdd(gDagStats[kStatClustersSelected], 1u, outSlot);
     if (outSlot >= uCullFlags.z)
     {
         return;
@@ -373,22 +427,40 @@ void emitVisibleCluster(
     vc.instanceIndex = instanceIndex;
     vc.meshletIndex = clusterIndex;
     vc.materialIndex = materialIndex;
-    vc.flags = meshletFlags;
+    vc.flags = packedFlags;
     gVisibleClusters[outSlot] = vc;
 
-    DrawIndirectArgs drawArgs;
-    drawArgs.vertexCountPerInstance = triangleCount * 3u;
-    drawArgs.instanceCount = 1u;
-    drawArgs.startVertexLocation = 0u;
-    drawArgs.startInstanceLocation = outSlot;
-    gClusterIndirectArgs[outSlot] = drawArgs;
-
     uint ignored = 0u;
-    InterlockedAdd(gDagStats[kStatClustersSelected], 1u, ignored);
     InterlockedAdd(gDagStats[kStatVisibleTriangles], triangleCount, ignored);
-    if (uCullFlags.w != 0u)
+
+    if (isSwRaster)
     {
-        InterlockedAdd(gClusterIndirectCounts[kClusterCountSlotDisoccluded], 1u, ignored);
+        uint swSlot = 0u;
+        InterlockedAdd(gSwIndirectArgs[0u], 1u, swSlot);
+        if (swSlot < uCullFlags.z)
+        {
+            gSwClusterIndices[swSlot] = outSlot;
+        }
+    }
+
+    if (!splitSwOnly)
+    {
+        uint hwSlot = 0u;
+        InterlockedAdd(gClusterIndirectCounts[kClusterCountSlotVisible], 1u, hwSlot);
+        if (hwSlot < uCullFlags.z)
+        {
+            DrawIndirectArgs drawArgs;
+            drawArgs.vertexCountPerInstance = triangleCount * 3u;
+            drawArgs.instanceCount = 1u;
+            drawArgs.startVertexLocation = 0u;
+            drawArgs.startInstanceLocation = outSlot;
+            gClusterIndirectArgs[hwSlot] = drawArgs;
+
+            if (uCullFlags.w != 0u)
+            {
+                InterlockedAdd(gClusterIndirectCounts[kClusterCountSlotDisoccluded], 1u, ignored);
+            }
+        }
     }
 }
 
@@ -524,12 +596,16 @@ void traverseNodeCS(uint3 dtid : SV_DispatchThreadID)
                 continue;
             }
 
+            const uint triCount = getMeshletTriangleCount(meshlet);
+            const bool isSwRaster =
+                isClusterSwRasterCandidate(cWorldCenter, cWorldRadius, triCount, meshletFlags);
             emitVisibleCluster(
                 item.instanceIndex,
                 clusterIdx,
                 item.materialIndex + meshlet.materialSlot,
                 meshletFlags,
-                getMeshletTriangleCount(meshlet)
+                triCount,
+                isSwRaster
             );
         }
     }
