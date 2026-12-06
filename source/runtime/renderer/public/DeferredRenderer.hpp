@@ -136,6 +136,30 @@ struct DeferredRendererShaders
     /// @brief `VK_EXT_mesh_shader` cluster velocity mesh shader (`ClusterVelocity.hlsl:mainMS`, optional).
     gp::rdg::ShaderAssetHandle clusterVelocityMS{};
 
+    /// @brief Vertex-pulling Visibility Buffer vertex shader (`VisBufferRaster.hlsl:mainVS`, optional).
+    gp::rdg::ShaderAssetHandle visBufferVS{};
+
+    /// @brief Visibility Buffer pixel shader paired with `visBufferVS` (`VisBufferRaster.hlsl:mainPS`, optional).
+    gp::rdg::ShaderAssetHandle visBufferPS{};
+
+    /// @brief `VK_EXT_mesh_shader` Visibility Buffer mesh shader (`VisBufferRaster.hlsl:mainMS`, optional).
+    gp::rdg::ShaderAssetHandle visBufferMS{};
+
+    /// @brief Visibility Buffer pixel shader paired with `visBufferMS` (`VisBufferRaster.hlsl:mainPSMesh`, optional).
+    gp::rdg::ShaderAssetHandle visBufferMeshPS{};
+
+    /// @brief Visibility Buffer tile indirect-args clear compute shader (`VisBufferTileClassify.hlsl:clearCS`,
+    /// optional).
+    gp::rdg::ShaderAssetHandle visTileClearCS{};
+
+    /// @brief Visibility Buffer 8x8 tile material classification compute shader (`VisBufferTileClassify.hlsl:mainCS`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle visTileClassifyCS{};
+
+    /// @brief Visibility Buffer tile/material-binned indirect compute shading shader (`VisBufferShade.hlsl:mainCS`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle visBufferShadeCS{};
+
     /// @brief Live RDG texture inspector pixel shader, drawn with `tonemapVS` (optional).
     gp::rdg::ShaderAssetHandle debugInspectPS{};
 
@@ -222,6 +246,10 @@ struct DeferredRendererSettings
     ///        `r.Cluster.UseMeshShaders`).
     bool useClusterMeshShaders{ false };
 
+    /// @brief True to rasterize packed Visibility Buffer IDs (`R32_UInt` + `D32_Float`) during Phase 9 bring-up
+    ///        (also toggled by `r.Renderer.UseVisBuffer`; legacy GBuffer remains active until `RND-903`).
+    bool useVisibilityBuffer{ false };
+
     /// @brief Shaders to draw with (all invalid: the passes record clears instead of shading).
     DeferredRendererShaders shaders{};
 };
@@ -272,7 +300,7 @@ class GP_RENDERER_API DeferredRenderer final : public gp::rdg::IRenderFeatureMod
 {
 public:
     /// @brief Layout version of `DeferredRendererSettings`; bump it whenever the struct changes.
-    static constexpr gp::UInt32 kSettingsVersion = 9u;
+    static constexpr gp::UInt32 kSettingsVersion = 11u;
 
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
@@ -537,6 +565,18 @@ private:
     /// @brief `VK_EXT_mesh_shader` cluster velocity pipelines, solid (`[0]`) and wireframe (`[1]`).
     gp::rdg::PipelineHandle m_meshVelocityPipelines[2]{};
 
+    /// @brief Vertex-pulling Visibility Buffer Pass 1 (`Clear`) pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_visBufferPipelines[2]{};
+
+    /// @brief Vertex-pulling Visibility Buffer Pass 2 (`Load`) pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_visBufferLoadPipelines[2]{};
+
+    /// @brief `VK_EXT_mesh_shader` Visibility Buffer Pass 1 (`Clear`) pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_meshVisBufferPipelines[2]{};
+
+    /// @brief `VK_EXT_mesh_shader` Visibility Buffer Pass 2 (`Load`) pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_meshVisBufferLoadPipelines[2]{};
+
     /// @brief GPU Scene scatter-upload compute pipeline.
     gp::rdg::PipelineHandle m_sceneScatterUploadPipeline{};
 
@@ -563,6 +603,15 @@ private:
 
     /// @brief Lighting compute pipeline.
     gp::rdg::PipelineHandle m_lightingPipeline{};
+
+    /// @brief Visibility Buffer tile indirect-args clear compute pipeline.
+    gp::rdg::PipelineHandle m_visTileClearPipeline{};
+
+    /// @brief Visibility Buffer 8x8 tile material classification compute pipeline.
+    gp::rdg::PipelineHandle m_visTileClassifyPipeline{};
+
+    /// @brief Visibility Buffer tile/material-binned indirect compute shading pipeline.
+    gp::rdg::PipelineHandle m_visBufferShadePipeline{};
 
     /// @brief Temporal anti-aliasing compute pipeline.
     gp::rdg::PipelineHandle m_taaPipeline{};

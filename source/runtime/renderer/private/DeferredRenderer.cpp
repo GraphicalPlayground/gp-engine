@@ -25,6 +25,7 @@
 #include "RDGResourcePool.hpp"
 #include "RenderFrameInputs.hpp"
 #include "scene/RenderScene.hpp"
+#include "VisibilityBuffer.hpp"
 #include <cmath>
 #include <cstring>
 
@@ -39,6 +40,13 @@ gp::console::AutoConsoleVariable<bool> g_cvarClusterUseMeshShaders(
     "r.Cluster.UseMeshShaders",
     false,
     "Use VK_EXT_mesh_shader for cluster rasterization instead of the vertex-pulling baseline."
+);
+
+/// @brief Toggle Visibility Buffer rasterization (`R32_UInt` + Reverse-Z `D32_Float`) during Phase 9 bring-up.
+gp::console::AutoConsoleVariable<bool> g_cvarUseVisBuffer(
+    "r.Renderer.UseVisBuffer",
+    false,
+    "Enable Visibility Buffer raster pass (packed Instance/Cluster/Triangle IDs) alongside legacy GBuffer during bring-up."
 );
 
 /// @brief Evaluates the 1-based Halton radical-inverse sequence for `base` (`2` or `3`).
@@ -486,6 +494,32 @@ bool DeferredRenderer::ensurePipelines() noexcept
                 velocity, m_settings.shaders.clusterVelocityMS, m_settings.shaders.velocityPS
             );
         }
+
+        GraphicsPipelineStateInitializer visBuffer = depthPrePass;
+        visBuffer.renderTargetsEnabled = 1u;
+        visBuffer.renderTargetFormats[0] = kVisBufferFormat;
+        GraphicsPipelineStateInitializer visBufferLoad = visBuffer;
+        visBufferLoad.depthTargetLoadAction = RenderTargetLoadAction::Load;
+
+        if (m_settings.shaders.visBufferVS.isValid() && m_settings.shaders.visBufferPS.isValid())
+        {
+            m_visBufferPipelines[fill] = cache.registerGraphicsPipeline(
+                visBuffer, m_settings.shaders.visBufferVS, m_settings.shaders.visBufferPS
+            );
+            m_visBufferLoadPipelines[fill] = cache.registerGraphicsPipeline(
+                visBufferLoad, m_settings.shaders.visBufferVS, m_settings.shaders.visBufferPS
+            );
+        }
+        if (gp::rhi::getRHIGlobals().supportsMeshShadersTier0 && m_settings.shaders.visBufferMS.isValid() &&
+            m_settings.shaders.visBufferMeshPS.isValid())
+        {
+            m_meshVisBufferPipelines[fill] = cache.registerMeshGraphicsPipeline(
+                visBuffer, m_settings.shaders.visBufferMS, m_settings.shaders.visBufferMeshPS
+            );
+            m_meshVisBufferLoadPipelines[fill] = cache.registerMeshGraphicsPipeline(
+                visBufferLoad, m_settings.shaders.visBufferMS, m_settings.shaders.visBufferMeshPS
+            );
+        }
     }
 
     m_sceneScatterUploadPipeline = cache.registerComputePipeline(m_settings.shaders.sceneScatterUploadCS);
@@ -500,6 +534,18 @@ bool DeferredRenderer::ensurePipelines() noexcept
     m_ssaoPipeline = cache.registerComputePipeline(m_settings.shaders.ssaoCS);
     m_ssaoBlurPipeline = cache.registerComputePipeline(m_settings.shaders.ssaoBlurCS);
     m_lightingPipeline = cache.registerComputePipeline(m_settings.shaders.lightingCS);
+    if (m_settings.shaders.visTileClearCS.isValid())
+    {
+        m_visTileClearPipeline = cache.registerComputePipeline(m_settings.shaders.visTileClearCS);
+    }
+    if (m_settings.shaders.visTileClassifyCS.isValid())
+    {
+        m_visTileClassifyPipeline = cache.registerComputePipeline(m_settings.shaders.visTileClassifyCS);
+    }
+    if (m_settings.shaders.visBufferShadeCS.isValid())
+    {
+        m_visBufferShadePipeline = cache.registerComputePipeline(m_settings.shaders.visBufferShadeCS);
+    }
     m_taaPipeline = cache.registerComputePipeline(m_settings.shaders.taaCS);
     m_histogramClearPipeline = cache.registerComputePipeline(m_settings.shaders.histogramClearCS);
     m_histogramPipeline = cache.registerComputePipeline(m_settings.shaders.histogramCS);
@@ -524,6 +570,10 @@ bool DeferredRenderer::ensurePipelines() noexcept
         static_cast<void>(cache.resolveGraphicsPipeline(m_meshDepthPrePassLoadPipelines[fill]));
         static_cast<void>(cache.resolveGraphicsPipeline(m_meshGbufferPipelines[fill]));
         static_cast<void>(cache.resolveGraphicsPipeline(m_meshVelocityPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_visBufferPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_visBufferLoadPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_meshVisBufferPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_meshVisBufferLoadPipelines[fill]));
     }
     for (const PipelineHandle computePipe: { m_sceneScatterUploadPipeline,
                                              m_instanceCullPipeline,
@@ -534,6 +584,9 @@ bool DeferredRenderer::ensurePipelines() noexcept
                                              m_ssaoPipeline,
                                              m_ssaoBlurPipeline,
                                              m_lightingPipeline,
+                                             m_visTileClearPipeline,
+                                             m_visTileClassifyPipeline,
+                                             m_visBufferShadePipeline,
                                              m_taaPipeline,
                                              m_histogramClearPipeline,
                                              m_histogramPipeline,
@@ -608,6 +661,10 @@ void DeferredRenderer::releasePipelines() noexcept
             static_cast<void>(cache.unregisterPipeline(m_meshDepthPrePassLoadPipelines[fill]));
             static_cast<void>(cache.unregisterPipeline(m_meshGbufferPipelines[fill]));
             static_cast<void>(cache.unregisterPipeline(m_meshVelocityPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_visBufferPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_visBufferLoadPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_meshVisBufferPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_meshVisBufferLoadPipelines[fill]));
         }
         static_cast<void>(cache.unregisterPipeline(m_sceneScatterUploadPipeline));
         static_cast<void>(cache.unregisterPipeline(m_instanceCullPipeline));
@@ -618,6 +675,9 @@ void DeferredRenderer::releasePipelines() noexcept
         static_cast<void>(cache.unregisterPipeline(m_ssaoPipeline));
         static_cast<void>(cache.unregisterPipeline(m_ssaoBlurPipeline));
         static_cast<void>(cache.unregisterPipeline(m_lightingPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_visTileClearPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_visTileClassifyPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_visBufferShadePipeline));
         static_cast<void>(cache.unregisterPipeline(m_taaPipeline));
         static_cast<void>(cache.unregisterPipeline(m_histogramClearPipeline));
         static_cast<void>(cache.unregisterPipeline(m_histogramPipeline));
@@ -645,6 +705,10 @@ void DeferredRenderer::releasePipelines() noexcept
         m_meshDepthPrePassLoadPipelines[fill] = PipelineHandle{};
         m_meshGbufferPipelines[fill] = PipelineHandle{};
         m_meshVelocityPipelines[fill] = PipelineHandle{};
+        m_visBufferPipelines[fill] = PipelineHandle{};
+        m_visBufferLoadPipelines[fill] = PipelineHandle{};
+        m_meshVisBufferPipelines[fill] = PipelineHandle{};
+        m_meshVisBufferLoadPipelines[fill] = PipelineHandle{};
         m_rasterizerStates[fill].reset();
     }
     m_shadowRasterizerState.reset();
@@ -657,6 +721,9 @@ void DeferredRenderer::releasePipelines() noexcept
     m_ssaoPipeline = PipelineHandle{};
     m_ssaoBlurPipeline = PipelineHandle{};
     m_lightingPipeline = PipelineHandle{};
+    m_visTileClearPipeline = PipelineHandle{};
+    m_visTileClassifyPipeline = PipelineHandle{};
+    m_visBufferShadePipeline = PipelineHandle{};
     m_taaPipeline = PipelineHandle{};
     m_histogramClearPipeline = PipelineHandle{};
     m_histogramPipeline = PipelineHandle{};
@@ -712,6 +779,10 @@ void DeferredRenderer::addFrameSetup(
         (settings.useClusterMeshShaders || g_cvarClusterUseMeshShaders.getValueOnRenderThread()) &&
         gp::rhi::getRHIGlobals().supportsMeshShadersTier0 && settings.shaders.clusterGeometryMS.isValid() &&
         settings.shaders.clusterVelocityMS.isValid();
+    const bool visBufferDebugRequested = canShade && (view->visualization == BufferVisualization::ClusterID ||
+                                                      view->visualization == BufferVisualization::TriangleID);
+    viewData.useVisibilityBuffer =
+        settings.useVisibilityBuffer || g_cvarUseVisBuffer.getValueOnRenderThread() || visBufferDebugRequested;
     // Disable sub-pixel Halton jitter while inspecting non-TAA buffers (G-buffer, depth, HZB, light tiles) so they do
     // not visibly stutter by +/- 0.5 pixels every frame.
     viewData.useCameraJitter = settings.enableTAA && !viewData.isVisualizing && !viewData.hasDebugInspectRequest;
