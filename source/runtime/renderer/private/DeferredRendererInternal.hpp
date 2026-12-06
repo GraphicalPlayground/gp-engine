@@ -166,8 +166,10 @@ struct GeometryPassData
     ShaderAssetHandle pixelShader{};
     gp::rhi::pipeline::SamplerState* sampler{ nullptr };
     RDGBufferHandle indirectArgs{};
+    RDGBufferHandle indirectCounts{};
     SceneGeometryViews geometry{};
-    gp::UInt32 indirectBaseSlot{ 0u };
+    gp::UInt32 viewSlot{ 0u };
+    gp::UInt32 indirectViewStride{ 1u };
     gp::UInt32 width{ 0u };
     gp::UInt32 height{ 0u };
 };
@@ -233,9 +235,21 @@ struct CullingData
 {
     GP_RDG_BLACKBOARD_STRUCT(CullingData);
 
-    /// @brief `DrawIndexedIndirectParameters`: main view at `[0, kMaxCulledDraws)`, cascade `c` at
-    ///        `[(1 + c) * kMaxCulledDraws, ...)`. Each record's `startInstanceLocation` is its draw index.
+    /// @brief Compacted `DrawIndexedIndirectParameters`: main view at `[0, indirectViewStride)`, cascade `c` at
+    ///        `[(1 + c) * indirectViewStride, ...)`. Each record's `startInstanceLocation` is its GPU Scene draw index.
     RDGBufferHandle indirectDrawArgs{};
+
+    /// @brief `UInt32` draw counts per view (`1 + kShadowCascadeCount` entries), consumed by `drawIndirectCount`.
+    RDGBufferHandle indirectDrawCounts{};
+
+    /// @brief Allocated indirect argument slots per view (`>= max(1, drawCount)`).
+    gp::UInt32 indirectViewStride{ 1u };
+
+    /// @brief Current allocated capacity of the GPU Scene instance SoA buffers.
+    gp::UInt32 gpuSceneCapacity{ GpuScene::kInitialCapacity };
+
+    /// @brief Current allocated capacity of the global GPU material table buffer.
+    gp::UInt32 materialTableCapacity{ GpuScene::kInitialMaterialCapacity };
 
     /// @brief GPU Scene buffers imported into the graph, indexed by `GpuSceneBuffer`, after this frame's scatter
     /// upload.
