@@ -5,6 +5,7 @@
 #include "resources/GeometryPool.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
+#include "device/RHIGlobals.hpp"
 #include "geometry/Meshlet.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "sync/SyncEnums.hpp"
@@ -61,28 +62,31 @@ static_assert(static_cast<UInt32>(GeometryArena::Skin) + 1u == rendercore::kVert
 [[nodiscard]] rhi::resource::BufferRef createArenaBuffer(const ArenaInfo& info, const UInt32 sizeInBytes) noexcept
 {
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+    const rhi::resource::BufferUsageFlags bdaFlag = rhi::getRHIGlobals().supportsBufferDeviceAddress
+                                                        ? rhi::resource::BufferUsageFlags::ShaderDeviceAddress
+                                                        : rhi::resource::BufferUsageFlags::None;
     if (info.kind == ArenaKind::Index)
     {
         return cmdList.createBuffer(
             rhi::resource::BufferCreateDesc::createIndex(info.debugName, sizeInBytes, info.stride)
-                .addUsage(rhi::resource::BufferUsageFlags::Static)
+                .addUsage(rhi::resource::BufferUsageFlags::Static | bdaFlag)
                 .setInitialState(rhi::sync::ResourceAccess::VertexOrIndexBuffer)
         );
     }
 
-    constexpr rhi::resource::BufferUsageFlags kShaderRead =
-        rhi::resource::BufferUsageFlags::ShaderResource | rhi::resource::BufferUsageFlags::Static;
+    const rhi::resource::BufferUsageFlags shaderRead =
+        rhi::resource::BufferUsageFlags::ShaderResource | rhi::resource::BufferUsageFlags::Static | bdaFlag;
     if (info.kind == ArenaKind::Structured)
     {
         return cmdList.createBuffer(
             rhi::resource::BufferCreateDesc::createStructured(info.debugName, sizeInBytes, info.stride)
-                .addUsage(kShaderRead)
+                .addUsage(shaderRead)
                 .setInitialState(rhi::sync::ResourceAccess::SRVGraphicsNonPixel)
         );
     }
     return cmdList.createBuffer(
         rhi::resource::BufferCreateDesc::createByteAddress(info.debugName, sizeInBytes, info.stride)
-            .addUsage(kShaderRead)
+            .addUsage(shaderRead)
             .setInitialState(rhi::sync::ResourceAccess::SRVGraphicsNonPixel)
     );
 }
@@ -245,6 +249,23 @@ bool GeometryPool::write(
 rhi::resource::Buffer* GeometryPool::getBuffer(const GeometryArena arena) const noexcept
 {
     return arena < GeometryArena::Count ? m_arenas[static_cast<UInt32>(arena)].buffer.get() : nullptr;
+}
+
+UInt64 GeometryPool::getBufferDeviceAddress(const GeometryArena arena) const noexcept
+{
+    const rhi::resource::Buffer* const buffer = getBuffer(arena);
+    return (buffer != nullptr) ? buffer->getDeviceAddress() : 0ull;
+}
+
+GeometryPoolAddresses GeometryPool::getBufferDeviceAddresses() const noexcept
+{
+    GeometryPoolAddresses addresses{};
+    for (UInt32 i = 0u; i < kGeometryArenaCount; ++i)
+    {
+        const rhi::resource::Buffer* const buffer = m_arenas[i].buffer.get();
+        addresses.arenas[i] = (buffer != nullptr) ? buffer->getDeviceAddress() : 0ull;
+    }
+    return addresses;
 }
 
 UInt32 GeometryPool::getArenaStride(const GeometryArena arena) noexcept
