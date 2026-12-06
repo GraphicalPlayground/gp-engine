@@ -115,6 +115,7 @@ void submitSceneDraws(
     gp::rhi::resource::Buffer* const indirectArgs,
     gp::rhi::resource::Buffer* const indirectCounts,
     const gp::UInt32 viewSlot,
+    const gp::UInt32 countSlot,
     const gp::UInt32 indirectViewStride
 ) noexcept
 {
@@ -127,7 +128,7 @@ void submitSceneDraws(
     constexpr gp::UInt32 kIndirectStride =
         static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndexedIndirectParameters));
     const gp::UInt32 argumentOffset = viewSlot * indirectViewStride * kIndirectStride;
-    const gp::UInt32 countOffset = viewSlot * static_cast<gp::UInt32>(sizeof(gp::UInt32));
+    const gp::UInt32 countOffset = countSlot * static_cast<gp::UInt32>(sizeof(gp::UInt32));
     cmdList.multiDrawIndexedPrimitiveIndirect(
         indexBuffer, indirectArgs, argumentOffset, indirectCounts, countOffset, drawCount
     );
@@ -168,6 +169,7 @@ void drawSceneVelocity(const RDGPassExecutionContext& ctx, const VelocityPassDat
         *data.view,
         data.indirectArgs.isValid() ? ctx.resources.getBuffer(data.indirectArgs) : nullptr,
         data.indirectCounts.isValid() ? ctx.resources.getBuffer(data.indirectCounts) : nullptr,
+        0u,
         0u,
         data.indirectViewStride
     );
@@ -212,6 +214,7 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
         data.indirectArgs.isValid() ? ctx.resources.getBuffer(data.indirectArgs) : nullptr,
         data.indirectCounts.isValid() ? ctx.resources.getBuffer(data.indirectCounts) : nullptr,
         data.viewSlot,
+        data.countSlot,
         data.indirectViewStride
     );
 }
@@ -312,6 +315,7 @@ void DeferredRenderer::addGeometryPasses(
     depthPassData.indirectArgs = indirectDrawArgs;
     depthPassData.indirectCounts = indirectDrawCounts;
     depthPassData.viewSlot = 0u;
+    depthPassData.countSlot = 0u;
     depthPassData.indirectViewStride = culling.indirectViewStride;
     depthPassData.width = width;
     depthPassData.height = height;
@@ -333,6 +337,50 @@ void DeferredRenderer::addGeometryPasses(
             gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop
         ));
         passData = depthPassData;
+        passData.geometry = readSceneGeometry(passBuilder, culling);
+    },
+        [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
+    {
+        if (passData.view != nullptr)
+        {
+            drawSceneGeometry(ctx, passData);
+        }
+    }
+    ));
+
+    // Two-Pass Hi-Z Occlusion Loop:
+    // 1. Build current-frame Pass 1 Hi-Z over Pass 1 depth (`BuildHZBPass1`).
+    // 2. Re-test Pass-1-occluded instances against `HZBPass1` (`InstanceCullPass2`).
+    // 3. Draw newly disoccluded geometry into `SceneDepth` with `LoadAction::Load` (`DepthPrePassPass2`).
+    const RDGTextureHandle hzbPass1 =
+        addBuildHzbPass(builder, renderer, sceneDepth, "BuildHZBPass1", "HZBPass1", nullptr);
+    addInstanceCullPass2(builder, renderer, hzbPass1);
+
+    const RDGBufferHandle disoccludedIndirectArgs = culling.disoccludedIndirectArgs;
+    GeometryPassData depthPass2Data = depthPassData;
+    depthPass2Data.pipeline = renderer.m_depthPrePassLoadPipelines[fill];
+    depthPass2Data.indirectArgs = disoccludedIndirectArgs;
+    depthPass2Data.indirectCounts = indirectDrawCounts;
+    depthPass2Data.viewSlot = 0u;
+    depthPass2Data.countSlot = kDisoccludedCountSlot;
+    static_cast<void>(builder.addPass<GeometryPassData>(
+        "DepthPrePassPass2",
+        RDGPassFlags::Raster,
+        [sceneDepth, disoccludedIndirectArgs, indirectDrawCounts, &culling, &depthPass2Data](
+            RDGPassBuilder& passBuilder, GeometryPassData& passData
+        ) -> void
+    {
+        static_cast<void>(passBuilder.useIndirectArgsBuffer(disoccludedIndirectArgs));
+        static_cast<void>(passBuilder.useIndirectArgsBuffer(indirectDrawCounts));
+        static_cast<void>(passBuilder.writeDepthStencil(
+            sceneDepth,
+            RenderTargetLoadAction::Load,
+            RenderTargetStoreAction::Store,
+            RenderTargetLoadAction::NoAction,
+            RenderTargetStoreAction::NoAction,
+            gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop
+        ));
+        passData = depthPass2Data;
         passData.geometry = readSceneGeometry(passBuilder, culling);
     },
         [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
