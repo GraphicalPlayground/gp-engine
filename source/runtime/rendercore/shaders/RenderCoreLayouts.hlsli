@@ -122,14 +122,39 @@ float4 loadVertexColor(ByteAddressBuffer stream, uint vertexIndex)
 #define GP_MAX_MESHLET_TRIANGLES        124u
 #define GP_MESHLET_TRIANGLE_STRIDE      3u    // Three UInt8 local indices; each meshlet's run is 4-byte aligned.
 
-/// `Meshlet` (16 B).
+// `MeshletFlags` bitmask constants.
+#define GP_MESHLET_FLAG_NONE            0u
+#define GP_MESHLET_FLAG_ALPHA_MASKED    1u
+#define GP_MESHLET_FLAG_DOUBLE_SIDED    2u
+#define GP_MESHLET_FLAG_LEAF_CLUSTER    4u
+#define GP_MESHLET_FLAG_HAS_BOUNDARY    8u
+
+/// `Meshlet` (16 B, one uint4 load).
 struct Meshlet
 {
     uint vertexOffset;      // First entry of the UInt32 vertex remap buffer.
     uint triangleOffset;    // First byte of the UInt8 local triangle buffer.
-    uint vertexCount;       // <= GP_MAX_MESHLET_VERTICES.
-    uint triangleCount;     // <= GP_MAX_MESHLET_TRIANGLES.
+    uint countsAndFlags;    // Bits [0..7]: vertexCount, [8..15]: triangleCount, [16..31]: MeshletFlags.
+    uint materialSlot;      // Per-section material slot index (mirrors `MeshSection::materialSlot`).
 };
+
+/// Unpacks `Meshlet::vertexCount` (<= GP_MAX_MESHLET_VERTICES).
+uint getMeshletVertexCount(Meshlet m)
+{
+    return m.countsAndFlags & 0xFFu;
+}
+
+/// Unpacks `Meshlet::triangleCount` (<= GP_MAX_MESHLET_TRIANGLES).
+uint getMeshletTriangleCount(Meshlet m)
+{
+    return (m.countsAndFlags >> 8u) & 0xFFu;
+}
+
+/// Unpacks `Meshlet::flags` (`GP_MESHLET_FLAG_*`).
+uint getMeshletFlags(Meshlet m)
+{
+    return m.countsAndFlags >> 16u;
+}
 
 /// `MeshletBounds` (32 B). Back-facing when
 /// `dot(center - cameraPosition, coneAxis) >= coneCutoff * length(center - cameraPosition) + radius`.
@@ -308,8 +333,8 @@ Meshlet loadMeshletBda(uint64_t meshletStreamAddress, uint meshletIndex)
     Meshlet result;
     result.vertexOffset = raw.x;
     result.triangleOffset = raw.y;
-    result.vertexCount = raw.z;
-    result.triangleCount = raw.w;
+    result.countsAndFlags = raw.z;
+    result.materialSlot = raw.w;
     return result;
 }
 
