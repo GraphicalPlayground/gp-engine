@@ -134,7 +134,8 @@ void resolveShadedView(const RenderFrameInputs& inputs, const GpuScene& gpuScene
     outView.debugInspectTexture = view.debugInspectTexture;
 
     bool hasSun = false;
-    for (const GpuLight& light: inputs.scene->getLights())
+    outView.analyticLights = inputs.scene->getLights();
+    for (const GpuLight& light: outView.analyticLights)
     {
         if (light.type == GpuLightType::Directional && !hasSun)
         {
