@@ -217,6 +217,18 @@ bool EditorShaderLibrary::initialize(
     );
     shaders.visBufferShadeCS =
         compileAndRegister("VisBufferShade.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6);
+    if (gp::rhi::getRHIGlobals().supportsBufferAtomicInt64)
+    {
+        shaders.swRasterClearCS = compileAndRegister(
+            "MicropolyRaster.hlsl", "clearCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
+        );
+        shaders.swRasterCS = compileAndRegister(
+            "MicropolyRaster.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
+        );
+        shaders.visBufferMergePS = compileAndRegister(
+            "VisBufferMerge.hlsl", "mainPS", ShaderFrequency::Pixel, gp::shaderc::ShaderModel::SM_6_6
+        );
+    }
     if (gp::rhi::getRHIGlobals().supportsMeshShadersTier0)
     {
         shaders.clusterGeometryMS = compileAndRegister("ClusterGeometry.hlsl", "mainMS", ShaderFrequency::Mesh);
