@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "ClusterDagTraversal.hpp"
 #include "containers/arrays/BitArray.hpp"
 #include "containers/arrays/Vector.hpp"        // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"     // IWYU pragma: keep
@@ -69,6 +70,19 @@ enum class GpuSceneBuffer : UInt32
     Count = 4
 };
 
+/// @brief Per-frame Virtualized Geometry LOD selection telemetry reported by `GpuScene::updateLodSelection`.
+struct GpuSceneLodStats
+{
+    static constexpr UInt32 kMaxTrackedLods = 4u;
+
+    UInt32 instanceCount{ 0u };                  ///< Total scene instances evaluated.
+    UInt32 instancesPerLod[kMaxTrackedLods]{};   ///< Instances currently at LOD 0, 1, 2, 3+.
+    UInt32 activeMeshletCount{ 0u };             ///< Total meshlets across active LODs.
+    UInt32 lod0MeshletCount{ 0u };               ///< Baseline meshlet count if all instances used LOD 0.
+    UInt32 activeTriangleCount{ 0u };            ///< Total triangles across active LODs.
+    UInt32 lod0TriangleCount{ 0u };              ///< Baseline triangle count if all instances used LOD 0.
+};
+
 /// @brief The persistent GPU Scene: dynamically sized instance×section SoA buffers and global AoS GPU material table,
 ///        driven incrementally by `RenderScene::collectDirtyRanges` (ADR-0064, RND-702, RND-703).
 /// @details
@@ -113,6 +127,10 @@ public:
     /// @return True when the material table buffer is freshly allocated.
     [[nodiscard]] bool consumeIsMaterialTableNew() noexcept;
 
+    /// @brief Returns true once after `initialize` or a DAG instance buffer capacity growth, then false.
+    /// @return True when the Cluster DAG instance buffer is freshly allocated.
+    [[nodiscard]] bool consumeIsDagInstanceBufferNew() noexcept;
+
     /// @brief Synchronizes the GPU Scene from `scene` and `resources` using `RenderScene::collectDirtyRanges`.
     /// @details Auto-grows instance and material capacities as needed, expands every instance's LOD-0 sections into
     ///          dense GPU draw slots, and refreshes the GPU material table only when
@@ -120,6 +138,35 @@ public:
     /// @param[in] scene Source render scene.
     /// @param[in] resources Meshes, materials, and bindless textures referenced by `scene`.
     void sync(const RenderScene& scene, const GpuResourceManager& resources) noexcept;
+
+    /// @brief Selects per-instance cluster/meshlet LODs based on projected screen-space geometric error and marks only
+    ///        changed draws dirty for incremental scatter upload.
+    /// @param[in] scene Source render scene (must match last `sync`).
+    /// @param[in] resources Meshes and materials referenced by `scene`.
+    /// @param[in] cameraPosition World-space camera position `(x, y, z)`.
+    /// @param[in] tanHalfFov Tangent of half the vertical field of view.
+    /// @param[in] viewportHeight Render target height in pixels.
+    /// @param[in] lodErrorThresholdPx Screen-space geometric error threshold in pixels (higher = coarser LODs).
+    /// @param[in] enableLod When false, forces every instance back to LOD 0.
+    /// @param[in] forcedLod When `>= 0`, forces every instance to `min(forcedLod, lodCount - 1)` regardless of
+    /// distance.
+    void updateLodSelection(
+        const RenderScene& scene,
+        const GpuResourceManager& resources,
+        const Float32 cameraPosition[3],
+        Float32 tanHalfFov,
+        UInt32 viewportHeight,
+        Float32 lodErrorThresholdPx,
+        bool enableLod,
+        Int32 forcedLod = -1
+    ) noexcept;
+
+    /// @brief Returns live per-LOD instance, meshlet, and triangle counts from the last `updateLodSelection`.
+    /// @return Const reference to the latest LOD telemetry.
+    [[nodiscard]] const GpuSceneLodStats& getLodStats() const noexcept
+    {
+        return m_lodStats;
+    }
 
     /// @brief Returns the current GPU draw-slot capacity (`>= kInitialCapacity`).
     /// @return Allocated draw capacity.
@@ -154,6 +201,32 @@ public:
     /// @brief Returns true when at least one draw is live and every live draw carries cooked meshlet clusters.
     /// @return True when the entire scene can be rasterized through the cluster path without missing geometry.
     [[nodiscard]] bool hasAllMeshlets() const noexcept;
+
+    /// @brief Returns true when at least one renderable instance exists and every renderable instance has a Cluster
+    /// DAG.
+    /// @return True when the entire scene can be traversed through `ClusterDagTraverse.hlsl`.
+    [[nodiscard]] bool hasAllClusterDags() const noexcept;
+
+    /// @brief Returns the number of DAG-capable instance records built during the last `sync`.
+    /// @return Count of `ClusterDagInstanceRecord` entries.
+    [[nodiscard]] UInt32 getDagInstanceCount() const noexcept;
+
+    /// @brief Reports whether the Cluster DAG instance list changed since the last `writeDagInstances`.
+    /// @return True when `SceneUpload` must upload `getDagInstanceCount()` entries to `getDagInstanceBuffer()`.
+    [[nodiscard]] bool hasDirtyDagInstances() const noexcept;
+
+    /// @brief Copies the packed `ClusterDagInstanceRecord` list into `outRecords` and clears the dirty flag.
+    /// @param[out] outRecords Receives `getDagInstanceCount()` records.
+    void writeDagInstances(ClusterDagInstanceRecord* outRecords) noexcept;
+
+    /// @brief Returns the CPU mirror of one Cluster DAG instance record.
+    /// @param[in] index Record index, below `getDagInstanceCount()`.
+    /// @return Packed `ClusterDagInstanceRecord`.
+    [[nodiscard]] const ClusterDagInstanceRecord& getDagInstance(const UInt32 index) const noexcept;
+
+    /// @brief Returns the persistent GPU buffer storing `StructuredBuffer<ClusterDagInstanceRecord>`.
+    /// @return The buffer, or null before `initialize`.
+    [[nodiscard]] gp::rhi::resource::Buffer* getDagInstanceBuffer() const noexcept;
 
     /// @brief Returns the number of entries in the CPU mirror of the global GPU material table.
     /// @return Material slot count after the last `sync`.
@@ -213,6 +286,11 @@ private:
     /// @return True if the material table buffer was created.
     [[nodiscard]] bool allocateMaterialTableBuffer(const UInt32 capacity) noexcept;
 
+    /// @brief Allocates (or reallocates) the Cluster DAG instance record buffer for `capacity` entries.
+    /// @param[in] capacity Target DAG instance capacity.
+    /// @return True if the DAG instance buffer was created.
+    [[nodiscard]] bool allocateDagInstanceBuffer(const UInt32 capacity) noexcept;
+
     /// @brief Ensures `m_capacity >= requiredDraws`, doubling and reallocating GPU buffers if initialized.
     /// @param[in] requiredDraws Minimum draw capacity required.
     /// @return True if capacity grew (caller must mark all live draws dirty).
@@ -222,10 +300,25 @@ private:
     /// @param[in] requiredMaterials Minimum material capacity required.
     void ensureMaterialCapacity(const UInt32 requiredMaterials) noexcept;
 
+    /// @brief Ensures `m_dagInstanceCapacity >= requiredInstances`, doubling and reallocating GPU buffer if
+    /// initialized.
+    /// @param[in] requiredInstances Minimum DAG instance capacity required.
+    void ensureDagInstanceCapacity(const UInt32 requiredInstances) noexcept;
+
+    /// @brief Rebuilds `m_dagInstances` for all DAG-capable instances and flags `m_hasDirtyDagInstances` on change.
+    /// @param[in] scene Source render scene.
+    /// @param[in] resources Resource manager resolving meshes.
+    void rebuildDagInstances(const RenderScene& scene, const GpuResourceManager& resources) noexcept;
+
     UInt32 m_capacity{ kInitialCapacity };
     UInt32 m_materialCapacity{ kInitialMaterialCapacity };
+    UInt32 m_dagInstanceCapacity{ kInitialCapacity };
     gp::Vector<GpuSceneInstance> m_instances{};
     gp::Vector<InstanceDrawRange> m_instanceDrawRanges{};
+    gp::Vector<UInt32> m_activeLods{};
+    gp::Vector<ClusterDagInstanceRecord> m_dagInstances{};
+    gp::Vector<ClusterDagInstanceRecord> m_dagInstancesScratch{};
+    GpuSceneLodStats m_lodStats{};
     gp::Vector<RenderSceneRange> m_dirtyRangesScratch{};
     gp::BitArray<> m_dirtyInstances{};
     UInt32 m_dirtyCount{ 0u };
@@ -234,15 +327,19 @@ private:
     UInt64 m_lastMeshRevision{ 0u };
     UInt32 m_lastRenderInstanceCount{ 0u };
     bool m_hasMultiSection{ false };
+    bool m_allRenderableHaveDag{ false };
 
     gp::Vector<GpuMaterial> m_materials{};
     UInt64 m_materialTableRevision{ 0u };
     bool m_hasDirtyMaterials{ false };
+    bool m_hasDirtyDagInstances{ false };
     bool m_isNew{ false };
     bool m_isMaterialTableNew{ false };
+    bool m_isDagInstanceBufferNew{ false };
     gp::rhi::resource::BufferRef m_buffers[static_cast<UInt32>(GpuSceneBuffer::Count)]{};
     gp::rhi::resource::BufferRef m_uploadBuffer{};
     gp::rhi::resource::BufferRef m_materialTableBuffer{};
+    gp::rhi::resource::BufferRef m_dagInstanceBuffer{};
 };
 
 }   // namespace gp::renderer

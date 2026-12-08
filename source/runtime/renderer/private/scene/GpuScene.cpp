@@ -8,6 +8,7 @@
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/GpuResourceManager.hpp"
 #include "scene/RenderScene.hpp"
+#include <cmath>
 #include <cstring>
 
 namespace gp::renderer
@@ -70,7 +71,8 @@ void packInstanceSection(
     const UInt32 localSectionIndex,
     const GpuResourceManager& resources,
     const UInt32 materialCapacity,
-    GpuSceneInstance& outDraw
+    GpuSceneInstance& outDraw,
+    const UInt32 requestedLodIndex = 0u
 ) noexcept
 {
     const RenderInstanceData& data = scene.getInstanceData()[instanceIndex];
@@ -93,28 +95,44 @@ void packInstanceSection(
     instanceData.flags = static_cast<UInt32>(data.flags);
     UInt32 materialSlot = 0u;
     const rendercore::MeshStreamTable& streams = mesh.geometry.streamTable;
-    if (!mesh.lods.isEmpty() && localSectionIndex < mesh.lods[0].sectionCount &&
-        streams.indexFormat == rendercore::IndexFormat::UInt32)
+    if (!mesh.lods.isEmpty() && streams.indexFormat == rendercore::IndexFormat::UInt32)
     {
-        const rendercore::MeshSection& section = mesh.sections[mesh.lods[0].firstSection + localSectionIndex];
-        instanceData.indexCount = section.indexCount;
-        instanceData.firstIndex = streams.indexOffset + section.firstIndex;
-        instanceData.vertexOffsets[0] = streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::Position)];
-        instanceData.vertexOffsets[1] =
-            streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::TangentFrame)];
-        instanceData.vertexOffsets[2] = streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::UV0)];
-        std::memcpy(instanceData.uv0ScaleBias, &section.uv0ScaleBias, sizeof(instanceData.uv0ScaleBias));
-        if (section.meshletCount > 0u && streams.meshletOffset != rendercore::kInvalidStreamOffset)
+        UInt32 lodIndex = (requestedLodIndex < mesh.lods.size()) ? requestedLodIndex : 0u;
+        if (localSectionIndex >= mesh.lods[lodIndex].sectionCount)
         {
-            instanceData.meshletRange[0] = streams.meshletOffset + section.firstMeshlet;
-            instanceData.meshletRange[1] = section.meshletCount;
-            instanceData.meshletRange[2] =
-                (streams.meshletVertexOffset != rendercore::kInvalidStreamOffset) ? streams.meshletVertexOffset : 0u;
-            instanceData.meshletRange[3] = (streams.meshletTriangleOffset != rendercore::kInvalidStreamOffset)
-                                               ? streams.meshletTriangleOffset
-                                               : 0u;
+            lodIndex = 0u;
         }
-        materialSlot = section.materialSlot;
+        // Encode active LOD index in bits [8..11] of `instanceData.flags` for `ClusterCull.hlsl` & LOD visualization.
+        instanceData.flags = (instanceData.flags & ~0xF00u) | ((lodIndex & 0xFu) << 8u);
+        const rendercore::MeshLod& lod = mesh.lods[lodIndex];
+        if (localSectionIndex < lod.sectionCount)
+        {
+            const rendercore::MeshSection& section = mesh.sections[lod.firstSection + localSectionIndex];
+            instanceData.indexCount = section.indexCount;
+            instanceData.firstIndex = streams.indexOffset + section.firstIndex;
+            const UInt32 posBase = streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::Position)];
+            const UInt32 tanBase = streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::TangentFrame)];
+            const UInt32 uv0Base = streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::UV0)];
+            instanceData.vertexOffsets[0] =
+                (posBase != rendercore::kInvalidStreamOffset) ? (posBase + lod.firstVertex) : posBase;
+            instanceData.vertexOffsets[1] =
+                (tanBase != rendercore::kInvalidStreamOffset) ? (tanBase + lod.firstVertex) : tanBase;
+            instanceData.vertexOffsets[2] =
+                (uv0Base != rendercore::kInvalidStreamOffset) ? (uv0Base + lod.firstVertex) : uv0Base;
+            std::memcpy(instanceData.uv0ScaleBias, &section.uv0ScaleBias, sizeof(instanceData.uv0ScaleBias));
+            if (section.meshletCount > 0u && streams.meshletOffset != rendercore::kInvalidStreamOffset)
+            {
+                instanceData.meshletRange[0] = streams.meshletOffset + section.firstMeshlet;
+                instanceData.meshletRange[1] = section.meshletCount;
+                instanceData.meshletRange[2] = (streams.meshletVertexOffset != rendercore::kInvalidStreamOffset)
+                                                   ? streams.meshletVertexOffset
+                                                   : 0u;
+                instanceData.meshletRange[3] = (streams.meshletTriangleOffset != rendercore::kInvalidStreamOffset)
+                                                   ? streams.meshletTriangleOffset
+                                                   : 0u;
+            }
+            materialSlot = section.materialSlot;
+        }
     }
 
     // A slot outside the table resolves to the default material (slot 0), like a stale handle.
@@ -209,6 +227,30 @@ bool GpuScene::allocateMaterialTableBuffer(const UInt32 capacity) noexcept
     return true;
 }
 
+bool GpuScene::allocateDagInstanceBuffer(const UInt32 capacity) noexcept
+{
+    using gp::rhi::resource::BufferUsageFlags;
+    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
+
+    constexpr UInt32 kDagRecordStride = static_cast<UInt32>(sizeof(ClusterDagInstanceRecord));
+    gp::rhi::resource::BufferRef nextDagBuffer = cmdList.createBuffer(
+        gp::rhi::resource::BufferCreateDesc::create(
+            "GpuSceneDagInstances",
+            capacity * kDagRecordStride,
+            kDagRecordStride,
+            BufferUsageFlags::Static | BufferUsageFlags::StructuredBuffer | BufferUsageFlags::ShaderResource
+        )
+    );
+    if (!nextDagBuffer.isValid())
+    {
+        return false;
+    }
+
+    m_dagInstanceBuffer = std::move(nextDagBuffer);
+    m_isDagInstanceBufferNew = true;
+    return true;
+}
+
 bool GpuScene::ensureInstanceCapacity(const UInt32 requiredDraws) noexcept
 {
     if (requiredDraws <= m_capacity)
@@ -247,13 +289,93 @@ void GpuScene::ensureMaterialCapacity(const UInt32 requiredMaterials) noexcept
     m_hasDirtyMaterials = true;
 }
 
+void GpuScene::ensureDagInstanceCapacity(const UInt32 requiredInstances) noexcept
+{
+    if (requiredInstances <= m_dagInstanceCapacity)
+    {
+        return;
+    }
+
+    const UInt32 newCapacity = computeGrownCapacity(m_dagInstanceCapacity, requiredInstances);
+    if (isInitialized())
+    {
+        if (!allocateDagInstanceBuffer(newCapacity))
+        {
+            return;
+        }
+    }
+    m_dagInstanceCapacity = newCapacity;
+    m_hasDirtyDagInstances = true;
+}
+
+void GpuScene::rebuildDagInstances(const RenderScene& scene, const GpuResourceManager& resources) noexcept
+{
+    m_dagInstancesScratch.clear();
+    const UInt32 sceneInstanceCount = scene.getInstanceCount();
+    UInt32 renderableInstanceCount = 0u;
+    UInt32 dagRenderableCount = 0u;
+
+    for (UInt32 inst = 0u; inst < sceneInstanceCount; ++inst)
+    {
+        if (inst >= m_instanceDrawRanges.size())
+        {
+            continue;
+        }
+        const UInt32 firstDraw = m_instanceDrawRanges[inst].firstDraw;
+        if (firstDraw >= m_instances.size())
+        {
+            continue;
+        }
+
+        const RenderInstanceData& data = scene.getInstanceData()[inst];
+        const GpuMesh& mesh = resources.getMesh(data.mesh);
+        const bool isRenderable = m_instances[firstDraw].instanceData.indexCount >= 3u;
+        if (isRenderable)
+        {
+            ++renderableInstanceCount;
+        }
+        if (!mesh.hasClusterDag())
+        {
+            continue;
+        }
+        if (isRenderable)
+        {
+            ++dagRenderableCount;
+        }
+
+        ClusterDagInstanceRecord record{};
+        record.instanceIndex = firstDraw;
+        record.rootNodeIndex = mesh.dagRootNodeIndex;
+        record.materialIndex = m_instances[firstDraw].instanceData.materialIndex;
+        record.reserved = m_instanceDrawRanges[inst].sectionCount;
+        m_dagInstancesScratch.pushBack(record);
+    }
+
+    m_allRenderableHaveDag = (renderableInstanceCount > 0u) && (dagRenderableCount == renderableInstanceCount);
+
+    const UInt32 dagCount = static_cast<UInt32>(m_dagInstancesScratch.size());
+    ensureDagInstanceCapacity(dagCount);
+    const bool changed =
+        (dagCount != static_cast<UInt32>(m_dagInstances.size())) ||
+        (dagCount > 0u &&
+         std::memcmp(
+             m_dagInstancesScratch.data(), m_dagInstances.data(), dagCount * sizeof(ClusterDagInstanceRecord)
+         ) != 0);
+    if (changed)
+    {
+        m_dagInstances.assign(m_dagInstancesScratch.data(), m_dagInstancesScratch.size());
+        m_hasDirtyDagInstances = true;
+    }
+}
+
 bool GpuScene::initialize() noexcept
 {
     if (isInitialized())
     {
         return true;
     }
-    if (!allocateInstanceBuffers(m_capacity) || !allocateMaterialTableBuffer(m_materialCapacity))
+    if (!allocateInstanceBuffers(m_capacity) || !allocateMaterialTableBuffer(m_materialCapacity) ||
+        !allocateDagInstanceBuffer(m_dagInstanceCapacity))
     {
         release();
         return false;
@@ -275,6 +397,13 @@ bool GpuScene::consumeIsMaterialTableNew() noexcept
     return isNew;
 }
 
+bool GpuScene::consumeIsDagInstanceBufferNew() noexcept
+{
+    const bool isNew = m_isDagInstanceBufferNew;
+    m_isDagInstanceBufferNew = false;
+    return isNew;
+}
+
 void GpuScene::release() noexcept
 {
     for (gp::rhi::resource::BufferRef& buffer: m_buffers)
@@ -283,10 +412,14 @@ void GpuScene::release() noexcept
     }
     m_uploadBuffer.reset();
     m_materialTableBuffer.reset();
+    m_dagInstanceBuffer.reset();
     m_capacity = kInitialCapacity;
     m_materialCapacity = kInitialMaterialCapacity;
+    m_dagInstanceCapacity = kInitialCapacity;
     m_instances.clear();
     m_instanceDrawRanges.clear();
+    m_dagInstances.clear();
+    m_dagInstancesScratch.clear();
     m_dirtyRangesScratch.clear();
     m_dirtyInstances.clearAll();
     m_dirtyInstances.resize(0u);
@@ -296,11 +429,14 @@ void GpuScene::release() noexcept
     m_lastMeshRevision = 0u;
     m_lastRenderInstanceCount = 0u;
     m_hasMultiSection = false;
+    m_allRenderableHaveDag = false;
     m_materials.clear();
     m_materialTableRevision = 0u;
     m_hasDirtyMaterials = false;
+    m_hasDirtyDagInstances = false;
     m_isNew = false;
     m_isMaterialTableNew = false;
+    m_isDagInstanceBufferNew = false;
 }
 
 bool GpuScene::isInitialized() const noexcept
@@ -312,7 +448,7 @@ bool GpuScene::isInitialized() const noexcept
             return false;
         }
     }
-    return m_uploadBuffer.isValid() && m_materialTableBuffer.isValid();
+    return m_uploadBuffer.isValid() && m_materialTableBuffer.isValid() && m_dagInstanceBuffer.isValid();
 }
 
 void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resources) noexcept
@@ -373,10 +509,11 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
                 }
                 ++m_lastSyncEvaluatedCount;
                 const UInt32 firstDraw = m_instanceDrawRanges[inst].firstDraw;
+                const UInt32 currentLod = (inst < m_activeLods.size()) ? m_activeLods[inst] : 0u;
                 for (UInt32 s = 0u; s < sectionCount; ++s)
                 {
                     const UInt32 drawSlot = firstDraw + s;
-                    packInstanceSection(scene, inst, s, resources, m_materialCapacity, packed);
+                    packInstanceSection(scene, inst, s, resources, m_materialCapacity, packed, currentLod);
                     if (drawSlot >= previousDrawCount ||
                         std::memcmp(&packed, &m_instances[drawSlot], sizeof(GpuSceneInstance)) != 0)
                     {
@@ -412,6 +549,8 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
 
         m_instances.resize(totalDraws);
         m_dirtyInstances.resize(totalDraws);
+        m_activeLods.clear();
+        m_activeLods.resize(sceneInstanceCount, 0u);
         m_lastSyncEvaluatedCount = sceneInstanceCount;
 
         GpuSceneInstance packed{};
@@ -441,15 +580,145 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
         }
     }
 
+    if (needsFullRebuild || grewCapacity || !m_dirtyRangesScratch.isEmpty() ||
+        sceneInstanceCount != m_lastRenderInstanceCount)
+    {
+        rebuildDagInstances(scene, resources);
+    }
+
     m_lastSyncedScene = &scene;
     m_lastMeshRevision = meshRevision;
     m_lastRenderInstanceCount = sceneInstanceCount;
+    if (m_activeLods.size() != sceneInstanceCount)
+    {
+        m_activeLods.resize(sceneInstanceCount, 0u);
+    }
 
     m_dirtyCount = 0u;
     for (gp::USize i = m_dirtyInstances.findFirstSet(); i != gp::BitArray<>::npos;
          i = m_dirtyInstances.findFirstSet(i + 1u))
     {
         ++m_dirtyCount;
+    }
+}
+
+void GpuScene::updateLodSelection(
+    const RenderScene& scene,
+    const GpuResourceManager& resources,
+    const Float32 cameraPosition[3],
+    const Float32 tanHalfFov,
+    const UInt32 viewportHeight,
+    const Float32 lodErrorThresholdPx,
+    const bool enableLod,
+    const Int32 forcedLod
+) noexcept
+{
+    m_lodStats = GpuSceneLodStats{};
+    const UInt32 sceneInstanceCount = scene.getInstanceCount();
+    if (sceneInstanceCount == 0u || sceneInstanceCount != m_instanceDrawRanges.size() || cameraPosition == nullptr)
+    {
+        return;
+    }
+    if (m_activeLods.size() != sceneInstanceCount)
+    {
+        m_activeLods.resize(sceneInstanceCount, 0u);
+    }
+
+    m_lodStats.instanceCount = sceneInstanceCount;
+    const Float32 projScale = (tanHalfFov > 1e-4f && viewportHeight > 0u)
+                                  ? (static_cast<Float32>(viewportHeight) / (2.0f * tanHalfFov))
+                                  : 500.0f;
+    const Float32 threshold = (lodErrorThresholdPx > 0.05f) ? lodErrorThresholdPx : 0.05f;
+
+    bool anyChanged = false;
+    GpuSceneInstance packed{};
+    for (UInt32 inst = 0u; inst < sceneInstanceCount; ++inst)
+    {
+        const RenderInstanceData& data = scene.getInstanceData()[inst];
+        const GpuMesh& mesh = resources.getMesh(data.mesh);
+        UInt32 bestLod = 0u;
+
+        if (forcedLod >= 0 && !mesh.lods.isEmpty())
+        {
+            const UInt32 maxLod = static_cast<UInt32>(mesh.lods.size() - 1u);
+            const UInt32 clampedLod =
+                (static_cast<UInt32>(forcedLod) <= maxLod) ? static_cast<UInt32>(forcedLod) : maxLod;
+            // Walk down from `clampedLod` until we find one whose section count matches LOD 0.
+            for (UInt32 candidate = clampedLod; candidate > 0u; --candidate)
+            {
+                if (mesh.lods[candidate].sectionCount == mesh.lods[0].sectionCount)
+                {
+                    bestLod = candidate;
+                    break;
+                }
+            }
+        }
+        else if (enableLod && mesh.lods.size() > 1u)
+        {
+            const math::Matrix3x4F& world = scene.getWorldFromLocal()[inst];
+            const math::Vector3<Float32> center = world.transformPoint(mesh.layout.bounds.center);
+            const math::Vector3<Float32> scale = world.getScale();
+            const Float32 maxScale = (scale.x > scale.y) ? ((scale.x > scale.z) ? scale.x : scale.z)
+                                                         : ((scale.y > scale.z) ? scale.y : scale.z);
+            const Float32 worldRadius = mesh.layout.bounds.sphereRadius * maxScale;
+            const Float32 dx = center.x - cameraPosition[0];
+            const Float32 dy = center.y - cameraPosition[1];
+            const Float32 dz = center.z - cameraPosition[2];
+            const Float32 dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const Float32 effDist = (dist - worldRadius > 0.05f) ? (dist - worldRadius) : 0.05f;
+
+            for (UInt32 l = 1u; l < static_cast<UInt32>(mesh.lods.size()); ++l)
+            {
+                const rendercore::MeshLod& lod = mesh.lods[l];
+                if (lod.sectionCount != mesh.lods[0].sectionCount)
+                {
+                    continue;
+                }
+                const Float32 objErr = (lod.geometricError > 1e-6f)
+                                           ? lod.geometricError
+                                           : (mesh.layout.bounds.sphereRadius * 0.004f * static_cast<Float32>(1u << l));
+                const Float32 projectedErrPx = (objErr * maxScale * projScale) / effDist;
+                if (projectedErrPx <= threshold)
+                {
+                    bestLod = l;
+                }
+            }
+        }
+
+        const UInt32 bucket =
+            (bestLod < GpuSceneLodStats::kMaxTrackedLods) ? bestLod : (GpuSceneLodStats::kMaxTrackedLods - 1u);
+        ++m_lodStats.instancesPerLod[bucket];
+        if (!mesh.lods.isEmpty())
+        {
+            m_lodStats.lod0MeshletCount += mesh.lods[0].meshletCount;
+            m_lodStats.lod0TriangleCount += mesh.lods[0].indexCount / 3u;
+            m_lodStats.activeMeshletCount += mesh.lods[bestLod].meshletCount;
+            m_lodStats.activeTriangleCount += mesh.lods[bestLod].indexCount / 3u;
+        }
+
+        if (bestLod != m_activeLods[inst])
+        {
+            m_activeLods[inst] = bestLod;
+            const InstanceDrawRange& drawRange = m_instanceDrawRanges[inst];
+            for (UInt32 s = 0u; s < drawRange.sectionCount; ++s)
+            {
+                const UInt32 drawSlot = drawRange.firstDraw + s;
+                packInstanceSection(scene, inst, s, resources, m_materialCapacity, packed, bestLod);
+                m_instances[drawSlot] = packed;
+                m_dirtyInstances.set(drawSlot);
+            }
+            anyChanged = true;
+        }
+    }
+
+    if (anyChanged)
+    {
+        m_dirtyCount = 0u;
+        for (gp::USize i = m_dirtyInstances.findFirstSet(); i != gp::BitArray<>::npos;
+             i = m_dirtyInstances.findFirstSet(i + 1u))
+        {
+            ++m_dirtyCount;
+        }
     }
 }
 
@@ -511,6 +780,40 @@ bool GpuScene::hasAllMeshlets() const noexcept
         }
     }
     return true;
+}
+
+bool GpuScene::hasAllClusterDags() const noexcept
+{
+    return m_allRenderableHaveDag && !m_dagInstances.isEmpty();
+}
+
+UInt32 GpuScene::getDagInstanceCount() const noexcept
+{
+    return static_cast<UInt32>(m_dagInstances.size());
+}
+
+bool GpuScene::hasDirtyDagInstances() const noexcept
+{
+    return m_hasDirtyDagInstances && !m_dagInstances.isEmpty();
+}
+
+void GpuScene::writeDagInstances(ClusterDagInstanceRecord* const outRecords) noexcept
+{
+    if (outRecords != nullptr && !m_dagInstances.isEmpty())
+    {
+        std::memcpy(outRecords, m_dagInstances.data(), m_dagInstances.size() * sizeof(ClusterDagInstanceRecord));
+    }
+    m_hasDirtyDagInstances = false;
+}
+
+const ClusterDagInstanceRecord& GpuScene::getDagInstance(const UInt32 index) const noexcept
+{
+    return m_dagInstances[index];
+}
+
+gp::rhi::resource::Buffer* GpuScene::getDagInstanceBuffer() const noexcept
+{
+    return m_dagInstanceBuffer.get();
 }
 
 UInt32 GpuScene::getMaterialCount() const noexcept
