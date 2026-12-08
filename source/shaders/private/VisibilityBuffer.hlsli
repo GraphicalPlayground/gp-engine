@@ -26,6 +26,8 @@
 
 // Runtime routing bit stored in the high 16 bits of `VisibleCluster::flags` (`ClusterCulling.hpp`, RND-1101).
 #define GP_VISIBLE_CLUSTER_FLAG_SW_RASTER (1u << 16u)
+#define GP_VISIBLE_CLUSTER_LOD_SHIFT      20u
+#define GP_VISIBLE_CLUSTER_LOD_MASK       0xFu
 
 uint packVisTileCoord(uint tileX, uint tileY)
 {
