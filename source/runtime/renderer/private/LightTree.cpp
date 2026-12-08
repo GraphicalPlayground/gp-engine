@@ -39,7 +39,8 @@ constexpr Float32 kPi = 3.14159265358979323846f;
 }
 
 template <typename InType>
-[[nodiscard]] rhi::resource::BufferRef uploadStructuredBuffer(
+[[nodiscard]] bool uploadStructuredBufferInPlace(
+    rhi::resource::BufferRef& ioBuf,
     const char* const name,
     const gp::Vector<InType>& data,
     rhi::command::CommandListImmediate& cmdList,
@@ -49,17 +50,22 @@ template <typename InType>
     const UInt32 count = data.isEmpty() ? 1u : static_cast<UInt32>(data.size());
     const UInt32 byteSize = count * static_cast<UInt32>(sizeof(InType));
 
-    rhi::resource::BufferCreateDesc desc =
-        rhi::resource::BufferCreateDesc::createStructured(name, byteSize, static_cast<UInt32>(sizeof(InType)));
-    desc.usage |= rhi::resource::BufferUsageFlags::KeepCPUAccessible | extraFlags;
-    desc.initialState = rhi::sync::ResourceAccess::SRVCompute;
-    rhi::resource::BufferRef buf = cmdList.createBuffer(desc);
-    if (!buf.isValid())
+    // Reuse existing GPU buffer in-place when capacity is sufficient (avoids 6 Vulkan allocations/frame on moving
+    // lights).
+    if (!ioBuf.isValid() || ioBuf->getSize() < byteSize)
     {
-        return {};
+        rhi::resource::BufferCreateDesc desc =
+            rhi::resource::BufferCreateDesc::createStructured(name, byteSize, static_cast<UInt32>(sizeof(InType)));
+        desc.usage |= rhi::resource::BufferUsageFlags::KeepCPUAccessible | extraFlags;
+        desc.initialState = rhi::sync::ResourceAccess::SRVCompute;
+        ioBuf = cmdList.createBuffer(desc);
+        if (!ioBuf.isValid())
+        {
+            return false;
+        }
     }
 
-    void* const dst = cmdList.lockBuffer(buf.get(), 0u, byteSize, rhi::resource::ResourceLockMode::WriteOnly);
+    void* const dst = cmdList.lockBuffer(ioBuf.get(), 0u, byteSize, rhi::resource::ResourceLockMode::WriteOnly);
     if (dst != nullptr)
     {
         if (!data.isEmpty())
@@ -70,9 +76,9 @@ template <typename InType>
         {
             std::memset(dst, 0, byteSize);
         }
-        cmdList.unlockBuffer(buf.get());
+        cmdList.unlockBuffer(ioBuf.get());
     }
-    return buf;
+    return true;
 }
 
 }   // namespace
@@ -420,16 +426,19 @@ void LightTreeManager::buildTreeRecursive(
 
 bool LightTreeManager::syncToGpu(rhi::command::CommandListImmediate& cmdList) noexcept
 {
-    m_analyticLightsBuf = uploadStructuredBuffer("LightTree.AnalyticLights", m_analyticLights, cmdList);
-    m_emissiveTrianglesBuf = uploadStructuredBuffer("LightTree.EmissiveTriangles", m_emissiveTriangles, cmdList);
-    m_weightsBuf = uploadStructuredBuffer("LightTree.Weights", m_weights, cmdList);
-    m_aliasTableBuf = uploadStructuredBuffer("LightTree.AliasTable", m_aliasTable, cmdList);
-    m_cdfBuf =
-        uploadStructuredBuffer("LightTree.Cdf", m_cdf, cmdList, rhi::resource::BufferUsageFlags::UnorderedAccess);
-    m_treeNodesBuf = uploadStructuredBuffer("LightTree.Nodes", m_treeNodes, cmdList);
+    const bool ok0 =
+        uploadStructuredBufferInPlace(m_analyticLightsBuf, "LightTree.AnalyticLights", m_analyticLights, cmdList);
+    const bool ok1 = uploadStructuredBufferInPlace(
+        m_emissiveTrianglesBuf, "LightTree.EmissiveTriangles", m_emissiveTriangles, cmdList
+    );
+    const bool ok2 = uploadStructuredBufferInPlace(m_weightsBuf, "LightTree.Weights", m_weights, cmdList);
+    const bool ok3 = uploadStructuredBufferInPlace(m_aliasTableBuf, "LightTree.AliasTable", m_aliasTable, cmdList);
+    const bool ok4 = uploadStructuredBufferInPlace(
+        m_cdfBuf, "LightTree.Cdf", m_cdf, cmdList, rhi::resource::BufferUsageFlags::UnorderedAccess
+    );
+    const bool ok5 = uploadStructuredBufferInPlace(m_treeNodesBuf, "LightTree.Nodes", m_treeNodes, cmdList);
 
-    return m_analyticLightsBuf.isValid() && m_emissiveTrianglesBuf.isValid() && m_weightsBuf.isValid() &&
-           m_aliasTableBuf.isValid() && m_cdfBuf.isValid() && m_treeNodesBuf.isValid();
+    return ok0 && ok1 && ok2 && ok3 && ok4 && ok5;
 }
 
 LightSampleResult LightTreeManager::sampleAliasTable(const Float32 u) const noexcept
