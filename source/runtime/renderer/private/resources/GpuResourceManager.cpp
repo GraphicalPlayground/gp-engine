@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "resources/GpuResourceManager.hpp"
+#include "ClusterDagTraversal.hpp"
 #include "commands/CommandEnums.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
@@ -94,6 +95,139 @@ template <typename InElementType>
             return false;
         }
     }
+
+    const bool hasAnyDagField = desc.dagHeader.nodeCount > 0u || desc.dagHeader.groupCount > 0u ||
+                                desc.dagHeader.clusterCount > 0u || !desc.dagNodes.isEmpty() ||
+                                !desc.dagGroups.isEmpty() || !desc.dagClusters.isEmpty() ||
+                                !desc.dagClusterBounds.isEmpty() || !desc.dagClusterSourceGroups.isEmpty() ||
+                                !desc.dagClusterVertices.isEmpty() || !desc.dagClusterTriangles.isEmpty();
+    if (hasAnyDagField)
+    {
+        if (desc.dagHeader.nodeCount == 0u || desc.dagHeader.groupCount == 0u || desc.dagHeader.clusterCount == 0u ||
+            desc.dagHeader.rootNodeIndex >= desc.dagHeader.nodeCount ||
+            desc.dagHeader.rootGroupIndex >= desc.dagHeader.groupCount ||
+            desc.dagNodes.size() != desc.dagHeader.nodeCount || desc.dagGroups.size() != desc.dagHeader.groupCount ||
+            desc.dagClusters.size() != desc.dagHeader.clusterCount ||
+            desc.dagClusterBounds.size() != desc.dagHeader.clusterCount ||
+            desc.dagClusterSourceGroups.size() != desc.dagHeader.clusterCount ||
+            (!desc.dagClusterPageFixups.isEmpty() && desc.dagClusterPageFixups.size() != desc.dagHeader.clusterCount))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// @brief Rebased Cluster DAG arrays ready to upload into global `GeometryPool` arenas.
+struct RebasedClusterDag
+{
+    gp::Vector<rendercore::ClusterHierarchyNode> nodes{};
+    gp::Vector<rendercore::ClusterGroup> groups{};
+    gp::Vector<rendercore::Meshlet> clusters{};
+    gp::Vector<UInt32> sourceGroups{};
+    gp::Vector<rendercore::ClusterPageFixupEntry> pageFixups{};
+    UInt32 nodeOffset{ 0u };
+    UInt32 groupOffset{ 0u };
+    UInt32 clusterOffset{ 0u };
+    UInt32 discreteTriangleUnits{ 0u };
+};
+
+/// @brief Builds global-offset rebased copies of a mesh's Cluster DAG arrays for upload into `GeometryPool`.
+/// @param[in] desc Source mesh upload description with a validated DAG.
+/// @param[in] allocation Pool allocation holding the mesh's discrete and DAG ranges.
+/// @param[out] outRebased Receives rebased arrays and global offsets.
+void rebaseClusterDag(
+    const MeshUploadDesc& desc, const GeometryAllocation& allocation, RebasedClusterDag& outRebased
+) noexcept
+{
+    const memory::OffsetAllocation* const ranges = allocation.ranges;
+    const UInt32 nodeOffset = ranges[static_cast<UInt32>(GeometryArena::ClusterNode)].offset;
+    const UInt32 groupOffset = ranges[static_cast<UInt32>(GeometryArena::ClusterGroup)].offset;
+    const UInt32 clusterOffset = ranges[static_cast<UInt32>(GeometryArena::Meshlet)].offset + desc.layout.meshletCount;
+    const UInt32 discreteTriangleUnits =
+        (desc.layout.meshletTriangleByteCount / rendercore::kMeshletTriangleAlignment) +
+        ((desc.layout.meshletTriangleByteCount % rendercore::kMeshletTriangleAlignment) != 0u ? 1u : 0u);
+    const UInt32 discreteTriangleAlignedBytes = discreteTriangleUnits * rendercore::kMeshletTriangleAlignment;
+
+    outRebased.nodeOffset = nodeOffset;
+    outRebased.groupOffset = groupOffset;
+    outRebased.clusterOffset = clusterOffset;
+    outRebased.discreteTriangleUnits = discreteTriangleUnits;
+
+    outRebased.nodes.resize(desc.dagNodes.size());
+    for (gp::USize i = 0u; i < desc.dagNodes.size(); ++i)
+    {
+        rendercore::ClusterHierarchyNode node = desc.dagNodes[i];
+        const bool isLeaf =
+            (node.flags & rendercore::ClusterHierarchyNodeFlags::Leaf) != rendercore::ClusterHierarchyNodeFlags::None;
+        node.childOffset += isLeaf ? groupOffset : nodeOffset;
+        outRebased.nodes[i] = node;
+    }
+
+    outRebased.groups.resize(desc.dagGroups.size());
+    for (gp::USize i = 0u; i < desc.dagGroups.size(); ++i)
+    {
+        rendercore::ClusterGroup group = desc.dagGroups[i];
+        group.firstCluster += clusterOffset;
+        outRebased.groups[i] = group;
+    }
+
+    outRebased.clusters.resize(desc.dagClusters.size());
+    for (gp::USize i = 0u; i < desc.dagClusters.size(); ++i)
+    {
+        rendercore::Meshlet cluster = desc.dagClusters[i];
+        cluster.vertexOffset += desc.layout.meshletVertexCount;
+        cluster.triangleOffset += discreteTriangleAlignedBytes;
+        outRebased.clusters[i] = cluster;
+    }
+
+    outRebased.sourceGroups.resize(desc.dagClusterSourceGroups.size());
+    for (gp::USize i = 0u; i < desc.dagClusterSourceGroups.size(); ++i)
+    {
+        const UInt32 src = desc.dagClusterSourceGroups[i];
+        outRebased.sourceGroups[i] =
+            (src == kClusterDagLeafSourceGroup) ? kClusterDagLeafSourceGroup : (src + groupOffset);
+    }
+
+    outRebased.pageFixups.resize(desc.dagClusters.size());
+    const bool hasFixups =
+        !desc.dagClusterPageFixups.isEmpty() && desc.dagBaseVirtualPageId != rendercore::kClusterPageInvalidIndex;
+    for (gp::USize i = 0u; i < desc.dagClusters.size(); ++i)
+    {
+        rendercore::ClusterPageFixupEntry fixup{};
+        if (hasFixups)
+        {
+            fixup = desc.dagClusterPageFixups[i];
+            if (fixup.pageIndex != rendercore::kClusterPageInvalidIndex)
+            {
+                fixup.pageIndex += desc.dagBaseVirtualPageId;
+            }
+            if (fixup.parentPageIndex != rendercore::kClusterPageInvalidIndex)
+            {
+                fixup.parentPageIndex += desc.dagBaseVirtualPageId;
+            }
+            fixup.groupIndex += groupOffset;
+        }
+        outRebased.pageFixups[i] = fixup;
+    }
+}
+
+/// @brief Populates a `ClusterDagAllocationDesc` from `desc` when a Cluster DAG is present.
+/// @param[in] desc Mesh upload description.
+/// @param[out] outAllocDesc Receives DAG element counts.
+/// @return True when `desc` contains a Cluster DAG.
+[[nodiscard]] bool buildDagAllocationDesc(const MeshUploadDesc& desc, ClusterDagAllocationDesc& outAllocDesc) noexcept
+{
+    if (desc.dagHeader.nodeCount == 0u)
+    {
+        outAllocDesc = ClusterDagAllocationDesc{};
+        return false;
+    }
+    outAllocDesc.nodeCount = desc.dagHeader.nodeCount;
+    outAllocDesc.groupCount = desc.dagHeader.groupCount;
+    outAllocDesc.clusterCount = desc.dagHeader.clusterCount;
+    outAllocDesc.clusterVertexCount = static_cast<UInt32>(desc.dagClusterVertices.size());
+    outAllocDesc.clusterTriangleByteCount = static_cast<UInt32>(desc.dagClusterTriangles.size());
     return true;
 }
 
@@ -199,9 +333,12 @@ MeshHandle GpuResourceManager::createMesh(const MeshUploadDesc& desc) noexcept
         return MeshHandle::invalid();
     }
 
+    ClusterDagAllocationDesc dagAllocDesc{};
+    const bool hasDag = buildDagAllocationDesc(desc, dagAllocDesc);
+
     GpuMesh mesh{};
     mesh.layout = desc.layout;
-    if (!m_geometryPool.allocate(desc.layout, mesh.geometry))
+    if (!m_geometryPool.allocate(desc.layout, mesh.geometry, hasDag ? &dagAllocDesc : nullptr))
     {
         return MeshHandle::invalid();
     }
@@ -232,6 +369,59 @@ MeshHandle GpuResourceManager::createMesh(const MeshUploadDesc& desc) noexcept
             ranges[static_cast<UInt32>(GeometryArena::MeshletTriangle)].offset,
             desc.meshletTriangles
         );
+
+    if (isUploaded && hasDag)
+    {
+        RebasedClusterDag rebased{};
+        rebaseClusterDag(desc, mesh.geometry, rebased);
+        const UInt32 meshletVertexOffset = ranges[static_cast<UInt32>(GeometryArena::MeshletVertex)].offset;
+        const UInt32 meshletTriUnitOffset = ranges[static_cast<UInt32>(GeometryArena::MeshletTriangle)].offset;
+        isUploaded =
+            m_geometryPool.write(
+                GeometryArena::ClusterNode,
+                rebased.nodeOffset,
+                asBytes(gp::ConstVectorView<rendercore::ClusterHierarchyNode>(rebased.nodes))
+            ) &&
+            m_geometryPool.write(
+                GeometryArena::ClusterGroup,
+                rebased.groupOffset,
+                asBytes(gp::ConstVectorView<rendercore::ClusterGroup>(rebased.groups))
+            ) &&
+            m_geometryPool.write(
+                GeometryArena::Meshlet,
+                rebased.clusterOffset,
+                asBytes(gp::ConstVectorView<rendercore::Meshlet>(rebased.clusters))
+            ) &&
+            m_geometryPool.write(GeometryArena::MeshletBounds, rebased.clusterOffset, asBytes(desc.dagClusterBounds)) &&
+            m_geometryPool.write(
+                GeometryArena::ClusterSourceGroup,
+                rebased.clusterOffset,
+                asBytes(gp::ConstVectorView<UInt32>(rebased.sourceGroups))
+            ) &&
+            m_geometryPool.write(
+                GeometryArena::ClusterPageFixup,
+                rebased.clusterOffset,
+                asBytes(gp::ConstVectorView<rendercore::ClusterPageFixupEntry>(rebased.pageFixups))
+            ) &&
+            m_geometryPool.write(
+                GeometryArena::MeshletVertex,
+                meshletVertexOffset + desc.layout.meshletVertexCount,
+                asBytes(desc.dagClusterVertices)
+            ) &&
+            m_geometryPool.write(
+                GeometryArena::MeshletTriangle,
+                meshletTriUnitOffset + rebased.discreteTriangleUnits,
+                desc.dagClusterTriangles
+            );
+        if (isUploaded)
+        {
+            mesh.dagRootNodeIndex = rebased.nodeOffset + desc.dagHeader.rootNodeIndex;
+            mesh.dagNodeCount = desc.dagHeader.nodeCount;
+            mesh.dagGroupCount = desc.dagHeader.groupCount;
+            mesh.dagClusterOffset = rebased.clusterOffset;
+            mesh.dagClusterCount = desc.dagHeader.clusterCount;
+        }
+    }
     if (!isUploaded)
     {
         m_geometryPool.free(mesh.geometry);
@@ -357,8 +547,11 @@ UploadTicket GpuResourceManager::populateMesh(
         return kInvalidUploadTicket;
     }
 
+    ClusterDagAllocationDesc dagAllocDesc{};
+    const bool hasDag = buildDagAllocationDesc(desc, dagAllocDesc);
+
     GeometryAllocation allocation{};
-    if (!m_geometryPool.allocate(desc.layout, allocation))
+    if (!m_geometryPool.allocate(desc.layout, allocation, hasDag ? &dagAllocDesc : nullptr))
     {
         return kInvalidUploadTicket;
     }
@@ -432,6 +625,62 @@ UploadTicket GpuResourceManager::populateMesh(
         rhi::sync::ResourceAccess::SRVGraphicsNonPixel
     );
 
+    RebasedClusterDag rebased{};
+    if (hasDag)
+    {
+        rebaseClusterDag(desc, allocation, rebased);
+        const UInt32 meshletVertexOffset = ranges[static_cast<UInt32>(GeometryArena::MeshletVertex)].offset;
+        const UInt32 meshletTriUnitOffset = ranges[static_cast<UInt32>(GeometryArena::MeshletTriangle)].offset;
+        pushSlice(
+            GeometryArena::ClusterNode,
+            rebased.nodeOffset,
+            asBytes(gp::ConstVectorView<rendercore::ClusterHierarchyNode>(rebased.nodes)),
+            rhi::sync::ResourceAccess::SRVGraphicsNonPixel
+        );
+        pushSlice(
+            GeometryArena::ClusterGroup,
+            rebased.groupOffset,
+            asBytes(gp::ConstVectorView<rendercore::ClusterGroup>(rebased.groups)),
+            rhi::sync::ResourceAccess::SRVGraphicsNonPixel
+        );
+        pushSlice(
+            GeometryArena::Meshlet,
+            rebased.clusterOffset,
+            asBytes(gp::ConstVectorView<rendercore::Meshlet>(rebased.clusters)),
+            rhi::sync::ResourceAccess::SRVGraphicsNonPixel
+        );
+        pushSlice(
+            GeometryArena::MeshletBounds,
+            rebased.clusterOffset,
+            asBytes(desc.dagClusterBounds),
+            rhi::sync::ResourceAccess::SRVGraphicsNonPixel
+        );
+        pushSlice(
+            GeometryArena::ClusterSourceGroup,
+            rebased.clusterOffset,
+            asBytes(gp::ConstVectorView<UInt32>(rebased.sourceGroups)),
+            rhi::sync::ResourceAccess::SRVGraphicsNonPixel
+        );
+        pushSlice(
+            GeometryArena::ClusterPageFixup,
+            rebased.clusterOffset,
+            asBytes(gp::ConstVectorView<rendercore::ClusterPageFixupEntry>(rebased.pageFixups)),
+            rhi::sync::ResourceAccess::SRVGraphicsNonPixel
+        );
+        pushSlice(
+            GeometryArena::MeshletVertex,
+            meshletVertexOffset + desc.layout.meshletVertexCount,
+            asBytes(desc.dagClusterVertices),
+            rhi::sync::ResourceAccess::SRVGraphicsNonPixel
+        );
+        pushSlice(
+            GeometryArena::MeshletTriangle,
+            meshletTriUnitOffset + rebased.discreteTriangleUnits,
+            desc.dagClusterTriangles,
+            rhi::sync::ResourceAccess::SRVGraphicsNonPixel
+        );
+    }
+
     const UploadTicket ticket = uploader.enqueueBufferBatch(
         gp::ConstVectorView<BufferUploadSlice>(slices.data(), slices.size()), onComplete, userData
     );
@@ -453,6 +702,22 @@ UploadTicket GpuResourceManager::populateMesh(
     mesh->geometry = allocation;
     mesh->lods.assign(desc.lods.data(), desc.lods.size());
     mesh->sections.assign(desc.sections.data(), desc.sections.size());
+    if (hasDag)
+    {
+        mesh->dagRootNodeIndex = rebased.nodeOffset + desc.dagHeader.rootNodeIndex;
+        mesh->dagNodeCount = desc.dagHeader.nodeCount;
+        mesh->dagGroupCount = desc.dagHeader.groupCount;
+        mesh->dagClusterOffset = rebased.clusterOffset;
+        mesh->dagClusterCount = desc.dagHeader.clusterCount;
+    }
+    else
+    {
+        mesh->dagRootNodeIndex = kInvalidDagNodeIndex;
+        mesh->dagNodeCount = 0u;
+        mesh->dagGroupCount = 0u;
+        mesh->dagClusterOffset = rendercore::kInvalidStreamOffset;
+        mesh->dagClusterCount = 0u;
+    }
     mesh->ready = false;
     ++m_meshRevision;
     return ticket;
@@ -792,6 +1057,26 @@ MaterialHandle GpuResourceManager::getDefaultMaterial() const noexcept
 const GeometryPool& GpuResourceManager::getGeometryPool() const noexcept
 {
     return m_geometryPool;
+}
+
+GeometryPagePool& GpuResourceManager::getPagePool() noexcept
+{
+    return m_pagePool;
+}
+
+const GeometryPagePool& GpuResourceManager::getPagePool() const noexcept
+{
+    return m_pagePool;
+}
+
+void GpuResourceManager::setPageStreamingManager(PageStreamingManager* const manager) noexcept
+{
+    m_pageStreamingManager = manager;
+}
+
+PageStreamingManager* GpuResourceManager::getPageStreamingManager() const noexcept
+{
+    return m_pageStreamingManager;
 }
 
 UInt32 GpuResourceManager::getPendingReleaseCount() const noexcept

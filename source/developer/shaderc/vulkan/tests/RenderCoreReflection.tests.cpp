@@ -9,6 +9,7 @@
 
 #include "DxcCompiler.hpp"
 #include "FileSystemIncludeResolver.hpp"
+#include "geometry/ClusterDag.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "geometry/Meshlet.hpp"
 #include "geometry/VertexStreams.hpp"
@@ -56,12 +57,16 @@ struct ExpectedConstant
 /// @brief Every mirrored struct. Members the HLSL side merges into one `uint` are spelled out by hand.
 std::vector<ExpectedLayout> getExpectedLayouts()
 {
+    using rendercore::ClusterGroup;
+    using rendercore::ClusterHierarchyNode;
+    using rendercore::ClusterPositionQuantization;
     using rendercore::MeshBounds;
     using rendercore::Meshlet;
     using rendercore::MeshletBounds;
     using rendercore::MeshLod;
     using rendercore::MeshSection;
     using rendercore::MeshStreamTable;
+    using rendercore::QuantizedClusterPosition;
 
     return {
         ExpectedLayout{
@@ -74,19 +79,19 @@ std::vector<ExpectedLayout> getExpectedLayouts()
                        static_cast<UInt32>(
                        sizeof(Meshlet::vertexCount) + sizeof(Meshlet::triangleCount) + sizeof(Meshlet::flags)
                        ) },
-                       GP_MEMBER(Meshlet, materialSlot) }                                                                                            },
+                       GP_MEMBER(Meshlet, materialSlot) }                                                                                                       },
         ExpectedLayout{   "gMeshletBounds",
                        sizeof(MeshletBounds),
                        { GP_MEMBER(MeshletBounds, center),
                        GP_MEMBER(MeshletBounds, radius),
                        GP_MEMBER(MeshletBounds, coneAxis),
-                       GP_MEMBER(MeshletBounds, coneCutoff) }                                                                                        },
+                       GP_MEMBER(MeshletBounds, coneCutoff) }                                                                                                   },
         ExpectedLayout{      "gMeshBounds",
                        sizeof(MeshBounds),
                        { GP_MEMBER(MeshBounds, center),
                        GP_MEMBER(MeshBounds, sphereRadius),
                        GP_MEMBER(MeshBounds, extent),
-                       GP_MEMBER(MeshBounds, reserved) }                                                                                             },
+                       GP_MEMBER(MeshBounds, reserved) }                                                                                                        },
         ExpectedLayout{
                        "gMeshLods",                        sizeof(MeshLod),
                        { GP_MEMBER(MeshLod, firstVertex),
@@ -99,7 +104,7 @@ std::vector<ExpectedLayout> getExpectedLayouts()
                        ExpectedMember{ "sectionRange",
                        static_cast<UInt32>(offsetof(MeshLod, firstSection)),
                        static_cast<UInt32>(sizeof(MeshLod::firstSection) + sizeof(MeshLod::sectionCount)) },
-                       GP_MEMBER(MeshLod, geometricError) }                                                                                          },
+                       GP_MEMBER(MeshLod, geometricError) }                                                                                                     },
         ExpectedLayout{    "gMeshSections",
                        sizeof(MeshSection),
                        { GP_MEMBER(MeshSection, uv0ScaleBias),
@@ -109,7 +114,7 @@ std::vector<ExpectedLayout> getExpectedLayouts()
                        GP_MEMBER(MeshSection, firstMeshlet),
                        GP_MEMBER(MeshSection, meshletCount),
                        GP_MEMBER(MeshSection, materialSlot),
-                       GP_MEMBER(MeshSection, reserved) }                                                                                            },
+                       GP_MEMBER(MeshSection, reserved) }                                                                                                       },
         ExpectedLayout{
                        "gMeshStreamTables",                sizeof(MeshStreamTable),
                        { GP_MEMBER(MeshStreamTable, vertexOffsets),
@@ -119,9 +124,38 @@ std::vector<ExpectedLayout> getExpectedLayouts()
                        GP_MEMBER(MeshStreamTable, meshletTriangleOffset),
                        // The `IndexFormat` byte plus 3 reserved bytes as one `uint`, then the last 4 reserved bytes.
                        ExpectedMember{ "indexFormat", static_cast<UInt32>(offsetof(MeshStreamTable, indexFormat)), 4u },
-                       ExpectedMember{ "reserved", static_cast<UInt32>(offsetof(MeshStreamTable, indexFormat)) + 4u, 4u } }                          },
+                       ExpectedMember{ "reserved", static_cast<UInt32>(offsetof(MeshStreamTable, indexFormat)) + 4u, 4u } }                                     },
         ExpectedLayout{
-                       "gTransforms", sizeof(rendercore::PackedTransform3x4),                     { GP_MEMBER(rendercore::PackedTransform3x4, rows) } },
+                       "gTransforms", sizeof(rendercore::PackedTransform3x4),                                { GP_MEMBER(rendercore::PackedTransform3x4, rows) } },
+        ExpectedLayout{
+                       "gClusterGroups",                   sizeof(ClusterGroup),
+                       { GP_MEMBER(ClusterGroup, boundsCenter),
+                       GP_MEMBER(ClusterGroup, boundsRadius),
+                       GP_MEMBER(ClusterGroup, parentBoundsCenter),
+                       GP_MEMBER(ClusterGroup, parentBoundsRadius),
+                       GP_MEMBER(ClusterGroup, clusterError),
+                       GP_MEMBER(ClusterGroup, parentError),
+                       GP_MEMBER(ClusterGroup, firstCluster),
+                       ExpectedMember{
+                       "countAndLevel",
+                       static_cast<UInt32>(offsetof(ClusterGroup, clusterCount)),
+                       static_cast<UInt32>(sizeof(ClusterGroup::clusterCount) + sizeof(ClusterGroup::lodLevel)) } }                                             },
+        ExpectedLayout{
+                       "gClusterNodes",           sizeof(ClusterHierarchyNode),
+                       { GP_MEMBER(ClusterHierarchyNode, boundsCenter),
+                       GP_MEMBER(ClusterHierarchyNode, boundsRadius),
+                       GP_MEMBER(ClusterHierarchyNode, maxParentError),
+                       GP_MEMBER(ClusterHierarchyNode, minClusterError),
+                       GP_MEMBER(ClusterHierarchyNode, childOffset),
+                       ExpectedMember{
+                       "countAndFlags",
+                       static_cast<UInt32>(offsetof(ClusterHierarchyNode, childCount)),
+                       static_cast<UInt32>(sizeof(ClusterHierarchyNode::childCount) + sizeof(ClusterHierarchyNode::flags)) } }                                  },
+        ExpectedLayout{
+                       "gClusterQuant",    sizeof(ClusterPositionQuantization),
+                       { GP_MEMBER(ClusterPositionQuantization, origin), GP_MEMBER(ClusterPositionQuantization, stepSize) }                                     },
+        ExpectedLayout{
+                       "gClusterPos",       sizeof(QuantizedClusterPosition),                                    { GP_MEMBER(QuantizedClusterPosition, packed) } },
     };
 }
 
@@ -135,28 +169,40 @@ std::vector<ExpectedConstant> getExpectedConstants()
     using rendercore::VertexStream;
 
     return {
-        {      "GP_VERTEX_STREAM_POSITION",                static_cast<UInt32>(VertexStream::Position) },
-        { "GP_VERTEX_STREAM_TANGENT_FRAME",            static_cast<UInt32>(VertexStream::TangentFrame) },
-        {           "GP_VERTEX_STREAM_UV0",                     static_cast<UInt32>(VertexStream::UV0) },
-        {           "GP_VERTEX_STREAM_UV1",                     static_cast<UInt32>(VertexStream::UV1) },
-        {         "GP_VERTEX_STREAM_COLOR",                   static_cast<UInt32>(VertexStream::Color) },
-        {          "GP_VERTEX_STREAM_SKIN",                    static_cast<UInt32>(VertexStream::Skin) },
-        {         "GP_VERTEX_STREAM_COUNT",                             rendercore::kVertexStreamCount },
-        {      "GP_VERTEX_POSITION_STRIDE",              getVertexStreamStride(VertexStream::Position) },
-        { "GP_VERTEX_TANGENT_FRAME_STRIDE",          getVertexStreamStride(VertexStream::TangentFrame) },
-        {            "GP_VERTEX_UV_STRIDE",                   getVertexStreamStride(VertexStream::UV0) },
-        {         "GP_VERTEX_COLOR_STRIDE",                 getVertexStreamStride(VertexStream::Color) },
-        {          "GP_VERTEX_SKIN_STRIDE",                  getVertexStreamStride(VertexStream::Skin) },
-        {         "GP_INDEX_FORMAT_UINT16",                   static_cast<UInt32>(IndexFormat::UInt16) },
-        {         "GP_INDEX_FORMAT_UINT32",                   static_cast<UInt32>(IndexFormat::UInt32) },
-        {        "GP_MAX_MESHLET_VERTICES",                            rendercore::kMaxMeshletVertices },
-        {       "GP_MAX_MESHLET_TRIANGLES",                           rendercore::kMaxMeshletTriangles },
-        {     "GP_MESHLET_TRIANGLE_STRIDE",                         rendercore::kMeshletTriangleStride },
-        {           "GP_MESHLET_FLAG_NONE",        static_cast<UInt32>(rendercore::MeshletFlags::None) },
-        {   "GP_MESHLET_FLAG_ALPHA_MASKED", static_cast<UInt32>(rendercore::MeshletFlags::AlphaMasked) },
-        {   "GP_MESHLET_FLAG_DOUBLE_SIDED", static_cast<UInt32>(rendercore::MeshletFlags::DoubleSided) },
-        {   "GP_MESHLET_FLAG_LEAF_CLUSTER", static_cast<UInt32>(rendercore::MeshletFlags::LeafCluster) },
-        {   "GP_MESHLET_FLAG_HAS_BOUNDARY", static_cast<UInt32>(rendercore::MeshletFlags::HasBoundary) },
+        {          "GP_VERTEX_STREAM_POSITION",                      static_cast<UInt32>(VertexStream::Position) },
+        {     "GP_VERTEX_STREAM_TANGENT_FRAME",                  static_cast<UInt32>(VertexStream::TangentFrame) },
+        {               "GP_VERTEX_STREAM_UV0",                           static_cast<UInt32>(VertexStream::UV0) },
+        {               "GP_VERTEX_STREAM_UV1",                           static_cast<UInt32>(VertexStream::UV1) },
+        {             "GP_VERTEX_STREAM_COLOR",                         static_cast<UInt32>(VertexStream::Color) },
+        {              "GP_VERTEX_STREAM_SKIN",                          static_cast<UInt32>(VertexStream::Skin) },
+        {             "GP_VERTEX_STREAM_COUNT",                                   rendercore::kVertexStreamCount },
+        {          "GP_VERTEX_POSITION_STRIDE",                    getVertexStreamStride(VertexStream::Position) },
+        {     "GP_VERTEX_TANGENT_FRAME_STRIDE",                getVertexStreamStride(VertexStream::TangentFrame) },
+        {                "GP_VERTEX_UV_STRIDE",                         getVertexStreamStride(VertexStream::UV0) },
+        {             "GP_VERTEX_COLOR_STRIDE",                       getVertexStreamStride(VertexStream::Color) },
+        {              "GP_VERTEX_SKIN_STRIDE",                        getVertexStreamStride(VertexStream::Skin) },
+        {             "GP_INDEX_FORMAT_UINT16",                         static_cast<UInt32>(IndexFormat::UInt16) },
+        {             "GP_INDEX_FORMAT_UINT32",                         static_cast<UInt32>(IndexFormat::UInt32) },
+        {            "GP_MAX_MESHLET_VERTICES",                                  rendercore::kMaxMeshletVertices },
+        {           "GP_MAX_MESHLET_TRIANGLES",                                 rendercore::kMaxMeshletTriangles },
+        {         "GP_MESHLET_TRIANGLE_STRIDE",                               rendercore::kMeshletTriangleStride },
+        {               "GP_MESHLET_FLAG_NONE",              static_cast<UInt32>(rendercore::MeshletFlags::None) },
+        {       "GP_MESHLET_FLAG_ALPHA_MASKED",       static_cast<UInt32>(rendercore::MeshletFlags::AlphaMasked) },
+        {       "GP_MESHLET_FLAG_DOUBLE_SIDED",       static_cast<UInt32>(rendercore::MeshletFlags::DoubleSided) },
+        {       "GP_MESHLET_FLAG_LEAF_CLUSTER",       static_cast<UInt32>(rendercore::MeshletFlags::LeafCluster) },
+        {       "GP_MESHLET_FLAG_HAS_BOUNDARY",       static_cast<UInt32>(rendercore::MeshletFlags::HasBoundary) },
+        {          "GP_MAX_CLUSTERS_PER_GROUP",                                 rendercore::kMaxClustersPerGroup },
+        { "GP_CLUSTER_HIERARCHY_BRANCH_FACTOR",                     rendercore::kClusterHierarchyBranchingFactor },
+        {          "GP_CLUSTER_NODE_FLAG_NONE", static_cast<UInt32>(rendercore::ClusterHierarchyNodeFlags::None) },
+        {          "GP_CLUSTER_NODE_FLAG_LEAF", static_cast<UInt32>(rendercore::ClusterHierarchyNodeFlags::Leaf) },
+        {              "GP_CLUSTER_POS_BITS_X",                                     rendercore::kClusterPosBitsX },
+        {              "GP_CLUSTER_POS_BITS_Y",                                     rendercore::kClusterPosBitsY },
+        {              "GP_CLUSTER_POS_BITS_Z",                                     rendercore::kClusterPosBitsZ },
+        {             "GP_CLUSTER_POS_SHIFT_Y",                                    rendercore::kClusterPosShiftY },
+        {             "GP_CLUSTER_POS_SHIFT_Z",                                    rendercore::kClusterPosShiftZ },
+        {               "GP_CLUSTER_POS_MAX_X",                                      rendercore::kClusterPosMaxX },
+        {               "GP_CLUSTER_POS_MAX_Y",                                      rendercore::kClusterPosMaxY },
+        {               "GP_CLUSTER_POS_MAX_Z",                                      rendercore::kClusterPosMaxZ },
     };
 }
 
@@ -177,6 +223,10 @@ std::string buildProbeSource()
               "StructuredBuffer<MeshSection> gMeshSections;\n"
               "StructuredBuffer<MeshStreamTable> gMeshStreamTables;\n"
               "StructuredBuffer<PackedTransform3x4> gTransforms;\n"
+              "StructuredBuffer<ClusterGroup> gClusterGroups;\n"
+              "StructuredBuffer<ClusterHierarchyNode> gClusterNodes;\n"
+              "StructuredBuffer<ClusterPositionQuantization> gClusterQuant;\n"
+              "StructuredBuffer<QuantizedClusterPosition> gClusterPos;\n"
               "RWByteAddressBuffer gSink;\n"
               "[numthreads(1, 1, 1)]\n"
               "void mainCS()\n"
@@ -185,6 +235,10 @@ std::string buildProbeSource()
               "    sum += asuint(gMeshBounds[0].sphereRadius) + gMeshLods[0].sectionRange;\n"
               "    sum += gMeshSections[0].materialSlot + gMeshStreamTables[0].vertexOffsets[5];\n"
               "    sum += asuint(gTransforms[0].rows[2].w);\n"
+              "    sum += getClusterGroupCount(gClusterGroups[0]) + getClusterGroupLodLevel(gClusterGroups[0]);\n"
+              "    sum += getClusterNodeChildCount(gClusterNodes[0]) + getClusterNodeFlags(gClusterNodes[0]);\n"
+              "    sum += asuint(computeProjectedClusterError(gClusterGroups[0].clusterError, 10.0f, 500.0f));\n"
+              "    sum += asuint(decodeQuantizedClusterPosition(gClusterPos[0].packed, gClusterQuant[0]).x);\n"
               "    gSink.Store(0, sum);\n"
               "}\n";
     return source;
@@ -389,6 +443,95 @@ TEST(RenderCoreReflectionTest, BdaHelpersCompileToSpirv14PlusWithPhysicalStorage
         index += count;
     }
     EXPECT_TRUE(hasPhysicalStorageBuffer);
+}
+
+TEST(RenderCoreReflectionTest, NanitePhase3And4ShadersCompileToValidSpirv)
+{
+    std::string renderCoreDir{};
+    ASSERT_TRUE(findRenderCoreShaderDirectory(renderCoreDir));
+    const std::filesystem::path repoRoot =
+        std::filesystem::path(renderCoreDir).parent_path().parent_path().parent_path().parent_path();
+    const std::filesystem::path privateShaderDir = repoRoot / "source" / "shaders" / "private";
+    ASSERT_TRUE(std::filesystem::is_regular_file(privateShaderDir / "ClusterDagTraverse.hlsl"));
+
+    FileSystemIncludeResolver resolver{};
+    ASSERT_TRUE(resolver.mountDirectory("/Engine/RenderCore", gp::StringView(renderCoreDir.c_str())));
+    const std::string privateDirStr = privateShaderDir.generic_string();
+    ASSERT_TRUE(resolver.mountDirectory("/Engine/Private", gp::StringView(privateDirStr.c_str())));
+
+    const auto compileEngineShader = [&resolver, &privateShaderDir](
+                                         const char* const filename,
+                                         const char* const entryPoint,
+                                         const rhi::shader::ShaderFrequency freq,
+                                         const ShaderModel model,
+                                         const char* const defineName
+                                     ) -> bool
+    {
+        const std::filesystem::path fullPath = privateShaderDir / filename;
+        std::string vPath = std::string("/Engine/Private/") + filename;
+        ShaderCompileRequest req{};
+        req.virtualPath = gp::String(vPath.c_str());
+        req.entryPoint = gp::String(entryPoint);
+        req.debugName = gp::String(filename);
+        req.frequency = freq;
+        req.shaderModel = model;
+        req.targetFormat = ShaderTargetFormat::VulkanSM6;
+        if (defineName != nullptr)
+        {
+            req.macros.define(defineName, "1");
+        }
+
+        dxc::DxcCompileOptions opts{};
+        opts.targetIR = dxc::DxcTargetIR::Spirv;
+        opts.vulkan.targetEnv = gp::String("vulkan1.2");
+        opts.vulkan.useDxLayout = true;
+        opts.vulkan.autoShiftBindings = true;
+
+        dxc::DxcCompileOutput out{};
+        const bool ok = dxc::DxcCompiler::compile(req, opts, &resolver, out) && out.isValid();
+        if (!ok)
+        {
+            ADD_FAILURE() << filename << ":" << entryPoint << " (" << fullPath.generic_string() << ") failed:\n"
+                          << out.diagnostics.formatAll().cString();
+        }
+        return ok;
+    };
+
+    using rhi::shader::ShaderFrequency;
+    EXPECT_TRUE(compileEngineShader(
+        "ClusterDagTraverse.hlsl", "seedCS", ShaderFrequency::Compute, ShaderModel::SM_6_0, "GP_DAG_ENTRY_SEED"
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "ClusterDagTraverse.hlsl", "traverseNodeCS", ShaderFrequency::Compute, ShaderModel::SM_6_0, nullptr
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "ClusterDagTraverse.hlsl",
+        "persistentTraverseCS",
+        ShaderFrequency::Compute,
+        ShaderModel::SM_6_0,
+        "GP_DAG_ENTRY_PERSISTENT"
+    ));
+    EXPECT_TRUE(
+        compileEngineShader("MicropolyRaster.hlsl", "clearCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr)
+    );
+    EXPECT_TRUE(
+        compileEngineShader("MicropolyRaster.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr)
+    );
+    EXPECT_TRUE(
+        compileEngineShader("VisBufferRaster.hlsl", "mainVS", ShaderFrequency::Vertex, ShaderModel::SM_6_0, nullptr)
+    );
+    EXPECT_TRUE(
+        compileEngineShader("VisBufferRaster.hlsl", "mainPS", ShaderFrequency::Pixel, ShaderModel::SM_6_0, nullptr)
+    );
+    EXPECT_TRUE(compileEngineShader(
+        "VisBufferRaster.hlsl", "mainPSUnified", ShaderFrequency::Pixel, ShaderModel::SM_6_6, "GP_VISBUFFER_UNIFIED_64"
+    ));
+    EXPECT_TRUE(
+        compileEngineShader("VisBufferShade.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr)
+    );
+    EXPECT_TRUE(
+        compileEngineShader("BufferVisualization.hlsl", "mainPS", ShaderFrequency::Pixel, ShaderModel::SM_6_0, nullptr)
+    );
 }
 
 }   // namespace gp::shaderc::vulkan::tests

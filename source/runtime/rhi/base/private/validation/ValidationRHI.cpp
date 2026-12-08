@@ -118,6 +118,53 @@ public:
     return mode;
 }
 
+[[nodiscard]] gp::thread::Mutex& getTrackedBvhMutex() noexcept
+{
+    static gp::thread::Mutex s_mutex{};
+    return s_mutex;
+}
+
+[[nodiscard]] gp::Vector<const void*>& getTrackedBvhSet() noexcept
+{
+    static gp::Vector<const void*> s_set{};
+    return s_set;
+}
+
+void registerTrackedBvh(const void* const ptr) noexcept
+{
+    if (ptr == nullptr)
+    {
+        return;
+    }
+    gp::thread::UniqueLock<gp::thread::Mutex> lock(getTrackedBvhMutex());
+    auto& set = getTrackedBvhSet();
+    for (const void* const entry: set)
+    {
+        if (entry == ptr)
+        {
+            return;
+        }
+    }
+    set.pushBack(ptr);
+}
+
+[[nodiscard]] bool isTrackedBvh(const void* const ptr) noexcept
+{
+    if (ptr == nullptr)
+    {
+        return false;
+    }
+    gp::thread::UniqueLock<gp::thread::Mutex> lock(getTrackedBvhMutex());
+    for (const void* const entry: getTrackedBvhSet())
+    {
+        if (entry == ptr)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 [[nodiscard]] validation::ResourceIdentity resolveTransitionIdentity(const sync::TransitionInfo& info) noexcept
 {
     validation::ResourceIdentity id{};
@@ -127,6 +174,19 @@ public:
         if (info.uav != nullptr)
         {
             id = info.uav->getViewIdentity();
+        }
+        return id;
+    }
+
+    if (info.type == sync::TransitionResourceType::BVH)
+    {
+        if (info.bvh != nullptr && isTrackedBvh(info.bvh))
+        {
+            validation::Resource* const res = info.bvh->getValidationTrackerResource();
+            if (res != nullptr && res->isBarrierTrackingInitialized())
+            {
+                id = res->getWholeResourceIdentity();
+            }
         }
         return id;
     }
@@ -1453,6 +1513,80 @@ void ValidationRHI::validateDispatchIndirectArgsBuffer(
         static_cast<gp::UInt32>(sizeof(command::DispatchIndirectParameters)),
         static_cast<gp::UInt32>(sizeof(command::DispatchIndirectParameters))
     );
+}
+
+shader::RayGenShaderRef ValidationRHI::createRayGenShader(
+    const gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash
+) noexcept
+{
+    return m_rhi->createRayGenShader(code, hash);
+}
+
+shader::RayMissShaderRef ValidationRHI::createRayMissShader(
+    const gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash
+) noexcept
+{
+    return m_rhi->createRayMissShader(code, hash);
+}
+
+shader::RayHitGroupShaderRef ValidationRHI::createRayHitGroupShader(
+    const gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash
+) noexcept
+{
+    return m_rhi->createRayHitGroupShader(code, hash);
+}
+
+shader::RayCallableShaderRef ValidationRHI::createRayCallableShader(
+    const gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash
+) noexcept
+{
+    return m_rhi->createRayCallableShader(code, hash);
+}
+
+resource::RayTracingAccelerationStructureSizeInfo
+    ValidationRHI::calcRayTracingGeometrySize(const resource::RayTracingGeometryInitializer& initializer) noexcept
+{
+    return m_rhi->calcRayTracingGeometrySize(initializer);
+}
+
+resource::RayTracingGeometryRef
+    ValidationRHI::createRayTracingGeometry(const resource::RayTracingGeometryInitializer& initializer) noexcept
+{
+    resource::RayTracingGeometryRef ref = m_rhi->createRayTracingGeometry(initializer);
+    if (ref.isValid())
+    {
+        registerTrackedBvh(ref.get());
+    }
+    return ref;
+}
+
+resource::RayTracingAccelerationStructureSizeInfo
+    ValidationRHI::calcRayTracingSceneSize(const resource::RayTracingSceneInitializer& initializer) noexcept
+{
+    return m_rhi->calcRayTracingSceneSize(initializer);
+}
+
+resource::RayTracingSceneRef
+    ValidationRHI::createRayTracingScene(const resource::RayTracingSceneInitializer& initializer) noexcept
+{
+    resource::RayTracingSceneRef ref = m_rhi->createRayTracingScene(initializer);
+    if (ref.isValid())
+    {
+        registerTrackedBvh(ref.get());
+    }
+    return ref;
+}
+
+pipeline::RayTracingPipelineStateRef
+    ValidationRHI::createRayTracingPipelineState(const pipeline::RayTracingPipelineStateDesc& desc) noexcept
+{
+    return m_rhi->createRayTracingPipelineState(desc);
+}
+
+pipeline::ShaderBindingTableRef
+    ValidationRHI::createShaderBindingTable(pipeline::RayTracingPipelineState* const pipelineState) noexcept
+{
+    return m_rhi->createShaderBindingTable(pipelineState);
 }
 
 }   // namespace gp::rhi

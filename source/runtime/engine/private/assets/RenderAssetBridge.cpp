@@ -4,6 +4,7 @@
 
 #include "assets/RenderAssetBridge.hpp"
 #include "format/MaterialBlob.hpp"
+#include "geometry/ClusterDag.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "logging/LogMacros.hpp"
 #include "resources/GpuResourceManager.hpp"
@@ -42,6 +43,140 @@ template <typename T>
         return false;
     }
     outElements = gp::ConstVectorView<T>(reinterpret_cast<const T*>(bytes.data() + byteOffset), count);
+    return true;
+}
+
+/// @brief Parses an optional `ChunkType::ClusterDag` chunk into zero-copy views on `outDesc`.
+/// @param[in] dagBytes Raw bytes of `ChunkType::ClusterDag` (may be empty if the blob predates DAG cooking).
+/// @param[out] outDesc Receives the Cluster DAG header and array views.
+/// @return False if the chunk is present but truncated or malformed.
+[[nodiscard]] bool
+    readClusterDagChunk(const gp::ConstVectorView<UInt8> dagBytes, renderer::MeshUploadDesc& outDesc) noexcept
+{
+    if (dagBytes.isEmpty())
+    {
+        return true;
+    }
+
+    if (dagBytes.size() < sizeof(rendercore::ClusterDagHeader))
+    {
+        return false;
+    }
+
+    struct ClusterDagPoolCounts
+    {
+        UInt32 clusterVertexCount{ 0u };
+        UInt32 clusterTriangleByteCount{ 0u };
+    };
+
+    USize cursor = 0u;
+    std::memcpy(&outDesc.dagHeader, dagBytes.data(), sizeof(rendercore::ClusterDagHeader));
+    cursor += sizeof(rendercore::ClusterDagHeader);
+
+    const USize nodeBytes = static_cast<USize>(outDesc.dagHeader.nodeCount) * sizeof(rendercore::ClusterHierarchyNode);
+    const USize groupBytes = static_cast<USize>(outDesc.dagHeader.groupCount) * sizeof(rendercore::ClusterGroup);
+    const USize clusterBytes = static_cast<USize>(outDesc.dagHeader.clusterCount) * sizeof(rendercore::Meshlet);
+    const USize boundsBytes = static_cast<USize>(outDesc.dagHeader.clusterCount) * sizeof(rendercore::MeshletBounds);
+    const USize sourceGroupBytes = static_cast<USize>(outDesc.dagHeader.clusterCount) * sizeof(UInt32);
+
+    if (!viewElements(dagBytes, cursor, outDesc.dagHeader.nodeCount, outDesc.dagNodes))
+    {
+        return false;
+    }
+    cursor += nodeBytes;
+
+    if (!viewElements(dagBytes, cursor, outDesc.dagHeader.groupCount, outDesc.dagGroups))
+    {
+        return false;
+    }
+    cursor += groupBytes;
+
+    if (!viewElements(dagBytes, cursor, outDesc.dagHeader.clusterCount, outDesc.dagClusters))
+    {
+        return false;
+    }
+    cursor += clusterBytes;
+
+    if (!viewElements(dagBytes, cursor, outDesc.dagHeader.clusterCount, outDesc.dagClusterBounds))
+    {
+        return false;
+    }
+    cursor += boundsBytes;
+
+    if (!viewElements(dagBytes, cursor, outDesc.dagHeader.clusterCount, outDesc.dagClusterSourceGroups))
+    {
+        return false;
+    }
+    cursor += sourceGroupBytes;
+
+    if (cursor > dagBytes.size() || sizeof(ClusterDagPoolCounts) > dagBytes.size() - cursor)
+    {
+        return false;
+    }
+    ClusterDagPoolCounts poolCounts{};
+    std::memcpy(&poolCounts, dagBytes.data() + cursor, sizeof(ClusterDagPoolCounts));
+    cursor += sizeof(ClusterDagPoolCounts);
+
+    const USize vertexBytes = static_cast<USize>(poolCounts.clusterVertexCount) * sizeof(UInt32);
+    const USize triangleBytes = static_cast<USize>(poolCounts.clusterTriangleByteCount);
+    if (!viewElements(dagBytes, cursor, poolCounts.clusterVertexCount, outDesc.dagClusterVertices))
+    {
+        return false;
+    }
+    cursor += vertexBytes;
+
+    if (!viewElements(dagBytes, cursor, poolCounts.clusterTriangleByteCount, outDesc.dagClusterTriangles))
+    {
+        return false;
+    }
+    cursor += triangleBytes;
+
+    return cursor == dagBytes.size();
+}
+
+/// @brief Zero-copy view of a parsed `ChunkType::ClusterPages` chunk (header, directory, fixups, and Root Page 0).
+struct ParsedClusterPagesView
+{
+    rendercore::ClusterPagesChunkHeader header{};
+    gp::ConstVectorView<rendercore::ClusterPageDirectoryEntry> directory{};
+    gp::ConstVectorView<rendercore::ClusterPageFixupEntry> fixups{};
+    gp::ConstVectorView<UInt8> rootPageBytes{};
+};
+
+/// @brief Parses an optional `ChunkType::ClusterPages` chunk into zero-copy views for root-page pinning and streaming.
+/// @param[in] pageChunkBytes Raw bytes of `ChunkType::ClusterPages`.
+/// @param[out] outView Receives the header, directory, fixups, and Root Page 0 bytes.
+/// @return True if parsed and structurally valid, false if empty or malformed.
+[[nodiscard]] bool
+    parseClusterPagesChunk(const gp::ConstVectorView<UInt8> pageChunkBytes, ParsedClusterPagesView& outView) noexcept
+{
+    outView = ParsedClusterPagesView{};
+    if (pageChunkBytes.size() < sizeof(rendercore::ClusterPagesChunkHeader))
+    {
+        return false;
+    }
+    std::memcpy(&outView.header, pageChunkBytes.data(), sizeof(outView.header));
+    if (outView.header.pageCount == 0u || outView.header.rootPageCount == 0u ||
+        outView.header.rootPageCount > outView.header.pageCount || outView.header.clusterCount == 0u ||
+        outView.header.maxPageBytes > rendercore::kClusterPageMaxBytes)
+    {
+        return false;
+    }
+    if (!viewElements(
+            pageChunkBytes, outView.header.directoryByteOffset, outView.header.pageCount, outView.directory
+        ) ||
+        !viewElements(pageChunkBytes, outView.header.fixupByteOffset, outView.header.clusterCount, outView.fixups))
+    {
+        return false;
+    }
+    const rendercore::ClusterPageDirectoryEntry& rootDir = outView.directory[0u];
+    const USize rootByteOffset = static_cast<USize>(outView.header.pagesByteOffset) + rootDir.byteOffset;
+    if (rootDir.byteSize < sizeof(rendercore::ClusterPageHeader) ||
+        rootDir.byteSize > rendercore::kClusterPageMaxBytes ||
+        !viewElements(pageChunkBytes, rootByteOffset, rootDir.byteSize, outView.rootPageBytes))
+    {
+        return false;
+    }
     return true;
 }
 
@@ -99,7 +234,8 @@ template <typename T>
     const gp::ConstVectorView<UInt8> vertices = blob.getRawChunkBytes(asset::ChunkType::MeshletVertices);
     return viewElements(meshlets, 0u, meshlets.size() / sizeof(rendercore::Meshlet), outDesc.meshlets) &&
            viewElements(bounds, 0u, bounds.size() / sizeof(rendercore::MeshletBounds), outDesc.meshletBounds) &&
-           viewElements(vertices, 0u, vertices.size() / sizeof(UInt32), outDesc.meshletVertices);
+           viewElements(vertices, 0u, vertices.size() / sizeof(UInt32), outDesc.meshletVertices) &&
+           readClusterDagChunk(blob.getRawChunkBytes(asset::ChunkType::ClusterDag), outDesc);
 }
 
 /// @brief Points a texture upload description at the mips of a cooked texture blob.
@@ -156,12 +292,34 @@ RenderAssetBridge::RenderAssetBridge(
         renderer::GpuUploaderDesc uploaderDesc{};
         uploaderDesc.resources = m_resources;
         m_uploader = gp::makeUnique<renderer::GpuUploader>(uploaderDesc);
+
+        if (m_resources->getPagePool().isValid() && m_uploader != nullptr)
+        {
+            renderer::PageStreamingManagerDesc streamDesc{};
+            streamDesc.pagePool = &m_resources->getPagePool();
+            streamDesc.uploader = m_uploader.get();
+            streamDesc.fetchCallback = &RenderAssetBridge::onPageFetchRequested;
+            streamDesc.fetchUserData = this;
+            m_pageStreamer = gp::makeUnique<renderer::PageStreamingManager>(streamDesc);
+            if (m_pageStreamer != nullptr && m_pageStreamer->isValid())
+            {
+                m_resources->setPageStreamingManager(m_pageStreamer.get());
+            }
+            else
+            {
+                m_pageStreamer.reset();
+            }
+        }
     }
 }
 
 RenderAssetBridge::~RenderAssetBridge() noexcept
 {
     releaseAll();
+    if (m_resources != nullptr)
+    {
+        m_resources->setPageStreamingManager(nullptr);
+    }
 }
 
 bool RenderAssetBridge::loadManifest(const gp::StringView uri) noexcept
@@ -253,11 +411,22 @@ void RenderAssetBridge::update() noexcept
         static_cast<void>(m_streamer.pump());
     }
 
+    if (m_pageStreamer != nullptr && m_pageStreamer->isValid())
+    {
+        // Drain GPU feedback ring & decoded streaming pages into `m_uploader`; we flush/advance `m_uploader` below.
+        m_pageStreamer->update(false, false);
+    }
+
     UInt64 bytesUploaded = 0u;
     if (m_uploader != nullptr)
     {
         bytesUploaded = m_uploader->flushFrame();
         static_cast<void>(m_uploader->advanceFrame());
+    }
+
+    if (m_resources != nullptr && m_resources->getPagePool().isValid())
+    {
+        static_cast<void>(m_resources->getPagePool().syncResidencyTableToGpu());
     }
 
     refreshStats(bytesUploaded);
@@ -328,11 +497,25 @@ const RenderAssetStreamingStats& RenderAssetBridge::getStreamingStats() const no
     return m_stats;
 }
 
+renderer::PageStreamingManager* RenderAssetBridge::getPageStreamingManager() const noexcept
+{
+    return m_pageStreamer.get();
+}
+
 void RenderAssetBridge::releaseAll() noexcept
 {
     m_streamer.shutdown();
     m_ioThread.shutdown();
     m_pendingMeshUploads.clear();
+
+    if (m_pageStreamer != nullptr)
+    {
+        for (auto& [meshId, record]: m_pagedMeshes)
+        {
+            m_pageStreamer->unregisterMesh(record.pageRange);
+        }
+    }
+    m_pagedMeshes.clear();
 
     if (m_resources != nullptr)
     {
@@ -386,10 +569,61 @@ bool RenderAssetBridge::onMeshLoaded(
         return false;
     }
 
+    // NG-303: If `ChunkType::ClusterPages` is present, pin Root Page 0 immediately (zero startup hitch) and register
+    // streaming pages 1..N-1 for on-demand async `AssetIOThread` ranged reads.
+    const asset::AssetBlobChunk* const pagesChunk = view.findChunk(asset::ChunkType::ClusterPages);
+    const gp::ConstVectorView<UInt8> rawPagesBytes = view.getRawChunkBytes(asset::ChunkType::ClusterPages);
+    ParsedClusterPagesView parsedPages{};
+    UInt32 registeredPagedMeshId = 0u;
+    if (self->m_pageStreamer != nullptr && self->m_pageStreamer->isValid() && pagesChunk != nullptr &&
+        !rawPagesBytes.isEmpty() && parseClusterPagesChunk(rawPagesBytes, parsedPages) &&
+        parsedPages.header.clusterCount == desc.dagHeader.clusterCount)
+    {
+        renderer::VirtualPageRange pageRange{};
+        const UInt32 streamingMeshId = self->m_nextPagedMeshId++;
+        if (self->m_pageStreamer->registerMesh(streamingMeshId, parsedPages.header.pageCount, pageRange))
+        {
+            if (self->m_pageStreamer->installRootPage(pageRange.baseVirtualPageId, parsedPages.rootPageBytes))
+            {
+                PagedMeshRecord record{};
+                record.assetId = id;
+                if (const asset::AssetManifestEntry* const manifestEntry = self->m_manifest.find(id))
+                {
+                    const gp::StringView uri = self->m_manifest.getPath(*manifestEntry);
+                    record.blobUri = gp::String(uri.data(), uri.size());
+                }
+                record.pageRange = pageRange;
+                record.chunkFileOffset = pagesChunk->offset;
+                record.chunkStoredSize = pagesChunk->storedSize;
+                record.chunkRawSize = pagesChunk->rawSize;
+                record.chunkCompression = pagesChunk->compression;
+                record.pagesByteOffset = parsedPages.header.pagesByteOffset;
+                record.directory.assign(parsedPages.directory.data(), parsedPages.directory.size());
+                self->m_pagedMeshes.insert(streamingMeshId, std::move(record));
+                registeredPagedMeshId = streamingMeshId;
+
+                desc.dagClusterPageFixups = parsedPages.fixups;
+                desc.dagBaseVirtualPageId = pageRange.baseVirtualPageId;
+            }
+            else
+            {
+                self->m_pageStreamer->unregisterMesh(pageRange);
+            }
+        }
+    }
+
     const renderer::UploadTicket ticket =
         self->m_resources->populateMesh(handle, desc, *self->m_uploader, &RenderAssetBridge::onMeshUploadRetired, self);
     if (ticket == renderer::kInvalidUploadTicket)
     {
+        if (registeredPagedMeshId != 0u)
+        {
+            if (PagedMeshRecord* const rec = self->m_pagedMeshes.findPtr(registeredPagedMeshId))
+            {
+                self->m_pageStreamer->unregisterMesh(rec->pageRange);
+                static_cast<void>(self->m_pagedMeshes.remove(registeredPagedMeshId));
+            }
+        }
         GP_LOG_ERROR(LogRenderAssetBridge, "Mesh {:016x} failed to enqueue GPU upload.", id);
         return false;
     }
@@ -508,6 +742,95 @@ void RenderAssetBridge::onMeshUploadRetired(const renderer::UploadTicket ticket,
     {
         self->m_resources->setMeshReady(*handlePtr, true);
         static_cast<void>(self->m_pendingMeshUploads.remove(ticket));
+    }
+}
+
+void RenderAssetBridge::onPageFetchRequested(
+    const UInt32 virtualPageId, const renderer::PageKey key, const UInt32 priority, void* const userData
+) noexcept
+{
+    RenderAssetBridge* const self = static_cast<RenderAssetBridge*>(userData);
+    if (self == nullptr || !self->m_ioThread.isRunning())
+    {
+        return;
+    }
+    const PagedMeshRecord* const record = self->m_pagedMeshes.findPtr(key.meshId);
+    if (record == nullptr || record->blobUri.isEmpty() || key.localPageIndex >= record->directory.size())
+    {
+        return;
+    }
+
+    const rendercore::ClusterPageDirectoryEntry& dir = record->directory[key.localPageIndex];
+    PageFetchContext* const ctx = new PageFetchContext{};
+    ctx->bridge = self;
+    ctx->virtualPageId = virtualPageId;
+
+    asset::AssetIORequest req{};
+    req.assetId = record->assetId;
+    req.uri = record->blobUri;
+    req.chunkType = asset::ChunkType::ClusterPages;
+    req.priority = (priority >= 2000u) ? asset::StreamPriority::High : asset::StreamPriority::Normal;
+    req.onComplete = &RenderAssetBridge::onPageReadComplete;
+    req.userData = ctx;
+
+    if (record->chunkCompression == asset::ChunkCompression::None)
+    {
+        // Direct zero-waste ranged disk read of the exact <= 128 KiB page payload.
+        req.compression = asset::ChunkCompression::None;
+        req.offset = record->chunkFileOffset + static_cast<UInt64>(record->pagesByteOffset) + dir.byteOffset;
+        req.storedSize = dir.byteSize;
+        req.rawSize = dir.byteSize;
+        ctx->sliceFromChunk = false;
+    }
+    else
+    {
+        // Compressed chunk: let `AssetIOThread` decompress on a `JobSystem` worker, then slice out the target page.
+        req.compression = record->chunkCompression;
+        req.offset = record->chunkFileOffset;
+        req.storedSize = record->chunkStoredSize;
+        req.rawSize = record->chunkRawSize;
+        ctx->sliceOffset = record->pagesByteOffset + dir.byteOffset;
+        ctx->sliceSize = dir.byteSize;
+        ctx->sliceFromChunk = true;
+    }
+
+    if (self->m_ioThread.submit(std::move(req)) == asset::kInvalidAssetIORequestHandle)
+    {
+        delete ctx;
+    }
+}
+
+void RenderAssetBridge::onPageReadComplete(asset::AssetIOResult&& result, void* const userData) noexcept
+{
+    PageFetchContext* const ctx = static_cast<PageFetchContext*>(userData);
+    if (ctx == nullptr)
+    {
+        return;
+    }
+    RenderAssetBridge* const bridge = ctx->bridge;
+    const UInt32 virtualPageId = ctx->virtualPageId;
+    const UInt32 sliceOffset = ctx->sliceOffset;
+    const UInt32 sliceSize = ctx->sliceSize;
+    const bool sliceFromChunk = ctx->sliceFromChunk;
+    delete ctx;
+
+    if (bridge == nullptr || bridge->m_pageStreamer == nullptr || result.status != asset::AssetIOStatus::Ok ||
+        result.data.isEmpty())
+    {
+        return;
+    }
+
+    if (!sliceFromChunk)
+    {
+        bridge->m_pageStreamer->submitDecodedPage(virtualPageId, std::move(result.data));
+        return;
+    }
+
+    if (static_cast<USize>(sliceOffset) + sliceSize <= result.data.size())
+    {
+        gp::Vector<UInt8> pageBytes{};
+        pageBytes.assign(result.data.data() + sliceOffset, sliceSize);
+        bridge->m_pageStreamer->submitDecodedPage(virtualPageId, std::move(pageBytes));
     }
 }
 

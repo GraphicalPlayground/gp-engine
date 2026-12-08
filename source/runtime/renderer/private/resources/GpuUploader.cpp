@@ -480,11 +480,14 @@ bool GpuUploader::dispatchBufferUpload(const UInt32 slotIndex, const PendingUplo
     const UInt64 writeOffset = (slot.writeCursor == 0u) ? 0u : alignedOffset;
     rhi::command::CommandListImmediate& cmd = rhi::command::getImmediateCommandList();
 
+    // Triple-buffered staging ring writes strictly disjoint `[writeOffset, writeOffset + byteSize)` ranges per frame
+    // and never touches in-flight frames; use `WriteOnlyNoOverwrite` so `lockBuffer` writes directly into the
+    // persistent host mapping instead of renaming/reallocating the entire 16 MiB ring buffer on every slice.
     void* const mapped = cmd.lockBuffer(
         slot.buffer.get(),
         static_cast<UInt32>(writeOffset),
         static_cast<UInt32>(byteSize),
-        rhi::resource::ResourceLockMode::WriteOnly
+        rhi::resource::ResourceLockMode::WriteOnlyNoOverwrite
     );
     if (mapped == nullptr)
     {

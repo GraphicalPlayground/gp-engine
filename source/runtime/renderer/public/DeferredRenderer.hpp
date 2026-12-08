@@ -5,6 +5,7 @@
 #pragma once
 
 #include "ClusterCulling.hpp"                // IWYU pragma: keep
+#include "ClusterDagTraversal.hpp"           // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
@@ -27,6 +28,25 @@ namespace gp::renderer
 {
 
 class GpuScene;
+struct GpuSceneLodStats;
+class LightTreeManager;
+class RayTracingSceneManager;
+
+namespace deferred
+{
+struct CullingData;
+struct DeferredViewData;
+}   // namespace deferred
+
+/// @brief Live GPU readback telemetry from `ClusterDagTraverse.hlsl` (non-blocking ring-buffered readback).
+struct ClusterDagLiveStats
+{
+public:
+    ClusterDagTraverseStats traverse{};   ///< GPU atomic counters (`nodesVisited`, `nodesPrunedByError`, etc.).
+    gp::UInt32 hwClusters{ 0u };          ///< Total hardware-rasterized clusters (`gClusterIndirectCounts[0]`).
+    gp::UInt32 swClusters{ 0u };          ///< Total software-rasterized micropolygon clusters (`gSwIndirectArgs[0]`).
+    bool isActive{ false };   ///< True when continuous Cluster DAG traversal ran on the last readback frame.
+};
 
 /// @brief `RuntimeShaderRegistry` entries the deferred passes draw with, registered by the host.
 /// @details The renderer never compiles shaders: `rdg` and `renderer` stay free of the shader compiler, so a
@@ -124,6 +144,21 @@ struct DeferredRendererShaders
     ///        RND-805).
     gp::rdg::ShaderAssetHandle clusterCullCS{};
 
+    /// @brief Cluster DAG indirect queue clear compute shader (`ClusterDagTraverse.hlsl:clearQueueCS`, optional).
+    gp::rdg::ShaderAssetHandle clusterDagClearQueueCS{};
+
+    /// @brief Cluster DAG root-node seed compute shader (`ClusterDagTraverse.hlsl:seedCS`, optional).
+    gp::rdg::ShaderAssetHandle clusterDagSeedCS{};
+
+    /// @brief Cluster DAG BVH traversal and continuous LOD cut compute shader
+    /// (`ClusterDagTraverse.hlsl:traverseNodeCS`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle clusterDagTraverseCS{};
+
+    /// @brief Single-dispatch persistent-threads Cluster DAG traversal compute shader
+    ///        (`ClusterDagTraverse.hlsl:persistentTraverseCS`, optional, `NG-401`).
+    gp::rdg::ShaderAssetHandle clusterDagPersistentCS{};
+
     /// @brief Vertex-pulling cluster geometry vertex shader (`ClusterGeometry.hlsl:mainVS`, optional).
     gp::rdg::ShaderAssetHandle clusterGeometryVS{};
 
@@ -136,8 +171,45 @@ struct DeferredRendererShaders
     /// @brief `VK_EXT_mesh_shader` cluster velocity mesh shader (`ClusterVelocity.hlsl:mainMS`, optional).
     gp::rdg::ShaderAssetHandle clusterVelocityMS{};
 
+    /// @brief Vertex-pulling Visibility Buffer vertex shader (`VisBufferRaster.hlsl:mainVS`, optional).
+    gp::rdg::ShaderAssetHandle visBufferVS{};
+
+    /// @brief Visibility Buffer pixel shader paired with `visBufferVS` (`VisBufferRaster.hlsl:mainPS`, optional).
+    gp::rdg::ShaderAssetHandle visBufferPS{};
+
+    /// @brief `VK_EXT_mesh_shader` Visibility Buffer mesh shader (`VisBufferRaster.hlsl:mainMS`, optional).
+    gp::rdg::ShaderAssetHandle visBufferMS{};
+
+    /// @brief Visibility Buffer pixel shader paired with `visBufferMS` (`VisBufferRaster.hlsl:mainPSMesh`, optional).
+    gp::rdg::ShaderAssetHandle visBufferMeshPS{};
+
+    /// @brief Visibility Buffer tile indirect-args clear compute shader (`VisBufferTileClassify.hlsl:clearCS`,
+    /// optional).
+    gp::rdg::ShaderAssetHandle visTileClearCS{};
+
+    /// @brief Visibility Buffer 8x8 tile material classification compute shader (`VisBufferTileClassify.hlsl:mainCS`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle visTileClassifyCS{};
+
+    /// @brief Visibility Buffer tile/material-binned indirect compute shading shader (`VisBufferShade.hlsl:mainCS`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle visBufferShadeCS{};
+
+    /// @brief Compute software rasterizer 64-bit buffer clear shader (`MicropolyRaster.hlsl:clearCS`, optional).
+    gp::rdg::ShaderAssetHandle swRasterClearCS{};
+
+    /// @brief Compute software rasterizer micropolygon shader (`MicropolyRaster.hlsl:mainCS`, optional).
+    gp::rdg::ShaderAssetHandle swRasterCS{};
+
+    /// @brief HW + SW Visibility Buffer fullscreen merge pixel shader (`VisBufferMerge.hlsl:mainPS`, optional).
+    gp::rdg::ShaderAssetHandle visBufferMergePS{};
+
     /// @brief Live RDG texture inspector pixel shader, drawn with `tonemapVS` (optional).
     gp::rdg::ShaderAssetHandle debugInspectPS{};
+
+    /// @brief Live hybrid `VK_KHR_ray_query` Path Tracer + ReSTIR + Denoiser compute shader (`DeferredPathTrace.hlsl`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle pathTraceLiveCS{};
 
     /// @brief Checks whether every required stage has a handle (`bufferVisualizationPS` and `debugInspectPS` optional).
     /// @return True when the renderer can build all its pipelines.
@@ -222,6 +294,67 @@ struct DeferredRendererSettings
     ///        `r.Cluster.UseMeshShaders`).
     bool useClusterMeshShaders{ false };
 
+    /// @brief True to rasterize packed Visibility Buffer IDs (`R32_UInt` + `D32_Float`) during Phase 9 bring-up
+    ///        (also toggled by `r.Renderer.UseVisBuffer`; legacy GBuffer remains active until `RND-903`).
+    bool useVisibilityBuffer{ false };
+
+    /// @brief True to route sub-pixel / 1-4 px clusters to the compute software rasterizer (`MicropolyRaster.hlsl`)
+    ///        and merge them with HW Visibility Buffer + depth (`VisBufferMerge.hlsl`) when supported.
+    bool enableSwRaster{ true };
+
+    /// @brief True to dynamically select coarser meshlet/cluster LODs based on camera distance and screen-space error.
+    bool enableClusterLod{ true };
+
+    /// @brief True to traverse cooked Cluster DAGs on the GPU for continuous per-cluster Nanite LOD (`NG-2`).
+    bool useClusterDag{ true };
+
+    /// @brief True to use single-dispatch persistent-threads DAG traversal instead of 12-level BFS (`NG-401`).
+    bool usePersistentDagTraversal{ true };
+
+    /// @brief True to drive directional shadow cascades via `ClusterDagTraverse` micropolygon LOD cuts (`NG-502`).
+    bool useClusterDagShadows{ true };
+
+    /// @brief Maximum projected geometric error in pixels per cluster edge for continuous DAG LOD (`0.25 .. 16 px`).
+    gp::Float32 clusterDagMaxPixelsPerEdge{ 1.0f };
+
+    /// @brief Screen-space geometric error threshold in pixels driving cluster/meshlet LOD transitions (`0.5 .. 32
+    /// px`).
+    gp::Float32 lodErrorThresholdPx{ 2.0f };
+
+    /// @brief Force all meshes to a specific LOD level (`-1` = automatic distance/error LOD, `0..3` = forced LOD).
+    gp::Int32 forcedClusterLod{ -1 };
+
+    /// @brief Freeze frustum/HZB/cluster culling and LOD camera so the user can fly around and inspect culled geometry.
+    bool freezeCulling{ false };
+
+    /// @brief Enable per-cluster frustum culling inside `ClusterCull.hlsl`.
+    bool enableClusterFrustumCull{ true };
+
+    /// @brief Enable per-cluster normal-cone backface culling inside `ClusterCull.hlsl`.
+    bool enableClusterConeCull{ true };
+
+    /// @brief Enable per-cluster subpixel coverage culling inside `ClusterCull.hlsl`.
+    bool enableClusterSubpixelCull{ true };
+
+    /// @brief True to run the live hybrid `VK_KHR_ray_query` Path Tracer over Phase 9 AOVs into `SceneColorHDR`.
+    bool enablePathTracing{ false };
+
+    /// @brief Maximum secondary bounces for live hybrid path tracing (`1..6`).
+    gp::UInt32 pathTracingMaxBounces{ 2u };
+
+    /// @brief Samples per pixel per frame for live hybrid path tracing (`1..8`).
+    gp::UInt32 pathTracingSpp{ 1u };
+
+    /// @brief True to enable multi-candidate ReSTIR LightTree RIS inside live path tracing.
+    bool enableRestir{ true };
+
+    /// @brief True to enable SVGF/ReBLUR temporal accumulation & denoising in live path tracing.
+    bool enableDenoiser{ true };
+
+    /// @brief True to enable unbiased progressive accumulation (`r.PathTracing.ReferenceMode`), resetting on camera
+    /// move.
+    bool pathTracingReferenceMode{ false };
+
     /// @brief Shaders to draw with (all invalid: the passes record clears instead of shading).
     DeferredRendererShaders shaders{};
 };
@@ -272,7 +405,7 @@ class GP_RENDERER_API DeferredRenderer final : public gp::rdg::IRenderFeatureMod
 {
 public:
     /// @brief Layout version of `DeferredRendererSettings`; bump it whenever the struct changes.
-    static constexpr gp::UInt32 kSettingsVersion = 9u;
+    static constexpr gp::UInt32 kSettingsVersion = 14u;
 
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
@@ -292,6 +425,14 @@ public:
 public:
     /// @brief Default constructor.
     DeferredRenderer() noexcept;
+
+    /// @brief Returns live per-LOD instance, meshlet, and triangle telemetry from `GpuScene`.
+    /// @return Const reference to the latest LOD stats.
+    [[nodiscard]] const GpuSceneLodStats& getLodStats() const noexcept;
+
+    /// @brief Returns the latest non-blocking GPU readback telemetry from continuous Cluster DAG traversal.
+    /// @return Const reference to the latest Cluster DAG live stats.
+    [[nodiscard]] const ClusterDagLiveStats& getClusterDagStats() const noexcept;
 
     /// @brief Virtual destructor.
     virtual ~DeferredRenderer() noexcept override;
@@ -496,8 +637,24 @@ private:
     /// @brief Persistent instance buffers, updated by the `SceneUpload` + `SceneScatterUpload` passes.
     gp::UniquePtr<GpuScene> m_gpuScene{};
 
+    /// @brief Runs GPU Cluster DAG traversal for one directional shadow cascade view (`NG-502`), producing compacted
+    ///        `VisibleCluster` + `DrawIndirectParameters` + `ClusterIndirectCounts` buffers for `ShadowCascade{c}`.
+    void addClusterDagShadowViewPass(
+        gp::rdg::RDGBuilder& builder,
+        const deferred::DeferredViewData& viewData,
+        const deferred::CullingData& culling,
+        gp::UInt32 cascadeIndex,
+        const gp::Float32 (&cascadeViewProj)[16],
+        gp::rdg::RDGBufferHandle& outVisibleClusters,
+        gp::rdg::RDGBufferHandle& outIndirectArgs,
+        gp::rdg::RDGBufferHandle& outIndirectCounts
+    ) noexcept;
+
     /// @brief Shadow-cascade depth pipeline.
     gp::rdg::PipelineHandle m_shadowPipeline{};
+
+    /// @brief Depth-only Cluster DAG shadow-cascade graphics pipeline (`NG-502`).
+    gp::rdg::PipelineHandle m_clusterShadowPipeline{};
 
     /// @brief Depth pre-pass Pass 1 (`Clear`) pipelines, solid (`[0]`) and wireframe (`[1]`).
     gp::rdg::PipelineHandle m_depthPrePassPipelines[2]{};
@@ -537,6 +694,18 @@ private:
     /// @brief `VK_EXT_mesh_shader` cluster velocity pipelines, solid (`[0]`) and wireframe (`[1]`).
     gp::rdg::PipelineHandle m_meshVelocityPipelines[2]{};
 
+    /// @brief Vertex-pulling Visibility Buffer Pass 1 (`Clear`) pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_visBufferPipelines[2]{};
+
+    /// @brief Vertex-pulling Visibility Buffer Pass 2 (`Load`) pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_visBufferLoadPipelines[2]{};
+
+    /// @brief `VK_EXT_mesh_shader` Visibility Buffer Pass 1 (`Clear`) pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_meshVisBufferPipelines[2]{};
+
+    /// @brief `VK_EXT_mesh_shader` Visibility Buffer Pass 2 (`Load`) pipelines, solid (`[0]`) and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_meshVisBufferLoadPipelines[2]{};
+
     /// @brief GPU Scene scatter-upload compute pipeline.
     gp::rdg::PipelineHandle m_sceneScatterUploadPipeline{};
 
@@ -545,6 +714,18 @@ private:
 
     /// @brief GPU two-level cluster culling compute pipeline.
     gp::rdg::PipelineHandle m_clusterCullPipeline{};
+
+    /// @brief Cluster DAG indirect queue clear compute pipeline.
+    gp::rdg::PipelineHandle m_clusterDagClearQueuePipeline{};
+
+    /// @brief Cluster DAG root-node seed compute pipeline.
+    gp::rdg::PipelineHandle m_clusterDagSeedPipeline{};
+
+    /// @brief Cluster DAG BVH traversal compute pipeline.
+    gp::rdg::PipelineHandle m_clusterDagTraversePipeline{};
+
+    /// @brief Single-dispatch persistent-threads Cluster DAG traversal compute pipeline (`NG-401`).
+    gp::rdg::PipelineHandle m_clusterDagPersistentPipeline{};
 
     /// @brief Single-pass full-chain conservative Hi-Z pyramid builder compute pipeline.
     gp::rdg::PipelineHandle m_buildHzbPipeline{};
@@ -563,6 +744,24 @@ private:
 
     /// @brief Lighting compute pipeline.
     gp::rdg::PipelineHandle m_lightingPipeline{};
+
+    /// @brief Visibility Buffer tile indirect-args clear compute pipeline.
+    gp::rdg::PipelineHandle m_visTileClearPipeline{};
+
+    /// @brief Visibility Buffer 8x8 tile material classification compute pipeline.
+    gp::rdg::PipelineHandle m_visTileClassifyPipeline{};
+
+    /// @brief Visibility Buffer tile/material-binned indirect compute shading pipeline.
+    gp::rdg::PipelineHandle m_visBufferShadePipeline{};
+
+    /// @brief Compute software rasterizer 64-bit buffer clear pipeline.
+    gp::rdg::PipelineHandle m_swRasterClearPipeline{};
+
+    /// @brief Compute software rasterizer micropolygon pipeline.
+    gp::rdg::PipelineHandle m_swRasterPipeline{};
+
+    /// @brief HW + SW Visibility Buffer fullscreen merge graphics pipeline.
+    gp::rdg::PipelineHandle m_visBufferMergePipeline{};
 
     /// @brief Temporal anti-aliasing compute pipeline.
     gp::rdg::PipelineHandle m_taaPipeline{};
@@ -617,6 +816,47 @@ private:
 
     /// @brief Mip-0 height in texels of `m_hzbHistory`.
     gp::UInt32 m_hzbHistoryHeight{ 0u };
+
+    /// @brief Live hybrid path tracing compute pipeline (`DeferredPathTrace.hlsl`).
+    gp::rdg::PipelineHandle m_pathTraceLivePipeline{};
+
+    /// @brief Persistent hardware ray tracing BLAS/TLAS scene manager (lazily initialized on first path-traced frame).
+    gp::UniquePtr<RayTracingSceneManager> m_rayTracingScene{};
+
+    /// @brief Persistent GPU Light Tree / Alias Table manager for live path tracing & ReSTIR.
+    gp::UniquePtr<LightTreeManager> m_lightTree{};
+
+    /// @brief Extracted `R32G32B32A32_Float` path tracing temporal history texture from the previous frame.
+    gp::rdg::RDGPooledTextureHandle m_ptHistory{};
+
+    /// @brief Extraction slot populated when the active frame's `PathTracing` pass executes.
+    gp::rdg::RDGPooledTextureHandle m_pendingPtHistory{};
+
+    /// @brief Width/height in pixels of `m_ptHistory`.
+    gp::UInt32 m_ptHistoryWidth{ 0u };
+    gp::UInt32 m_ptHistoryHeight{ 0u };
+
+    /// @brief Progressive accumulation counter for `r.PathTracing.ReferenceMode` (resets on camera move).
+    gp::UInt32 m_ptAccumFrameCount{ 0u };
+
+    /// @brief Previous unjittered view-projection matrix used to detect camera motion for Reference Mode resets.
+    gp::Float32 m_ptLastViewProj[16]{};
+
+    /// @brief Cached FNV-1a hash of scene lights to trigger `LightTreeManager` re-upload when lights add/move/change.
+    gp::UInt64 m_ptLastLightsHash{ 0u };
+
+    /// @brief Frozen culling camera state (captured when `settings.freezeCulling` transitions from false to true).
+    bool m_hasFrozenCullCamera{ false };
+    gp::Float32 m_frozenCullViewProj[16]{};
+    gp::Float32 m_frozenCullCameraPos[3]{};
+    gp::Float32 m_frozenTanHalfFov{ 0.57735f };
+
+    /// @brief Ring-buffered host-readable GPU stats readback slots (matches `rdg::kMaxFramesInFlight` without stalls).
+    static constexpr gp::UInt32 kDagStatsReadbackSlots = 3u;
+    gp::rhi::resource::BufferRef m_dagStatsReadback[kDagStatsReadbackSlots]{};
+    bool m_dagStatsReadbackWritten[kDagStatsReadbackSlots]{};
+    gp::UInt32 m_dagStatsFrameCursor{ 0u };
+    ClusterDagLiveStats m_clusterDagStats{};
 };
 
 }   // namespace gp::renderer
