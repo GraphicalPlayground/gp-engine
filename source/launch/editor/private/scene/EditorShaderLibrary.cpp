@@ -205,6 +205,29 @@ bool EditorShaderLibrary::initialize(
     shaders.sceneScatterUploadCS = compileAndRegister("SceneScatterUpload.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.instanceCullCS = compileAndRegister("InstanceCull.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.clusterCullCS = compileAndRegister("ClusterCull.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.clusterDagClearQueueCS = compileAndRegister(
+        "ClusterDagTraverse.hlsl",
+        "clearQueueCS",
+        ShaderFrequency::Compute,
+        gp::shaderc::ShaderModel::SM_6_0,
+        "GP_DAG_ENTRY_CLEAR"
+    );
+    shaders.clusterDagSeedCS = compileAndRegister(
+        "ClusterDagTraverse.hlsl",
+        "seedCS",
+        ShaderFrequency::Compute,
+        gp::shaderc::ShaderModel::SM_6_0,
+        "GP_DAG_ENTRY_SEED"
+    );
+    shaders.clusterDagTraverseCS =
+        compileAndRegister("ClusterDagTraverse.hlsl", "traverseNodeCS", ShaderFrequency::Compute);
+    shaders.clusterDagPersistentCS = compileAndRegister(
+        "ClusterDagTraverse.hlsl",
+        "persistentTraverseCS",
+        ShaderFrequency::Compute,
+        gp::shaderc::ShaderModel::SM_6_0,
+        "GP_DAG_ENTRY_PERSISTENT"
+    );
     shaders.clusterGeometryVS = compileAndRegister("ClusterGeometry.hlsl", "mainVS", ShaderFrequency::Vertex);
     shaders.clusterVelocityVS = compileAndRegister("ClusterVelocity.hlsl", "mainVS", ShaderFrequency::Vertex);
     shaders.visBufferVS = compileAndRegister("VisBufferRaster.hlsl", "mainVS", ShaderFrequency::Vertex);
@@ -217,12 +240,30 @@ bool EditorShaderLibrary::initialize(
     );
     shaders.visBufferShadeCS =
         compileAndRegister("VisBufferShade.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6);
+    if (gp::rhi::getRHIGlobals().supportsBufferAtomicInt64)
+    {
+        shaders.swRasterClearCS = compileAndRegister(
+            "MicropolyRaster.hlsl", "clearCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
+        );
+        shaders.swRasterCS = compileAndRegister(
+            "MicropolyRaster.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
+        );
+        shaders.visBufferMergePS = compileAndRegister(
+            "VisBufferMerge.hlsl", "mainPS", ShaderFrequency::Pixel, gp::shaderc::ShaderModel::SM_6_6
+        );
+    }
     if (gp::rhi::getRHIGlobals().supportsMeshShadersTier0)
     {
         shaders.clusterGeometryMS = compileAndRegister("ClusterGeometry.hlsl", "mainMS", ShaderFrequency::Mesh);
         shaders.clusterVelocityMS = compileAndRegister("ClusterVelocity.hlsl", "mainMS", ShaderFrequency::Mesh);
         shaders.visBufferMS = compileAndRegister("VisBufferRaster.hlsl", "mainMS", ShaderFrequency::Mesh);
         shaders.visBufferMeshPS = compileAndRegister("VisBufferRaster.hlsl", "mainPSMesh", ShaderFrequency::Pixel);
+    }
+    if (gp::rhi::getRHIGlobals().rayTracing.supported && gp::rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing)
+    {
+        shaders.pathTraceLiveCS = compileAndRegister(
+            "DeferredPathTrace.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
+        );
     }
     shaders.tonemapVS = compileAndRegister("Tonemap.hlsl", "mainVS", ShaderFrequency::Vertex);
     shaders.tonemapPS = compileAndRegister("Tonemap.hlsl", "mainPS", ShaderFrequency::Pixel);
@@ -324,7 +365,8 @@ gp::rdg::ShaderAssetHandle EditorShaderLibrary::compileAndRegister(
     const gp::StringView fileName,
     const gp::StringView entryPoint,
     const gp::rhi::shader::ShaderFrequency frequency,
-    const gp::shaderc::ShaderModel shaderModel
+    const gp::shaderc::ShaderModel shaderModel,
+    const gp::StringView defineName
 ) noexcept
 {
     gp::shaderc::ShaderCompileRequest request{};
@@ -339,6 +381,10 @@ gp::rdg::ShaderAssetHandle EditorShaderLibrary::compileAndRegister(
                               : shaderModel;
     request.optimizationLevel = gp::shaderc::ShaderOptimizationLevel::Level3;
     request.matrixPacking = gp::shaderc::ShaderMatrixPacking::ColumnMajor;
+    if (!defineName.isEmpty())
+    {
+        request.macros.define(defineName, "1");
+    }
 
     gp::String key(fileName);
     key.append(":");

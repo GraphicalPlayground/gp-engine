@@ -911,6 +911,17 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
     const rhi::resource::BufferRef statsBuf = createDagBuffer(
         "DagStats", kClusterDagStatsCounterCount * 4u, 4u, nullptr, kRwUsage, rhi::sync::ResourceAccess::UAVCompute
     );
+    const rhi::resource::BufferRef swIdxBuf = createDagBuffer(
+        "DagSwClusterIndices", kMaxVisible * 4u, 4u, nullptr, kRwUsage, rhi::sync::ResourceAccess::UAVCompute
+    );
+    const rhi::resource::BufferRef swArgsBuf = createDagBuffer(
+        "DagSwIndirectArgs",
+        kSwClusterIndirectArgsUintCount * 4u,
+        4u,
+        nullptr,
+        kRwUsage,
+        rhi::sync::ResourceAccess::UAVCompute
+    );
 
     const auto makeSrv = [rhi, &cmdList](
                              rhi::resource::Buffer* const buf, const gp::UInt32 stride, const gp::UInt32 count
@@ -976,6 +987,8 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
         makeUav(visDrawArgsBuf.get(), sizeof(rhi::command::DrawIndirectParameters), kMaxVisible);
     const rhi::view::UnorderedAccessViewRef visCountsUav = makeUav(visCountsBuf.get(), 4u, kClusterCullCountSlotCount);
     const rhi::view::UnorderedAccessViewRef statsUav = makeUav(statsBuf.get(), 4u, kClusterDagStatsCounterCount);
+    const rhi::view::UnorderedAccessViewRef swIdxUav = makeUav(swIdxBuf.get(), 4u, kMaxVisible);
+    const rhi::view::UnorderedAccessViewRef swArgsUav = makeUav(swArgsBuf.get(), 4u, kSwClusterIndirectArgsUintCount);
 
     const rhi::resource::TextureRef hzbClearTex = createSolidHzbTexture("DagHzbClear", 0.0f);
     const rhi::resource::TextureRef hzbOccludedTex = createSolidHzbTexture("DagHzbOccluded", 0.95f);
@@ -991,6 +1004,8 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
     rhi::sync::ResourceAccess stateVisClusters = rhi::sync::ResourceAccess::UAVCompute;
     rhi::sync::ResourceAccess stateVisCounts = rhi::sync::ResourceAccess::UAVCompute;
     rhi::sync::ResourceAccess stateStats = rhi::sync::ResourceAccess::UAVCompute;
+    rhi::sync::ResourceAccess stateSwIdx = rhi::sync::ResourceAccess::UAVCompute;
+    rhi::sync::ResourceAccess stateSwArgs = rhi::sync::ResourceAccess::UAVCompute;
 
     const auto transitionIfNeeded = [&cmdList](
                                         rhi::resource::Buffer* const buf,
@@ -1028,6 +1043,8 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
                             &visClustersBuf,
                             &visCountsBuf,
                             &statsBuf,
+                            &swIdxBuf,
+                            &swArgsBuf,
                             &queueASrv,
                             &queueBSrv,
                             &argsASrv,
@@ -1044,6 +1061,8 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
                             &visDrawArgsUav,
                             &visCountsUav,
                             &statsUav,
+                            &swIdxUav,
+                            &swArgsUav,
                             &stateQueueA,
                             &stateQueueB,
                             &stateArgsA,
@@ -1053,6 +1072,8 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
                             &stateVisClusters,
                             &stateVisCounts,
                             &stateStats,
+                            &stateSwIdx,
+                            &stateSwArgs,
                             &transitionIfNeeded](
                                const Vec3& eye,
                                const gp::UInt32 cullFlagMask,
@@ -1061,7 +1082,9 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
                                const bool isPass2FromOccluded,
                                std::vector<VisibleCluster>& outVisible,
                                ClusterDagTraverseStats& outStats,
-                               gp::UInt32& outOccludedNodes
+                               gp::UInt32& outOccludedNodes,
+                               gp::UInt32& outHwCount,
+                               gp::UInt32& outSwCount
                            ) -> void
     {
         ClusterDagTraverseParams params{};
@@ -1091,6 +1114,7 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
             transitionIfNeeded(visCountsBuf.get(), stateVisCounts, rhi::sync::ResourceAccess::UAVCompute);
             transitionIfNeeded(occArgs.get(), stateOccArgs, rhi::sync::ResourceAccess::UAVCompute);
             transitionIfNeeded(statsBuf.get(), stateStats, rhi::sync::ResourceAccess::UAVCompute);
+            transitionIfNeeded(swArgsBuf.get(), stateSwArgs, rhi::sync::ResourceAccess::UAVCompute);
 
             cmdList.setComputePipelineState(seedPipe.get());
             rhi::shader::BatchedShaderParameters& sp = cmdList.getScratchShaderParameters();
@@ -1102,6 +1126,7 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
             sp.setUAVParameter(5u, visCountsUav.get());
             sp.setUAVParameter(6u, occArgsUav.get());
             sp.setUAVParameter(7u, statsUav.get());
+            sp.setUAVParameter(8u, swArgsUav.get());
             cmdList.setBatchedShaderParameters(seedCS.get(), sp);
             cmdList.dispatchComputeShader(1u, 1u, 1u);
         }
@@ -1109,6 +1134,7 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
         {
             transitionIfNeeded(visCountsBuf.get(), stateVisCounts, rhi::sync::ResourceAccess::UAVCompute);
             transitionIfNeeded(statsBuf.get(), stateStats, rhi::sync::ResourceAccess::UAVCompute);
+            transitionIfNeeded(swArgsBuf.get(), stateSwArgs, rhi::sync::ResourceAccess::UAVCompute);
         }
 
         // Ping-pong 4 BFS levels (our 32-group 4-wide BVH has depth 3: root -> 2 internal -> 8 leaves).
@@ -1149,6 +1175,8 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
             transitionIfNeeded(outQBuf, outQState, rhi::sync::ResourceAccess::UAVCompute);
             transitionIfNeeded(outABuf, outAState, rhi::sync::ResourceAccess::UAVCompute);
             transitionIfNeeded(visClustersBuf.get(), stateVisClusters, rhi::sync::ResourceAccess::UAVCompute);
+            transitionIfNeeded(swIdxBuf.get(), stateSwIdx, rhi::sync::ResourceAccess::UAVCompute);
+            transitionIfNeeded(swArgsBuf.get(), stateSwArgs, rhi::sync::ResourceAccess::UAVCompute);
             if (fromOcc)
             {
                 transitionIfNeeded(queueA.get(), stateQueueA, rhi::sync::ResourceAccess::UAVCompute);
@@ -1181,6 +1209,8 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
             tp.setUAVParameter(16u, visDrawArgsUav.get());
             tp.setUAVParameter(17u, visCountsUav.get());
             tp.setUAVParameter(18u, statsUav.get());
+            tp.setUAVParameter(19u, swIdxUav.get());
+            tp.setUAVParameter(20u, swArgsUav.get());
             cmdList.setBatchedShaderParameters(traverseCS.get(), tp);
             cmdList.dispatchIndirectComputeShader(inABuf, 0u);
         }
@@ -1189,6 +1219,7 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
         transitionIfNeeded(visClustersBuf.get(), stateVisClusters, rhi::sync::ResourceAccess::CopySrc);
         transitionIfNeeded(statsBuf.get(), stateStats, rhi::sync::ResourceAccess::CopySrc);
         transitionIfNeeded(occArgs.get(), stateOccArgs, rhi::sync::ResourceAccess::CopySrc);
+        transitionIfNeeded(swArgsBuf.get(), stateSwArgs, rhi::sync::ResourceAccess::CopySrc);
         cmdList.blockUntilGPUIdle(true);
 
         gp::UInt32 counts[kClusterCullCountSlotCount]{};
@@ -1198,6 +1229,7 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
             std::memcpy(counts, p, sizeof(counts));
             cmdList.unlockBuffer(visCountsBuf.get());
         }
+        outHwCount = counts[kClusterCullCountSlotVisible];
         {
             void* const p =
                 cmdList.lockBuffer(statsBuf.get(), 0u, sizeof(outStats), rhi::resource::ResourceLockMode::ReadOnly);
@@ -1213,7 +1245,18 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
         }
         outOccludedNodes = occArgsRead[3u];
 
-        outVisible.resize(counts[kClusterCullCountSlotVisible]);
+        gp::UInt32 swArgsRead[kSwClusterIndirectArgsUintCount]{};
+        {
+            void* const p =
+                cmdList.lockBuffer(swArgsBuf.get(), 0u, sizeof(swArgsRead), rhi::resource::ResourceLockMode::ReadOnly);
+            std::memcpy(swArgsRead, p, sizeof(swArgsRead));
+            cmdList.unlockBuffer(swArgsBuf.get());
+        }
+        outSwCount = swArgsRead[0u];
+        EXPECT_EQ(swArgsRead[1u], 1u);
+        EXPECT_EQ(swArgsRead[2u], 1u);
+
+        outVisible.resize(outStats.clustersSelected);
         if (!outVisible.empty())
         {
             void* const p = cmdList.lockBuffer(
@@ -1230,20 +1273,44 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
     std::vector<VisibleCluster> vis{};
     ClusterDagTraverseStats stats{};
     gp::UInt32 occCount = 0u;
+    gp::UInt32 hwCount = 0u;
+    gp::UInt32 swCount = 0u;
 
-    // 1. Far camera (z = 400): selects single root cluster (12 triangles) with 0 cracks.
-    runGpuBfs(Vec3{ 0.0f, 0.0f, 400.0f }, 0u, 1.0f, hzbClearTex.get(), false, vis, stats, occCount);
+    // 1. Far camera (z = 400): selects single root cluster (12 triangles, tiny projected size -> SW classified!) with 0
+    // cracks.
+    runGpuBfs(Vec3{ 0.0f, 0.0f, 400.0f }, 0u, 1.0f, hzbClearTex.get(), false, vis, stats, occCount, hwCount, swCount);
     EXPECT_EQ(vis.size(), 1u);
     EXPECT_EQ(stats.visibleTriangles, 12u);
     EXPECT_EQ(countBoundaryCracks(dag, vis), 0u);
+    EXPECT_EQ(swCount, 1u);
+    EXPECT_NE(vis[0u].flags & kVisibleClusterFlagSwRaster, 0u);
+
+    // 1b. Same far camera with `SplitSwRaster` enabled: SW cluster routes exclusively to SW indirect args (`hwCount ==
+    // 0`, `swCount == 1`).
+    runGpuBfs(
+        Vec3{ 0.0f, 0.0f, 400.0f },
+        static_cast<gp::UInt32>(ClusterCullFlags::SplitSwRaster),
+        1.0f,
+        hzbClearTex.get(),
+        false,
+        vis,
+        stats,
+        occCount,
+        hwCount,
+        swCount
+    );
+    EXPECT_EQ(hwCount, 0u);
+    EXPECT_EQ(swCount, 1u);
+    EXPECT_EQ(stats.clustersSelected, 1u);
 
     // 2. Mixed-LOD close-up off-axis camera (no frustum cull so full closed sphere is emitted):
     //    verifies GPU selects a genuine mixed-LOD cut (leaves on near pole + coarser clusters on far pole) with
     //    ZERO boundary cracks!
-    runGpuBfs(Vec3{ 0.0f, 1.35f, 0.25f }, 0u, 14.0f, hzbClearTex.get(), false, vis, stats, occCount);
+    runGpuBfs(Vec3{ 0.0f, 1.35f, 0.25f }, 0u, 14.0f, hzbClearTex.get(), false, vis, stats, occCount, hwCount, swCount);
     ASSERT_GT(vis.size(), 6u);
     EXPECT_LT(vis.size(), 96u);
     EXPECT_EQ(countBoundaryCracks(dag, vis), 0u);
+    EXPECT_GT(hwCount, 0u);
     bool hasLeaf = false;
     bool hasCoarse = false;
     for (const VisibleCluster& vc: vis)
@@ -1259,40 +1326,64 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
     }
     EXPECT_TRUE(hasLeaf && hasCoarse);
 
-    // 3. Zoom sweep with Frustum culling + 1px LOD cut: triangle count stays strictly bounded below full leaf count
-    //    (3,072) as camera zooms from far (400) -> mid (60) -> close (25) -> tight surface zoom (1.15)!
+    // 3. Zoom sweep with Frustum culling + 1px LOD cut + SplitSwRaster: triangle count stays strictly bounded below
+    //    full leaf count (3,072) and HW + SW counts partition all selected clusters cleanly.
     const gp::Float32 zoomDistances[4]{ 400.0f, 60.0f, 25.0f, 1.15f };
     for (const gp::Float32 dist: zoomDistances)
     {
         runGpuBfs(
             Vec3{ 0.0f, 0.0f, dist },
-            static_cast<gp::UInt32>(ClusterCullFlags::Frustum),
+            static_cast<gp::UInt32>(ClusterCullFlags::Frustum | ClusterCullFlags::SplitSwRaster),
             1.0f,
             hzbClearTex.get(),
             false,
             vis,
             stats,
-            occCount
+            occCount,
+            hwCount,
+            swCount
         );
         EXPECT_GT(stats.visibleTriangles, 0u) << "dist=" << dist;
         EXPECT_LT(stats.visibleTriangles, 3072u) << "dist=" << dist;
+        EXPECT_EQ(hwCount + swCount, stats.clustersSelected) << "dist=" << dist;
     }
 
     // 4. Two-Pass Reverse-Z Hi-Z occlusion + disocclusion recovery:
     //    Pass 1 sees full occluder (`0.95`) -> culls root BVH node into `gPass1OccludedNodes`, 0 visible clusters.
     const gp::UInt32 hzbMask = static_cast<gp::UInt32>(ClusterCullFlags::HZB);
-    runGpuBfs(Vec3{ 0.0f, 0.0f, 20.0f }, hzbMask, 1.0f, hzbOccludedTex.get(), false, vis, stats, occCount);
+    runGpuBfs(
+        Vec3{ 0.0f, 0.0f, 20.0f }, hzbMask, 1.0f, hzbOccludedTex.get(), false, vis, stats, occCount, hwCount, swCount
+    );
     EXPECT_EQ(vis.size(), 0u);
     EXPECT_GT(stats.nodesHzbCulled, 0u);
     EXPECT_GT(occCount, 0u);
 
     //    Pass 2 re-traverses `gPass1OccludedNodes` against clear `HZBPass1` (`0.0`) -> 100% crack-free recovery!
-    runGpuBfs(Vec3{ 0.0f, 0.0f, 20.0f }, hzbMask, 1.0f, hzbClearTex.get(), true, vis, stats, occCount);
+    runGpuBfs(
+        Vec3{ 0.0f, 0.0f, 20.0f }, hzbMask, 1.0f, hzbClearTex.get(), true, vis, stats, occCount, hwCount, swCount
+    );
     EXPECT_GT(vis.size(), 0u);
     EXPECT_EQ(countBoundaryCracks(dag, vis), 0u);
 
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
         << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+/// @brief Verifies CPU HW vs. SW cluster classification thresholds match `RND-1101` (`<= 4 px` triangles -> SW,
+///        large triangles / alpha-masked / oversized bounds -> HW).
+TEST(ClusterDagCutTest, ClassifyClusterSwRasterRoutesSmallAndLargeTriangles)
+{
+    // Sub-pixel / 1-4 px micropolygon clusters -> SW.
+    EXPECT_TRUE(classifyClusterSwRaster(8.0f, 8.0f, 64u, false));      // avg edge ~1.4 px
+    EXPECT_TRUE(classifyClusterSwRaster(20.0f, 20.0f, 100u, false));   // avg edge ~2.8 px
+    EXPECT_TRUE(classifyClusterSwRaster(0.5f, 0.5f, 32u, false));      // sub-pixel
+
+    // Large-triangle clusters -> HW.
+    EXPECT_FALSE(classifyClusterSwRaster(120.0f, 120.0f, 64u, false));   // > 64 px bounds & large tris
+    EXPECT_FALSE(classifyClusterSwRaster(40.0f, 40.0f, 16u, false));     // avg edge ~14 px > 4 px
+
+    // Alpha-masked clusters always route to HW regardless of small screen size.
+    EXPECT_FALSE(classifyClusterSwRaster(8.0f, 8.0f, 64u, true));
 }
 
 }   // namespace gp::renderer::tests

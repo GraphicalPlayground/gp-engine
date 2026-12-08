@@ -1,0 +1,247 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#include "device/RHIGlobals.hpp"
+#include "RendererTestRHI.hpp"
+#include "resources/GeometryPagePool.hpp"
+#include <gtest/gtest.h>
+#include <vector>
+
+namespace gp::renderer::tests
+{
+
+TEST(PagePoolTest, AllocatesWritesAndFreesFixedSlotsWithConsistentResidencyTable)
+{
+    ValidationRHIScope rhiScope{};
+    ASSERT_TRUE(rhiScope.initialize(rhi::kNullRHIModuleName));
+
+    PagePoolDesc desc{};
+    desc.pageSlotBytes = 64u * 1024u;
+    desc.maxPhysicalPages = 8u;
+    desc.maxVirtualPages = 64u;
+    desc.maxMeshRegistrations = 16u;
+
+    GeometryPagePool pool(desc);
+    ASSERT_TRUE(pool.isValid());
+    ASSERT_NE(pool.getPageBuffer(), nullptr);
+    ASSERT_NE(pool.getResidencyBuffer(), nullptr);
+    EXPECT_FALSE(pool.isResidencyDirty());
+
+    VirtualPageRange meshRange{};
+    ASSERT_TRUE(pool.registerMeshPages(4u, meshRange));
+    EXPECT_TRUE(meshRange.isValid());
+    EXPECT_EQ(meshRange.pageCount, 4u);
+    EXPECT_TRUE(pool.isResidencyDirty());
+    EXPECT_TRUE(pool.syncResidencyTableToGpu());
+    EXPECT_FALSE(pool.isResidencyDirty());
+
+    // Allocate pinned root page (local 0) and streaming page (local 1).
+    UInt32 rootSlot = kInvalidPhysicalPageSlot;
+    UInt32 streamSlot = kInvalidPhysicalPageSlot;
+    PageEvictionRecord evicted{};
+    ASSERT_TRUE(pool.allocatePage(meshRange.baseVirtualPageId + 0u, PageKey{ 1u, 0u }, true, 1u, rootSlot, &evicted));
+    EXPECT_EQ(evicted.virtualPageId, kInvalidVirtualPageId);
+    ASSERT_TRUE(
+        pool.allocatePage(meshRange.baseVirtualPageId + 1u, PageKey{ 1u, 1u }, false, 1u, streamSlot, &evicted)
+    );
+    EXPECT_EQ(evicted.virtualPageId, kInvalidVirtualPageId);
+    EXPECT_NE(rootSlot, streamSlot);
+
+    // Write valid <= 64 KiB payload into streaming slot; reject oversized payload.
+    std::vector<UInt8> pagePayload(4096u, 0xABu);
+    EXPECT_TRUE(pool.writePageData(streamSlot, gp::ConstVectorView<UInt8>(pagePayload.data(), pagePayload.size())));
+    std::vector<UInt8> oversized(desc.pageSlotBytes + 16u, 0xCDu);
+    EXPECT_FALSE(pool.writePageData(streamSlot, gp::ConstVectorView<UInt8>(oversized.data(), oversized.size())));
+
+    EXPECT_TRUE(pool.syncResidencyTableToGpu());
+    EXPECT_FALSE(pool.isResidencyDirty());
+
+    // Verify residency table entries match physical slots and byte offsets.
+    const PageResidencyEntry rootEntry = pool.getResidencyEntry(meshRange.baseVirtualPageId + 0u);
+    EXPECT_EQ(rootEntry.physicalSlot, rootSlot);
+    EXPECT_EQ(rootEntry.byteOffset, rootSlot * desc.pageSlotBytes);
+    EXPECT_NE(rootEntry.flags & PageResidencyFlags::Resident, PageResidencyFlags::None);
+    EXPECT_NE(rootEntry.flags & PageResidencyFlags::Pinned, PageResidencyFlags::None);
+
+    const PageResidencyEntry streamEntry = pool.getResidencyEntry(meshRange.baseVirtualPageId + 1u);
+    EXPECT_EQ(streamEntry.physicalSlot, streamSlot);
+    EXPECT_EQ(streamEntry.byteOffset, streamSlot * desc.pageSlotBytes);
+    EXPECT_EQ(streamEntry.byteSize, 4096u);
+    EXPECT_NE(streamEntry.flags & PageResidencyFlags::Resident, PageResidencyFlags::None);
+    EXPECT_EQ(streamEntry.flags & PageResidencyFlags::Pinned, PageResidencyFlags::None);
+
+    // Unallocated virtual pages remain non-resident.
+    EXPECT_FALSE(pool.isPageResident(meshRange.baseVirtualPageId + 2u));
+    EXPECT_EQ(pool.getResidencyEntry(meshRange.baseVirtualPageId + 2u).physicalSlot, kInvalidPhysicalPageSlot);
+
+    // Free streaming page -> slot recycled and residency entry cleared.
+    pool.freePage(meshRange.baseVirtualPageId + 1u);
+    EXPECT_FALSE(pool.isPageResident(meshRange.baseVirtualPageId + 1u));
+    EXPECT_EQ(pool.getResidencyEntry(meshRange.baseVirtualPageId + 1u).physicalSlot, kInvalidPhysicalPageSlot);
+
+    const PagePoolStats stats = pool.getStats();
+    EXPECT_EQ(stats.usedPhysicalPages, 1u);
+    EXPECT_EQ(stats.pinnedPhysicalPages, 1u);
+    EXPECT_EQ(stats.freePhysicalPages, 7u);
+    EXPECT_EQ(stats.evictionCount, 0u);
+    EXPECT_EQ(stats.totalVramBytes, 8ull * 64ull * 1024ull);
+    EXPECT_EQ(stats.usedVramBytes, 1ull * 64ull * 1024ull);
+
+    EXPECT_TRUE(pool.syncResidencyTableToGpu());
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+TEST(PagePoolTest, LruEvictsLeastRecentlyUsedStreamingPagesAndNeverEvictsPinnedRoots)
+{
+    ValidationRHIScope rhiScope{};
+    ASSERT_TRUE(rhiScope.initialize(rhi::kNullRHIModuleName));
+
+    // Tiny 4-slot pool: 1 pinned root + 3 streaming slots to exercise LRU eviction under VRAM pressure.
+    PagePoolDesc desc{};
+    desc.pageSlotBytes = 128u * 1024u;
+    desc.maxPhysicalPages = 4u;
+    desc.maxVirtualPages = 32u;
+
+    GeometryPagePool pool(desc);
+    ASSERT_TRUE(pool.isValid());
+
+    VirtualPageRange range{};
+    ASSERT_TRUE(pool.registerMeshPages(8u, range));
+    const UInt32 base = range.baseVirtualPageId;
+
+    UInt32 slot0 = 0u;
+    UInt32 slot1 = 0u;
+    UInt32 slot2 = 0u;
+    UInt32 slot3 = 0u;
+    ASSERT_TRUE(pool.allocatePage(base + 0u, PageKey{ 10u, 0u }, true, 1u, slot0));    // Pinned root.
+    ASSERT_TRUE(pool.allocatePage(base + 1u, PageKey{ 10u, 1u }, false, 1u, slot1));   // Streaming.
+    ASSERT_TRUE(pool.allocatePage(base + 2u, PageKey{ 10u, 2u }, false, 2u, slot2));   // Streaming.
+    ASSERT_TRUE(pool.allocatePage(base + 3u, PageKey{ 10u, 3u }, false, 3u, slot3));   // Streaming.
+
+    // LRU order (MRU -> LRU): [3, 2, 1]. Touch page 1 -> new order: [1, 3, 2], so page 2 is LRU tail!
+    pool.touchPage(base + 1u, 4u);
+
+    UInt32 slot4 = kInvalidPhysicalPageSlot;
+    PageEvictionRecord evicted{};
+    ASSERT_TRUE(pool.allocatePage(base + 4u, PageKey{ 10u, 4u }, false, 5u, slot4, &evicted));
+    EXPECT_EQ(evicted.virtualPageId, base + 2u);
+    EXPECT_EQ(evicted.physicalSlot, slot2);
+    // clang-format off
+    EXPECT_EQ(evicted.key, (PageKey{ 10u, 2u }));
+    // clang-format on
+    EXPECT_EQ(slot4, slot2);
+    EXPECT_FALSE(pool.isPageResident(base + 2u));
+    EXPECT_TRUE(pool.isPageResident(base + 4u));
+    EXPECT_TRUE(pool.isPageResident(base + 0u));
+
+    // LRU order is now [4, 1, 3] -> next allocation must evict page 3.
+    UInt32 slot5 = kInvalidPhysicalPageSlot;
+    ASSERT_TRUE(pool.allocatePage(base + 5u, PageKey{ 10u, 5u }, false, 6u, slot5, &evicted));
+    EXPECT_EQ(evicted.virtualPageId, base + 3u);
+    EXPECT_EQ(slot5, slot3);
+    EXPECT_FALSE(pool.isPageResident(base + 3u));
+    EXPECT_TRUE(pool.isPageResident(base + 5u));
+    EXPECT_TRUE(pool.isPageResident(base + 0u));
+
+    // Pin all remaining streaming slots (1, 4, 5) so every slot in the pool is pinned -> next allocation must fail
+    // cleanly without evicting any pinned root page.
+    UInt32 dummySlot = 0u;
+    ASSERT_TRUE(pool.allocatePage(base + 1u, PageKey{ 10u, 1u }, true, 7u, dummySlot));
+    ASSERT_TRUE(pool.allocatePage(base + 4u, PageKey{ 10u, 4u }, true, 7u, dummySlot));
+    ASSERT_TRUE(pool.allocatePage(base + 5u, PageKey{ 10u, 5u }, true, 7u, dummySlot));
+    EXPECT_EQ(pool.getStats().pinnedPhysicalPages, 4u);
+
+    UInt32 failSlot = 0u;
+    PageEvictionRecord noEvict{};
+    EXPECT_FALSE(pool.allocatePage(base + 6u, PageKey{ 10u, 6u }, false, 8u, failSlot, &noEvict));
+    EXPECT_EQ(failSlot, kInvalidPhysicalPageSlot);
+    EXPECT_EQ(noEvict.virtualPageId, kInvalidVirtualPageId);
+    EXPECT_TRUE(pool.isPageResident(base + 0u));
+    EXPECT_EQ(pool.getStats().evictionCount, 2u);
+
+    EXPECT_TRUE(pool.syncResidencyTableToGpu());
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+TEST(PagePoolTest, UnregisterMeshReclaimsAllSlotsAndClearsResidencyEntries)
+{
+    ValidationRHIScope rhiScope{};
+    ASSERT_TRUE(rhiScope.initialize(rhi::kNullRHIModuleName));
+
+    PagePoolDesc desc{};
+    desc.pageSlotBytes = 64u * 1024u;
+    desc.maxPhysicalPages = 6u;
+    desc.maxVirtualPages = 32u;
+
+    GeometryPagePool pool(desc);
+    ASSERT_TRUE(pool.isValid());
+
+    VirtualPageRange meshA{};
+    VirtualPageRange meshB{};
+    ASSERT_TRUE(pool.registerMeshPages(3u, meshA));
+    ASSERT_TRUE(pool.registerMeshPages(2u, meshB));
+
+    UInt32 s = 0u;
+    ASSERT_TRUE(pool.allocatePage(meshA.baseVirtualPageId + 0u, PageKey{ 1u, 0u }, true, 1u, s));
+    ASSERT_TRUE(pool.allocatePage(meshA.baseVirtualPageId + 1u, PageKey{ 1u, 1u }, false, 1u, s));
+    ASSERT_TRUE(pool.allocatePage(meshB.baseVirtualPageId + 0u, PageKey{ 2u, 0u }, true, 1u, s));
+    EXPECT_EQ(pool.getStats().usedPhysicalPages, 3u);
+    EXPECT_EQ(pool.getStats().pinnedPhysicalPages, 2u);
+
+    const UInt32 meshABase = meshA.baseVirtualPageId;
+    pool.unregisterMeshPages(meshA);
+    EXPECT_FALSE(meshA.isValid());
+    EXPECT_FALSE(pool.isPageResident(meshABase + 0u));
+    EXPECT_FALSE(pool.isPageResident(meshABase + 1u));
+    EXPECT_TRUE(pool.isPageResident(meshB.baseVirtualPageId + 0u));
+
+    const PagePoolStats stats = pool.getStats();
+    EXPECT_EQ(stats.usedPhysicalPages, 1u);
+    EXPECT_EQ(stats.pinnedPhysicalPages, 1u);
+    EXPECT_EQ(stats.registeredVirtualPages, 2u);
+
+    EXPECT_TRUE(pool.syncResidencyTableToGpu());
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+TEST(PagePoolTest, RealVulkanBufferAndBdaResidencySync)
+{
+    ValidationRHIScope rhiScope{};
+    if (!rhiScope.initialize(kVulkanRHIModuleName))
+    {
+        GTEST_SKIP() << "Vulkan RHI unavailable on this host.";
+    }
+
+    PagePoolDesc desc{};
+    desc.pageSlotBytes = 64u * 1024u;
+    desc.maxPhysicalPages = 8u;
+    desc.maxVirtualPages = 64u;
+
+    GeometryPagePool pool(desc);
+    ASSERT_TRUE(pool.isValid());
+    if (rhi::getRHIGlobals().supportsBufferDeviceAddress)
+    {
+        EXPECT_NE(pool.getPageBufferDeviceAddress(), 0u);
+        EXPECT_NE(pool.getResidencyBufferDeviceAddress(), 0u);
+        EXPECT_NE(pool.getPageBufferDeviceAddress(), pool.getResidencyBufferDeviceAddress());
+    }
+
+    VirtualPageRange range{};
+    ASSERT_TRUE(pool.registerMeshPages(2u, range));
+    UInt32 rootSlot = kInvalidPhysicalPageSlot;
+    ASSERT_TRUE(pool.allocatePage(range.baseVirtualPageId + 0u, PageKey{ 7u, 0u }, true, 1u, rootSlot));
+
+    std::vector<UInt8> payload(1024u, 0x5Au);
+    EXPECT_TRUE(pool.writePageData(rootSlot, gp::ConstVectorView<UInt8>(payload.data(), payload.size())));
+    EXPECT_TRUE(pool.syncResidencyTableToGpu());
+
+    rhi::command::getImmediateCommandList().blockUntilGPUIdle(true);
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+}   // namespace gp::renderer::tests

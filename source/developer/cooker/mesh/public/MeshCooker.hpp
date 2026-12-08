@@ -14,7 +14,7 @@ namespace gp::cooker
 {
 
 /// @brief Version of the `GPMS` payload produced by `cookMesh`; bump it to invalidate every cached mesh.
-inline constexpr UInt32 kMeshCookerVersion = 2u;
+inline constexpr UInt32 kMeshCookerVersion = 4u;
 
 /// @brief Cooks a mesh into the chunks of a `GPMS` blob.
 /// @details Pipeline:
@@ -27,6 +27,8 @@ inline constexpr UInt32 kMeshCookerVersion = 2u;
 ///          5. Per LOD: optimize the vertex cache per section, compact and reorder the LOD's vertices for fetch.
 ///          6. Per LOD and section: build meshlets (64 vertices / 124 triangles) and their culling bounds.
 ///          7. Quantize to the `rendercore` streams and write `MeshLayout`, vertex streams, indices and meshlets.
+///          8. Build and write the `ClusterDag` chunk from LOD 0's fetch-reordered vertices and indices.
+///          9. Pack the `ClusterDag` and LOD 0 attributes into self-contained `<= 128 KiB` `ClusterPages` chunks.
 ///          Index values and meshlet vertex values are relative to their LOD's `firstVertex`.
 /// @param[in] description Source mesh.
 /// @param[in] settings Cook settings.

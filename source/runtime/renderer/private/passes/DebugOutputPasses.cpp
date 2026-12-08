@@ -13,6 +13,8 @@
 #include "core/ClearValueBinding.hpp"
 #include "DeferredRendererInternal.hpp"
 #include "RDGBuilder.hpp"
+#include "resources/GeometryPagePool.hpp"
+#include "resources/GeometryPool.hpp"
 #include "RDGResourceResolver.hpp"
 #include "shaders/PixelShader.hpp"
 #include "shaders/ShaderParameters.hpp"
@@ -65,6 +67,8 @@ struct BufferVisualizationPassData
     RDGTextureHandle shadowCascades[DeferredRenderer::kShadowCascadeCount]{};
     RDGTextureHandle visibilityBuffer{};
     RDGSRVHandle visibleClusters{};
+    RDGSRVHandle clusterPageFixups{};
+    RDGSRVHandle pageResidencyTable{};
     BufferVisualizationGlobals globals{};
 };
 
@@ -431,6 +435,23 @@ void DeferredRenderer::addOutputPasses(
                 culling.visibleClusters,
                 makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
             );
+            if (culling.clusterPageFixups.isValid() && culling.pageResidencyTable.isValid())
+            {
+                static_cast<void>(passBuilder.readBuffer(culling.clusterPageFixups, ResourceAccess::SRVGraphicsPixel));
+                static_cast<void>(passBuilder.readBuffer(culling.pageResidencyTable, ResourceAccess::SRVGraphicsPixel));
+                passData.clusterPageFixups = passBuilder.createSRV(
+                    culling.clusterPageFixups,
+                    makeStructuredBufferSRVDesc(
+                        GeometryPool::getArenaStride(GeometryArena::ClusterPageFixup), culling.clusterPageFixupCapacity
+                    )
+                );
+                passData.pageResidencyTable = passBuilder.createSRV(
+                    culling.pageResidencyTable,
+                    makeStructuredBufferSRVDesc(
+                        static_cast<gp::UInt32>(sizeof(PageResidencyEntry)), culling.pageResidencyCapacity
+                    )
+                );
+            }
             static_cast<void>(passBuilder.writeRenderTarget(
                 0u, output, RenderTargetLoadAction::NoAction, RenderTargetStoreAction::Store
             ));
@@ -465,6 +486,8 @@ void DeferredRenderer::addOutputPasses(
             params.setShaderSampler(14u, passData.linearClampSampler);
             params.setShaderTexture(15u, ctx.resources.getTexture(passData.visibilityBuffer));
             params.setShaderResourceViewParameter(16u, ctx.resources.getSRV(passData.visibleClusters));
+            params.setShaderResourceViewParameter(17u, ctx.resources.getSRV(passData.clusterPageFixups));
+            params.setShaderResourceViewParameter(18u, ctx.resources.getSRV(passData.pageResidencyTable));
             ctx.cmdList.setBatchedShaderParameters(pixelShader, params);
             ctx.cmdList.drawPrimitive(0u, 1u, 1u);
         }

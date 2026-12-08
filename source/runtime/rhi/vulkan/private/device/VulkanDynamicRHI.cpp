@@ -39,6 +39,8 @@
 #include "presentation/VulkanViewportRegistry.hpp"
 #include "profiling/RHIStats.hpp"
 #include "queries/VulkanQueryPoolManager.hpp"
+#include "raytracing/VulkanRayTracingAccelerationStructure.hpp"
+#include "raytracing/VulkanRayTracingPipeline.hpp"
 #include "renderpass/VulkanRenderPassManager.hpp"
 #include "renderpass/VulkanRenderPassSettings.hpp"
 #include "renderpass/VulkanRenderTargetCaps.hpp"
@@ -1022,6 +1024,284 @@ void VulkanDynamicRHI::releaseParallelContext(VulkanCommandListContext& context)
             return;
         }
     }
+}
+
+shader::RayGenShaderRef VulkanDynamicRHI::createRayGenShader(
+    const gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash
+) noexcept
+{
+    static_cast<void>(hash);
+    if (!m_device)
+    {
+        return {};
+    }
+    return shader::RayGenShaderRef(new VulkanRayGenShader(*m_device, code));
+}
+
+shader::RayMissShaderRef VulkanDynamicRHI::createRayMissShader(
+    const gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash
+) noexcept
+{
+    static_cast<void>(hash);
+    if (!m_device)
+    {
+        return {};
+    }
+    return shader::RayMissShaderRef(new VulkanRayMissShader(*m_device, code));
+}
+
+shader::RayHitGroupShaderRef VulkanDynamicRHI::createRayHitGroupShader(
+    const gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash
+) noexcept
+{
+    static_cast<void>(hash);
+    if (!m_device)
+    {
+        return {};
+    }
+    return shader::RayHitGroupShaderRef(new VulkanRayHitGroupShader(*m_device, code));
+}
+
+shader::RayCallableShaderRef VulkanDynamicRHI::createRayCallableShader(
+    const gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash
+) noexcept
+{
+    static_cast<void>(hash);
+    if (!m_device)
+    {
+        return {};
+    }
+    return shader::RayCallableShaderRef(new VulkanRayCallableShader(*m_device, code));
+}
+
+resource::RayTracingAccelerationStructureSizeInfo
+    VulkanDynamicRHI::calcRayTracingGeometrySize(const resource::RayTracingGeometryInitializer& initializer) noexcept
+{
+    if (!m_device)
+    {
+        return {};
+    }
+    return calcVulkanRayTracingGeometrySize(*m_device, initializer);
+}
+
+resource::RayTracingGeometryRef
+    VulkanDynamicRHI::createRayTracingGeometry(const resource::RayTracingGeometryInitializer& initializer) noexcept
+{
+    if (!m_device || (m_device->getOptionalExtensions().hasAccelerationStructure == 0u))
+    {
+        return {};
+    }
+    const resource::RayTracingAccelerationStructureSizeInfo sizeInfo =
+        calcVulkanRayTracingGeometrySize(*m_device, initializer);
+    if (sizeInfo.resultSize == 0u)
+    {
+        return {};
+    }
+
+    auto& cmdList = command::getCommandListExecutor().getImmediateCommandList();
+    const gp::String blasNameStr = initializer.debugName.toString();
+    resource::BufferCreateDesc bufDesc = resource::BufferCreateDesc::create(
+        initializer.debugName.isNone() ? gp::StringView("VulkanBLAS") : blasNameStr.view(),
+        static_cast<gp::UInt32>(sizeInfo.resultSize),
+        0u,
+        resource::BufferUsageFlags::AccelerationStructure | resource::BufferUsageFlags::ShaderDeviceAddress
+    );
+    bufDesc.initialState = sync::ResourceAccess::BVHWrite;
+    resource::BufferRef backingBuffer = cmdList.createBuffer(bufDesc);
+    if (!backingBuffer.isValid())
+    {
+        return {};
+    }
+
+    auto* const geom =
+        new VulkanRayTracingGeometry(m_resourceServices, initializer, std::move(backingBuffer), sizeInfo);
+    if (geom->getHandle() == VK_NULL_HANDLE)
+    {
+        delete geom;
+        return {};
+    }
+    return resource::RayTracingGeometryRef(geom);
+}
+
+resource::RayTracingAccelerationStructureSizeInfo
+    VulkanDynamicRHI::calcRayTracingSceneSize(const resource::RayTracingSceneInitializer& initializer) noexcept
+{
+    if (!m_device)
+    {
+        return {};
+    }
+    return calcVulkanRayTracingSceneSize(*m_device, initializer);
+}
+
+resource::RayTracingSceneRef
+    VulkanDynamicRHI::createRayTracingScene(const resource::RayTracingSceneInitializer& initializer) noexcept
+{
+    if (!m_device || (m_device->getOptionalExtensions().hasAccelerationStructure == 0u))
+    {
+        return {};
+    }
+    const resource::RayTracingAccelerationStructureSizeInfo sizeInfo =
+        calcVulkanRayTracingSceneSize(*m_device, initializer);
+    if (sizeInfo.resultSize == 0u)
+    {
+        return {};
+    }
+
+    auto& cmdList = command::getCommandListExecutor().getImmediateCommandList();
+    const gp::String tlasNameStr = initializer.debugName.toString();
+    resource::BufferCreateDesc bufDesc = resource::BufferCreateDesc::create(
+        initializer.debugName.isNone() ? gp::StringView("VulkanTLAS") : tlasNameStr.view(),
+        static_cast<gp::UInt32>(sizeInfo.resultSize),
+        0u,
+        resource::BufferUsageFlags::AccelerationStructure | resource::BufferUsageFlags::ShaderDeviceAddress
+    );
+    bufDesc.initialState = sync::ResourceAccess::BVHWrite;
+    resource::BufferRef backingBuffer = cmdList.createBuffer(bufDesc);
+    if (!backingBuffer.isValid())
+    {
+        return {};
+    }
+
+    auto* const scene = new VulkanRayTracingScene(m_resourceServices, initializer, std::move(backingBuffer), sizeInfo);
+    if (scene->getHandle() == VK_NULL_HANDLE)
+    {
+        delete scene;
+        return {};
+    }
+    return resource::RayTracingSceneRef(scene);
+}
+
+pipeline::RayTracingPipelineStateRef
+    VulkanDynamicRHI::createRayTracingPipelineState(const pipeline::RayTracingPipelineStateDesc& desc) noexcept
+{
+    if (!m_device || (m_device->getOptionalExtensions().hasRayTracingPipeline == 0u))
+    {
+        return {};
+    }
+    auto* const pipe = new VulkanRayTracingPipelineState(m_resourceServices, desc);
+    if (pipe->getPipeline() == VK_NULL_HANDLE)
+    {
+        delete pipe;
+        return {};
+    }
+    return pipeline::RayTracingPipelineStateRef(pipe);
+}
+
+pipeline::ShaderBindingTableRef
+    VulkanDynamicRHI::createShaderBindingTable(pipeline::RayTracingPipelineState* const pipelineState) noexcept
+{
+    if (!m_device || (pipelineState == nullptr) || (dynamic_api::vkGetRayTracingShaderGroupHandlesKHR == nullptr))
+    {
+        return {};
+    }
+
+    const auto* const vkPipe = static_cast<const VulkanRayTracingPipelineState*>(pipelineState);
+    if (vkPipe->getPipeline() == VK_NULL_HANDLE || vkPipe->getShaderGroupCount() == 0u)
+    {
+        return {};
+    }
+
+    const auto alignUp = [](const gp::UInt64 val, const gp::UInt64 align) noexcept -> gp::UInt64
+    {
+        return (align > 1u) ? ((val + align - 1u) & ~(align - 1u)) : val;
+    };
+
+    const gp::UInt32 handleSize = vkPipe->getShaderGroupHandleSize();
+    const gp::UInt32 handleAlign = vkPipe->getShaderGroupHandleAlignment();
+    const gp::UInt32 baseAlign = vkPipe->getShaderGroupBaseAlignment();
+    const gp::UInt32 totalGroups = vkPipe->getShaderGroupCount();
+
+    const gp::UInt64 handleStride = alignUp(handleSize, handleAlign);
+    const gp::UInt64 rayGenSize = alignUp(handleStride, baseAlign);
+    const gp::UInt64 missSize =
+        (vkPipe->getMissGroupCount() > 0u) ? alignUp(handleStride * vkPipe->getMissGroupCount(), baseAlign) : 0u;
+    const gp::UInt64 hitSize =
+        (vkPipe->getHitGroupCount() > 0u) ? alignUp(handleStride * vkPipe->getHitGroupCount(), baseAlign) : 0u;
+    const gp::UInt64 callableSize = (vkPipe->getCallableGroupCount() > 0u)
+                                        ? alignUp(handleStride * vkPipe->getCallableGroupCount(), baseAlign)
+                                        : 0u;
+
+    const gp::UInt64 missOffset = rayGenSize;
+    const gp::UInt64 hitOffset = missOffset + missSize;
+    const gp::UInt64 callableOffset = hitOffset + hitSize;
+    const gp::UInt64 totalBytes = callableOffset + callableSize;
+
+    gp::Vector<gp::UInt8> handles(static_cast<gp::USize>(totalGroups) * handleSize, 0u);
+    if (dynamic_api::vkGetRayTracingShaderGroupHandlesKHR(
+            m_device->getHandle(), vkPipe->getPipeline(), 0u, totalGroups, handles.size(), handles.data()
+        ) != VK_SUCCESS)
+    {
+        return {};
+    }
+
+    auto& cmdList = command::getCommandListExecutor().getImmediateCommandList();
+    resource::BufferCreateDesc sbtDesc = resource::BufferCreateDesc::create(
+        "VulkanSBT",
+        static_cast<gp::UInt32>(totalBytes),
+        0u,
+        resource::BufferUsageFlags::ShaderBindingTable | resource::BufferUsageFlags::ShaderDeviceAddress |
+            resource::BufferUsageFlags::KeepCPUAccessible
+    );
+    sbtDesc.initialState = sync::ResourceAccess::SRVMask;
+    resource::BufferRef sbtBuffer = cmdList.createBuffer(sbtDesc);
+    if (!sbtBuffer.isValid())
+    {
+        return {};
+    }
+
+    void* const mapped = cmdList.lockBuffer(
+        sbtBuffer.get(), 0u, static_cast<gp::UInt32>(totalBytes), resource::ResourceLockMode::WriteOnly
+    );
+    if (mapped == nullptr)
+    {
+        return {};
+    }
+    auto* const dst = static_cast<gp::UInt8*>(mapped);
+    std::memset(dst, 0, static_cast<std::size_t>(totalBytes));
+
+    gp::UInt32 groupIdx = 0u;
+    std::memcpy(dst, handles.data() + static_cast<gp::USize>(groupIdx++) * handleSize, handleSize);
+    for (gp::UInt32 i = 0u; i < vkPipe->getMissGroupCount(); ++i)
+    {
+        std::memcpy(
+            dst + missOffset + static_cast<gp::USize>(i) * handleStride,
+            handles.data() + static_cast<gp::USize>(groupIdx++) * handleSize,
+            handleSize
+        );
+    }
+    for (gp::UInt32 i = 0u; i < vkPipe->getHitGroupCount(); ++i)
+    {
+        std::memcpy(
+            dst + hitOffset + static_cast<gp::USize>(i) * handleStride,
+            handles.data() + static_cast<gp::USize>(groupIdx++) * handleSize,
+            handleSize
+        );
+    }
+    for (gp::UInt32 i = 0u; i < vkPipe->getCallableGroupCount(); ++i)
+    {
+        std::memcpy(
+            dst + callableOffset + static_cast<gp::USize>(i) * handleStride,
+            handles.data() + static_cast<gp::USize>(groupIdx++) * handleSize,
+            handleSize
+        );
+    }
+    cmdList.unlockBuffer(sbtBuffer.get());
+
+    const gp::UInt64 baseAddr = sbtBuffer->getDeviceAddress();
+    const pipeline::ShaderBindingTableRegion rayGenRegion{ baseAddr, rayGenSize, rayGenSize };
+    const pipeline::ShaderBindingTableRegion missRegion{ (missSize > 0u) ? (baseAddr + missOffset) : 0u,
+                                                         handleStride,
+                                                         missSize };
+    const pipeline::ShaderBindingTableRegion hitRegion{ (hitSize > 0u) ? (baseAddr + hitOffset) : 0u,
+                                                        handleStride,
+                                                        hitSize };
+    const pipeline::ShaderBindingTableRegion callableRegion{ (callableSize > 0u) ? (baseAddr + callableOffset) : 0u,
+                                                             handleStride,
+                                                             callableSize };
+
+    return pipeline::ShaderBindingTableRef(
+        new VulkanShaderBindingTable(std::move(sbtBuffer), rayGenRegion, missRegion, hitRegion, callableRegion)
+    );
 }
 
 }   // namespace gp::rhi::vulkan
