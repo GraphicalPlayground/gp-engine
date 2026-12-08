@@ -198,7 +198,10 @@ TEST_F(GeometryPoolTest, ExposesBufferDeviceAddressesForEveryArena)
             const rhi::resource::Buffer* const buffer = pool.getBuffer(arena);
             const UInt64 expected = (buffer != nullptr) ? buffer->getDeviceAddress() : 0ull;
             EXPECT_EQ(pool.getBufferDeviceAddress(arena), expected);
-            EXPECT_EQ(addresses.arenas[i], expected);
+            if (i < kGeometryPoolBdaArenaCount)
+            {
+                EXPECT_EQ(addresses.arenas[i], expected);
+            }
         }
 
         EXPECT_EQ(pool.getBufferDeviceAddress(GeometryArena::Color), 0ull);
@@ -206,6 +209,54 @@ TEST_F(GeometryPoolTest, ExposesBufferDeviceAddressesForEveryArena)
         EXPECT_EQ(pool.getBufferDeviceAddress(GeometryArena::Count), 0ull);
     }
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
+TEST_F(GeometryPoolTest, AllocatesAndFreesClusterDagArenasAlongsideDiscreteMeshlets)
+{
+    GeometryPoolDesc desc = makeTestDesc();
+    desc.capacities[static_cast<UInt32>(GeometryArena::ClusterNode)] = 32u;
+    desc.capacities[static_cast<UInt32>(GeometryArena::ClusterGroup)] = 16u;
+
+    GeometryPool pool(desc);
+    ASSERT_NE(pool.getBuffer(GeometryArena::ClusterNode), nullptr);
+    EXPECT_EQ(pool.getBuffer(GeometryArena::ClusterNode)->getSize(), 32u * 32u);
+    ASSERT_NE(pool.getBuffer(GeometryArena::ClusterGroup), nullptr);
+    EXPECT_EQ(pool.getBuffer(GeometryArena::ClusterGroup)->getSize(), 16u * 48u);
+    ASSERT_NE(pool.getBuffer(GeometryArena::ClusterSourceGroup), nullptr);
+    EXPECT_EQ(pool.getBuffer(GeometryArena::ClusterSourceGroup)->getSize(), 8u * 4u);
+    EXPECT_EQ(getFreeSpace(pool, GeometryArena::ClusterSourceGroup), 8u);
+
+    ClusterDagAllocationDesc dagDesc{};
+    dagDesc.nodeCount = 5u;
+    dagDesc.groupCount = 4u;
+    dagDesc.clusterCount = 3u;
+    dagDesc.clusterVertexCount = 24u;
+    dagDesc.clusterTriangleByteCount = 10u;
+
+    GeometryAllocation alloc{};
+    ASSERT_TRUE(pool.allocate(makeLayout(12u, 36u, rendercore::IndexFormat::UInt32, 2u, 10u, 6u), alloc, &dagDesc));
+    EXPECT_TRUE(alloc.isValid());
+    EXPECT_EQ(alloc.ranges[static_cast<UInt32>(GeometryArena::ClusterNode)].offset, 0u);
+    EXPECT_EQ(alloc.ranges[static_cast<UInt32>(GeometryArena::ClusterGroup)].offset, 0u);
+    EXPECT_EQ(getFreeSpace(pool, GeometryArena::ClusterNode), 32u - 5u);
+    EXPECT_EQ(getFreeSpace(pool, GeometryArena::ClusterGroup), 16u - 4u);
+    EXPECT_EQ(getFreeSpace(pool, GeometryArena::Meshlet), 8u - 5u);
+    EXPECT_EQ(getFreeSpace(pool, GeometryArena::MeshletVertex), 128u - 34u);
+    // 6 bytes -> 2 units, 10 bytes -> 3 units => 5 units total.
+    EXPECT_EQ(getFreeSpace(pool, GeometryArena::MeshletTriangle), 128u - 5u);
+
+    // Exhausting `ClusterNode` rolls back every arena cleanly.
+    ClusterDagAllocationDesc tooBig = dagDesc;
+    tooBig.nodeCount = 30u;
+    GeometryAllocation failed{};
+    EXPECT_FALSE(pool.allocate(makeLayout(4u, 12u, rendercore::IndexFormat::UInt32), failed, &tooBig));
+    EXPECT_FALSE(failed.isValid());
+    EXPECT_EQ(getFreeSpace(pool, GeometryArena::Position), 64u - 12u);
+
+    pool.free(alloc);
+    EXPECT_EQ(getFreeSpace(pool, GeometryArena::ClusterNode), 32u);
+    EXPECT_EQ(getFreeSpace(pool, GeometryArena::ClusterGroup), 16u);
+    EXPECT_EQ(getFreeSpace(pool, GeometryArena::Meshlet), 8u);
 }
 
 }   // namespace gp::renderer::tests
