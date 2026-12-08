@@ -143,6 +143,7 @@ private:
 
     gp::Map<UInt64, CachedMeshBlas> m_blasCache{};
     gp::Vector<rhi::resource::RayTracingInstanceDesc> m_cpuInstances{};
+    gp::Vector<rhi::resource::RayTracingInstanceDesc> m_prevCpuInstances{};
     rhi::resource::RayTracingSceneRef m_tlas{};
     rhi::resource::BufferRef m_instanceBuffer{};
     rhi::resource::BufferRef m_scratchBuffer{};
