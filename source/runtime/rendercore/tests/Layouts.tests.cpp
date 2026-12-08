@@ -526,14 +526,18 @@ TEST(LayoutsClusterPageTest, ClusterPageStructsGoldenBytesAndValidation)
     pageHdr.clusterCount = 4u;
     pageHdr.vertexCount = 128u;
     pageHdr.triangleBytes = 512u;
-    pageHdr.clusterTableOffset = 48u;
-    pageHdr.boundsTableOffset = 112u;
-    pageHdr.quantTableOffset = 240u;
-    pageHdr.positionStreamOffset = 304u;
-    pageHdr.triangleStreamOffset = 816u;
-    pageHdr.payloadBytes = 1328u;
+    pageHdr.clusterTableOffset = 64u;
+    pageHdr.boundsTableOffset = 128u;
+    pageHdr.quantTableOffset = 256u;
+    pageHdr.positionStreamOffset = 320u;
+    pageHdr.triangleStreamOffset = 832u;
+    pageHdr.payloadBytes = 1344u;
     pageHdr.flags = ClusterPageFlags::RootPage;
-    pageHdr.reserved = 0u;
+    pageHdr.uvScaleBiasTableOffset = 0u;
+    pageHdr.tangentStreamOffset = 0u;
+    pageHdr.uv0StreamOffset = 0u;
+    pageHdr.reserved0 = 0u;
+    pageHdr.reserved1 = 0u;
 
     EXPECT_TRUE(validateClusterPageHeader(pageHdr, kClusterPageMaxBytes));
     EXPECT_FALSE(validateClusterPageHeader(pageHdr, 1024u));
@@ -543,13 +547,17 @@ TEST(LayoutsClusterPageTest, ClusterPageStructsGoldenBytesAndValidation)
         .u32(4u)
         .u32(128u)
         .u32(512u)
-        .u32(48u)
-        .u32(112u)
-        .u32(240u)
-        .u32(304u)
-        .u32(816u)
-        .u32(1328u)
+        .u32(64u)
+        .u32(128u)
+        .u32(256u)
+        .u32(320u)
+        .u32(832u)
+        .u32(1344u)
         .u32(1u)
+        .u32(0u)
+        .u32(0u)
+        .u32(0u)
+        .u32(0u)
         .u32(0u)
         .expectMatches(pageHdr);
 

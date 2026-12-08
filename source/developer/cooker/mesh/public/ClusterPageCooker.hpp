@@ -45,6 +45,18 @@ public:
     gp::Vector<ClusterPageBlob> pages{};                      ///< Self-contained `<= 128 KiB` binary page payloads.
 };
 
+/// @brief Optional per-vertex and per-cluster shading attribute streams packed into self-contained `ClusterPage`s.
+/// @details When `tangentFrames` and `uv0` are non-empty (matching `positions.size()`), `buildClusterPages` embeds
+///          per-cluster `UVScaleBias` (16 B), per-vertex `VertexTangentFrame` (8 B), and per-vertex `VertexUV` (4 B)
+///          directly inside every `<= 128 KiB` page and sets `ClusterPageFlags::HasAttributes`.
+struct ClusterPageAttributeStreams
+{
+public:
+    gp::ConstVectorView<rendercore::VertexTangentFrame> tangentFrames{};   ///< Octahedral normal + tangent (8 B/vtx).
+    gp::ConstVectorView<rendercore::VertexUV> uv0{};                       ///< Quantized UNorm16x2 UV0 (4 B/vtx).
+    gp::ConstVectorView<rendercore::UVScaleBias> clusterUvScaleBias{};     ///< Per-cluster (or 1 shared) UVScaleBias.
+};
+
 /// @brief Packs a cooked `ClusterDagData` and its vertex positions into fixed-size `<= 128 KiB` `ClusterPage`s.
 /// @details Algorithm:
 ///          1. Places the DAG root group (`dag.header.rootGroupIndex`) first into Page 0 (`ClusterPageFlags::RootPage`,
@@ -64,6 +76,22 @@ public:
 [[nodiscard]] GP_COOKER_MESH_API bool buildClusterPages(
     const ClusterDagData& dag,
     gp::ConstVectorView<rendercore::VertexPosition> positions,
+    const ClusterPageCookSettings& settings,
+    ClusterPagesData& outPages
+) noexcept;
+
+/// @brief Packs a cooked `ClusterDagData` with full shading attributes (`VertexTangentFrame`, `VertexUV`,
+///        `UVScaleBias`) into self-contained `<= 128 KiB` `ClusterPage`s (`NG-301`).
+/// @param[in] dag Source Cluster DAG produced by `buildClusterDag`.
+/// @param[in] positions Mesh-local vertex positions indexed by `dag.clusterVertices`.
+/// @param[in] attributes Optional per-vertex tangent frames, UV0s, and per-cluster UV scale/bias.
+/// @param[in] settings Page packing settings (`maxPageBytes` in `[1024, 128 KiB]`).
+/// @param[out] outPages Receives the packed pages, directory, and fixup table.
+/// @return True on success, or false if inputs are malformed or a single cluster exceeds `maxPageBytes`.
+[[nodiscard]] GP_COOKER_MESH_API bool buildClusterPages(
+    const ClusterDagData& dag,
+    gp::ConstVectorView<rendercore::VertexPosition> positions,
+    const ClusterPageAttributeStreams& attributes,
     const ClusterPageCookSettings& settings,
     ClusterPagesData& outPages
 ) noexcept;

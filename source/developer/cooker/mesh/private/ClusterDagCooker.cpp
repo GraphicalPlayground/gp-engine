@@ -521,9 +521,53 @@ bool buildClusterDag(
         partSettings.respectMaterialSlots = (currentLevel.size() > activeTargetGroupSize);
 
         ClusterPartitionResult partResult{};
-        if (!partitionClusters(levelMeshlets, outDag.clusterVertices, positions, partSettings, partResult))
+        if (currentLevel.size() <= activeTargetGroupSize)
         {
-            return false;
+            // Final root convergence: merge all remaining clusters into a single group even across disconnected
+            // components or distinct material slots.
+            ClusterPartitionGroup singleGroup{};
+            singleGroup.firstCluster = 0u;
+            singleGroup.clusterCount = static_cast<UInt32>(currentLevel.size());
+            singleGroup.materialSlot = levelMeshlets[0u].materialSlot;
+            partResult.groups.pushBack(singleGroup);
+            partResult.groupedClusterIndices.resize(currentLevel.size(), 0u);
+            partResult.clusterGroupIds.resize(currentLevel.size(), 0u);
+            for (USize i = 0u; i < currentLevel.size(); ++i)
+            {
+                partResult.groupedClusterIndices[i] = static_cast<UInt32>(i);
+            }
+            partResult.minGroupSize = singleGroup.clusterCount;
+            partResult.maxGroupSize = singleGroup.clusterCount;
+        }
+        else
+        {
+            if (!partitionClusters(levelMeshlets, outDag.clusterVertices, positions, partSettings, partResult))
+            {
+                return false;
+            }
+            // If disconnected components prevented `meshopt_partitionClusters` from merging any clusters, fall back to
+            // grouping in contiguous chunks of `activeTargetGroupSize` so the DAG strictly converges.
+            if (partResult.groups.size() >= currentLevel.size())
+            {
+                partResult = ClusterPartitionResult{};
+                partResult.groupedClusterIndices.resize(currentLevel.size(), 0u);
+                partResult.clusterGroupIds.resize(currentLevel.size(), 0u);
+                for (USize start = 0u; start < currentLevel.size(); start += activeTargetGroupSize)
+                {
+                    const USize end = std::min<USize>(start + activeTargetGroupSize, currentLevel.size());
+                    const UInt32 gid = static_cast<UInt32>(partResult.groups.size());
+                    ClusterPartitionGroup chunk{};
+                    chunk.firstCluster = static_cast<UInt32>(start);
+                    chunk.clusterCount = static_cast<UInt32>(end - start);
+                    chunk.materialSlot = levelMeshlets[start].materialSlot;
+                    partResult.groups.pushBack(chunk);
+                    for (USize i = start; i < end; ++i)
+                    {
+                        partResult.groupedClusterIndices[i] = static_cast<UInt32>(i);
+                        partResult.clusterGroupIds[i] = gid;
+                    }
+                }
+            }
         }
 
         // If partitioning produced a single group covering all remaining clusters, allow full root convergence.
@@ -599,10 +643,33 @@ bool buildClusterDag(
                 &simpError
             );
 
-            // If this is the final root merge and border-locked simplification still exceeds 1 meshlet (e.g. open
-            // mesh), relax with `meshopt_simplifySloppy` to guarantee convergence to 1 root cluster while keeping
-            // conservative error.
-            if (isFinalMerge && outIndexCount > static_cast<USize>(rendercore::kMaxMeshletTriangles) * 3u)
+            // Real-world glTF assets (flat-shaded architecture, UV seams, foliage, multi-material islands) have high
+            // border-edge ratios where `meshopt_SimplifyLockBorder` cannot reduce triangle count. If a multi-cluster
+            // group stalled (> 75% of input triangles left), relax border locking, then fall back to `simplifySloppy`
+            // so the DAG is strictly guaranteed to converge in O(log N) levels with conservative monotonic error.
+            const USize stallThreshold = (groupIndices.size() * 3u) / 4u;
+            if (pg.clusterCount > 1u && outIndexCount > stallThreshold)
+            {
+                Float32 unlockedError = 0.0f;
+                const USize unlockedCount = meshopt_simplify(
+                    simplifiedIndices.data(),
+                    groupIndices.data(),
+                    groupIndices.size(),
+                    &positions[0u].x,
+                    positions.size(),
+                    sizeof(rendercore::VertexPosition),
+                    targetIndexCount,
+                    rendercore::kClusterDagInfiniteError,
+                    meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute,
+                    &unlockedError
+                );
+                if (unlockedCount >= 3u && unlockedCount < outIndexCount)
+                {
+                    outIndexCount = unlockedCount;
+                    simpError = std::max(simpError, unlockedError);
+                }
+            }
+            if (pg.clusterCount > 1u && outIndexCount > stallThreshold)
             {
                 Float32 sloppyRelError = 0.0f;
                 const USize sloppyCount = meshopt_simplifySloppy(
@@ -613,14 +680,68 @@ bool buildClusterDag(
                     positions.size(),
                     sizeof(rendercore::VertexPosition),
                     nullptr,
-                    static_cast<USize>(rendercore::kMaxMeshletTriangles) * 3u,
+                    targetIndexCount,
                     1.0f,
                     &sloppyRelError
                 );
                 if (sloppyCount >= 3u && sloppyCount < outIndexCount)
                 {
                     outIndexCount = sloppyCount;
-                    simpError = sloppyRelError * simplifyScale;
+                    simpError = std::max(simpError, sloppyRelError * simplifyScale);
+                }
+                else
+                {
+                    // Guaranteed convergence fallback for pathological disconnected soups.
+                    const USize cappedCount = std::max<USize>(3u, (targetIndexCount / 3u) * 3u);
+                    if (outIndexCount > cappedCount)
+                    {
+                        std::memcpy(simplifiedIndices.data(), groupIndices.data(), cappedCount * sizeof(UInt32));
+                        outIndexCount = cappedCount;
+                        simpError = std::max(simpError, groupBounds.radius);
+                    }
+                }
+            }
+
+            // If this is the final root merge and simplification still exceeds 1 meshlet's triangle or vertex budget
+            // (e.g. open mesh or disconnected islands), relax with `meshopt_simplifySloppy` to guarantee convergence
+            // to 1 root cluster while keeping conservative error.
+            const USize maxSingleRootTris = static_cast<USize>(rendercore::kMaxMeshletVertices) / 3u;
+            if (isFinalMerge && outIndexCount > maxSingleRootTris * 3u)
+            {
+                // Count unique vertices referenced by `simplifiedIndices` to see if it already fits in 1 meshlet.
+                gp::Vector<UInt32> uniqueVerts{};
+                uniqueVerts.assign(simplifiedIndices.data(), outIndexCount);
+                std::sort(uniqueVerts.begin(), uniqueVerts.end());
+                const USize uniqueVertCount =
+                    static_cast<USize>(std::unique(uniqueVerts.begin(), uniqueVerts.end()) - uniqueVerts.begin());
+                if (outIndexCount > static_cast<USize>(rendercore::kMaxMeshletTriangles) * 3u ||
+                    uniqueVertCount > rendercore::kMaxMeshletVertices)
+                {
+                    Float32 sloppyRelError = 0.0f;
+                    const USize sloppyCount = meshopt_simplifySloppy(
+                        simplifiedIndices.data(),
+                        groupIndices.data(),
+                        groupIndices.size(),
+                        &positions[0u].x,
+                        positions.size(),
+                        sizeof(rendercore::VertexPosition),
+                        nullptr,
+                        maxSingleRootTris * 3u,
+                        1.0f,
+                        &sloppyRelError
+                    );
+                    if (sloppyCount >= 3u && sloppyCount <= maxSingleRootTris * 3u)
+                    {
+                        outIndexCount = sloppyCount;
+                        simpError = std::max(simpError, sloppyRelError * simplifyScale);
+                    }
+                    else
+                    {
+                        // Guaranteed fallback: retain first `maxSingleRootTris` triangles with conservative sphere
+                        // error.
+                        outIndexCount = std::min<USize>(outIndexCount, maxSingleRootTris * 3u);
+                        simpError = std::max(simpError, groupBounds.radius * 2.0f);
+                    }
                 }
             }
 

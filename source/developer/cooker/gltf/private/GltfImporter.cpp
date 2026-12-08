@@ -548,10 +548,10 @@ bool appendAttribute(
     gp::Vector<UInt32>& outSectionMaterials
 ) noexcept
 {
-    bool hasNormals = true;
-    bool hasTangents = true;
-    bool hasUV0 = true;
-    bool hasUV1 = true;
+    bool anyNormals = false;
+    bool anyTangents = false;
+    bool anyUV0 = false;
+    bool anyUV1 = false;
     for (const fastgltf::Primitive& primitive: mesh.primitives)
     {
         const auto position = primitive.findAttribute("POSITION");
@@ -562,18 +562,38 @@ bool appendAttribute(
         const USize vertexBase = outDescription.positions.size();
         const USize vertexCount = static_cast<USize>(asset.accessors[position->accessorIndex].count);
         appendAttribute<fastgltf::math::fvec3>(asset, primitive, "POSITION", vertexCount, outDescription.positions);
-        hasNormals =
-            appendAttribute<fastgltf::math::fvec3>(asset, primitive, "NORMAL", vertexCount, outDescription.normals) &&
-            hasNormals;
-        hasTangents =
-            appendAttribute<fastgltf::math::fvec4>(asset, primitive, "TANGENT", vertexCount, outDescription.tangents) &&
-            hasTangents;
-        hasUV0 =
-            appendAttribute<fastgltf::math::fvec2>(asset, primitive, "TEXCOORD_0", vertexCount, outDescription.uv0) &&
-            hasUV0;
-        hasUV1 =
-            appendAttribute<fastgltf::math::fvec2>(asset, primitive, "TEXCOORD_1", vertexCount, outDescription.uv1) &&
-            hasUV1;
+        if (appendAttribute<fastgltf::math::fvec3>(asset, primitive, "NORMAL", vertexCount, outDescription.normals))
+        {
+            anyNormals = true;
+        }
+        else
+        {
+            outDescription.normals.resize(vertexBase + vertexCount, math::Vector3<Float32>{ 0.0f, 1.0f, 0.0f });
+        }
+        if (appendAttribute<fastgltf::math::fvec4>(asset, primitive, "TANGENT", vertexCount, outDescription.tangents))
+        {
+            anyTangents = true;
+        }
+        else
+        {
+            outDescription.tangents.resize(vertexBase + vertexCount, math::Vector4<Float32>{ 1.0f, 0.0f, 0.0f, 1.0f });
+        }
+        if (appendAttribute<fastgltf::math::fvec2>(asset, primitive, "TEXCOORD_0", vertexCount, outDescription.uv0))
+        {
+            anyUV0 = true;
+        }
+        else
+        {
+            outDescription.uv0.resize(vertexBase + vertexCount, math::Vector2<Float32>{ 0.0f, 0.0f });
+        }
+        if (appendAttribute<fastgltf::math::fvec2>(asset, primitive, "TEXCOORD_1", vertexCount, outDescription.uv1))
+        {
+            anyUV1 = true;
+        }
+        else
+        {
+            outDescription.uv1.resize(vertexBase + vertexCount, math::Vector2<Float32>{ 0.0f, 0.0f });
+        }
 
         const USize indexBase = outDescription.indices.size();
         if (primitive.indicesAccessor.has_value())
@@ -604,19 +624,19 @@ bool appendAttribute(
         );
     }
 
-    if (!hasNormals)
+    if (!anyNormals)
     {
         outDescription.normals.clear();
     }
-    if (!hasTangents)
+    if (!anyTangents)
     {
         outDescription.tangents.clear();
     }
-    if (!hasUV0)
+    if (!anyUV0)
     {
         outDescription.uv0.clear();
     }
-    if (!hasUV1)
+    if (!anyUV1)
     {
         outDescription.uv1.clear();
     }
