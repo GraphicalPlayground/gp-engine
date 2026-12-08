@@ -9,12 +9,23 @@
 ///          the camera / cascade matrices (`DeferredViewData`).
 
 #include "commands/CommandList.hpp"
+#include "commands/CommandListExecutor.hpp"
+#include "commands/CommandListImmediate.hpp"
 #include "DeferredRendererInternal.hpp"
+#include "device/RHIGlobals.hpp"
+#include "LightTree.hpp"
 #include "maths/vector/Vector4.hpp"
+#include "PathTracer.hpp"
+#include "PathTracerDenoiser.hpp"
 #include "RDGBuilder.hpp"
+#include "RDGHost.hpp"
+#include "RDGResourcePool.hpp"
 #include "RDGResourceResolver.hpp"
+#include "RenderFrameInputs.hpp"
 #include "resources/GeometryPool.hpp"
 #include "resources/GpuResourceManager.hpp"
+#include "scene/RayTracingSceneManager.hpp"
+#include "scene/RenderScene.hpp"
 #include "shaders/ComputeShader.hpp"
 #include "shaders/ShaderParameters.hpp"
 #include "VisibilityBuffer.hpp"
@@ -121,6 +132,55 @@ struct VisShadeGlobals
     gp::Float32 lightColorIntensity[kMaxSceneLights][4];
 };
 
+/// @brief `$Globals` of `DeferredPathTrace.hlsl`.
+struct LivePathTraceGlobals
+{
+    gp::Float32 invViewProj[16];
+    gp::Float32 cameraPosition[4];
+    gp::Float32 sunDirection[4];
+    gp::UInt32 viewportAndFrame[4];
+    gp::UInt32 pathParams[4];
+    gp::UInt32 lightParams[4];
+    PathTracerGeometryBda geometryPool;
+};
+
+/// @brief Pass data of the live `VK_KHR_ray_query` hybrid path tracing + ReSTIR + denoiser pass.
+struct LivePathTracePassData
+{
+    PassResources resources{};
+    const ShadedView* view{ nullptr };
+    gp::Float32 invViewProj[16]{};
+    PipelineHandle pipeline{};
+    ShaderAssetHandle computeShader{};
+    gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
+    RDGTextureHandle sceneDepth{};
+    RDGTextureHandle gbufferA{};
+    RDGTextureHandle gbufferB{};
+    RDGTextureHandle gbufferC{};
+    RDGTextureHandle velocity{};
+    RDGTextureHandle skyIBL{};
+    RDGTextureHandle prevHistory{};
+    RDGSRVHandle instanceData{};
+    RDGSRVHandle worldFromLocal{};
+    RDGSRVHandle materialTable{};
+    RDGSRVHandle analyticLights{};
+    RDGSRVHandle aliasTable{};
+    RDGUAVHandle outSceneColorHDR{};
+    RDGUAVHandle outHistory{};
+    PathTracerGeometryBda geometryPool{};
+    gp::UInt32 width{ 1u };
+    gp::UInt32 height{ 1u };
+    gp::UInt32 accumFrameCount{ 0u };
+    gp::UInt32 maxBounces{ 3u };
+    gp::UInt32 spp{ 1u };
+    gp::UInt32 tlasIndex{ 0xFFFFFFFFu };
+    gp::UInt32 flags{ 0u };
+    gp::UInt32 emitterCount{ 0u };
+    gp::UInt32 analyticLightCount{ 0u };
+    gp::UInt32 instanceCount{ 0u };
+    gp::UInt32 materialCount{ 0u };
+};
+
 /// @brief Pass data of the Visibility Buffer tile indirect-args clear pass.
 struct VisTileClearPassData
 {
@@ -182,6 +242,9 @@ struct VisShadePassData
     RDGUAVHandle aovRoughnessMetallic{};
     RDGUAVHandle aovLinearDepth{};
     RDGUAVHandle aovMotionVectors{};
+    RDGSRVHandle pagePoolBuffer{};
+    RDGSRVHandle clusterPageFixups{};
+    RDGSRVHandle pageResidencyTable{};
     gp::UInt32 width{ 0u };
     gp::UInt32 height{ 0u };
     gp::UInt32 maxTilesPerBin{ 0u };
@@ -822,6 +885,28 @@ void DeferredRenderer::addLightingPasses(
             passData.aovRoughnessMetallic = passBuilder.createUAV(gbufferC, makeTexture2DUAVDesc());
             passData.aovLinearDepth = passBuilder.createUAV(linearDepth, makeTexture2DUAVDesc());
             passData.aovMotionVectors = passBuilder.createUAV(velocityBuffer, makeTexture2DUAVDesc());
+            if (culling.pagePoolBuffer.isValid() && culling.clusterPageFixups.isValid() &&
+                culling.pageResidencyTable.isValid())
+            {
+                static_cast<void>(passBuilder.readBuffer(culling.pagePoolBuffer, ResourceAccess::SRVCompute));
+                static_cast<void>(passBuilder.readBuffer(culling.clusterPageFixups, ResourceAccess::SRVCompute));
+                static_cast<void>(passBuilder.readBuffer(culling.pageResidencyTable, ResourceAccess::SRVCompute));
+                const gp::rhi::view::ViewDesc rawDesc =
+                    gp::rhi::view::ViewDesc::createBufferSRV().setType(gp::rhi::view::BufferViewType::Raw).asViewDesc();
+                passData.pagePoolBuffer = passBuilder.createSRV(culling.pagePoolBuffer, rawDesc);
+                passData.clusterPageFixups = passBuilder.createSRV(
+                    culling.clusterPageFixups,
+                    makeStructuredBufferSRVDesc(
+                        GeometryPool::getArenaStride(GeometryArena::ClusterPageFixup), culling.clusterPageFixupCapacity
+                    )
+                );
+                passData.pageResidencyTable = passBuilder.createSRV(
+                    culling.pageResidencyTable,
+                    makeStructuredBufferSRVDesc(
+                        static_cast<gp::UInt32>(sizeof(PageResidencyEntry)), culling.pageResidencyCapacity
+                    )
+                );
+            }
             passData.width = width;
             passData.height = height;
             passData.maxTilesPerBin = maxTilesPerBin;
@@ -918,6 +1003,9 @@ void DeferredRenderer::addLightingPasses(
                 params.setUAVParameter(20u, ctx.resources.getUAV(passData.aovRoughnessMetallic));
                 params.setUAVParameter(21u, ctx.resources.getUAV(passData.aovLinearDepth));
                 params.setUAVParameter(22u, ctx.resources.getUAV(passData.aovMotionVectors));
+                params.setShaderResourceViewParameter(23u, ctx.resources.getSRV(passData.pagePoolBuffer));
+                params.setShaderResourceViewParameter(24u, ctx.resources.getSRV(passData.clusterPageFixups));
+                params.setShaderResourceViewParameter(25u, ctx.resources.getSRV(passData.pageResidencyTable));
                 ctx.cmdList.setBatchedShaderParameters(shader, params);
                 ctx.cmdList.dispatchIndirectComputeShader(
                     indirectArgsBuf, bin * 3u * static_cast<gp::UInt32>(sizeof(gp::UInt32))
@@ -1056,6 +1144,333 @@ void DeferredRenderer::addLightingPasses(
             ctx.cmdList.dispatchComputeShader(getTileCount(passData.width), getTileCount(passData.height), 1u);
         }
         ));
+    }
+
+    // 6. Optional Live Hybrid Path Tracing + ReSTIR + Spatiotemporal Denoiser / Reference Mode
+    // (`DeferredPathTrace.hlsl`).
+    const RenderFrameInputs* const frameInputs = builder.getBlackboard().tryGet<RenderFrameInputs>();
+    const bool ptSupported =
+        gp::rhi::getRHIGlobals().rayTracing.supported && gp::rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing;
+    if (shadedView != nullptr && settings.enablePathTracing && ptSupported &&
+        renderer.m_pathTraceLivePipeline.isValid() && settings.shaders.pathTraceLiveCS.isValid() &&
+        frameInputs != nullptr && frameInputs->scene != nullptr && frameInputs->resources != nullptr &&
+        renderer.m_gpuScene != nullptr && renderer.m_gpuScene->getInstanceCount() > 0u)
+    {
+        if (!renderer.m_rayTracingScene)
+        {
+            renderer.m_rayTracingScene = gp::makeUnique<RayTracingSceneManager>();
+        }
+        if (!renderer.m_lightTree)
+        {
+            renderer.m_lightTree = gp::makeUnique<LightTreeManager>();
+        }
+
+        gp::rhi::command::CommandListImmediate& immCmd = gp::rhi::command::getImmediateCommandList();
+        const bool tlasReady = renderer.m_rayTracingScene->syncFromScene(
+            *frameInputs->scene, *renderer.m_gpuScene, *frameInputs->resources, immCmd
+        );
+
+        const gp::ConstVectorView<GpuLight> sceneLights = frameInputs->scene->getLights();
+        gp::UInt64 lightsHash = 14695981039346656037ULL;
+        if (!sceneLights.isEmpty())
+        {
+            const gp::UInt8* const raw = reinterpret_cast<const gp::UInt8*>(sceneLights.data());
+            const gp::USize byteCount = sceneLights.size() * sizeof(GpuLight);
+            for (gp::USize b = 0u; b < byteCount; ++b)
+            {
+                lightsHash ^= static_cast<gp::UInt64>(raw[b]);
+                lightsHash *= 1099511628211ULL;
+            }
+        }
+        bool lightsChanged = false;
+        if (renderer.m_ptLastLightsHash != lightsHash || renderer.m_lightTree->getAnalyticLightsBuffer() == nullptr)
+        {
+            renderer.m_lightTree->clear();
+            renderer.m_lightTree->addAnalyticLightsFromScene(*frameInputs->scene);
+            static_cast<void>(renderer.m_lightTree->build());
+            static_cast<void>(renderer.m_lightTree->syncToGpu(immCmd));
+            renderer.m_ptLastLightsHash = lightsHash;
+            lightsChanged = true;
+        }
+
+        if (tlasReady && renderer.m_rayTracingScene->getTlasBindlessIndex() != 0xFFFFFFFFu &&
+            renderer.m_lightTree->getAnalyticLightsBuffer() != nullptr &&
+            renderer.m_lightTree->getAliasTableBuffer() != nullptr)
+        {
+            if (renderer.m_host != nullptr)
+            {
+                gp::rdg::RDGResourcePool& pool = renderer.m_host->getResourcePool();
+                if (renderer.m_pendingPtHistory.isValid())
+                {
+                    if (renderer.m_ptHistory.isValid() && renderer.m_ptHistory != renderer.m_pendingPtHistory)
+                    {
+                        static_cast<void>(pool.releaseExtractedTexture(renderer.m_ptHistory));
+                    }
+                    renderer.m_ptHistory = renderer.m_pendingPtHistory;
+                    renderer.m_pendingPtHistory = gp::rdg::RDGPooledTextureHandle{};
+                }
+                if (renderer.m_ptHistory.isValid() &&
+                    (renderer.m_ptHistoryWidth != width || renderer.m_ptHistoryHeight != height))
+                {
+                    static_cast<void>(pool.releaseExtractedTexture(renderer.m_ptHistory));
+                    renderer.m_ptHistory = gp::rdg::RDGPooledTextureHandle{};
+                }
+            }
+
+            // Reset progressive accumulation whenever camera view-projection or scene lights change.
+            if (lightsChanged ||
+                std::memcmp(renderer.m_ptLastViewProj, shadedView->viewProjection, sizeof(renderer.m_ptLastViewProj)) !=
+                    0)
+            {
+                std::memcpy(renderer.m_ptLastViewProj, shadedView->viewProjection, sizeof(renderer.m_ptLastViewProj));
+                renderer.m_ptAccumFrameCount = 0u;
+            }
+            else
+            {
+                renderer.m_ptAccumFrameCount += 1u;
+            }
+
+            const RDGTextureHandle ptHistoryOut = builder.createTexture(
+                "PathTraceHistory",
+                makeTargetDesc("PathTraceHistory", width, height, gp::rhi::PixelFormat::R32G32B32A32_Float, kStorage)
+            );
+            renderer.m_ptHistoryWidth = width;
+            renderer.m_ptHistoryHeight = height;
+            builder.queueTextureExtraction(ptHistoryOut, &renderer.m_pendingPtHistory, ResourceAccess::SRVCompute);
+
+            RDGTextureHandle ptHistoryPrev{};
+            bool hasValidPtHistory = false;
+            if (renderer.m_host != nullptr && renderer.m_ptHistory.isValid() && renderer.m_ptAccumFrameCount > 0u)
+            {
+                gp::rhi::resource::Texture* const prevTex =
+                    renderer.m_host->getResourcePool().resolveTexture(renderer.m_ptHistory);
+                if (prevTex != nullptr)
+                {
+                    ptHistoryPrev = builder.importExternalTexture(
+                        "PathTraceHistoryPrev", prevTex, ResourceAccess::SRVCompute, ResourceAccess::SRVCompute
+                    );
+                    hasValidPtHistory = ptHistoryPrev.isValid();
+                }
+            }
+            if (!hasValidPtHistory)
+            {
+                ptHistoryPrev = sceneColorHDR;
+            }
+
+            const RDGBufferHandle ptLightsBuf = builder.importExternalBuffer(
+                "LightTreeAnalyticLights",
+                renderer.m_lightTree->getAnalyticLightsBuffer(),
+                ResourceAccess::SRVCompute,
+                ResourceAccess::SRVCompute
+            );
+            const RDGBufferHandle ptAliasBuf = builder.importExternalBuffer(
+                "LightTreeAliasTable",
+                renderer.m_lightTree->getAliasTableBuffer(),
+                ResourceAccess::SRVCompute,
+                ResourceAccess::SRVCompute
+            );
+
+            const bool refMode = settings.pathTracingReferenceMode || isPathTracingReferenceModeEnabled();
+            gp::UInt32 ptFlags = 0u;
+            if (settings.enableRestir)
+            {
+                ptFlags |= (1u << 0u);
+            }
+            if (settings.enableDenoiser)
+            {
+                ptFlags |= (1u << 1u);
+            }
+            if (refMode)
+            {
+                ptFlags |= (1u << 2u);
+            }
+            if (hasValidPtHistory)
+            {
+                ptFlags |= (1u << 3u);
+            }
+
+            const gp::UInt32 tlasIndex = renderer.m_rayTracingScene->getTlasBindlessIndex();
+            const gp::UInt32 emitterCount = renderer.m_lightTree->getHeader().totalEmitterCount;
+            const gp::UInt32 analyticLightCount = renderer.m_lightTree->getHeader().analyticLightCount;
+            const PathTracerGeometryBda poolBda =
+                capturePathTracerGeometryBda(frameInputs->resources->getGeometryPool());
+            const RDGBufferHandle ptInstBuf = culling.getGpuScene(GpuSceneBuffer::InstanceData);
+            const RDGBufferHandle ptWorldBuf = culling.getGpuScene(GpuSceneBuffer::WorldFromLocal);
+            const gp::UInt32 ptInstCount = renderer.m_gpuScene->getInstanceCount();
+            const gp::UInt32 ptMatCount = renderer.m_gpuScene->getMaterialCount();
+
+            if (ptInstBuf.isValid() && ptWorldBuf.isValid() && culling.materialTable.isValid())
+            {
+                static_cast<void>(builder.addPass<LivePathTracePassData>(
+                    "PathTracing",
+                    RDGPassFlags::Compute,
+                    [&renderer,
+                     &settings,
+                     &viewData,
+                     shadedView,
+                     sceneDepth,
+                     gbufferA,
+                     gbufferB,
+                     gbufferC,
+                     velocityBuffer,
+                     &culling,
+                     ptInstBuf,
+                     ptWorldBuf,
+                     skyIBL,
+                     sceneColorHDR,
+                     ptHistoryOut,
+                     ptHistoryPrev,
+                     ptLightsBuf,
+                     ptAliasBuf,
+                     poolBda,
+                     width,
+                     height,
+                     tlasIndex,
+                     ptFlags,
+                     emitterCount,
+                     analyticLightCount,
+                     ptInstCount,
+                     ptMatCount](RDGPassBuilder& passBuilder, LivePathTracePassData& passData)
+                {
+                    static_cast<void>(passBuilder.readTexture(sceneDepth, ResourceAccess::SRVCompute));
+                    static_cast<void>(passBuilder.readTexture(gbufferA, ResourceAccess::SRVCompute));
+                    static_cast<void>(passBuilder.readTexture(gbufferB, ResourceAccess::SRVCompute));
+                    static_cast<void>(passBuilder.readTexture(gbufferC, ResourceAccess::SRVCompute));
+                    static_cast<void>(passBuilder.readTexture(velocityBuffer, ResourceAccess::SRVCompute));
+                    static_cast<void>(passBuilder.readTexture(skyIBL, ResourceAccess::SRVCompute));
+                    if (ptHistoryPrev != sceneColorHDR)
+                    {
+                        static_cast<void>(passBuilder.readTexture(ptHistoryPrev, ResourceAccess::SRVCompute));
+                    }
+                    static_cast<void>(passBuilder.readBuffer(ptInstBuf, ResourceAccess::SRVCompute));
+                    static_cast<void>(passBuilder.readBuffer(ptWorldBuf, ResourceAccess::SRVCompute));
+                    static_cast<void>(passBuilder.readBuffer(culling.materialTable, ResourceAccess::SRVCompute));
+                    static_cast<void>(passBuilder.readBuffer(ptLightsBuf, ResourceAccess::SRVCompute));
+                    static_cast<void>(passBuilder.readBuffer(ptAliasBuf, ResourceAccess::SRVCompute));
+                    static_cast<void>(passBuilder.writeTexture(sceneColorHDR, ResourceAccess::UAVCompute));
+                    static_cast<void>(passBuilder.writeTexture(ptHistoryOut, ResourceAccess::UAVCompute));
+
+                    passData.resources = viewData.resources;
+                    passData.view = shadedView;
+                    std::memcpy(passData.invViewProj, viewData.invJitteredViewProj, sizeof(passData.invViewProj));
+                    passData.pipeline = renderer.m_pathTraceLivePipeline;
+                    passData.computeShader = settings.shaders.pathTraceLiveCS;
+                    passData.linearClampSampler = renderer.m_clampLinearSampler.get();
+                    passData.sceneDepth = sceneDepth;
+                    passData.gbufferA = gbufferA;
+                    passData.gbufferB = gbufferB;
+                    passData.gbufferC = gbufferC;
+                    passData.velocity = velocityBuffer;
+                    passData.skyIBL = skyIBL;
+                    passData.prevHistory = ptHistoryPrev;
+                    passData.instanceData = passBuilder.createSRV(
+                        ptInstBuf,
+                        makeStructuredBufferSRVDesc(
+                            GpuScene::getStride(GpuSceneBuffer::InstanceData), culling.gpuSceneCapacity
+                        )
+                    );
+                    passData.worldFromLocal = passBuilder.createSRV(
+                        ptWorldBuf,
+                        makeStructuredBufferSRVDesc(
+                            GpuScene::getStride(GpuSceneBuffer::WorldFromLocal), culling.gpuSceneCapacity
+                        )
+                    );
+                    passData.materialTable = passBuilder.createSRV(
+                        culling.materialTable,
+                        makeStructuredBufferSRVDesc(
+                            static_cast<gp::UInt32>(sizeof(GpuMaterial)), culling.materialTableCapacity
+                        )
+                    );
+                    passData.analyticLights = passBuilder.createSRV(
+                        ptLightsBuf,
+                        makeStructuredBufferSRVDesc(
+                            static_cast<gp::UInt32>(sizeof(GpuLight)), analyticLightCount > 0u ? analyticLightCount : 1u
+                        )
+                    );
+                    passData.aliasTable = passBuilder.createSRV(
+                        ptAliasBuf,
+                        makeStructuredBufferSRVDesc(
+                            static_cast<gp::UInt32>(sizeof(LightAliasEntry)), emitterCount > 0u ? emitterCount : 1u
+                        )
+                    );
+                    passData.outSceneColorHDR = passBuilder.createUAV(sceneColorHDR, makeTexture2DUAVDesc());
+                    passData.outHistory = passBuilder.createUAV(ptHistoryOut, makeTexture2DUAVDesc());
+                    passData.geometryPool = poolBda;
+                    passData.width = width;
+                    passData.height = height;
+                    passData.accumFrameCount = renderer.m_ptAccumFrameCount;
+                    passData.maxBounces = settings.pathTracingMaxBounces;
+                    passData.spp = settings.pathTracingSpp;
+                    passData.tlasIndex = tlasIndex;
+                    passData.flags = ptFlags;
+                    passData.emitterCount = emitterCount;
+                    passData.analyticLightCount = analyticLightCount;
+                    passData.instanceCount = ptInstCount;
+                    passData.materialCount = ptMatCount;
+                },
+                    [](const RDGPassExecutionContext& ctx, const LivePathTracePassData& passData) -> void
+                {
+                    if (passData.view == nullptr)
+                    {
+                        return;
+                    }
+                    gp::rhi::pipeline::ComputePipelineState* const pipeline =
+                        passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
+                    gp::rhi::shader::ComputeShader* const shader =
+                        (pipeline != nullptr) ? passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(
+                                                    passData.computeShader
+                                                )
+                                              : nullptr;
+                    if (pipeline == nullptr || shader == nullptr)
+                    {
+                        return;
+                    }
+
+                    const ShadedView& activeView = *passData.view;
+                    LivePathTraceGlobals globals{};
+                    std::memcpy(globals.invViewProj, passData.invViewProj, sizeof(globals.invViewProj));
+                    std::memcpy(globals.cameraPosition, activeView.cameraPosition, sizeof(activeView.cameraPosition));
+                    globals.cameraPosition[3] = activeView.sunIntensity;
+                    std::memcpy(globals.sunDirection, activeView.sunDirection, sizeof(activeView.sunDirection));
+                    globals.sunDirection[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
+                    globals.viewportAndFrame[0] = passData.width;
+                    globals.viewportAndFrame[1] = passData.height;
+                    globals.viewportAndFrame[2] = activeView.frameIndex;
+                    globals.viewportAndFrame[3] = passData.accumFrameCount;
+                    globals.pathParams[0] = passData.maxBounces;
+                    globals.pathParams[1] = passData.spp;
+                    globals.pathParams[2] = passData.tlasIndex;
+                    globals.pathParams[3] = passData.flags;
+                    globals.lightParams[0] = passData.emitterCount;
+                    globals.lightParams[1] = passData.analyticLightCount;
+                    globals.lightParams[2] = passData.instanceCount;
+                    globals.lightParams[3] = passData.materialCount;
+                    globals.geometryPool = passData.geometryPool;
+
+                    ctx.cmdList.setComputePipelineState(pipeline);
+                    gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
+                    params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
+                    params.setShaderTexture(1u, ctx.resources.getTexture(passData.sceneDepth));
+                    params.setShaderTexture(2u, ctx.resources.getTexture(passData.gbufferA));
+                    params.setShaderTexture(3u, ctx.resources.getTexture(passData.gbufferB));
+                    params.setShaderTexture(4u, ctx.resources.getTexture(passData.gbufferC));
+                    params.setShaderTexture(5u, ctx.resources.getTexture(passData.velocity));
+                    params.setShaderTexture(6u, ctx.resources.getTexture(passData.skyIBL));
+                    params.setShaderSampler(7u, passData.linearClampSampler);
+                    params.setShaderTexture(8u, ctx.resources.getTexture(passData.prevHistory));
+                    params.setShaderResourceViewParameter(9u, ctx.resources.getSRV(passData.instanceData));
+                    params.setShaderResourceViewParameter(10u, ctx.resources.getSRV(passData.worldFromLocal));
+                    params.setShaderResourceViewParameter(11u, ctx.resources.getSRV(passData.materialTable));
+                    params.setShaderResourceViewParameter(12u, ctx.resources.getSRV(passData.analyticLights));
+                    params.setShaderResourceViewParameter(13u, ctx.resources.getSRV(passData.aliasTable));
+                    params.setUAVParameter(14u, ctx.resources.getUAV(passData.outSceneColorHDR));
+                    params.setUAVParameter(15u, ctx.resources.getUAV(passData.outHistory));
+                    ctx.cmdList.setBatchedShaderParameters(shader, params);
+                    ctx.cmdList.dispatchComputeShader((passData.width + 7u) / 8u, (passData.height + 7u) / 8u, 1u);
+                }
+                ));
+            }
+        }
     }
 
     LightingData& lighting = builder.getBlackboard().create<LightingData>();

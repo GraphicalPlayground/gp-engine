@@ -59,6 +59,19 @@ enum class BufferVisualization : gp::UInt8
 
     /// @brief HW (green) vs. SW compute (magenta) cluster rasterizer classification (`RND-1101`).
     RasterizerPath,
+
+    /// @brief Active cluster/meshlet LOD level (green = LOD 0, cyan = LOD 1, yellow = LOD 2, red = LOD 3+).
+    LodLevel,
+
+    /// @brief Nanite micropolygon overdraw / local cluster-triangle density heat map (`NG-501`).
+    Overdraw,
+
+    /// @brief Cluster DAG sibling `ClusterGroup` ID hash color verifying crack-free LOD cuts (`NG-501`).
+    ClusterGroup,
+
+    /// @brief Virtual geometry `GeometryPagePool` residency state (green = Root Page 0, cyan/gold = Streaming slot,
+    ///        amber/magenta = pending/fallback, blue-gray = unpaged) (`NG-501`).
+    PageResidency,
 };
 
 /// @brief Number of buffers `BufferVisualization::Overview` shows.

@@ -9,7 +9,12 @@
     /* C++ and ClangD settings */
     "C_Cpp.intelliSenseEngine": "disabled",
     "clangd.arguments": [
-      "--compile-commands-dir=${workspaceFolder}/build"
+      "--compile-commands-dir=${workspaceFolder}/build",
+      "--background-index=0",
+      "--clang-tidy=false",
+      "--completion-style=detailed",
+      "--limit-results=20",
+      "-j=2"
     ],
     /* Material Icon Theme */
     "material-icon-theme.files.associations": {

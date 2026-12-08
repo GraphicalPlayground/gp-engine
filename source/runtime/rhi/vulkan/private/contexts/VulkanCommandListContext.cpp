@@ -18,7 +18,9 @@
 #include "contexts/VulkanDrawUtils.hpp"
 #include "contexts/VulkanResourceTable.hpp"
 #include "CoreMinimal.hpp"
+#include "descriptors/VulkanBindlessDescriptorManager.hpp"
 #include "device/RHIGlobals.hpp"
+#include "device/VulkanDevice.hpp"
 #include "diagnostics/AssertionMacros.hpp"
 #include "loader/VulkanCommandWrappers.hpp"
 #include "logging/LogMacros.hpp"
@@ -37,6 +39,8 @@
 #include "pipeline/VulkanWrappedPipelineStates.hpp"
 #include "queries/VulkanQueryRecording.hpp"
 #include "queries/VulkanRenderQuery.hpp"
+#include "raytracing/VulkanRayTracingAccelerationStructure.hpp"
+#include "raytracing/VulkanRayTracingPipeline.hpp"
 #include "renderpass/VulkanFramebuffer.hpp"
 #include "renderpass/VulkanRenderPassManager.hpp"
 #include "renderpass/VulkanRenderTargetLayout.hpp"
@@ -1612,6 +1616,260 @@ bool VulkanCommandListContext::getInputAttachmentView(
     outView = VulkanTextureView{ color->getDefaultView(), color->getImage(), 0u };
     outLayout = VK_IMAGE_LAYOUT_GENERAL;
     return outView.view != VK_NULL_HANDLE;
+}
+
+void VulkanCommandListContext::buildAccelerationStructures(
+    const gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
+    resource::Buffer* const scratchBuffer,
+    const gp::UInt64 scratchOffset
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (scratchBuffer == nullptr) || params.isEmpty() ||
+        (dynamic_api::vkCmdBuildAccelerationStructuresKHR == nullptr))
+    {
+        return;
+    }
+
+    const gp::UInt64 scratchAlign = gp::math::max<gp::UInt64>(
+        getDevice()
+            .getOptionalExtensionProperties()
+            .accelerationStructureProps.minAccelerationStructureScratchOffsetAlignment,
+        16u
+    );
+    const auto alignUp = [scratchAlign](const gp::UInt64 v) noexcept -> gp::UInt64
+    {
+        return (v + scratchAlign - 1u) & ~(scratchAlign - 1u);
+    };
+
+    const gp::UInt64 baseScratchAddr = scratchBuffer->getDeviceAddress();
+    gp::UInt64 cursor = alignUp(baseScratchAddr + scratchOffset);
+
+    for (const resource::RayTracingGeometryBuildParams& p: params)
+    {
+        if (p.geometry == nullptr)
+        {
+            continue;
+        }
+        auto* const vkGeom = static_cast<VulkanRayTracingGeometry*>(p.geometry);
+        if (vkGeom->getHandle() == VK_NULL_HANDLE)
+        {
+            continue;
+        }
+
+        gp::Vector<VkAccelerationStructureGeometryKHR> geometries;
+        gp::Vector<gp::UInt32> maxPrimitives;
+        buildVulkanGeometryDescriptions(vkGeom->getInitializer(), geometries, maxPrimitives);
+        if (geometries.isEmpty())
+        {
+            continue;
+        }
+
+        gp::Vector<VkAccelerationStructureBuildRangeInfoKHR> ranges;
+        ranges.reserve(maxPrimitives.size());
+        for (const gp::UInt32 primCount: maxPrimitives)
+        {
+            VkAccelerationStructureBuildRangeInfoKHR r{};
+            r.primitiveCount = primCount;
+            ranges.pushBack(r);
+        }
+
+        VkAccelerationStructureBuildGeometryInfoKHR buildInfo =
+            zeroVulkanStruct<VkAccelerationStructureBuildGeometryInfoKHR>(
+                VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR
+            );
+        buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+        buildInfo.flags = translateVulkanBuildFlags(vkGeom->getInitializer().buildFlags);
+        buildInfo.mode = (p.buildMode == resource::RayTracingBuildMode::Update)
+                             ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR
+                             : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+        if (p.buildMode == resource::RayTracingBuildMode::Update)
+        {
+            const auto* const srcGeom =
+                static_cast<const VulkanRayTracingGeometry*>((p.srcGeometry != nullptr) ? p.srcGeometry : p.geometry);
+            buildInfo.srcAccelerationStructure = srcGeom->getHandle();
+        }
+        buildInfo.dstAccelerationStructure = vkGeom->getHandle();
+        buildInfo.geometryCount = static_cast<gp::UInt32>(geometries.size());
+        buildInfo.pGeometries = geometries.data();
+        buildInfo.scratchData.deviceAddress = static_cast<VkDeviceAddress>(cursor);
+
+        const VkAccelerationStructureBuildRangeInfoKHR* const pRange = ranges.data();
+        dynamic_api::vkCmdBuildAccelerationStructuresKHR(commandBuffer->getHandle(), 1u, &buildInfo, &pRange);
+
+        if ((vkGeom->getCompactionQueryPool() != VK_NULL_HANDLE) &&
+            (dynamic_api::vkCmdWriteAccelerationStructuresPropertiesKHR != nullptr))
+        {
+            VkMemoryBarrier barrier = zeroVulkanStruct<VkMemoryBarrier>(VK_STRUCTURE_TYPE_MEMORY_BARRIER);
+            barrier.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+            barrier.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+            vkCmdPipelineBarrier(
+                commandBuffer->getHandle(),
+                VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                0u,
+                1u,
+                &barrier,
+                0u,
+                nullptr,
+                0u,
+                nullptr
+            );
+            vkCmdResetQueryPool(commandBuffer->getHandle(), vkGeom->getCompactionQueryPool(), 0u, 1u);
+            const VkAccelerationStructureKHR asHandle = vkGeom->getHandle();
+            dynamic_api::vkCmdWriteAccelerationStructuresPropertiesKHR(
+                commandBuffer->getHandle(),
+                1u,
+                &asHandle,
+                VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
+                vkGeom->getCompactionQueryPool(),
+                0u
+            );
+        }
+
+        const gp::UInt64 usedScratch = (p.buildMode == resource::RayTracingBuildMode::Update)
+                                           ? vkGeom->getSizeInfo().updateScratchSize
+                                           : vkGeom->getSizeInfo().buildScratchSize;
+        cursor = alignUp(cursor + usedScratch);
+    }
+}
+
+void VulkanCommandListContext::buildRayTracingScene(
+    const resource::RayTracingSceneBuildParams& params,
+    resource::Buffer* const scratchBuffer,
+    const gp::UInt64 scratchOffset
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (params.scene == nullptr) || (scratchBuffer == nullptr) ||
+        (dynamic_api::vkCmdBuildAccelerationStructuresKHR == nullptr))
+    {
+        return;
+    }
+
+    auto* const vkScene = static_cast<VulkanRayTracingScene*>(params.scene);
+    if (vkScene->getHandle() == VK_NULL_HANDLE)
+    {
+        return;
+    }
+
+    const gp::UInt64 scratchAlign = gp::math::max<gp::UInt64>(
+        getDevice()
+            .getOptionalExtensionProperties()
+            .accelerationStructureProps.minAccelerationStructureScratchOffsetAlignment,
+        16u
+    );
+    const gp::UInt64 scratchAddr =
+        ((scratchBuffer->getDeviceAddress() + scratchOffset) + scratchAlign - 1u) & ~(scratchAlign - 1u);
+
+    VkAccelerationStructureGeometryKHR instancesGeom =
+        zeroVulkanStruct<VkAccelerationStructureGeometryKHR>(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR);
+    instancesGeom.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+    instancesGeom.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+    instancesGeom.geometry.instances.arrayOfPointers = VK_FALSE;
+    if (params.instanceBuffer != nullptr)
+    {
+        instancesGeom.geometry.instances.data.deviceAddress =
+            static_cast<VkDeviceAddress>(params.instanceBuffer->getDeviceAddress() + params.instanceBufferOffset);
+    }
+
+    VkAccelerationStructureBuildGeometryInfoKHR buildInfo =
+        zeroVulkanStruct<VkAccelerationStructureBuildGeometryInfoKHR>(
+            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR
+        );
+    buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+    buildInfo.flags = translateVulkanBuildFlags(vkScene->getInitializer().buildFlags);
+    buildInfo.mode = (params.buildMode == resource::RayTracingBuildMode::Update)
+                         ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR
+                         : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    if (params.buildMode == resource::RayTracingBuildMode::Update)
+    {
+        buildInfo.srcAccelerationStructure = vkScene->getHandle();
+    }
+    buildInfo.dstAccelerationStructure = vkScene->getHandle();
+    buildInfo.geometryCount = 1u;
+    buildInfo.pGeometries = &instancesGeom;
+    buildInfo.scratchData.deviceAddress = static_cast<VkDeviceAddress>(scratchAddr);
+
+    VkAccelerationStructureBuildRangeInfoKHR range{};
+    range.primitiveCount = params.instanceCount;
+    const VkAccelerationStructureBuildRangeInfoKHR* const pRange = &range;
+    dynamic_api::vkCmdBuildAccelerationStructuresKHR(commandBuffer->getHandle(), 1u, &buildInfo, &pRange);
+}
+
+void VulkanCommandListContext::compactAccelerationStructure(
+    resource::RayTracingGeometry* const dstCompacted, resource::RayTracingGeometry* const srcGeometry
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (dstCompacted == nullptr) || (srcGeometry == nullptr) ||
+        (dynamic_api::vkCmdCopyAccelerationStructureKHR == nullptr))
+    {
+        return;
+    }
+
+    const auto* const vkSrc = static_cast<const VulkanRayTracingGeometry*>(srcGeometry);
+    const auto* const vkDst = static_cast<const VulkanRayTracingGeometry*>(dstCompacted);
+    if ((vkSrc->getHandle() == VK_NULL_HANDLE) || (vkDst->getHandle() == VK_NULL_HANDLE))
+    {
+        return;
+    }
+
+    VkCopyAccelerationStructureInfoKHR copyInfo =
+        zeroVulkanStruct<VkCopyAccelerationStructureInfoKHR>(VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR);
+    copyInfo.src = vkSrc->getHandle();
+    copyInfo.dst = vkDst->getHandle();
+    copyInfo.mode = VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR;
+    dynamic_api::vkCmdCopyAccelerationStructureKHR(commandBuffer->getHandle(), &copyInfo);
+}
+
+void VulkanCommandListContext::setRayTracingPipelineState(
+    pipeline::RayTracingPipelineState* const pipelineState
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (pipelineState == nullptr))
+    {
+        return;
+    }
+    const auto* const vkPipe = static_cast<const VulkanRayTracingPipelineState*>(pipelineState);
+    if (vkPipe->getPipeline() == VK_NULL_HANDLE)
+    {
+        return;
+    }
+    vkCmdBindPipeline(commandBuffer->getHandle(), VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, vkPipe->getPipeline());
+    if ((m_descriptorDefaults.bindlessManager != nullptr) && m_descriptorDefaults.bindlessManager->isEnabled() &&
+        (vkPipe->getPipelineLayout() != VK_NULL_HANDLE))
+    {
+        m_descriptorDefaults.bindlessManager->bind(
+            commandBuffer->getHandle(), VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, vkPipe->getPipelineLayout()
+        );
+    }
+}
+
+void VulkanCommandListContext::traceRays(
+    pipeline::ShaderBindingTable* const sbt, const gp::UInt32 width, const gp::UInt32 height, const gp::UInt32 depth
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (sbt == nullptr) || (dynamic_api::vkCmdTraceRaysKHR == nullptr))
+    {
+        return;
+    }
+
+    const auto toVkRegion = [](const pipeline::ShaderBindingTableRegion& r) noexcept -> VkStridedDeviceAddressRegionKHR
+    {
+        return VkStridedDeviceAddressRegionKHR{ static_cast<VkDeviceAddress>(r.deviceAddress),
+                                                static_cast<VkDeviceSize>(r.stride),
+                                                static_cast<VkDeviceSize>(r.size) };
+    };
+
+    const VkStridedDeviceAddressRegionKHR rgen = toVkRegion(sbt->getRayGenRegion());
+    const VkStridedDeviceAddressRegionKHR miss = toVkRegion(sbt->getMissRegion());
+    const VkStridedDeviceAddressRegionKHR hit = toVkRegion(sbt->getHitGroupRegion());
+    const VkStridedDeviceAddressRegionKHR call = toVkRegion(sbt->getCallableRegion());
+    dynamic_api::vkCmdTraceRaysKHR(commandBuffer->getHandle(), &rgen, &miss, &hit, &call, width, height, depth);
+    recordDispatchStats();
 }
 
 }   // namespace gp::rhi::vulkan

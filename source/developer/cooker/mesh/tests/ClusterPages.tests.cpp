@@ -6,6 +6,7 @@
 #include "ClusterDagCooker.hpp"
 #include "ClusterPageCooker.hpp"
 #include "format/AssetBlobValidation.hpp"
+#include "geometry/VertexPacking.hpp"
 #include <cmath>
 #include <cstring>
 #include <gtest/gtest.h>
@@ -293,6 +294,117 @@ TEST(ClusterPagesTest, SerializesAndRoundTripsThroughGpmsClusterPagesChunk)
         const UInt8* const rangedPtr = chunkView.data() + decoded.header.pagesByteOffset + dir.byteOffset;
         ASSERT_EQ(dir.byteSize, pages.pages[p].bytes.size());
         EXPECT_EQ(std::memcmp(rangedPtr, pages.pages[p].bytes.data(), dir.byteSize), 0);
+    }
+}
+
+TEST(ClusterPagesTest, PacksFullAttributesAndRoundTripsTangentFrameAndUV0)
+{
+    gp::Vector<rendercore::VertexPosition> positions;
+    gp::Vector<UInt32> indices;
+    makeWeldedIcosphere(3u, positions, indices);   // 1,280 triangles.
+
+    const rendercore::UVScaleBias uvScaleBias =
+        rendercore::computeUVScaleBias(math::Vector2<Float32>(0.0f, 0.0f), math::Vector2<Float32>(2.0f, 3.0f));
+    gp::Vector<rendercore::VertexTangentFrame> tangentFrames;
+    gp::Vector<rendercore::VertexUV> uv0;
+    tangentFrames.reserve(positions.size());
+    uv0.reserve(positions.size());
+    for (USize i = 0u; i < positions.size(); ++i)
+    {
+        const Vec3 n = positions[i].getSafeNormal();
+        const Vec3 up = (std::abs(n.y) < 0.9f) ? Vec3(0.0f, 1.0f, 0.0f) : Vec3(1.0f, 0.0f, 0.0f);
+        const Vec3 t = up.cross(n).getSafeNormal();
+        tangentFrames.pushBack(rendercore::packTangentFrame(n, t, 1.0f));
+        const Float32 u = (n.x * 0.5f + 0.5f) * 2.0f;
+        const Float32 v = (n.y * 0.5f + 0.5f) * 3.0f;
+        uv0.pushBack(rendercore::packUV(math::Vector2<Float32>(u, v), uvScaleBias));
+    }
+
+    ClusterDagData dag{};
+    ASSERT_TRUE(buildClusterDag(
+        gp::ConstVectorView<rendercore::VertexPosition>(positions.data(), positions.size()),
+        gp::ConstVectorView<UInt32>(indices.data(), indices.size()),
+        gp::ConstVectorView<UInt32>{},
+        ClusterDagCookSettings{},
+        dag
+    ));
+
+    gp::Vector<rendercore::UVScaleBias> clusterUvScaleBias;
+    clusterUvScaleBias.resize(dag.clusters.size(), uvScaleBias);
+
+    ClusterPageAttributeStreams attrStreams{};
+    attrStreams.tangentFrames =
+        gp::ConstVectorView<rendercore::VertexTangentFrame>(tangentFrames.data(), tangentFrames.size());
+    attrStreams.uv0 = gp::ConstVectorView<rendercore::VertexUV>(uv0.data(), uv0.size());
+    attrStreams.clusterUvScaleBias =
+        gp::ConstVectorView<rendercore::UVScaleBias>(clusterUvScaleBias.data(), clusterUvScaleBias.size());
+
+    ClusterPageCookSettings settings{};
+    settings.maxPageBytes = 8u * 1024u;
+    ClusterPagesData pages{};
+    ASSERT_TRUE(buildClusterPages(
+        dag,
+        gp::ConstVectorView<rendercore::VertexPosition>(positions.data(), positions.size()),
+        attrStreams,
+        settings,
+        pages
+    ));
+    ASSERT_TRUE(validateClusterPages(pages, dag));
+    EXPECT_GT(pages.header.pageCount, 1u);
+
+    for (UInt32 p = 0u; p < pages.header.pageCount; ++p)
+    {
+        const rendercore::ClusterPageHeader& hdr = pages.pages[p].header;
+        EXPECT_LE(hdr.payloadBytes, settings.maxPageBytes);
+        EXPECT_NE(hdr.flags & rendercore::ClusterPageFlags::HasAttributes, rendercore::ClusterPageFlags::None);
+        EXPECT_GT(hdr.uvScaleBiasTableOffset, 0u);
+        EXPECT_GT(hdr.tangentStreamOffset, 0u);
+        EXPECT_GT(hdr.uv0StreamOffset, 0u);
+    }
+
+    // Verify root cluster attributes decode identically to source vertex streams.
+    const UInt32 rootClusterIdx = dag.groups[dag.header.rootGroupIndex].firstCluster;
+    const rendercore::ClusterPageFixupEntry& rootFixup = pages.fixups[rootClusterIdx];
+    const ClusterPageBlob& rootPage = pages.pages[rootFixup.pageIndex];
+    const rendercore::ClusterPageHeader& rootHdr = rootPage.header;
+
+    rendercore::Meshlet rootMeshlet{};
+    std::memcpy(
+        &rootMeshlet,
+        rootPage.bytes.data() + rootHdr.clusterTableOffset + rootFixup.localClusterIndex * sizeof(rendercore::Meshlet),
+        sizeof(rootMeshlet)
+    );
+    rendercore::UVScaleBias decodedUvSb{};
+    std::memcpy(
+        &decodedUvSb,
+        rootPage.bytes.data() + rootHdr.uvScaleBiasTableOffset +
+            rootFixup.localClusterIndex * sizeof(rendercore::UVScaleBias),
+        sizeof(decodedUvSb)
+    );
+    EXPECT_FLOAT_EQ(decodedUvSb.scaleU, uvScaleBias.scaleU);
+    EXPECT_FLOAT_EQ(decodedUvSb.scaleV, uvScaleBias.scaleV);
+    EXPECT_FLOAT_EQ(decodedUvSb.biasU, uvScaleBias.biasU);
+    EXPECT_FLOAT_EQ(decodedUvSb.biasV, uvScaleBias.biasV);
+
+    for (UInt32 v = 0u; v < rootMeshlet.vertexCount; ++v)
+    {
+        const UInt32 srcVert = dag.clusterVertices[dag.clusters[rootClusterIdx].vertexOffset + v];
+        rendercore::VertexTangentFrame pageTf{};
+        std::memcpy(
+            &pageTf,
+            rootPage.bytes.data() + rootHdr.tangentStreamOffset +
+                (rootMeshlet.vertexOffset + v) * sizeof(rendercore::VertexTangentFrame),
+            sizeof(pageTf)
+        );
+        rendercore::VertexUV pageUv{};
+        std::memcpy(
+            &pageUv,
+            rootPage.bytes.data() + rootHdr.uv0StreamOffset +
+                (rootMeshlet.vertexOffset + v) * sizeof(rendercore::VertexUV),
+            sizeof(pageUv)
+        );
+        EXPECT_EQ(std::memcmp(&pageTf, &tangentFrames[srcVert], sizeof(pageTf)), 0);
+        EXPECT_EQ(std::memcmp(&pageUv, &uv0[srcVert], sizeof(pageUv)), 0);
     }
 }
 

@@ -11,6 +11,7 @@
 #include "geometry/MeshLayout.hpp"
 #include "Renderer.hpp"
 #include "resources/BindlessTable.hpp"
+#include "resources/GeometryPagePool.hpp"
 #include "resources/GeometryPool.hpp"
 #include "resources/GpuUploader.hpp"
 #include "resources/MaterialDesc.hpp"
@@ -22,6 +23,11 @@
 
 namespace gp::renderer
 {
+
+class PageStreamingManager;
+
+/// @brief Sentinel BVH node index indicating that a mesh has no uploaded Cluster DAG.
+inline constexpr UInt32 kInvalidDagNodeIndex = 0xFFFFFFFFu;
 
 /// @brief A mesh resident in the `GeometryPool`, plus the tables draws read on the CPU.
 struct GpuMesh
@@ -38,8 +44,32 @@ struct GpuMesh
     /// @brief Sections of every LOD.
     gp::Vector<rendercore::MeshSection> sections{};
 
+    /// @brief Global index of the root `ClusterHierarchyNode` in `GeometryArena::ClusterNode`, or
+    /// `kInvalidDagNodeIndex`.
+    UInt32 dagRootNodeIndex{ kInvalidDagNodeIndex };
+
+    /// @brief Number of `ClusterHierarchyNode` entries allocated for this mesh's Cluster DAG.
+    UInt32 dagNodeCount{ 0u };
+
+    /// @brief Number of `ClusterGroup` entries allocated for this mesh's Cluster DAG.
+    UInt32 dagGroupCount{ 0u };
+
+    /// @brief Global first cluster index in `GeometryArena::Meshlet` / `MeshletBounds` / `ClusterSourceGroup`.
+    UInt32 dagClusterOffset{ rendercore::kInvalidStreamOffset };
+
+    /// @brief Number of DAG clusters across all levels allocated for this mesh.
+    UInt32 dagClusterCount{ 0u };
+
     /// @brief True once GPU buffers are uploaded and retired; false while placeholder or upload is in flight.
     bool ready{ true };
+
+    /// @brief Reports whether this mesh has a resident Cluster DAG ready for continuous LOD traversal.
+    /// @return True when root node, node count, and group count are all valid.
+    [[nodiscard]] bool hasClusterDag() const noexcept
+    {
+        return dagRootNodeIndex != kInvalidDagNodeIndex && dagNodeCount > 0u && dagGroupCount > 0u &&
+               dagClusterCount > 0u;
+    }
 };
 
 /// @brief Sentinel mip index indicating that no mip of a texture is resident on the GPU yet.
@@ -275,6 +305,23 @@ public:
     /// @return The pool.
     [[nodiscard]] const GeometryPool& getGeometryPool() const noexcept;
 
+    /// @brief Returns the virtual geometry page pool (`GeometryPagePool`) storing resident `<= 128 KiB` cluster pages.
+    /// @return Mutable reference to the page pool.
+    [[nodiscard]] GeometryPagePool& getPagePool() noexcept;
+
+    /// @brief Returns the virtual geometry page pool (`GeometryPagePool`) for read-only pass binding.
+    /// @return Const reference to the page pool.
+    [[nodiscard]] const GeometryPagePool& getPagePool() const noexcept;
+
+    /// @brief Registers a non-owning `PageStreamingManager` (owned by `RenderAssetBridge`) so render passes can bind
+    ///        its active GPU feedback ring buffer. Pass `nullptr` before destroying the manager.
+    /// @param[in] manager Active streaming manager, or `nullptr`.
+    void setPageStreamingManager(PageStreamingManager* const manager) noexcept;
+
+    /// @brief Returns the registered `PageStreamingManager`, or `nullptr` if virtual page streaming is not active.
+    /// @return Non-owning pointer to the active streaming manager.
+    [[nodiscard]] PageStreamingManager* getPageStreamingManager() const noexcept;
+
     /// @brief Returns the number of released resources still waiting for the frames in flight.
     /// @return Pending release count.
     [[nodiscard]] UInt32 getPendingReleaseCount() const noexcept;
@@ -307,6 +354,8 @@ private:
     [[nodiscard]] bool isFallbackTexture(const TextureHandle handle) const noexcept;
 
     GeometryPool m_geometryPool;
+    GeometryPagePool m_pagePool{};
+    PageStreamingManager* m_pageStreamingManager{ nullptr };
     BindlessTable m_bindlessTable{};
     gp::SlotMap<GpuMesh, MeshTag> m_meshes{};
     gp::SlotMap<GpuTexture, TextureTag> m_textures{};

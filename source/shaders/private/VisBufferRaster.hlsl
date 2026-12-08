@@ -8,6 +8,9 @@
 // Writes a packed 32-bit `R32_UINT` visibility ID `(visibleClusterSlot + 1, triangleId)` alongside Reverse-Z
 // `D32_Float` depth for both opaque and alpha-masked clusters (skipping tangent-frame fetches).
 
+#if defined(GP_VISBUFFER_UNIFIED_64)
+#define GP_VISBUFFER_ENABLE_INT64
+#endif
 #include "GpuScene.hlsli"
 #include "VisibilityBuffer.hlsli"
 
@@ -28,10 +31,16 @@ struct VisibleCluster
 };
 
 float4x4 uViewProj;
+#if defined(GP_VISBUFFER_UNIFIED_64)
+uint4 uTargetSize;   // x: width, y: height, zw: unused.
+#endif
 
 // Pixel stage resources (bindings 1-2 -> pixel resource indices 0-1, matching `DepthPrePass.hlsl` / `GBuffer.hlsl`).
 [[vk::binding(1)]] StructuredBuffer<GpuMaterial> gMaterialTable;
 [[vk::binding(2)]] SamplerState gMaterialSampler;
+#if defined(GP_VISBUFFER_UNIFIED_64)
+[[vk::binding(15)]] RWStructuredBuffer<uint64_t> gUnifiedVisBuffer64;
+#endif
 [[vk::binding(1, 5)]] Texture2D gBindlessTextures[];
 
 // Vertex / mesh stage resources (bindings 3-11 -> vertex/mesh resource indices 1-9 after `$Globals` at index 0).
@@ -44,6 +53,9 @@ float4x4 uViewProj;
 [[vk::binding(9)]] ByteAddressBuffer gMeshletTriangles;
 [[vk::binding(10)]] StructuredBuffer<VisibleCluster> gVisibleClusters;
 [[vk::binding(11)]] StructuredBuffer<DrawIndirectArgs> gDrawClusterArgs;
+[[vk::binding(12)]] ByteAddressBuffer gGeometryPagePool;
+[[vk::binding(13)]] StructuredBuffer<ClusterPageFixupEntry> gClusterPageFixups;
+[[vk::binding(14)]] StructuredBuffer<PageResidencyEntry> gPageResidencyTable;
 
 uint loadMeshletTriangleByte(uint byteOffset)
 {
@@ -85,23 +97,44 @@ struct VisMSPrimitive
 VisVSOutput mainVS(VisVSInput input)
 {
     const VisibleCluster vc = gVisibleClusters[input.clusterSlot];
-    const SceneInstanceData instance = gInstanceData[vc.instanceIndex];
     const PackedTransform3x4 worldFromLocal = gWorldFromLocal[vc.instanceIndex];
-    const Meshlet m = gMeshlets[vc.meshletIndex];
-
     const uint triIndex = input.vertexId / 3u;
     const uint corner = input.vertexId - triIndex * 3u;
-    const uint localVert = loadMeshletTriangleByte(instance.meshletRange.w + m.triangleOffset + triIndex * 3u + corner);
-    const uint meshLocalVertexId = gMeshletVertices.Load((instance.meshletRange.z + m.vertexOffset + localVert) * 4u);
 
-    const uint4 streams = instance.vertexOffsets;
-    const float3 position = loadVertexPosition(gVertexPositions, streams.x + meshLocalVertexId);
+    float3 position;
+    float2 uv;
+    if ((vc.flags & GP_VISIBLE_CLUSTER_FLAG_PAGED) != 0u)
+    {
+        const ClusterPageFixupEntry fixup = gClusterPageFixups[vc.meshletIndex];
+        const PageResidencyEntry res = gPageResidencyTable[fixup.pageIndex];
+        const uint pageBase = res.byteOffset;
+        const ClusterPageHeader hdr = loadClusterPageHeader(gGeometryPagePool, pageBase);
+        const Meshlet m = loadPageMeshlet(gGeometryPagePool, pageBase, hdr, fixup.localClusterIndex);
+        const ClusterPositionQuantization quant =
+            loadPageQuantization(gGeometryPagePool, pageBase, hdr, fixup.localClusterIndex);
+        const float4 uvScaleBias = loadPageUvScaleBias(gGeometryPagePool, pageBase, hdr, fixup.localClusterIndex);
+        const uint localVert =
+            loadPageTriangleByte(gGeometryPagePool, pageBase, hdr, m.triangleOffset + triIndex * 3u + corner);
+        const uint pageVert = m.vertexOffset + localVert;
+        position = loadPageVertexPosition(gGeometryPagePool, pageBase, hdr, quant, pageVert);
+        uv = loadPageVertexUV0(gGeometryPagePool, pageBase, hdr, pageVert, uvScaleBias);
+    }
+    else
+    {
+        const SceneInstanceData instance = gInstanceData[vc.instanceIndex];
+        const Meshlet m = gMeshlets[vc.meshletIndex];
+        const uint localVert = loadMeshletTriangleByte(instance.meshletRange.w + m.triangleOffset + triIndex * 3u + corner);
+        const uint meshLocalVertexId = gMeshletVertices.Load((instance.meshletRange.z + m.vertexOffset + localVert) * 4u);
+        const uint4 streams = instance.vertexOffsets;
+        position = loadVertexPosition(gVertexPositions, streams.x + meshLocalVertexId);
+        uv = loadVertexUV(gVertexUV0, streams.z + meshLocalVertexId, instance.uv0ScaleBias);
+    }
 
     VisVSOutput output;
     // `precise`: matches `ClusterGeometry.hlsl` and `ClusterVelocity.hlsl` bit-for-bit for `Equal` depth testing.
     precise const float4 worldPosition = float4(transformPoint(worldFromLocal, position), 1.0f);
     output.position = mul(uViewProj, worldPosition);
-    output.uv = loadVertexUV(gVertexUV0, streams.z + meshLocalVertexId, instance.uv0ScaleBias);
+    output.uv = uv;
     output.materialIndex = vc.materialIndex;
     output.visId = packVisBufferId(input.clusterSlot, triIndex);
     return output;
@@ -119,8 +152,52 @@ void mainMS(
 {
     const uint clusterSlot = gDrawClusterArgs[groupId.x].startInstanceLocation;
     const VisibleCluster vc = gVisibleClusters[clusterSlot];
-    const SceneInstanceData instance = gInstanceData[vc.instanceIndex];
     const PackedTransform3x4 worldFromLocal = gWorldFromLocal[vc.instanceIndex];
+
+    if ((vc.flags & GP_VISIBLE_CLUSTER_FLAG_PAGED) != 0u)
+    {
+        const ClusterPageFixupEntry fixup = gClusterPageFixups[vc.meshletIndex];
+        const PageResidencyEntry res = gPageResidencyTable[fixup.pageIndex];
+        const uint pageBase = res.byteOffset;
+        const ClusterPageHeader hdr = loadClusterPageHeader(gGeometryPagePool, pageBase);
+        const Meshlet m = loadPageMeshlet(gGeometryPagePool, pageBase, hdr, fixup.localClusterIndex);
+        const ClusterPositionQuantization quant =
+            loadPageQuantization(gGeometryPagePool, pageBase, hdr, fixup.localClusterIndex);
+        const float4 uvScaleBias = loadPageUvScaleBias(gGeometryPagePool, pageBase, hdr, fixup.localClusterIndex);
+
+        const uint vertCount = getMeshletVertexCount(m);
+        const uint triCount = getMeshletTriangleCount(m);
+        SetMeshOutputCounts(vertCount, triCount);
+
+        if (gtid.x < vertCount)
+        {
+            const uint pageVert = m.vertexOffset + gtid.x;
+            const float3 position = loadPageVertexPosition(gGeometryPagePool, pageBase, hdr, quant, pageVert);
+
+            VisMSVertex v;
+            precise const float4 worldPosition = float4(transformPoint(worldFromLocal, position), 1.0f);
+            v.position = mul(uViewProj, worldPosition);
+            v.uv = loadPageVertexUV0(gGeometryPagePool, pageBase, hdr, pageVert, uvScaleBias);
+            v.materialIndex = vc.materialIndex;
+            outVerts[gtid.x] = v;
+        }
+
+        for (uint t = gtid.x; t < triCount; t += 64u)
+        {
+            const uint baseByte = m.triangleOffset + t * 3u;
+            const uint i0 = loadPageTriangleByte(gGeometryPagePool, pageBase, hdr, baseByte + 0u);
+            const uint i1 = loadPageTriangleByte(gGeometryPagePool, pageBase, hdr, baseByte + 1u);
+            const uint i2 = loadPageTriangleByte(gGeometryPagePool, pageBase, hdr, baseByte + 2u);
+            outTris[t] = uint3(i0, i1, i2);
+
+            VisMSPrimitive prim;
+            prim.visId = packVisBufferId(clusterSlot, t);
+            outPrims[t] = prim;
+        }
+        return;
+    }
+
+    const SceneInstanceData instance = gInstanceData[vc.instanceIndex];
     const Meshlet m = gMeshlets[vc.meshletIndex];
 
     const uint vertCount = getMeshletVertexCount(m);
@@ -176,3 +253,31 @@ uint mainPSMesh(VisMSVertex vertex, uint visId : SV_PrimitiveID) : SV_Target0
 {
     return shadeVisBuffer(vertex.uv, vertex.materialIndex, visId);
 }
+
+#if defined(GP_VISBUFFER_UNIFIED_64)
+/// Unified 64-bit atomic HW+SW Visibility Buffer pixel shader (`NG-403`): writes
+/// `((uint64_t)asuint(depth) << 32) | visId` directly into the shared `gUnifiedVisBuffer64` buffer via lock-free
+/// `InterlockedMax`, allowing HW and SW rasterizers to share one depth/visibility buffer without a separate
+/// `VisBufferMerge` pass.
+void mainPSUnified(VisVSOutput input)
+{
+    const uint visId = shadeVisBuffer(input.uv, input.materialIndex, input.visId);
+    const uint2 coord = uint2(input.position.xy);
+    if (coord.x < uTargetSize.x && coord.y < uTargetSize.y && input.position.z > 0.0f && input.position.z <= 1.0f)
+    {
+        const uint64_t packed64 = packVisBuffer64(asuint(input.position.z), visId);
+        InterlockedMax(gUnifiedVisBuffer64[coord.y * uTargetSize.x + coord.x], packed64);
+    }
+}
+
+void mainPSMeshUnified(VisMSVertex vertex, uint visId : SV_PrimitiveID)
+{
+    const uint resolvedVisId = shadeVisBuffer(vertex.uv, vertex.materialIndex, visId);
+    const uint2 coord = uint2(vertex.position.xy);
+    if (coord.x < uTargetSize.x && coord.y < uTargetSize.y && vertex.position.z > 0.0f && vertex.position.z <= 1.0f)
+    {
+        const uint64_t packed64 = packVisBuffer64(asuint(vertex.position.z), resolvedVisId);
+        InterlockedMax(gUnifiedVisBuffer64[coord.y * uTargetSize.x + coord.x], packed64);
+    }
+}
+#endif
