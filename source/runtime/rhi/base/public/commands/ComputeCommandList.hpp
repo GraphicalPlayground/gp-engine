@@ -15,6 +15,8 @@
 #include "CoreMinimal.hpp"
 #include "maths/vector/Vector4.hpp"
 #include "pipeline/PipelineForward.hpp"
+#include "pipeline/RayTracingPipelineState.hpp"
+#include "resources/RayTracingAccelerationStructure.hpp"
 #include "RHIBase.hpp"
 #include "shaders/ShaderForward.hpp"
 #include "shaders/ShaderParameters.hpp"
@@ -223,6 +225,46 @@ public:
     /// @brief Ends UAV overlap for an explicit list of `uavs` on the active pipeline.
     /// @param[in] uavs Span of UAVs exiting overlap mode.
     void endUAVOverlap(gp::ConstVectorView<view::UnorderedAccessView*> uavs) noexcept;
+
+    /// @brief Builds or refits one or more bottom-level acceleration structures (BLAS).
+    /// @param[in] params Per-BLAS build/update descriptors.
+    /// @param[in] scratchBuffer Scratch buffer (`BufferUsageFlags::RayTracingScratch`).
+    /// @param[in] scratchOffset Starting byte offset into `scratchBuffer`.
+    void buildAccelerationStructures(
+        gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
+        resource::Buffer* scratchBuffer,
+        gp::UInt64 scratchOffset = 0u
+    ) noexcept;
+
+    /// @brief Builds or refits a top-level acceleration structure (TLAS).
+    /// @param[in] params TLAS target, instance buffer, count, and build mode.
+    /// @param[in] scratchBuffer Scratch buffer (`BufferUsageFlags::RayTracingScratch`).
+    /// @param[in] scratchOffset Starting byte offset into `scratchBuffer`.
+    void buildRayTracingScene(
+        const resource::RayTracingSceneBuildParams& params,
+        resource::Buffer* scratchBuffer,
+        gp::UInt64 scratchOffset = 0u
+    ) noexcept;
+
+    /// @brief Compacts a previously built BLAS into a tighter destination BLAS.
+    /// @param[in] dstCompacted Destination compacted BLAS.
+    /// @param[in] srcGeometry Source BLAS built with `RayTracingBuildFlags::AllowCompaction`.
+    void compactAccelerationStructure(
+        resource::RayTracingGeometry* dstCompacted, resource::RayTracingGeometry* srcGeometry
+    ) noexcept;
+
+    /// @brief Binds a hardware ray-tracing pipeline state object for subsequent `traceRays()` calls.
+    /// @param[in] pipelineState Target ray-tracing PSO.
+    void setRayTracingPipelineState(pipeline::RayTracingPipelineState* pipelineState) noexcept;
+
+    /// @brief Launches a 3D grid of hardware rays using the bound ray-tracing pipeline and `sbt`.
+    /// @param[in] sbt Shader Binding Table.
+    /// @param[in] width Launch grid width.
+    /// @param[in] height Launch grid height.
+    /// @param[in] depth Launch grid depth.
+    void traceRays(
+        pipeline::ShaderBindingTable* sbt, gp::UInt32 width, gp::UInt32 height, gp::UInt32 depth = 1u
+    ) noexcept;
 };
 
 static_assert(

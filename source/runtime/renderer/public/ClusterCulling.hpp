@@ -30,13 +30,20 @@ inline constexpr UInt32 kClusterCullCountSlotCount = 6u;
 /// @brief Number of `UInt32` atomic counters in `ClusterCullStats`.
 inline constexpr UInt32 kClusterCullStatsCounterCount = 8u;
 
-/// @brief Number of `UInt32` entries in `SwRasterIndirectArgs` (`{ swClusterCount, 1, 1 }`, 12 bytes) for
-///        `dispatchIndirectComputeShader` (`RND-1101` / `RND-1102`).
-inline constexpr UInt32 kSwClusterIndirectArgsUintCount = 3u;
+/// @brief Number of `UInt32` entries in `SwRasterIndirectArgs` (`{ pass1Count, 1, 1, pass2Count, 1, 1 }`, 24 bytes)
+///        for `dispatchIndirectComputeShader` at byte offsets `0` (Pass 1) and `12` (Pass 2) (`RND-1101` / `NG-402`).
+inline constexpr UInt32 kSwClusterIndirectArgsUintCount = 6u;
+
+/// @brief Byte offset of Pass 2 disoccluded SW cluster indirect dispatch args inside `SwRasterIndirectArgs`.
+inline constexpr UInt32 kSwClusterPass2IndirectByteOffset = 3u * static_cast<UInt32>(sizeof(UInt32));
 
 /// @brief Runtime routing bit stored in the high 16 bits of `VisibleCluster::flags` when a cluster is classified for
 ///        compute software rasterization (`RND-1101`). Low 16 bits hold `rendercore::MeshletFlags`.
 inline constexpr UInt32 kVisibleClusterFlagSwRaster = 1u << 16u;
+
+/// @brief Runtime bit stored in `VisibleCluster::flags` when a cluster's geometry and attributes are resident in
+///        `GeometryPagePool` and can be decoded directly from the paged byte buffer (`NG-305`).
+inline constexpr UInt32 kVisibleClusterFlagPaged = 1u << 17u;
 
 /// @brief Default maximum estimated projected triangle edge length (in pixels) routed to compute software
 /// rasterization.
@@ -58,6 +65,8 @@ enum class ClusterCullFlags : UInt32
     Subpixel = 1u << 3u,     ///< Reject clusters whose projected screen footprint covers no pixel center.
     SplitSwRaster =
         1u << 4u,   ///< Route SW-classified clusters exclusively to `gSwClusterIndices` (omit from HW draw args).
+    PageStreaming =
+        1u << 5u,   ///< Enforce `GeometryPagePool` residency checks, emit feedback, and fall back to resident parents.
     All = Frustum | NormalCone | HZB | Subpixel
 };
 

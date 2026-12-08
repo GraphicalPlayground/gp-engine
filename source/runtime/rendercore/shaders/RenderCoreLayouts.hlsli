@@ -457,8 +457,27 @@ PackedTransform3x4 loadPackedTransformBda(uint64_t transformBufferAddress, uint 
 #define GP_CLUSTER_PAGE_INVALID_INDEX 0xFFFFFFFFu
 #define GP_CLUSTER_PAGE_FLAG_ROOT (1u << 0u)
 #define GP_CLUSTER_PAGE_FLAG_STREAMING (1u << 1u)
+#define GP_CLUSTER_PAGE_FLAG_HAS_ATTRIBUTES (1u << 2u)
 
-/// Mirrors `gp::rendercore::ClusterPageHeader` (48 bytes).
+#define GP_PAGE_RESIDENCY_INVALID_SLOT 0xFFFFFFFFu
+#define GP_PAGE_RESIDENCY_FLAG_NONE 0u
+#define GP_PAGE_RESIDENCY_FLAG_RESIDENT (1u << 0u)
+#define GP_PAGE_RESIDENCY_FLAG_PINNED (1u << 1u)
+#define GP_PAGE_RESIDENCY_FLAG_PENDING_UPLOAD (1u << 2u)
+
+#define GP_VISIBLE_CLUSTER_FLAG_SW_RASTER (1u << 16u)
+#define GP_VISIBLE_CLUSTER_FLAG_PAGED (1u << 17u)
+
+/// Mirrors `gp::renderer::PageResidencyEntry` (16 bytes, one `uint4` load per virtual page).
+struct PageResidencyEntry
+{
+    uint physicalSlot;
+    uint byteOffset;
+    uint byteSize;
+    uint flags;
+};
+
+/// Mirrors `gp::rendercore::ClusterPageHeader` (64 bytes, four `uint4` loads).
 struct ClusterPageHeader
 {
     uint pageIndex;
@@ -472,7 +491,11 @@ struct ClusterPageHeader
     uint triangleStreamOffset;
     uint payloadBytes;
     uint flags;
-    uint reserved;
+    uint uvScaleBiasTableOffset;
+    uint tangentStreamOffset;
+    uint uv0StreamOffset;
+    uint reserved0;
+    uint reserved1;
 };
 
 /// Mirrors `gp::rendercore::ClusterPageDirectoryEntry` (32 bytes).
@@ -510,13 +533,13 @@ struct ClusterPagesChunkHeader
     uint pagesByteOffset;
 };
 
-#if defined(__spirv__)
-/// Loads a `ClusterPageHeader` (48 B) from the start of a resident page via Buffer Device Address.
-ClusterPageHeader loadClusterPageHeaderBda(uint64_t pageBaseAddress)
+/// Loads a `ClusterPageHeader` (64 B) from a `ByteAddressBuffer` page pool at `pageByteOffset`.
+ClusterPageHeader loadClusterPageHeader(ByteAddressBuffer pagePool, uint pageByteOffset)
 {
-    const uint4 w0 = bdaLoadUint4(pageBaseAddress);
-    const uint4 w1 = bdaLoadUint4(bdaOffset(pageBaseAddress, uint64_t(16)));
-    const uint4 w2 = bdaLoadUint4(bdaOffset(pageBaseAddress, uint64_t(32)));
+    const uint4 w0 = pagePool.Load4(pageByteOffset);
+    const uint4 w1 = pagePool.Load4(pageByteOffset + 16u);
+    const uint4 w2 = pagePool.Load4(pageByteOffset + 32u);
+    const uint4 w3 = pagePool.Load4(pageByteOffset + 48u);
     ClusterPageHeader result;
     result.pageIndex = w0.x;
     result.clusterCount = w0.y;
@@ -529,7 +552,124 @@ ClusterPageHeader loadClusterPageHeaderBda(uint64_t pageBaseAddress)
     result.triangleStreamOffset = w2.x;
     result.payloadBytes = w2.y;
     result.flags = w2.z;
-    result.reserved = w2.w;
+    result.uvScaleBiasTableOffset = w2.w;
+    result.tangentStreamOffset = w3.x;
+    result.uv0StreamOffset = w3.y;
+    result.reserved0 = w3.z;
+    result.reserved1 = w3.w;
+    return result;
+}
+
+/// Loads a page-local `Meshlet` (16 B) from `pagePool`.
+Meshlet loadPageMeshlet(ByteAddressBuffer pagePool, uint pageByteOffset, ClusterPageHeader hdr, uint localClusterIdx)
+{
+    const uint4 raw = pagePool.Load4(pageByteOffset + hdr.clusterTableOffset + localClusterIdx * 16u);
+    Meshlet m;
+    m.vertexOffset = raw.x;
+    m.triangleOffset = raw.y;
+    m.countsAndFlags = raw.z;
+    m.materialSlot = raw.w;
+    return m;
+}
+
+/// Loads a page-local `ClusterPositionQuantization` (16 B) from `pagePool`.
+ClusterPositionQuantization loadPageQuantization(
+    ByteAddressBuffer pagePool, uint pageByteOffset, ClusterPageHeader hdr, uint localClusterIdx
+)
+{
+    const float4 raw = asfloat(pagePool.Load4(pageByteOffset + hdr.quantTableOffset + localClusterIdx * 16u));
+    ClusterPositionQuantization q;
+    q.origin = raw.xyz;
+    q.stepSize = raw.w;
+    return q;
+}
+
+/// Loads a page-local `UVScaleBias` (16 B) from `pagePool` (returns identity `(1, 1, 0, 0)` if absent).
+float4 loadPageUvScaleBias(ByteAddressBuffer pagePool, uint pageByteOffset, ClusterPageHeader hdr, uint localClusterIdx)
+{
+    if ((hdr.flags & GP_CLUSTER_PAGE_FLAG_HAS_ATTRIBUTES) == 0u || hdr.uvScaleBiasTableOffset == 0u)
+    {
+        return float4(1.0f, 1.0f, 0.0f, 0.0f);
+    }
+    return asfloat(pagePool.Load4(pageByteOffset + hdr.uvScaleBiasTableOffset + localClusterIdx * 16u));
+}
+
+/// Loads and decodes a page-local quantized vertex position from `pagePool`.
+float3 loadPageVertexPosition(
+    ByteAddressBuffer pagePool,
+    uint pageByteOffset,
+    ClusterPageHeader hdr,
+    ClusterPositionQuantization quant,
+    uint pageVertexIndex
+)
+{
+    const uint packed = pagePool.Load(pageByteOffset + hdr.positionStreamOffset + pageVertexIndex * 4u);
+    return decodeQuantizedClusterPosition(packed, quant);
+}
+
+/// Loads and decodes a page-local `VertexTangentFrame` from `pagePool`.
+TangentFrame loadPageVertexTangentFrame(
+    ByteAddressBuffer pagePool, uint pageByteOffset, ClusterPageHeader hdr, uint pageVertexIndex
+)
+{
+    if ((hdr.flags & GP_CLUSTER_PAGE_FLAG_HAS_ATTRIBUTES) == 0u || hdr.tangentStreamOffset == 0u)
+    {
+        TangentFrame fallback;
+        fallback.normal = float3(0.0f, 1.0f, 0.0f);
+        fallback.tangent = float3(1.0f, 0.0f, 0.0f);
+        fallback.bitangentSign = 1.0f;
+        return fallback;
+    }
+    const uint2 packed = pagePool.Load2(pageByteOffset + hdr.tangentStreamOffset + pageVertexIndex * 8u);
+    return decodeTangentFrame(packed);
+}
+
+/// Loads and decodes a page-local `VertexUV` from `pagePool`.
+float2 loadPageVertexUV0(
+    ByteAddressBuffer pagePool, uint pageByteOffset, ClusterPageHeader hdr, uint pageVertexIndex, float4 uvScaleBias
+)
+{
+    if ((hdr.flags & GP_CLUSTER_PAGE_FLAG_HAS_ATTRIBUTES) == 0u || hdr.uv0StreamOffset == 0u)
+    {
+        return float2(0.0f, 0.0f);
+    }
+    const uint packed = pagePool.Load(pageByteOffset + hdr.uv0StreamOffset + pageVertexIndex * 4u);
+    return decodeUV(packed, uvScaleBias);
+}
+
+/// Loads a single byte from a page's local triangle stream in `pagePool`.
+uint loadPageTriangleByte(ByteAddressBuffer pagePool, uint pageByteOffset, ClusterPageHeader hdr, uint localTriByteOffset)
+{
+    const uint byteAddr = pageByteOffset + hdr.triangleStreamOffset + localTriByteOffset;
+    const uint word = pagePool.Load(byteAddr & ~3u);
+    return (word >> ((byteAddr & 3u) * 8u)) & 0xFFu;
+}
+
+#if defined(__spirv__)
+/// Loads a `ClusterPageHeader` (64 B) from the start of a resident page via Buffer Device Address.
+ClusterPageHeader loadClusterPageHeaderBda(uint64_t pageBaseAddress)
+{
+    const uint4 w0 = bdaLoadUint4(pageBaseAddress);
+    const uint4 w1 = bdaLoadUint4(bdaOffset(pageBaseAddress, uint64_t(16)));
+    const uint4 w2 = bdaLoadUint4(bdaOffset(pageBaseAddress, uint64_t(32)));
+    const uint4 w3 = bdaLoadUint4(bdaOffset(pageBaseAddress, uint64_t(48)));
+    ClusterPageHeader result;
+    result.pageIndex = w0.x;
+    result.clusterCount = w0.y;
+    result.vertexCount = w0.z;
+    result.triangleBytes = w0.w;
+    result.clusterTableOffset = w1.x;
+    result.boundsTableOffset = w1.y;
+    result.quantTableOffset = w1.z;
+    result.positionStreamOffset = w1.w;
+    result.triangleStreamOffset = w2.x;
+    result.payloadBytes = w2.y;
+    result.flags = w2.z;
+    result.uvScaleBiasTableOffset = w2.w;
+    result.tangentStreamOffset = w3.x;
+    result.uv0StreamOffset = w3.y;
+    result.reserved0 = w3.z;
+    result.reserved1 = w3.w;
     return result;
 }
 #endif

@@ -7,6 +7,7 @@
 #include "console/ConsoleForward.hpp"
 #include "console/ImGuiConsole.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
+#include "EcsTypes.hpp"
 #include "HALForward.hpp"
 #include "ImGuiLayer.hpp"
 #include "maths/color/Color.hpp"
@@ -28,9 +29,19 @@ class Texture;
 namespace gp::renderer
 {
 
+class GpuResourceManager;
+struct ClusterDagLiveStats;
 struct DeferredRendererSettings;
+struct GpuSceneLodStats;
 
 }   // namespace gp::renderer
+
+namespace gp::ecs
+{
+
+class World;
+
+}   // namespace gp::ecs
 
 namespace gp::engine
 {
@@ -77,6 +88,18 @@ struct EditorUIFrame
 
     /// @brief Live asynchronous asset streaming statistics, or `nullptr` when streaming is inactive.
     const gp::engine::RenderAssetStreamingStats* streamingStats{ nullptr };
+
+    /// @brief Live ECS world shown in the Outliner and edited by the Details panel (may be `nullptr`).
+    gp::ecs::World* world{ nullptr };
+
+    /// @brief GPU resource manager used by Details to inspect selected mesh metadata (may be `nullptr`).
+    const gp::renderer::GpuResourceManager* resources{ nullptr };
+
+    /// @brief Live Virtualized Geometry LOD selection telemetry (may be `nullptr`).
+    const gp::renderer::GpuSceneLodStats* lodStats{ nullptr };
+
+    /// @brief Live continuous Cluster DAG GPU traversal telemetry (may be `nullptr`).
+    const gp::renderer::ClusterDagLiveStats* dagStats{ nullptr };
 };
 
 /// @brief Editor shell UI: Dear ImGui layer, drop-down console, menu bar, status bar, Scene and Statistics panels.
@@ -188,16 +211,25 @@ private:
     /// @param[in] dockspaceId ID of the viewport dockspace.
     void buildDefaultDockLayout(gp::UInt32 dockspaceId) noexcept;
 
-    /// @brief Draws the Outliner panel: searchable scene hierarchy with a type column.
-    void drawOutlinerPanel() noexcept;
+    /// @brief Draws the Outliner panel: searchable live ECS scene hierarchy with a type column.
+    /// @param[in] frame Frame inputs (ECS world, camera for double-click focus).
+    void drawOutlinerPanel(const EditorUIFrame& frame) noexcept;
 
-    /// @brief Draws the Scene details panel (camera, rendering, post-processing, theme accent).
+    /// @brief Draws the Scene details panel (camera, rendering, virtualized geometry, path tracing, post-processing).
     /// @param[in,out] scene Scene state edited in place.
     /// @param[in,out] rendererSettings Live deferred renderer settings edited in place (may be `nullptr`).
-    void drawScenePanel(SandboxScene& scene, gp::renderer::DeferredRendererSettings* rendererSettings) noexcept;
+    /// @param[in] lodStats Live Virtualized Geometry LOD telemetry (may be `nullptr`).
+    /// @param[in] dagStats Live continuous Cluster DAG GPU traversal telemetry (may be `nullptr`).
+    void drawScenePanel(
+        SandboxScene& scene,
+        gp::renderer::DeferredRendererSettings* rendererSettings,
+        const gp::renderer::GpuSceneLodStats* lodStats,
+        const gp::renderer::ClusterDagLiveStats* dagStats
+    ) noexcept;
 
-    /// @brief Draws the Details showcase panel: engine math types edited with the `gp::imgui` property widgets.
-    void drawDetailsPanel() noexcept;
+    /// @brief Draws the Details panel for the entity currently selected in the Outliner.
+    /// @param[in] frame Frame inputs (ECS world, GPU resources, camera).
+    void drawDetailsPanel(const EditorUIFrame& frame) noexcept;
 
     /// @brief Draws frame timing, presentation controls and ImGui renderer statistics.
     /// @param[in] frame Frame inputs.
@@ -231,8 +263,8 @@ private:
     /// @brief Outliner search query (UTF-8).
     char m_outlinerQuery[64]{};
 
-    /// @brief Index of the selected Outliner row.
-    gp::Int32 m_outlinerSelection{ 2 };
+    /// @brief Currently selected ECS entity in the Outliner (`gp::ecs::Entity::invalid()` when none).
+    gp::ecs::Entity m_selectedEntity{};
 
     /// @brief Animation speed restored by the toolbar's Play button after a pause.
     gp::Float32 m_resumeAnimationSpeed{ 1.0f };

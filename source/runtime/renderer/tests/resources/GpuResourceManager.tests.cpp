@@ -4,6 +4,7 @@
 
 #include "resources/GpuResourceManager.hpp"
 #include "../RendererTestRHI.hpp"
+#include "ClusterDagTraversal.hpp"
 #include "RDGBase.hpp"
 #include <gtest/gtest.h>
 
@@ -411,6 +412,129 @@ TEST_F(GpuResourceManagerTest, MaterialSlotsAreDeferredRecycledAndRevisionTracks
         EXPECT_TRUE(manager.getBindlessTable().isRegistered(streamed));
         EXPECT_NE(manager.getTextureBindlessIndex(streamed, FallbackTexture::White), whiteFallbackIdx);
         EXPECT_GT(manager.getMaterialTableRevision(), revisionBeforeResidency);
+    }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
+TEST_F(GpuResourceManagerTest, CreateAndPopulateMeshUploadClusterDagMetadataAndRebaseOffsets)
+{
+    {
+        GeometryPoolDesc poolDesc = makeTestPoolDesc();
+        poolDesc.capacities[static_cast<UInt32>(GeometryArena::ClusterNode)] = 32u;
+        poolDesc.capacities[static_cast<UInt32>(GeometryArena::ClusterGroup)] = 32u;
+        GpuResourceManager manager(poolDesc);
+
+        const auto attachDag = [](TriangleMesh& mesh,
+                                  rendercore::ClusterHierarchyNode(&nodes)[2],
+                                  rendercore::ClusterGroup(&groups)[2],
+                                  rendercore::Meshlet(&clusters)[2],
+                                  rendercore::MeshletBounds(&bounds)[2],
+                                  UInt32(&sourceGroups)[2],
+                                  UInt32(&vertices)[6],
+                                  UInt8(&triangles)[8]) -> void
+        {
+            nodes[0].childOffset = 1u;
+            nodes[0].childCount = 1u;
+            nodes[0].flags = rendercore::ClusterHierarchyNodeFlags::None;
+            nodes[1].childOffset = 0u;
+            nodes[1].childCount = 2u;
+            nodes[1].flags = rendercore::ClusterHierarchyNodeFlags::Leaf;
+
+            groups[0].firstCluster = 0u;
+            groups[0].clusterCount = 1u;
+            groups[1].firstCluster = 1u;
+            groups[1].clusterCount = 1u;
+            groups[1].parentError = rendercore::kClusterDagInfiniteError;
+
+            clusters[0].vertexOffset = 0u;
+            clusters[0].triangleOffset = 0u;
+            clusters[0].vertexCount = 3u;
+            clusters[0].triangleCount = 1u;
+            clusters[1].vertexOffset = 3u;
+            clusters[1].triangleOffset = 4u;
+            clusters[1].vertexCount = 3u;
+            clusters[1].triangleCount = 1u;
+
+            sourceGroups[0] = kClusterDagLeafSourceGroup;
+            sourceGroups[1] = 0u;
+
+            for (UInt32 i = 0u; i < 6u; ++i)
+            {
+                vertices[i] = i % 3u;
+            }
+            triangles[0] = 0u;
+            triangles[1] = 1u;
+            triangles[2] = 2u;
+            triangles[4] = 0u;
+            triangles[5] = 1u;
+            triangles[6] = 2u;
+
+            mesh.desc.dagHeader.nodeCount = 2u;
+            mesh.desc.dagHeader.groupCount = 2u;
+            mesh.desc.dagHeader.clusterCount = 2u;
+            mesh.desc.dagHeader.rootNodeIndex = 0u;
+            mesh.desc.dagHeader.rootGroupIndex = 1u;
+            mesh.desc.dagNodes = gp::ConstVectorView<rendercore::ClusterHierarchyNode>(nodes, 2u);
+            mesh.desc.dagGroups = gp::ConstVectorView<rendercore::ClusterGroup>(groups, 2u);
+            mesh.desc.dagClusters = gp::ConstVectorView<rendercore::Meshlet>(clusters, 2u);
+            mesh.desc.dagClusterBounds = gp::ConstVectorView<rendercore::MeshletBounds>(bounds, 2u);
+            mesh.desc.dagClusterSourceGroups = gp::ConstVectorView<UInt32>(sourceGroups, 2u);
+            mesh.desc.dagClusterVertices = gp::ConstVectorView<UInt32>(vertices, 6u);
+            mesh.desc.dagClusterTriangles = gp::ConstVectorView<UInt8>(triangles, 8u);
+        };
+
+        TriangleMesh first{};
+        rendercore::ClusterHierarchyNode nodesA[2]{};
+        rendercore::ClusterGroup groupsA[2]{};
+        rendercore::Meshlet clustersA[2]{};
+        rendercore::MeshletBounds boundsA[2]{};
+        UInt32 sourceGroupsA[2]{};
+        UInt32 verticesA[6]{};
+        UInt8 trianglesA[8]{};
+        attachDag(first, nodesA, groupsA, clustersA, boundsA, sourceGroupsA, verticesA, trianglesA);
+
+        const MeshHandle meshA = manager.createMesh(first.desc);
+        ASSERT_TRUE(meshA.isValid());
+        const GpuMesh& gpuA = manager.getMesh(meshA);
+        EXPECT_TRUE(gpuA.hasClusterDag());
+        EXPECT_EQ(gpuA.dagRootNodeIndex, 0u);
+        EXPECT_EQ(gpuA.dagNodeCount, 2u);
+        EXPECT_EQ(gpuA.dagGroupCount, 2u);
+        EXPECT_EQ(gpuA.dagClusterOffset, 0u);
+        EXPECT_EQ(gpuA.dagClusterCount, 2u);
+
+        // Second mesh via async `populateMesh` + `GpuUploader` gets non-overlapping DAG ranges.
+        GpuUploaderDesc uploaderDesc{};
+        uploaderDesc.resources = &manager;
+        GpuUploader uploader(uploaderDesc);
+        const MeshHandle meshB = manager.createPlaceholderMesh();
+        ASSERT_TRUE(meshB.isValid());
+        const UploadTicket ticket = manager.populateMesh(meshB, first.desc, uploader);
+        ASSERT_NE(ticket, kInvalidUploadTicket);
+        static_cast<void>(uploader.flushFrame());
+        manager.setMeshReady(meshB, true);
+
+        const GpuMesh& gpuB = manager.getMesh(meshB);
+        EXPECT_TRUE(gpuB.hasClusterDag());
+        EXPECT_EQ(gpuB.dagRootNodeIndex, 2u);
+        EXPECT_EQ(gpuB.dagNodeCount, 2u);
+        EXPECT_EQ(gpuB.dagGroupCount, 2u);
+        EXPECT_EQ(gpuB.dagClusterOffset, 2u);
+        EXPECT_EQ(gpuB.dagClusterCount, 2u);
+
+        // Malformed DAG header (mismatched node count) is rejected without leaking pool space.
+        TriangleMesh bad{};
+        attachDag(bad, nodesA, groupsA, clustersA, boundsA, sourceGroupsA, verticesA, trianglesA);
+        bad.desc.dagHeader.nodeCount = 99u;
+        EXPECT_FALSE(manager.createMesh(bad.desc).isValid());
+        EXPECT_EQ(manager.getGeometryPool().getStorageReport(GeometryArena::ClusterNode).totalFreeSpace, 32u - 4u);
+
+        // Deferred release returns DAG arena space after `kMaxFramesInFlight`.
+        manager.release(meshA);
+        manager.release(meshB);
+        advanceFrames(manager, rdg::kMaxFramesInFlight);
+        EXPECT_EQ(manager.getGeometryPool().getStorageReport(GeometryArena::ClusterNode).totalFreeSpace, 32u);
+        EXPECT_EQ(manager.getGeometryPool().getStorageReport(GeometryArena::ClusterGroup).totalFreeSpace, 32u);
     }
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
 }

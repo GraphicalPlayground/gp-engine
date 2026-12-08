@@ -454,10 +454,11 @@ void testAndEmitCluster(
         }
     }
 
+    const uint lodBits = ((instance.flags >> 8u) & 0xFu) << 20u;
     const bool isSwRaster =
         hasValidSphere && isClusterSwRasterCandidate(worldCenter, worldRadius, triangleCount, meshletFlags);
     emitVisibleCluster(
-        instanceIndex, globalMeshletIndex, instance.materialIndex, meshletFlags, triangleCount, isSwRaster, isPass2
+        instanceIndex, globalMeshletIndex, instance.materialIndex, meshletFlags | lodBits, triangleCount, isSwRaster, isPass2
     );
 }
 
@@ -499,13 +500,14 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dti
         }
 
         const uint meshletFlags = getMeshletFlags(m);
+        const uint lodBits = ((instance.flags >> 8u) & 0xFu) << 20u;
         const bool isSwRaster =
             (worldRadius > 0.0f) && isClusterSwRasterCandidate(worldCenter, worldRadius, triangleCount, meshletFlags);
         emitVisibleCluster(
             rec.instanceIndex,
             rec.meshletIndex,
             instance.materialIndex,
-            meshletFlags,
+            meshletFlags | lodBits,
             triangleCount,
             isSwRaster,
             true

@@ -16,7 +16,9 @@ enum class GpuLightType : UInt32
 {
     Directional = 0,   //<! Infinitely far (sun); `position` and `range` unused.
     Point = 1,         //<! Omni light with a finite `range`.
-    Spot = 2           //<! Cone along `direction`, between `spotCosInner` and `spotCosOuter`.
+    Spot = 2,          //<! Cone along `direction`, between `spotCosInner` and `spotCosOuter`.
+    Area = 3           //<! Rectangular area light: `position` = center, `direction` = normal, `range` = width,
+                       //<! `spotCosOuter` = height, `color` = linear radiance.
 };
 
 /// @brief `GpuLight::shadowIndex` of a light that casts no shadow.
