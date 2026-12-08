@@ -141,15 +141,20 @@ public:
     /// @param[in] decodedBytes Decoded self-contained `ClusterPage` binary payload.
     void submitDecodedPage(UInt32 virtualPageId, gp::Vector<UInt8> decodedBytes) noexcept;
 
+    /// @brief Marks the active feedback ring slot as having GPU-written feedback entries pending deferred readback.
+    void markFeedbackSlotActive() noexcept;
+
     /// @brief Drives one frame of the async feedback loop on the render thread:
     ///        1. Reads back the completed feedback ring slot (`kMaxFramesInFlight` frames behind, zero stall).
     ///        2. Dispatches deduplicated missing-page fetches up to `maxConcurrentFetches`.
     ///        3. Allocates physical slots (with LRU eviction) and enqueues decoded pages into `GpuUploader`.
-    ///        4. Flushes and advances `GpuUploader` and syncs dirty residency entries to GPU.
+    ///        4. Optionally flushes and advances `GpuUploader`, then syncs dirty residency entries to GPU.
     /// @param[in] readbackImmediate True to read back the active slot immediately (useful in deterministic tests);
     ///                              false (default) defers readback by `rdg::kMaxFramesInFlight` frames for zero
     ///                              GPU stalls.
-    void update(bool readbackImmediate = false) noexcept;
+    /// @param[in] flushUploader True (default) to call `GpuUploader::flushFrame()` and `advanceFrame()`; pass false
+    ///                          when the caller drives `GpuUploader` directly (e.g. `RenderAssetBridge::update`).
+    void update(bool readbackImmediate = false, bool flushUploader = true) noexcept;
 
     /// @brief Evaluates the view-dependent LOD cut with graceful fallback to the nearest resident ancestor whenever a
     ///        desired child page is not yet resident in `GeometryPagePool`.
