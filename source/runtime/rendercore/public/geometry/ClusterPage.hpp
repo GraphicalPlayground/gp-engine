@@ -7,6 +7,8 @@
 #include "CoreMinimal.hpp"
 #include "geometry/ClusterDag.hpp"
 #include "geometry/Meshlet.hpp"
+#include "geometry/VertexPacking.hpp"
+#include "geometry/VertexStreams.hpp"
 #include "templates/Enums.hpp"
 #include <cstddef>
 #include <type_traits>
@@ -35,14 +37,17 @@ enum class ClusterPageFlags : UInt32
     None = 0u,                  ///< No flags set.
     RootPage = 1u << 0u,        ///< Always-resident root page (never evicted by LRU; contains the DAG root cluster).
     StreamingPage = 1u << 1u,   ///< On-demand streaming page resident in the GPU geometry page pool.
+    HasAttributes = 1u << 2u,   ///< Page embeds `UVScaleBias`, `VertexTangentFrame`, and `VertexUV` streams.
 };
 
-/// @brief Self-contained header at byte offset 0 of every `ClusterPage` binary payload (48 bytes, three `uint4` loads).
-/// @details A `ClusterPage` packs a subset of DAG clusters together with their `Meshlet` descriptors, `MeshletBounds`,
-///          `ClusterPositionQuantization` frames, 32-bit `QuantizedClusterPosition` vertices, and 4-byte-aligned
-///          `UInt8x3` local triangle indices into a single contiguous `<= 128 KiB` block. All `Meshlet::vertexOffset`
-///          and `Meshlet::triangleOffset` values inside a page are page-local, so the GPU can shade or rasterize any
-///          resident page directly from its base address without external vertex-buffer indirections.
+/// @brief Self-contained header at byte offset 0 of every `ClusterPage` binary payload (64 bytes, four `uint4` loads).
+/// @details A `ClusterPage` packs a subset of DAG clusters together with their `Meshlet` descriptors (including
+///          `materialSlot`), `MeshletBounds`, `ClusterPositionQuantization` frames, 32-bit `QuantizedClusterPosition`
+///          vertices, 4-byte-aligned `UInt8x3` local triangle indices, and (when `ClusterPageFlags::HasAttributes` is
+///          set) per-cluster `UVScaleBias`, per-vertex `VertexTangentFrame` (8 B), and per-vertex `VertexUV` (4 B)
+///          into a single contiguous `<= 128 KiB` block. All `Meshlet::vertexOffset` and `Meshlet::triangleOffset`
+///          values inside a page are page-local, so the GPU can rasterize and shade any resident page directly from
+///          `GeometryPagePool` without external vertex-buffer indirections.
 struct ClusterPageHeader
 {
 public:
@@ -56,8 +61,16 @@ public:
     UInt32 positionStreamOffset{ 0u };   ///< Byte offset from page start to `QuantizedClusterPosition[vertexCount]`.
     UInt32 triangleStreamOffset{ 0u };   ///< Byte offset from page start to `UInt8[triangleBytes]`.
     UInt32 payloadBytes{ 0u };           ///< Total byte size of this page (`<= kClusterPageMaxBytes`).
-    ClusterPageFlags flags{ ClusterPageFlags::None };   ///< Residency classification (`RootPage` vs `StreamingPage`).
-    UInt32 reserved{ 0u };                              ///< Reserved padding (0).
+    ClusterPageFlags flags{ ClusterPageFlags::None };   ///< Residency & attribute flags (`RootPage`, `HasAttributes`).
+    UInt32 uvScaleBiasTableOffset{
+        0u
+    };   ///< Byte offset from page start to `UVScaleBias[clusterCount]` (0 if absent).
+    UInt32 tangentStreamOffset{
+        0u
+    };   ///< Byte offset from page start to `VertexTangentFrame[vertexCount]` (0 if absent).
+    UInt32 uv0StreamOffset{ 0u };   ///< Byte offset from page start to `VertexUV[vertexCount]` (0 if absent).
+    UInt32 reserved0{ 0u };         ///< Reserved padding (0).
+    UInt32 reserved1{ 0u };         ///< Reserved padding (0).
 };
 
 /// @brief Page directory entry locating one `ClusterPage` payload inside `asset::ChunkType::ClusterPages` (32 bytes).
@@ -162,13 +175,36 @@ public:
     {
         return false;
     }
+    if ((static_cast<UInt32>(header.flags) & static_cast<UInt32>(ClusterPageFlags::HasAttributes)) != 0u)
+    {
+        const UInt32 uvScaleBiasBytes = header.clusterCount * static_cast<UInt32>(sizeof(UVScaleBias));
+        const UInt32 tangentStreamBytes = header.vertexCount * static_cast<UInt32>(sizeof(VertexTangentFrame));
+        const UInt32 uv0StreamBytes = header.vertexCount * static_cast<UInt32>(sizeof(VertexUV));
+        if (header.uvScaleBiasTableOffset < header.triangleStreamOffset + header.triangleBytes)
+        {
+            return false;
+        }
+        if (header.tangentStreamOffset < header.uvScaleBiasTableOffset + uvScaleBiasBytes)
+        {
+            return false;
+        }
+        if (header.uv0StreamOffset < header.tangentStreamOffset + tangentStreamBytes)
+        {
+            return false;
+        }
+        if (header.uv0StreamOffset + uv0StreamBytes > header.payloadBytes)
+        {
+            return false;
+        }
+    }
     return true;
 }
 
-static_assert(sizeof(ClusterPageHeader) == 48u);
+static_assert(sizeof(ClusterPageHeader) == 64u);
 static_assert(std::is_trivially_copyable_v<ClusterPageHeader>);
 static_assert(offsetof(ClusterPageHeader, clusterTableOffset) == 16u);
 static_assert(offsetof(ClusterPageHeader, triangleStreamOffset) == 32u);
+static_assert(offsetof(ClusterPageHeader, tangentStreamOffset) == 48u);
 
 static_assert(sizeof(ClusterPageDirectoryEntry) == 32u);
 static_assert(std::is_trivially_copyable_v<ClusterPageDirectoryEntry>);

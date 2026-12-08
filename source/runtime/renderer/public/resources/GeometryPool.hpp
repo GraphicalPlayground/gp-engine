@@ -20,43 +20,67 @@ namespace gp::renderer
 /// @brief One buffer of the `GeometryPool`: one per vertex stream kind, per index format, and per meshlet array.
 enum class GeometryArena : UInt8
 {
-    Position = 0,           //<! `VertexPosition` (byte address).
-    TangentFrame = 1,       //<! `VertexTangentFrame` (byte address).
-    UV0 = 2,                //<! `VertexUV` (byte address).
-    UV1 = 3,                //<! `VertexUV` (byte address).
-    Color = 4,              //<! `VertexColor` (byte address).
-    Skin = 5,               //<! `VertexSkin` (byte address).
-    Index16 = 6,            //<! `UInt16` indices.
-    Index32 = 7,            //<! `UInt32` indices.
-    Meshlet = 8,            //<! `Meshlet` (structured).
-    MeshletBounds = 9,      //<! `MeshletBounds` (structured), sub-allocated together with `Meshlet`.
-    MeshletVertex = 10,     //<! `UInt32` meshlet vertex remap (byte address).
-    MeshletTriangle = 11,   //<! `UInt8` local triangles (byte address), allocated in 4-byte units.
-    Count = 12              //<! Number of arenas.
+    Position = 0,              //<! `VertexPosition` (byte address).
+    TangentFrame = 1,          //<! `VertexTangentFrame` (byte address).
+    UV0 = 2,                   //<! `VertexUV` (byte address).
+    UV1 = 3,                   //<! `VertexUV` (byte address).
+    Color = 4,                 //<! `VertexColor` (byte address).
+    Skin = 5,                  //<! `VertexSkin` (byte address).
+    Index16 = 6,               //<! `UInt16` indices.
+    Index32 = 7,               //<! `UInt32` indices.
+    Meshlet = 8,               //<! `Meshlet` (structured).
+    MeshletBounds = 9,         //<! `MeshletBounds` (structured), sub-allocated together with `Meshlet`.
+    MeshletVertex = 10,        //<! `UInt32` meshlet vertex remap (byte address).
+    MeshletTriangle = 11,      //<! `UInt8` local triangles (byte address), allocated in 4-byte units.
+    ClusterNode = 12,          //<! `ClusterHierarchyNode` BVH nodes (structured, 32 bytes).
+    ClusterGroup = 13,         //<! `ClusterGroup` sibling LOD groups (structured, 48 bytes).
+    ClusterSourceGroup = 14,   //<! `UInt32` child group index per cluster (structured), shares `Meshlet` allocator.
+    ClusterPageFixup =
+        15,      //<! `ClusterPageFixupEntry` per cluster (structured, 16 bytes), shares `Meshlet` allocator.
+    Count = 16   //<! Number of arenas.
 };
 
 /// @brief Number of `GeometryArena` values.
 inline constexpr UInt32 kGeometryArenaCount = static_cast<UInt32>(GeometryArena::Count);
 
-/// @brief 64-bit GPU Buffer Device Addresses (BDA) for every `GeometryPool` arena (`0` when unallocated or
+/// @brief Number of core geometry/meshlet arenas exposed in `GeometryPoolAddresses` (matches `GeometryPoolBda` in
+///        `VisBufferResolve.hlsli`, 96 bytes).
+inline constexpr UInt32 kGeometryPoolBdaArenaCount = static_cast<UInt32>(GeometryArena::MeshletTriangle) + 1u;
+
+/// @brief 64-bit GPU Buffer Device Addresses (BDA) for the core `GeometryPool` arenas (`0` when unallocated or
 ///        unsupported).
 struct GeometryPoolAddresses
 {
-    UInt64 arenas[kGeometryArenaCount]{};
+    UInt64 arenas[kGeometryPoolBdaArenaCount]{};
 };
 
 /// @brief Capacities of a `GeometryPool`, in elements of each arena. A capacity of 0 creates no buffer, so a mesh
 ///        needing that arena fails to allocate.
 struct GeometryPoolDesc
 {
-    /// @brief Elements per arena, indexed by `GeometryArena`. `MeshletBounds` is ignored: it follows `Meshlet`.
-    /// @details `MeshletTriangle` counts bytes. Defaults: 1M vertices for the required streams, no optional stream,
-    ///          4M indices of each format, 32K meshlets.
-    UInt32 capacities[kGeometryArenaCount]{ 1u << 20u, 1u << 20u, 1u << 20u, 0u, 0u,        0u,
-                                            1u << 22u, 1u << 22u, 1u << 15u, 0u, 1u << 21u, 1u << 22u };
+    /// @brief Elements per arena, indexed by `GeometryArena`. `MeshletBounds`, `ClusterSourceGroup`, and
+    ///        `ClusterPageFixup` are ignored: all follow `Meshlet`.
+    /// @details `MeshletTriangle` counts 4-byte units (`kMeshletTriangleAlignment`). Sized for large AAA scenes
+    ///          (e.g. BistroExterior ~2.9M verts / ~8.5M indices + LODs + DAGs): 8M vertices for
+    ///          Position/Tangent/UV0/UV1, 2M Color, 16M Index16, 16M Index32, 1M meshlets (discrete + DAG), 16M meshlet
+    ///          vertices, 64 MiB meshlet triangles, 256K DAG nodes, and 256K DAG groups.
+    UInt32 capacities[kGeometryArenaCount]{ 1u << 23u, 1u << 23u, 1u << 23u, 1u << 23u, 1u << 21u, 0u,
+                                            1u << 24u, 1u << 24u, 1u << 20u, 0u,        1u << 24u, 1u << 24u,
+                                            1u << 18u, 1u << 18u, 0u,        0u };
 
     /// @brief Most live meshes per arena (`OffsetAllocator` node budget).
-    UInt32 maxAllocations{ 1u << 14u };
+    UInt32 maxAllocations{ 1u << 15u };
+};
+
+/// @brief Optional Cluster DAG element counts allocated alongside a mesh's discrete streams in `GeometryPool`.
+struct ClusterDagAllocationDesc
+{
+public:
+    UInt32 nodeCount{ 0u };                  ///< Number of `ClusterHierarchyNode` entries.
+    UInt32 groupCount{ 0u };                 ///< Number of `ClusterGroup` entries.
+    UInt32 clusterCount{ 0u };               ///< Number of DAG `Meshlet` entries (appended after discrete meshlets).
+    UInt32 clusterVertexCount{ 0u };         ///< Number of `UInt32` DAG cluster vertex remap entries.
+    UInt32 clusterTriangleByteCount{ 0u };   ///< Number of DAG cluster triangle bytes (rounded up to 4-byte units).
 };
 
 /// @brief The ranges one mesh holds in a `GeometryPool`, as returned by `GeometryPool::allocate`.
@@ -100,13 +124,18 @@ public:
     GeometryPool(GeometryPool&&) = delete;
     GeometryPool& operator=(GeometryPool&&) = delete;
 
-    /// @brief Reserves ranges for every stream, index and meshlet array of a mesh.
+    /// @brief Reserves ranges for every stream, index, meshlet, and optional Cluster DAG array of a mesh.
     /// @details All or nothing: if any arena is full (or not pooled), the ranges already taken are given back.
-    ///          Absent streams and empty meshlet arrays get `kInvalidStreamOffset`.
+    ///          Absent streams and empty meshlet/DAG arrays get `kInvalidStreamOffset`.
     /// @param[in] layout Counts, index format and stream mask of the mesh.
     /// @param[out] outAllocation Receives the ranges; invalid on failure.
+    /// @param[in] dagDesc Optional Cluster DAG element counts to co-allocate with the mesh.
     /// @return True on success.
-    [[nodiscard]] bool allocate(const rendercore::MeshLayoutHeader& layout, GeometryAllocation& outAllocation) noexcept;
+    [[nodiscard]] bool allocate(
+        const rendercore::MeshLayoutHeader& layout,
+        GeometryAllocation& outAllocation,
+        const ClusterDagAllocationDesc* const dagDesc = nullptr
+    ) noexcept;
 
     /// @brief Gives a mesh's ranges back and invalidates `allocation`. No effect on an invalid allocation.
     /// @note The caller defers this until no frame in flight still reads the mesh.

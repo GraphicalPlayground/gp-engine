@@ -37,6 +37,7 @@ void RayTracingSceneManager::release() noexcept
 {
     m_blasCache.clear();
     m_cpuInstances.clear();
+    m_prevCpuInstances.clear();
     m_tlas.reset();
     m_instanceBuffer.reset();
     m_scratchBuffer.reset();
@@ -159,8 +160,9 @@ const CachedMeshBlas* RayTracingSceneManager::ensureMeshBlas(
         return nullptr;
     }
 
-    // Select the coarsest available LOD as the micropolygon RT proxy (fallback LOD 0 when single-LOD).
-    const UInt32 proxyLodIndex = static_cast<UInt32>(mesh.lods.size() - 1u);
+    // Build BLAS from LOD 0 so `CommittedPrimitiveIndex()` aligns 1:1 with `GpuSceneInstanceData` index/vertex offsets
+    // for accurate secondary-bounce normal & UV reconstruction in `RayHitFetch.hlsli`.
+    const UInt32 proxyLodIndex = 0u;
     const rendercore::MeshLod& proxyLod = mesh.lods[proxyLodIndex];
     if ((proxyLod.indexCount < 3u) || (proxyLod.vertexCount == 0u))
     {
@@ -264,26 +266,31 @@ bool RayTracingSceneManager::syncFromScene(
             (mesh.ready && !mesh.lods.isEmpty() && (mesh.lods[0u].sectionCount > 0u)) ? mesh.lods[0u].sectionCount : 1u;
 
         const CachedMeshBlas* const cachedBlas = ensureMeshBlas(meshHandle, resources, cmdList);
+        const UInt32 firstDrawSlot = drawCursor;
+        drawCursor += sectionCount;
 
-        for (UInt32 s = 0u; (s < sectionCount) && (drawCursor < gpuDrawCount); ++s, ++drawCursor)
+        // Emit ONE TLAS instance per RenderScene mesh instance (the BLAS already contains the entire mesh;
+        // duplicating it per section would stack N overlapping copies of the same geometry, e.g. 103x in Sponza!).
+        if ((firstDrawSlot >= gpuDrawCount) || (cachedBlas == nullptr))
         {
-            const GpuSceneInstance& gpuInst = gpuScene.getInstance(drawCursor);
-            if ((gpuInst.instanceData.indexCount == 0u) || (cachedBlas == nullptr))
-            {
-                continue;
-            }
-
-            rhi::resource::RayTracingInstanceDesc desc{};
-            static_assert(
-                sizeof(desc.transform) == sizeof(gpuInst.worldFromLocal.rows),
-                "PackedTransform3x4 must match VkTransformMatrixKHR (3x4 row-major float) layout."
-            );
-            std::memcpy(desc.transform, gpuInst.worldFromLocal.rows, sizeof(desc.transform));
-            desc.setCustomIndexAndMask(drawCursor, 0xFFu);
-            desc.setSbtOffsetAndFlags(0u, rhi::resource::RayTracingInstanceFlags::TriangleCullDisable);
-            desc.accelerationStructureReference = cachedBlas->deviceAddress;
-            m_cpuInstances.pushBack(desc);
+            continue;
         }
+        const GpuSceneInstance& gpuInst = gpuScene.getInstance(firstDrawSlot);
+        if (gpuInst.instanceData.indexCount == 0u)
+        {
+            continue;
+        }
+
+        rhi::resource::RayTracingInstanceDesc desc{};
+        static_assert(
+            sizeof(desc.transform) == sizeof(gpuInst.worldFromLocal.rows),
+            "PackedTransform3x4 must match VkTransformMatrixKHR (3x4 row-major float) layout."
+        );
+        std::memcpy(desc.transform, gpuInst.worldFromLocal.rows, sizeof(desc.transform));
+        desc.setCustomIndexAndMask(firstDrawSlot, 0xFFu);
+        desc.setSbtOffsetAndFlags(0u, rhi::resource::RayTracingInstanceFlags::TriangleCullDisable);
+        desc.accelerationStructureReference = cachedBlas->deviceAddress;
+        m_cpuInstances.pushBack(desc);
     }
 
     if (m_cpuInstances.isEmpty() || !rhi::getRHIGlobals().rayTracing.supported)
@@ -292,6 +299,17 @@ bool RayTracingSceneManager::syncFromScene(
     }
 
     const UInt32 activeCount = static_cast<UInt32>(m_cpuInstances.size());
+    // Skip TLAS lock + rebuild completely on static frames (zero CPU-GPU sync and 0.00 ms BVH overhead!).
+    if (m_tlasInBvhRead && m_tlas.isValid() && (activeCount == static_cast<UInt32>(m_prevCpuInstances.size())) &&
+        (std::memcmp(
+             m_cpuInstances.data(),
+             m_prevCpuInstances.data(),
+             static_cast<USize>(activeCount) * sizeof(rhi::resource::RayTracingInstanceDesc)
+         ) == 0))
+    {
+        return true;
+    }
+
     if (!ensureTlasCapacity(activeCount, cmdList))
     {
         return false;
@@ -311,6 +329,7 @@ bool RayTracingSceneManager::syncFromScene(
     std::memcpy(dst, m_cpuInstances.data(), uploadBytes);
     cmdList.unlockBuffer(m_instanceBuffer.get());
 
+    const bool canRefit = m_tlasInBvhRead && (activeCount == static_cast<UInt32>(m_prevCpuInstances.size()));
     if (m_tlasInBvhRead)
     {
         cmdList.transition(
@@ -320,13 +339,18 @@ bool RayTracingSceneManager::syncFromScene(
         );
     }
 
-    const rhi::resource::RayTracingSceneBuildParams tlasBuild{
-        m_tlas.get(), m_instanceBuffer.get(), 0u, activeCount, rhi::resource::RayTracingBuildMode::Build
-    };
+    const rhi::resource::RayTracingSceneBuildParams tlasBuild{ m_tlas.get(),
+                                                               m_instanceBuffer.get(),
+                                                               0u,
+                                                               activeCount,
+                                                               canRefit ? rhi::resource::RayTracingBuildMode::Update
+                                                                        : rhi::resource::RayTracingBuildMode::Build };
     cmdList.buildRayTracingScene(tlasBuild, m_scratchBuffer.get(), 0u);
     cmdList.transition(
         rhi::sync::TransitionInfo(m_tlas.get(), rhi::sync::ResourceAccess::BVHWrite, rhi::sync::ResourceAccess::BVHRead)
     );
+    m_prevCpuInstances.resize(activeCount);
+    std::memcpy(m_prevCpuInstances.data(), m_cpuInstances.data(), uploadBytes);
     m_tlasInBvhRead = true;
     return true;
 }

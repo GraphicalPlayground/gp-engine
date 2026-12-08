@@ -3,6 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "MeshCooker.hpp"
+#include "ClusterDagCooker.hpp"
+#include "ClusterPageCooker.hpp"
 #include "format/AssetBlobValidation.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "geometry/Meshlet.hpp"
@@ -395,6 +397,117 @@ TEST(MeshCookerTest, MalformedDescriptionsAreRejected)
     MeshDescription mismatchedUVs = makeCube(false);
     mismatchedUVs.uv0.pushBack(Vec2(0.0f));
     EXPECT_FALSE(cookMesh(mismatchedUVs, MeshCookSettings{}, writer));
+}
+
+TEST(MeshCookerTest, CookMeshEmitsValidClusterDagChunkWithMonotonicErrors)
+{
+    EXPECT_EQ(kMeshCookerVersion, 4u);
+
+    const MeshDescription meshes[2]{ makeCube(true), makeIcosphere(3u) };
+    for (const MeshDescription& source: meshes)
+    {
+        CookedMesh cooked{};
+        cookAndValidate(source, MeshCookSettings{}, cooked);
+        if (HasFatalFailure())
+        {
+            return;
+        }
+
+        asset::AssetBlobView blobView{};
+        ASSERT_EQ(asset::validateAssetBlob(cooked.blob, asset::AssetType::Mesh, blobView), asset::AssetBlobError::None);
+
+        const gp::ConstVectorView<UInt8> dagBytes = blobView.getRawChunkBytes(asset::ChunkType::ClusterDag);
+        ASSERT_FALSE(dagBytes.isEmpty());
+
+        ClusterDagData dag{};
+        ASSERT_TRUE(deserializeClusterDag(dagBytes, dag));
+        EXPECT_EQ(dag.header.rootNodeIndex, 0u);
+        EXPECT_GT(dag.header.nodeCount, 0u);
+        EXPECT_GT(dag.header.groupCount, 0u);
+        EXPECT_GT(dag.header.clusterCount, 0u);
+        ASSERT_LT(dag.header.rootGroupIndex, dag.groups.size());
+        EXPECT_EQ(dag.groups[dag.header.rootGroupIndex].parentError, rendercore::kClusterDagInfiniteError);
+
+        for (const rendercore::ClusterGroup& group: dag.groups)
+        {
+            EXPECT_TRUE(rendercore::isClusterErrorMonotonic(group));
+        }
+
+        // Every DAG cluster vertex index must address LOD 0's fetch-reordered GPU vertex stream.
+        const rendercore::MeshLod& lod0 = cooked.lods[0];
+        for (const UInt32 vertexIdx: dag.clusterVertices)
+        {
+            EXPECT_LT(vertexIdx, lod0.vertexCount);
+        }
+
+        gp::Vector<UInt32> nearCut{};
+        selectClusterDagCut(dag, Vec3(0.0f, 0.0f, 1.5f), 1000.0f, 1.0f, nearCut);
+        EXPECT_FALSE(nearCut.isEmpty());
+
+        gp::Vector<UInt32> farCut{};
+        selectClusterDagCut(dag, Vec3(0.0f, 0.0f, 10000.0f), 1000.0f, 1.0f, farCut);
+        EXPECT_FALSE(farCut.isEmpty());
+        EXPECT_LE(farCut.size(), nearCut.size());
+
+        // NG-302: verify ChunkType::ClusterPages is emitted with self-contained attributes.
+        const gp::ConstVectorView<UInt8> pagesBytes = blobView.getRawChunkBytes(asset::ChunkType::ClusterPages);
+        ASSERT_FALSE(pagesBytes.isEmpty());
+        ClusterPagesData pages{};
+        ASSERT_TRUE(deserializeClusterPages(pagesBytes, pages));
+        EXPECT_TRUE(validateClusterPages(pages, dag));
+        EXPECT_GE(pages.header.pageCount, 1u);
+        EXPECT_EQ(pages.header.rootPageCount, 1u);
+        EXPECT_NE(
+            pages.pages[0u].header.flags & rendercore::ClusterPageFlags::HasAttributes,
+            rendercore::ClusterPageFlags::None
+        );
+    }
+}
+
+TEST(MeshCookerTest, CookMeshConvergesOnUnweldedMultiMaterialDisconnectedQuads)
+{
+    // Simulates Sponza-like flat-shaded architecture / foliage: 25 material slots, 600 disconnected quads (1200 tris)
+    // where 100% of edges are topological borders or material seams.
+    MeshDescription desc{};
+    constexpr UInt32 kMaterialCount = 25u;
+    constexpr UInt32 kQuadsPerMat = 24u;
+    for (UInt32 m = 0u; m < kMaterialCount; ++m)
+    {
+        for (UInt32 q = 0u; q < kQuadsPerMat; ++q)
+        {
+            const Float32 ox = static_cast<Float32>(m) * 2.0f;
+            const Float32 oy = static_cast<Float32>(q) * 2.0f;
+            const UInt32 base = static_cast<UInt32>(desc.positions.size());
+            desc.positions.pushBack(Vec3(ox, oy, 0.0f));
+            desc.positions.pushBack(Vec3(ox + 1.0f, oy, 0.0f));
+            desc.positions.pushBack(Vec3(ox + 1.0f, oy + 1.0f, 0.0f));
+            desc.positions.pushBack(Vec3(ox, oy + 1.0f, 0.0f));
+            desc.uv0.pushBack(Vec2(0.0f, 0.0f));
+            desc.uv0.pushBack(Vec2(1.0f, 0.0f));
+            desc.uv0.pushBack(Vec2(1.0f, 1.0f));
+            desc.uv0.pushBack(Vec2(0.0f, 1.0f));
+            const UInt32 quadIdx[6]{ base + 0u, base + 1u, base + 2u, base + 0u, base + 2u, base + 3u };
+            desc.indices.append(quadIdx, 6u);
+            desc.triangleSections.pushBack(m);
+            desc.triangleSections.pushBack(m);
+        }
+    }
+
+    CookedMesh cooked{};
+    cookAndValidate(desc, MeshCookSettings{}, cooked);
+    ASSERT_FALSE(HasFatalFailure());
+
+    asset::AssetBlobView blobView{};
+    ASSERT_EQ(asset::validateAssetBlob(cooked.blob, asset::AssetType::Mesh, blobView), asset::AssetBlobError::None);
+
+    ClusterDagData dag{};
+    ASSERT_TRUE(deserializeClusterDag(blobView.getRawChunkBytes(asset::ChunkType::ClusterDag), dag));
+    EXPECT_EQ(dag.header.rootNodeIndex, 0u);
+    EXPECT_GT(dag.header.clusterCount, 0u);
+
+    ClusterPagesData pages{};
+    ASSERT_TRUE(deserializeClusterPages(blobView.getRawChunkBytes(asset::ChunkType::ClusterPages), pages));
+    EXPECT_TRUE(validateClusterPages(pages, dag));
 }
 
 }   // namespace gp::cooker::tests

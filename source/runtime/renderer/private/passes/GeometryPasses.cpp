@@ -104,6 +104,10 @@ struct SwRasterPassData
     RDGSRVHandle visibleClusters{};
     RDGSRVHandle swClusterIndices{};
     RDGUAVHandle swVisBuffer64{};
+    RDGSRVHandle pagePoolBuffer{};
+    RDGSRVHandle clusterPageFixups{};
+    RDGSRVHandle pageResidencyTable{};
+    gp::UInt32 indirectByteOffset{ 0u };
 };
 
 /// @brief Pass data of `VisBufferMergePass*` (`Tonemap.hlsl:mainVS` + `VisBufferMerge.hlsl:mainPS`).
@@ -119,12 +123,15 @@ struct VisBufferMergePassData
 };
 
 /// @brief Adds a compute software rasterizer pass (`MicropolyRaster.hlsl:mainCS`) dispatched indirectly via
-///        `culling.swIndirectArgs`.
+///        `culling.swIndirectArgs` at `indirectByteOffset` (`0` for Pass 1, `kSwClusterPass2IndirectByteOffset` for
+///        Pass 2 disoccluded SW clusters, `NG-402`). Marked `AsyncCompute` to overlap HW `VisBufferPass*`.
 void addSwRasterPass(
     gp::rdg::RDGBuilder& builder,
     const PipelineHandle pipeline,
     const DeferredViewData& viewData,
     const CullingData& culling,
+    const RDGBufferHandle swClusterIndices,
+    const gp::UInt32 indirectByteOffset,
     const RDGBufferHandle swVisBuffer64,
     const gp::StringView passName
 ) noexcept
@@ -147,12 +154,14 @@ void addSwRasterPass(
     initData.pipeline = pipeline;
     initData.computeShader = settings.shaders.swRasterCS;
     initData.swIndirectArgs = culling.swIndirectArgs;
+    initData.indirectByteOffset = indirectByteOffset;
 
     static_cast<void>(builder.addPass<SwRasterPassData>(
         passName,
-        RDGPassFlags::Compute,
-        [&culling, swVisBuffer64, pixelCount, &initData](RDGPassBuilder& passBuilder, SwRasterPassData& passData)
-            -> void
+        RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
+        [&culling, swClusterIndices, swVisBuffer64, pixelCount, &initData](
+            RDGPassBuilder& passBuilder, SwRasterPassData& passData
+        ) -> void
     {
         passData = initData;
         static_cast<void>(passBuilder.useIndirectArgsBuffer(culling.swIndirectArgs));
@@ -165,7 +174,7 @@ void addSwRasterPass(
         const RDGBufferHandle instanceData = culling.getGpuScene(GpuSceneBuffer::InstanceData);
         if (!culling.positions.isValid() || !worldFromLocal.isValid() || !instanceData.isValid() ||
             !culling.meshlets.isValid() || !culling.meshletVertices.isValid() || !culling.meshletTriangles.isValid() ||
-            !culling.visibleClusters.isValid() || !culling.swClusterIndices.isValid() || culling.meshletCapacity == 0u)
+            !culling.visibleClusters.isValid() || !swClusterIndices.isValid() || culling.meshletCapacity == 0u)
         {
             return;
         }
@@ -177,7 +186,7 @@ void addSwRasterPass(
         static_cast<void>(passBuilder.readBuffer(culling.meshletVertices, ResourceAccess::SRVCompute));
         static_cast<void>(passBuilder.readBuffer(culling.meshletTriangles, ResourceAccess::SRVCompute));
         static_cast<void>(passBuilder.readBuffer(culling.visibleClusters, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.readBuffer(culling.swClusterIndices, ResourceAccess::SRVCompute));
+        static_cast<void>(passBuilder.readBuffer(swClusterIndices, ResourceAccess::SRVCompute));
 
         const gp::rhi::view::ViewDesc rawDesc =
             gp::rhi::view::ViewDesc::createBufferSRV().setType(gp::rhi::view::BufferViewType::Raw).asViewDesc();
@@ -201,9 +210,29 @@ void addSwRasterPass(
             makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
         );
         passData.swClusterIndices = passBuilder.createSRV(
-            culling.swClusterIndices,
+            swClusterIndices,
             makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), culling.maxVisibleClusters)
         );
+        if (culling.pagePoolBuffer.isValid() && culling.clusterPageFixups.isValid() &&
+            culling.pageResidencyTable.isValid())
+        {
+            static_cast<void>(passBuilder.readBuffer(culling.pagePoolBuffer, ResourceAccess::SRVCompute));
+            static_cast<void>(passBuilder.readBuffer(culling.clusterPageFixups, ResourceAccess::SRVCompute));
+            static_cast<void>(passBuilder.readBuffer(culling.pageResidencyTable, ResourceAccess::SRVCompute));
+            passData.pagePoolBuffer = passBuilder.createSRV(culling.pagePoolBuffer, rawDesc);
+            passData.clusterPageFixups = passBuilder.createSRV(
+                culling.clusterPageFixups,
+                makeStructuredBufferSRVDesc(
+                    GeometryPool::getArenaStride(GeometryArena::ClusterPageFixup), culling.clusterPageFixupCapacity
+                )
+            );
+            passData.pageResidencyTable = passBuilder.createSRV(
+                culling.pageResidencyTable,
+                makeStructuredBufferSRVDesc(
+                    static_cast<gp::UInt32>(sizeof(PageResidencyEntry)), culling.pageResidencyCapacity
+                )
+            );
+        }
     },
         [](const RDGPassExecutionContext& ctx, const SwRasterPassData& passData) -> void
     {
@@ -234,8 +263,11 @@ void addSwRasterPass(
         params.setShaderResourceViewParameter(7u, ctx.resources.getSRV(passData.visibleClusters));
         params.setShaderResourceViewParameter(8u, ctx.resources.getSRV(passData.swClusterIndices));
         params.setUAVParameter(9u, ctx.resources.getUAV(passData.swVisBuffer64));
+        params.setShaderResourceViewParameter(10u, ctx.resources.getSRV(passData.pagePoolBuffer));
+        params.setShaderResourceViewParameter(11u, ctx.resources.getSRV(passData.clusterPageFixups));
+        params.setShaderResourceViewParameter(12u, ctx.resources.getSRV(passData.pageResidencyTable));
         ctx.cmdList.setBatchedShaderParameters(shader, params);
-        ctx.cmdList.dispatchIndirectComputeShader(swArgs, 0u);
+        ctx.cmdList.dispatchIndirectComputeShader(swArgs, passData.indirectByteOffset);
     }
     ));
 }
@@ -358,7 +390,13 @@ void setClusterGeometryParameters(
     params.setShaderResourceViewParameter(index++, ctx.resources.getSRV(views.visibleClusters));
     if (isMeshShader)
     {
-        params.setShaderResourceViewParameter(index, ctx.resources.getSRV(views.drawClusterArgs));
+        params.setShaderResourceViewParameter(index++, ctx.resources.getSRV(views.drawClusterArgs));
+    }
+    if (isVisBuffer)
+    {
+        params.setShaderResourceViewParameter(index++, ctx.resources.getSRV(views.pagePoolBuffer));
+        params.setShaderResourceViewParameter(index++, ctx.resources.getSRV(views.clusterPageFixups));
+        params.setShaderResourceViewParameter(index++, ctx.resources.getSRV(views.pageResidencyTable));
     }
 }
 
@@ -388,49 +426,6 @@ void submitClusterDraws(
         return;
     }
     cmdList.multiDrawPrimitiveIndirect(indirectArgs, 0u, indirectCounts, countOffset, maxClusters);
-}
-
-/// @brief Declares cluster rasterization SRVs on `passBuilder` into `views`.
-void readClusterGeometryViews(
-    RDGPassBuilder& passBuilder,
-    const CullingData& culling,
-    const RDGBufferHandle drawClusterArgsBuffer,
-    const bool useMeshShader,
-    SceneGeometryViews& views
-) noexcept
-{
-    if (!culling.meshlets.isValid() || !culling.meshletVertices.isValid() || !culling.meshletTriangles.isValid() ||
-        !culling.visibleClusters.isValid() || culling.meshletCapacity == 0u)
-    {
-        return;
-    }
-    static_cast<void>(passBuilder.readBuffer(culling.meshlets, ResourceAccess::SRVGraphicsNonPixel));
-    static_cast<void>(passBuilder.readBuffer(culling.meshletVertices, ResourceAccess::SRVGraphicsNonPixel));
-    static_cast<void>(passBuilder.readBuffer(culling.meshletTriangles, ResourceAccess::SRVGraphicsNonPixel));
-    static_cast<void>(passBuilder.readBuffer(culling.visibleClusters, ResourceAccess::SRVGraphicsNonPixel));
-
-    views.meshlets = passBuilder.createSRV(
-        culling.meshlets,
-        makeStructuredBufferSRVDesc(GeometryPool::getArenaStride(GeometryArena::Meshlet), culling.meshletCapacity)
-    );
-    const gp::rhi::view::ViewDesc rawDesc =
-        gp::rhi::view::ViewDesc::createBufferSRV().setType(gp::rhi::view::BufferViewType::Raw).asViewDesc();
-    views.meshletVertices = passBuilder.createSRV(culling.meshletVertices, rawDesc);
-    views.meshletTriangles = passBuilder.createSRV(culling.meshletTriangles, rawDesc);
-    views.visibleClusters = passBuilder.createSRV(
-        culling.visibleClusters,
-        makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
-    );
-    if (useMeshShader && drawClusterArgsBuffer.isValid())
-    {
-        static_cast<void>(passBuilder.readBuffer(drawClusterArgsBuffer, ResourceAccess::SRVGraphicsNonPixel));
-        views.drawClusterArgs = passBuilder.createSRV(
-            drawClusterArgsBuffer,
-            makeStructuredBufferSRVDesc(
-                static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndirectParameters)), culling.maxVisibleClusters
-            )
-        );
-    }
 }
 
 /// @brief Sets the vertex-stage resources of a scene vertex shader: GPU Scene buffers and vertex streams.
@@ -755,6 +750,67 @@ SceneGeometryViews readSceneGeometry(RDGPassBuilder& passBuilder, const CullingD
     return views;
 }
 
+void readClusterGeometryViews(
+    RDGPassBuilder& passBuilder,
+    const CullingData& culling,
+    const RDGBufferHandle drawClusterArgsBuffer,
+    const bool useMeshShader,
+    SceneGeometryViews& views
+) noexcept
+{
+    if (!culling.meshlets.isValid() || !culling.meshletVertices.isValid() || !culling.meshletTriangles.isValid() ||
+        !culling.visibleClusters.isValid() || culling.meshletCapacity == 0u)
+    {
+        return;
+    }
+    static_cast<void>(passBuilder.readBuffer(culling.meshlets, ResourceAccess::SRVGraphicsNonPixel));
+    static_cast<void>(passBuilder.readBuffer(culling.meshletVertices, ResourceAccess::SRVGraphicsNonPixel));
+    static_cast<void>(passBuilder.readBuffer(culling.meshletTriangles, ResourceAccess::SRVGraphicsNonPixel));
+    static_cast<void>(passBuilder.readBuffer(culling.visibleClusters, ResourceAccess::SRVGraphicsNonPixel));
+
+    views.meshlets = passBuilder.createSRV(
+        culling.meshlets,
+        makeStructuredBufferSRVDesc(GeometryPool::getArenaStride(GeometryArena::Meshlet), culling.meshletCapacity)
+    );
+    const gp::rhi::view::ViewDesc rawDesc =
+        gp::rhi::view::ViewDesc::createBufferSRV().setType(gp::rhi::view::BufferViewType::Raw).asViewDesc();
+    views.meshletVertices = passBuilder.createSRV(culling.meshletVertices, rawDesc);
+    views.meshletTriangles = passBuilder.createSRV(culling.meshletTriangles, rawDesc);
+    views.visibleClusters = passBuilder.createSRV(
+        culling.visibleClusters,
+        makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
+    );
+    if (useMeshShader && drawClusterArgsBuffer.isValid())
+    {
+        static_cast<void>(passBuilder.readBuffer(drawClusterArgsBuffer, ResourceAccess::SRVGraphicsNonPixel));
+        views.drawClusterArgs = passBuilder.createSRV(
+            drawClusterArgsBuffer,
+            makeStructuredBufferSRVDesc(
+                static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndirectParameters)), culling.maxVisibleClusters
+            )
+        );
+    }
+    if (culling.pagePoolBuffer.isValid() && culling.clusterPageFixups.isValid() && culling.pageResidencyTable.isValid())
+    {
+        static_cast<void>(passBuilder.readBuffer(culling.pagePoolBuffer, ResourceAccess::SRVGraphicsNonPixel));
+        static_cast<void>(passBuilder.readBuffer(culling.clusterPageFixups, ResourceAccess::SRVGraphicsNonPixel));
+        static_cast<void>(passBuilder.readBuffer(culling.pageResidencyTable, ResourceAccess::SRVGraphicsNonPixel));
+        views.pagePoolBuffer = passBuilder.createSRV(culling.pagePoolBuffer, rawDesc);
+        views.clusterPageFixups = passBuilder.createSRV(
+            culling.clusterPageFixups,
+            makeStructuredBufferSRVDesc(
+                GeometryPool::getArenaStride(GeometryArena::ClusterPageFixup), culling.clusterPageFixupCapacity
+            )
+        );
+        views.pageResidencyTable = passBuilder.createSRV(
+            culling.pageResidencyTable,
+            makeStructuredBufferSRVDesc(
+                static_cast<gp::UInt32>(sizeof(PageResidencyEntry)), culling.pageResidencyCapacity
+            )
+        );
+    }
+}
+
 }   // namespace gp::renderer::deferred
 
 namespace gp::renderer
@@ -777,11 +833,11 @@ void DeferredRenderer::addGeometryPasses(
     const gp::Float32(&jitteredVP)[16] = viewData.jitteredViewProj;
     const gp::Float32(&prevUnjitteredVP)[16] = viewData.prevUnjitteredViewProj;
     const CullingData& culling = builder.getBlackboard().get<CullingData>();
-    const bool useClusterPath = settings.enableClusterRasterization && culling.allInstancesHaveMeshlets &&
-                                settings.shaders.clusterCullCS.isValid() &&
-                                settings.shaders.clusterGeometryVS.isValid() &&
-                                settings.shaders.clusterVelocityVS.isValid() && culling.meshlets.isValid() &&
-                                culling.meshletVertices.isValid() && culling.meshletTriangles.isValid();
+    const bool useClusterPath =
+        settings.enableClusterRasterization && (culling.allInstancesHaveMeshlets || culling.useClusterDag) &&
+        (settings.shaders.clusterCullCS.isValid() || culling.useClusterDag) &&
+        settings.shaders.clusterGeometryVS.isValid() && settings.shaders.clusterVelocityVS.isValid() &&
+        culling.meshlets.isValid() && culling.meshletVertices.isValid() && culling.meshletTriangles.isValid();
     const bool useMeshShader = useClusterPath && viewData.useClusterMeshShaders;
     const bool useVisBuffer = viewData.useVisibilityBuffer &&
                               (shadedView == nullptr || (useClusterPath && settings.shaders.visBufferVS.isValid() &&
@@ -1031,7 +1087,16 @@ void DeferredRenderer::addGeometryPasses(
         }
         ));
 
-        addSwRasterPass(builder, renderer.m_swRasterPipeline, viewData, culling, swVisBuffer64, "SwRasterPass1");
+        addSwRasterPass(
+            builder,
+            renderer.m_swRasterPipeline,
+            viewData,
+            culling,
+            culling.swClusterIndices,
+            0u,
+            swVisBuffer64,
+            "SwRasterPass1"
+        );
         addVisBufferMergePass(
             builder,
             renderer.m_visBufferMergePipeline,
@@ -1114,7 +1179,22 @@ void DeferredRenderer::addGeometryPasses(
 
     if (useSwRaster)
     {
-        addSwRasterPass(builder, renderer.m_swRasterPipeline, viewData, culling, swVisBuffer64, "SwRasterPass2");
+        const RDGBufferHandle pass2SwIndices = (culling.useClusterDag && culling.disoccludedSwClusterIndices.isValid())
+                                                   ? culling.disoccludedSwClusterIndices
+                                                   : culling.swClusterIndices;
+        const gp::UInt32 pass2SwArgsOffset = (culling.useClusterDag && culling.disoccludedSwClusterIndices.isValid())
+                                                 ? kSwClusterPass2IndirectByteOffset
+                                                 : 0u;
+        addSwRasterPass(
+            builder,
+            renderer.m_swRasterPipeline,
+            viewData,
+            culling,
+            pass2SwIndices,
+            pass2SwArgsOffset,
+            swVisBuffer64,
+            "SwRasterPass2"
+        );
         addVisBufferMergePass(
             builder,
             renderer.m_visBufferMergePipeline,

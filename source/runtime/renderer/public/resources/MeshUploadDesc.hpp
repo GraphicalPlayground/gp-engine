@@ -7,6 +7,8 @@
 #include "containers/views/StringView.hpp"   // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "geometry/ClusterDag.hpp"
+#include "geometry/ClusterPage.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "geometry/Meshlet.hpp"
 #include "geometry/VertexStreams.hpp"
@@ -50,6 +52,37 @@ struct MeshUploadDesc
 
     /// @brief `layout.meshletTriangleByteCount` bytes of local triangles.
     gp::ConstVectorView<UInt8> meshletTriangles{};
+
+    /// @brief Optional Cluster DAG header (`nodeCount == 0` when the mesh has no cooked DAG).
+    rendercore::ClusterDagHeader dagHeader{};
+
+    /// @brief `dagHeader.nodeCount` BVH nodes with mesh-local `childOffset` (rebased during upload).
+    gp::ConstVectorView<rendercore::ClusterHierarchyNode> dagNodes{};
+
+    /// @brief `dagHeader.groupCount` sibling cluster groups with mesh-local `firstCluster` (rebased during upload).
+    gp::ConstVectorView<rendercore::ClusterGroup> dagGroups{};
+
+    /// @brief `dagHeader.clusterCount` DAG clusters with mesh-local vertex/triangle offsets (rebased during upload).
+    gp::ConstVectorView<rendercore::Meshlet> dagClusters{};
+
+    /// @brief `dagHeader.clusterCount` DAG cluster culling bounds, parallel to `dagClusters`.
+    gp::ConstVectorView<rendercore::MeshletBounds> dagClusterBounds{};
+
+    /// @brief `dagHeader.clusterCount` child group indices (`kClusterDagLeafSourceGroup` for leaves; rebased).
+    gp::ConstVectorView<UInt32> dagClusterSourceGroups{};
+
+    /// @brief LOD-0 vertex indices referenced by `dagClusters`.
+    gp::ConstVectorView<UInt32> dagClusterVertices{};
+
+    /// @brief 4-byte aligned local triangle bytes referenced by `dagClusters`.
+    gp::ConstVectorView<UInt8> dagClusterTriangles{};
+
+    /// @brief Optional per-cluster page fixup entries (`dagHeader.clusterCount` when `ChunkType::ClusterPages` exists).
+    gp::ConstVectorView<rendercore::ClusterPageFixupEntry> dagClusterPageFixups{};
+
+    /// @brief Base virtual page ID registered in `GeometryPagePool` for rebasing `dagClusterPageFixups` (`0xFFFFFFFF`
+    ///        when unpaged).
+    UInt32 dagBaseVirtualPageId{ rendercore::kClusterPageInvalidIndex };
 };
 
 }   // namespace gp::renderer

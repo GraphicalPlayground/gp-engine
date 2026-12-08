@@ -137,6 +137,17 @@ UInt32 PageStreamingManager::getActiveFeedbackSlot() const noexcept
     return static_cast<UInt32>(m_frameIndex % rdg::kMaxFramesInFlight);
 }
 
+void PageStreamingManager::markFeedbackSlotActive() noexcept
+{
+    if (!isValid())
+    {
+        return;
+    }
+    const UInt32 slotIdx = getActiveFeedbackSlot();
+    m_feedbackRing[slotIdx].hasCpuMirror = false;
+    m_feedbackRing[slotIdx].hasPendingData = true;
+}
+
 bool PageStreamingManager::submitFeedbackEntries(const gp::ConstVectorView<PageFeedbackEntry> entries) noexcept
 {
     if (!isValid())
@@ -196,7 +207,7 @@ void PageStreamingManager::submitDecodedPage(const UInt32 virtualPageId, gp::Vec
     m_decodedQueue.pushBack(std::move(item));
 }
 
-void PageStreamingManager::update(const bool readbackImmediate) noexcept
+void PageStreamingManager::update(const bool readbackImmediate, const bool flushUploader) noexcept
 {
     if (!isValid())
     {
@@ -272,10 +283,13 @@ void PageStreamingManager::update(const bool readbackImmediate) noexcept
         m_inFlightUploads.insert(ticket, uploadRecord);
     }
 
-    // 3. Flush budgeted transfers, retire completed transfers (patching residency entries), and sync GPU residency
-    // table.
-    m_uploader->flushFrame();
-    m_uploader->advanceFrame();
+    // 3. Flush budgeted transfers (unless caller drives `GpuUploader`), retire completed transfers, and sync GPU
+    // residency table.
+    if (flushUploader)
+    {
+        m_uploader->flushFrame();
+        m_uploader->advanceFrame();
+    }
     static_cast<void>(m_pagePool->syncResidencyTableToGpu());
 
     ++m_frameIndex;
