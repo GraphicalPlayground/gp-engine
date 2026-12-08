@@ -122,14 +122,39 @@ float4 loadVertexColor(ByteAddressBuffer stream, uint vertexIndex)
 #define GP_MAX_MESHLET_TRIANGLES        124u
 #define GP_MESHLET_TRIANGLE_STRIDE      3u    // Three UInt8 local indices; each meshlet's run is 4-byte aligned.
 
-/// `Meshlet` (16 B).
+// `MeshletFlags` bitmask constants.
+#define GP_MESHLET_FLAG_NONE            0u
+#define GP_MESHLET_FLAG_ALPHA_MASKED    1u
+#define GP_MESHLET_FLAG_DOUBLE_SIDED    2u
+#define GP_MESHLET_FLAG_LEAF_CLUSTER    4u
+#define GP_MESHLET_FLAG_HAS_BOUNDARY    8u
+
+/// `Meshlet` (16 B, one uint4 load).
 struct Meshlet
 {
     uint vertexOffset;      // First entry of the UInt32 vertex remap buffer.
     uint triangleOffset;    // First byte of the UInt8 local triangle buffer.
-    uint vertexCount;       // <= GP_MAX_MESHLET_VERTICES.
-    uint triangleCount;     // <= GP_MAX_MESHLET_TRIANGLES.
+    uint countsAndFlags;    // Bits [0..7]: vertexCount, [8..15]: triangleCount, [16..31]: MeshletFlags.
+    uint materialSlot;      // Per-section material slot index (mirrors `MeshSection::materialSlot`).
 };
+
+/// Unpacks `Meshlet::vertexCount` (<= GP_MAX_MESHLET_VERTICES).
+uint getMeshletVertexCount(Meshlet m)
+{
+    return m.countsAndFlags & 0xFFu;
+}
+
+/// Unpacks `Meshlet::triangleCount` (<= GP_MAX_MESHLET_TRIANGLES).
+uint getMeshletTriangleCount(Meshlet m)
+{
+    return (m.countsAndFlags >> 8u) & 0xFFu;
+}
+
+/// Unpacks `Meshlet::flags` (`GP_MESHLET_FLAG_*`).
+uint getMeshletFlags(Meshlet m)
+{
+    return m.countsAndFlags >> 16u;
+}
 
 /// `MeshletBounds` (32 B). Back-facing when
 /// `dot(center - cameraPosition, coneAxis) >= coneCutoff * length(center - cameraPosition) + radius`.
@@ -140,6 +165,106 @@ struct MeshletBounds
     float3 coneAxis;
     float coneCutoff;       // 1: never cone-culled.
 };
+
+// Cluster DAG constants (`ClusterDag.hpp`, RC-1002).
+#define GP_MAX_CLUSTERS_PER_GROUP           32u
+#define GP_CLUSTER_HIERARCHY_BRANCH_FACTOR  4u
+#define GP_CLUSTER_NODE_FLAG_NONE           0u
+#define GP_CLUSTER_NODE_FLAG_LEAF           1u
+#define GP_CLUSTER_POS_BITS_X               11u
+#define GP_CLUSTER_POS_BITS_Y               11u
+#define GP_CLUSTER_POS_BITS_Z               10u
+#define GP_CLUSTER_POS_SHIFT_Y              11u
+#define GP_CLUSTER_POS_SHIFT_Z              22u
+#define GP_CLUSTER_POS_MAX_X                2047u
+#define GP_CLUSTER_POS_MAX_Y                2047u
+#define GP_CLUSTER_POS_MAX_Z                1023u
+
+/// `ClusterGroup` (48 B, three `float4` loads): sibling clusters sharing one crack-free LOD cut boundary.
+struct ClusterGroup
+{
+    float3 boundsCenter;        // Conservative bounding sphere center of this group.
+    float boundsRadius;         // Conservative bounding sphere radius of this group.
+    float3 parentBoundsCenter;  // Conservative bounding sphere center of the parent group.
+    float parentBoundsRadius;   // Conservative bounding sphere radius of the parent group.
+    float clusterError;         // Monotonic geometric error of this group (0 for leaf groups).
+    float parentError;          // Monotonic parent geometric error (FLT_MAX for root).
+    uint firstCluster;          // First cluster index in the DAG's flat `Meshlet` array.
+    uint countAndLevel;         // Low 16 bits: `clusterCount`, high 16 bits: `lodLevel`.
+};
+
+/// Unpacks `ClusterGroup::clusterCount`.
+uint getClusterGroupCount(ClusterGroup g)
+{
+    return g.countAndLevel & 0xFFFFu;
+}
+
+/// Unpacks `ClusterGroup::lodLevel`.
+uint getClusterGroupLodLevel(ClusterGroup g)
+{
+    return g.countAndLevel >> 16u;
+}
+
+/// `ClusterHierarchyNode` (32 B, two `float4` loads): BVH node for GPU Cluster DAG traversal.
+struct ClusterHierarchyNode
+{
+    float3 boundsCenter;        // Conservative subtree bounding sphere center.
+    float boundsRadius;         // Conservative subtree bounding sphere radius.
+    float maxParentError;       // Upper bound of `parentError` across this subtree.
+    float minClusterError;      // Lower bound of `clusterError` across this subtree.
+    uint childOffset;           // First child node index (internal) or first `ClusterGroup` index (leaf).
+    uint countAndFlags;         // Low 16 bits: `childCount`, high 16 bits: `GP_CLUSTER_NODE_FLAG_*`.
+};
+
+/// Unpacks `ClusterHierarchyNode::childCount`.
+uint getClusterNodeChildCount(ClusterHierarchyNode n)
+{
+    return n.countAndFlags & 0xFFFFu;
+}
+
+/// Unpacks `ClusterHierarchyNode::flags` (`GP_CLUSTER_NODE_FLAG_*`).
+uint getClusterNodeFlags(ClusterHierarchyNode n)
+{
+    return n.countAndFlags >> 16u;
+}
+
+/// `ClusterPositionQuantization` (16 B, one `float4` load): uniform quantization frame for cluster-local vertices.
+struct ClusterPositionQuantization
+{
+    float3 origin;              // Quantized local-space origin (AABB min).
+    float stepSize;             // Uniform quantization step size in mesh-local units.
+};
+
+/// `QuantizedClusterPosition` (4 B): cluster-local vertex position packed as `11-11-10` bits.
+struct QuantizedClusterPosition
+{
+    uint packed;                // Bits [0..10]: X, [11..21]: Y, [22..31]: Z.
+};
+
+/// Projects a mesh-space geometric error onto screen pixels (mirrors `computeProjectedClusterError` in `ClusterDag.hpp`).
+float computeProjectedClusterError(float error, float distance, float projScale)
+{
+    if (error <= 0.0f)
+    {
+        return 0.0f;
+    }
+    if (distance <= 1e-6f)
+    {
+        return 3.402823466e+38f;
+    }
+    return (error * projScale) / distance;
+}
+
+/// Decodes a 32-bit `QuantizedClusterPosition` (`11-11-10`) back to mesh-local `float3`.
+float3 decodeQuantizedClusterPosition(uint packed, ClusterPositionQuantization quant)
+{
+    const float3 q = float3(
+        float(packed & GP_CLUSTER_POS_MAX_X),
+        float((packed >> GP_CLUSTER_POS_SHIFT_Y) & GP_CLUSTER_POS_MAX_Y),
+        float((packed >> GP_CLUSTER_POS_SHIFT_Z) & GP_CLUSTER_POS_MAX_Z)
+    );
+    return quant.origin + q * quant.stepSize;
+}
 
 /// `MeshBounds` (32 B): box and sphere sharing `center`.
 struct MeshBounds
@@ -308,8 +433,8 @@ Meshlet loadMeshletBda(uint64_t meshletStreamAddress, uint meshletIndex)
     Meshlet result;
     result.vertexOffset = raw.x;
     result.triangleOffset = raw.y;
-    result.vertexCount = raw.z;
-    result.triangleCount = raw.w;
+    result.countsAndFlags = raw.z;
+    result.materialSlot = raw.w;
     return result;
 }
 
@@ -321,6 +446,230 @@ PackedTransform3x4 loadPackedTransformBda(uint64_t transformBufferAddress, uint 
     result.rows[0] = bdaLoadFloat4(base);
     result.rows[1] = bdaLoadFloat4(bdaOffset(base, uint64_t(16)));
     result.rows[2] = bdaLoadFloat4(bdaOffset(base, uint64_t(32)));
+    return result;
+}
+#endif
+
+// Virtual Geometry Streaming Page layouts (RC-1201, mirroring `geometry/ClusterPage.hpp`).
+#define GP_CLUSTER_PAGE_MIN_BYTES (64u * 1024u)
+#define GP_CLUSTER_PAGE_MAX_BYTES (128u * 1024u)
+#define GP_CLUSTER_PAGE_ROOT_INDEX 0u
+#define GP_CLUSTER_PAGE_INVALID_INDEX 0xFFFFFFFFu
+#define GP_CLUSTER_PAGE_FLAG_ROOT (1u << 0u)
+#define GP_CLUSTER_PAGE_FLAG_STREAMING (1u << 1u)
+#define GP_CLUSTER_PAGE_FLAG_HAS_ATTRIBUTES (1u << 2u)
+
+#define GP_PAGE_RESIDENCY_INVALID_SLOT 0xFFFFFFFFu
+#define GP_PAGE_RESIDENCY_FLAG_NONE 0u
+#define GP_PAGE_RESIDENCY_FLAG_RESIDENT (1u << 0u)
+#define GP_PAGE_RESIDENCY_FLAG_PINNED (1u << 1u)
+#define GP_PAGE_RESIDENCY_FLAG_PENDING_UPLOAD (1u << 2u)
+
+#define GP_VISIBLE_CLUSTER_FLAG_SW_RASTER (1u << 16u)
+#define GP_VISIBLE_CLUSTER_FLAG_PAGED (1u << 17u)
+
+/// Mirrors `gp::renderer::PageResidencyEntry` (16 bytes, one `uint4` load per virtual page).
+struct PageResidencyEntry
+{
+    uint physicalSlot;
+    uint byteOffset;
+    uint byteSize;
+    uint flags;
+};
+
+/// Mirrors `gp::rendercore::ClusterPageHeader` (64 bytes, four `uint4` loads).
+struct ClusterPageHeader
+{
+    uint pageIndex;
+    uint clusterCount;
+    uint vertexCount;
+    uint triangleBytes;
+    uint clusterTableOffset;
+    uint boundsTableOffset;
+    uint quantTableOffset;
+    uint positionStreamOffset;
+    uint triangleStreamOffset;
+    uint payloadBytes;
+    uint flags;
+    uint uvScaleBiasTableOffset;
+    uint tangentStreamOffset;
+    uint uv0StreamOffset;
+    uint reserved0;
+    uint reserved1;
+};
+
+/// Mirrors `gp::rendercore::ClusterPageDirectoryEntry` (32 bytes).
+struct ClusterPageDirectoryEntry
+{
+    uint byteOffset;
+    uint byteSize;
+    uint firstCluster;
+    uint clusterCount;
+    uint groupOffset;
+    uint groupCount;
+    uint lodMinMax;   // Low 16 bits: minLodLevel; high 16 bits: maxLodLevel.
+    uint flags;
+};
+
+/// Mirrors `gp::rendercore::ClusterPageFixupEntry` (16 bytes).
+struct ClusterPageFixupEntry
+{
+    uint pageIndex;
+    uint localClusterIndex;
+    uint groupIndex;
+    uint parentPageIndex;
+};
+
+/// Mirrors `gp::rendercore::ClusterPagesChunkHeader` (32 bytes).
+struct ClusterPagesChunkHeader
+{
+    uint pageCount;
+    uint rootPageCount;
+    uint clusterCount;
+    uint groupCount;
+    uint maxPageBytes;
+    uint directoryByteOffset;
+    uint fixupByteOffset;
+    uint pagesByteOffset;
+};
+
+/// Loads a `ClusterPageHeader` (64 B) from a `ByteAddressBuffer` page pool at `pageByteOffset`.
+ClusterPageHeader loadClusterPageHeader(ByteAddressBuffer pagePool, uint pageByteOffset)
+{
+    const uint4 w0 = pagePool.Load4(pageByteOffset);
+    const uint4 w1 = pagePool.Load4(pageByteOffset + 16u);
+    const uint4 w2 = pagePool.Load4(pageByteOffset + 32u);
+    const uint4 w3 = pagePool.Load4(pageByteOffset + 48u);
+    ClusterPageHeader result;
+    result.pageIndex = w0.x;
+    result.clusterCount = w0.y;
+    result.vertexCount = w0.z;
+    result.triangleBytes = w0.w;
+    result.clusterTableOffset = w1.x;
+    result.boundsTableOffset = w1.y;
+    result.quantTableOffset = w1.z;
+    result.positionStreamOffset = w1.w;
+    result.triangleStreamOffset = w2.x;
+    result.payloadBytes = w2.y;
+    result.flags = w2.z;
+    result.uvScaleBiasTableOffset = w2.w;
+    result.tangentStreamOffset = w3.x;
+    result.uv0StreamOffset = w3.y;
+    result.reserved0 = w3.z;
+    result.reserved1 = w3.w;
+    return result;
+}
+
+/// Loads a page-local `Meshlet` (16 B) from `pagePool`.
+Meshlet loadPageMeshlet(ByteAddressBuffer pagePool, uint pageByteOffset, ClusterPageHeader hdr, uint localClusterIdx)
+{
+    const uint4 raw = pagePool.Load4(pageByteOffset + hdr.clusterTableOffset + localClusterIdx * 16u);
+    Meshlet m;
+    m.vertexOffset = raw.x;
+    m.triangleOffset = raw.y;
+    m.countsAndFlags = raw.z;
+    m.materialSlot = raw.w;
+    return m;
+}
+
+/// Loads a page-local `ClusterPositionQuantization` (16 B) from `pagePool`.
+ClusterPositionQuantization loadPageQuantization(
+    ByteAddressBuffer pagePool, uint pageByteOffset, ClusterPageHeader hdr, uint localClusterIdx
+)
+{
+    const float4 raw = asfloat(pagePool.Load4(pageByteOffset + hdr.quantTableOffset + localClusterIdx * 16u));
+    ClusterPositionQuantization q;
+    q.origin = raw.xyz;
+    q.stepSize = raw.w;
+    return q;
+}
+
+/// Loads a page-local `UVScaleBias` (16 B) from `pagePool` (returns identity `(1, 1, 0, 0)` if absent).
+float4 loadPageUvScaleBias(ByteAddressBuffer pagePool, uint pageByteOffset, ClusterPageHeader hdr, uint localClusterIdx)
+{
+    if ((hdr.flags & GP_CLUSTER_PAGE_FLAG_HAS_ATTRIBUTES) == 0u || hdr.uvScaleBiasTableOffset == 0u)
+    {
+        return float4(1.0f, 1.0f, 0.0f, 0.0f);
+    }
+    return asfloat(pagePool.Load4(pageByteOffset + hdr.uvScaleBiasTableOffset + localClusterIdx * 16u));
+}
+
+/// Loads and decodes a page-local quantized vertex position from `pagePool`.
+float3 loadPageVertexPosition(
+    ByteAddressBuffer pagePool,
+    uint pageByteOffset,
+    ClusterPageHeader hdr,
+    ClusterPositionQuantization quant,
+    uint pageVertexIndex
+)
+{
+    const uint packed = pagePool.Load(pageByteOffset + hdr.positionStreamOffset + pageVertexIndex * 4u);
+    return decodeQuantizedClusterPosition(packed, quant);
+}
+
+/// Loads and decodes a page-local `VertexTangentFrame` from `pagePool`.
+TangentFrame loadPageVertexTangentFrame(
+    ByteAddressBuffer pagePool, uint pageByteOffset, ClusterPageHeader hdr, uint pageVertexIndex
+)
+{
+    if ((hdr.flags & GP_CLUSTER_PAGE_FLAG_HAS_ATTRIBUTES) == 0u || hdr.tangentStreamOffset == 0u)
+    {
+        TangentFrame fallback;
+        fallback.normal = float3(0.0f, 1.0f, 0.0f);
+        fallback.tangent = float3(1.0f, 0.0f, 0.0f);
+        fallback.bitangentSign = 1.0f;
+        return fallback;
+    }
+    const uint2 packed = pagePool.Load2(pageByteOffset + hdr.tangentStreamOffset + pageVertexIndex * 8u);
+    return decodeTangentFrame(packed);
+}
+
+/// Loads and decodes a page-local `VertexUV` from `pagePool`.
+float2 loadPageVertexUV0(
+    ByteAddressBuffer pagePool, uint pageByteOffset, ClusterPageHeader hdr, uint pageVertexIndex, float4 uvScaleBias
+)
+{
+    if ((hdr.flags & GP_CLUSTER_PAGE_FLAG_HAS_ATTRIBUTES) == 0u || hdr.uv0StreamOffset == 0u)
+    {
+        return float2(0.0f, 0.0f);
+    }
+    const uint packed = pagePool.Load(pageByteOffset + hdr.uv0StreamOffset + pageVertexIndex * 4u);
+    return decodeUV(packed, uvScaleBias);
+}
+
+/// Loads a single byte from a page's local triangle stream in `pagePool`.
+uint loadPageTriangleByte(ByteAddressBuffer pagePool, uint pageByteOffset, ClusterPageHeader hdr, uint localTriByteOffset)
+{
+    const uint byteAddr = pageByteOffset + hdr.triangleStreamOffset + localTriByteOffset;
+    const uint word = pagePool.Load(byteAddr & ~3u);
+    return (word >> ((byteAddr & 3u) * 8u)) & 0xFFu;
+}
+
+#if defined(__spirv__)
+/// Loads a `ClusterPageHeader` (64 B) from the start of a resident page via Buffer Device Address.
+ClusterPageHeader loadClusterPageHeaderBda(uint64_t pageBaseAddress)
+{
+    const uint4 w0 = bdaLoadUint4(pageBaseAddress);
+    const uint4 w1 = bdaLoadUint4(bdaOffset(pageBaseAddress, uint64_t(16)));
+    const uint4 w2 = bdaLoadUint4(bdaOffset(pageBaseAddress, uint64_t(32)));
+    const uint4 w3 = bdaLoadUint4(bdaOffset(pageBaseAddress, uint64_t(48)));
+    ClusterPageHeader result;
+    result.pageIndex = w0.x;
+    result.clusterCount = w0.y;
+    result.vertexCount = w0.z;
+    result.triangleBytes = w0.w;
+    result.clusterTableOffset = w1.x;
+    result.boundsTableOffset = w1.y;
+    result.quantTableOffset = w1.z;
+    result.positionStreamOffset = w1.w;
+    result.triangleStreamOffset = w2.x;
+    result.payloadBytes = w2.y;
+    result.flags = w2.z;
+    result.uvScaleBiasTableOffset = w2.w;
+    result.tangentStreamOffset = w3.x;
+    result.uv0StreamOffset = w3.y;
+    result.reserved0 = w3.z;
+    result.reserved1 = w3.w;
     return result;
 }
 #endif

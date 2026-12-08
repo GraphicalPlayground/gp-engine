@@ -26,7 +26,7 @@
 #define GP_MATERIAL_FLAG_HAS_TRANSMISSION (1u << 3u)
 #define GP_MATERIAL_FLAG_HAS_CLEARCOAT    (1u << 4u)
 
-/// Draw range, material table index, and vertex streams of an instance (48 bytes; until the GPU mesh table: `RND-703`).
+/// Draw range, material table index, vertex streams, and meshlet range of an instance (64 bytes).
 /// Indices are mesh-local; the vertex stages add each stream's own pool offset (`rendercore::MeshStreamTable`).
 struct SceneInstanceData
 {
@@ -36,6 +36,7 @@ struct SceneInstanceData
     uint materialIndex;     // Zero-based index into `gMaterialTable` (`GpuMaterial`).
     uint4 vertexOffsets;    // x: `Position`, y: `TangentFrame`, z: `UV0` first element; w unused.
     float4 uv0ScaleBias;    // `UV0` decode: xy scale, zw bias (`rendercore::UVScaleBias`).
+    uint4 meshletRange;     // x: first meshlet in pool, y: meshlet count, z: meshletVertexOffset, w: meshletTriangleOffset.
 };
 
 /// One entry in the global GPU material table (AoS, 128 bytes = 2 cache lines).

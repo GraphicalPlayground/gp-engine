@@ -17,8 +17,25 @@
 // | 7    | VelocityBuffer (Velocity)              | amplified screen-space motion (red = |dx|, green = |dy|)       |
 // | 8    | BloomHalf (BloomUpsample)              | tonemapped additive bloom glow                                 |
 // | 9    | ShadowCascade0..3 (ShadowCascade*)     | directional sun 3x3 PCF shadow visibility (white = lit)        |
+// | 10   | VisibilityBuffer (VisBufferPass*)      | per-cluster hash color (`ClusterID`)                           |
+// | 11   | VisibilityBuffer (VisBufferPass*)      | per-triangle hash color (`TriangleID`)                         |
+// | 12   | VisibilityBuffer (VisBufferPass*)      | HW (green) vs. SW compute (magenta) cluster routing            |
+// | 13   | VisibilityBuffer (VisBufferPass*)      | Active cluster LOD level (green=0, cyan=1, yellow=2, red=3+)   |
+// | 14   | VisibilityBuffer (VisBufferPass*)      | Overdraw / local micropolygon density heat map (`NG-501`)      |
+// | 15   | VisibilityBuffer + ClusterPageFixups   | DAG `ClusterGroup` ID hash color (`NG-501`)                    |
+// | 16   | VisibilityBuffer + PageResidencyTable  | `GeometryPagePool` residency & physical slot state (`NG-501`)  |
 
 #include "DeferredCommon.hlsli"
+#include "VisibilityBuffer.hlsli"
+#include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
+
+struct VisibleCluster
+{
+    uint instanceIndex;
+    uint meshletIndex;
+    uint materialIndex;
+    uint flags;
+};
 
 float4x4 uInvViewProj;
 float4x4 uCascadeViewProj[GP_SHADOW_CASCADE_COUNT];
@@ -42,6 +59,10 @@ uint4 uMode;              // x: 0 overview, 1 + tile for one buffer fullscreen; 
 [[vk::binding(12)]] Texture2D<float> gShadowCascade2;
 [[vk::binding(13)]] Texture2D<float> gShadowCascade3;
 [[vk::binding(14)]] SamplerState gLinearClampSampler;
+[[vk::binding(15)]] Texture2D<uint> gVisibilityBuffer;
+[[vk::binding(16)]] StructuredBuffer<VisibleCluster> gVisibleClusters;
+[[vk::binding(17)]] StructuredBuffer<ClusterPageFixupEntry> gClusterPageFixups;
+[[vk::binding(18)]] StructuredBuffer<PageResidencyEntry> gPageResidencyTable;
 
 static const uint kOverviewColumns = 3;
 static const uint kOverviewRows = 2;
@@ -196,6 +217,150 @@ float3 shadeTile(uint tile, uint2 pixel, float2 uv)
         const float cameraDist = distance(worldPosition, uCameraPosition.xyz);
         const float shadow = evaluateShadowVisibility(worldPosition, N, cameraDist);
         return shadow.xxx;
+    }
+    case 10u:
+    {
+        const uint visId = gVisibilityBuffer.Load(location);
+        if (!isVisBufferValid(visId))
+        {
+            return float3(0.05f, 0.06f, 0.09f);
+        }
+        const uint clusterSlot = unpackVisBufferClusterSlot(visId);
+        const VisibleCluster vc = gVisibleClusters[clusterSlot];
+        return visBufferHashColor(vc.instanceIndex * 2654435761u ^ vc.meshletIndex);
+    }
+    case 11u:
+    {
+        const uint visId = gVisibilityBuffer.Load(location);
+        if (!isVisBufferValid(visId))
+        {
+            return float3(0.05f, 0.06f, 0.09f);
+        }
+        const uint clusterSlot = unpackVisBufferClusterSlot(visId);
+        const uint triId = unpackVisBufferTriangleId(visId);
+        const VisibleCluster vc = gVisibleClusters[clusterSlot];
+        // Hash stable (instanceIndex, meshletIndex, triId) instead of per-frame atomic `clusterSlot`
+        // so triangle colors stay temporally rock-solid across frames.
+        const uint stableKey = ((vc.instanceIndex * 2654435761u) ^ (vc.meshletIndex * 40503u)) * 131u + triId + 1u;
+        return visBufferHashColor(stableKey);
+    }
+    case 12u:
+    {
+        const uint visId = gVisibilityBuffer.Load(location);
+        if (!isVisBufferValid(visId))
+        {
+            return float3(0.05f, 0.06f, 0.09f);
+        }
+        const uint clusterSlot = unpackVisBufferClusterSlot(visId);
+        const VisibleCluster vc = gVisibleClusters[clusterSlot];
+        const bool isSwRaster = (vc.flags & GP_VISIBLE_CLUSTER_FLAG_SW_RASTER) != 0u;
+        const float3 baseColor = isSwRaster ? float3(0.92f, 0.15f, 0.85f) : float3(0.15f, 0.85f, 0.25f);
+        const float shade = 0.80f + 0.20f * frac(float(vc.meshletIndex) * 0.61803399f);
+        return baseColor * shade;
+    }
+    case 13u:
+    {
+        const uint visId = gVisibilityBuffer.Load(location);
+        if (!isVisBufferValid(visId))
+        {
+            return float3(0.05f, 0.06f, 0.09f);
+        }
+        const uint clusterSlot = unpackVisBufferClusterSlot(visId);
+        const VisibleCluster vc = gVisibleClusters[clusterSlot];
+        const uint lod = (vc.flags >> GP_VISIBLE_CLUSTER_LOD_SHIFT) & GP_VISIBLE_CLUSTER_LOD_MASK;
+        float3 baseColor = float3(0.95f, 0.22f, 0.18f);   // LOD 3+: Red
+        if (lod == 0u)
+        {
+            baseColor = float3(0.18f, 0.86f, 0.34f);      // LOD 0: Emerald green
+        }
+        else if (lod == 1u)
+        {
+            baseColor = float3(0.15f, 0.78f, 0.95f);      // LOD 1: Cyan
+        }
+        else if (lod == 2u)
+        {
+            baseColor = float3(0.98f, 0.82f, 0.16f);      // LOD 2: Gold / yellow
+        }
+        const float shade = 0.78f + 0.22f * frac(float(vc.meshletIndex) * 0.61803399f);
+        return baseColor * shade;
+    }
+    case 14u:
+    {
+        // NG-501: Overdraw / local micropolygon density heat map from 3x3 neighborhood visibility transitions.
+        const uint centerVisId = gVisibilityBuffer.Load(location);
+        if (!isVisBufferValid(centerVisId))
+        {
+            return float3(0.02f, 0.02f, 0.04f);
+        }
+        const uint centerSlot = unpackVisBufferClusterSlot(centerVisId);
+        const VisibleCluster centerVc = gVisibleClusters[centerSlot];
+        float density = ((centerVc.flags & GP_VISIBLE_CLUSTER_FLAG_SW_RASTER) != 0u) ? 2.5f : 1.0f;
+        const int2 maxCoord = int2(uMode.zw) - int2(1, 1);
+        [unroll]
+        for (int dy = -1; dy <= 1; ++dy)
+        {
+            [unroll]
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                if (dx == 0 && dy == 0)
+                {
+                    continue;
+                }
+                const int2 tap = clamp(int2(pixel) + int2(dx, dy), int2(0, 0), maxCoord);
+                const uint tapVis = gVisibilityBuffer.Load(int3(tap, 0));
+                if (tapVis != centerVisId)
+                {
+                    density += isVisBufferValid(tapVis) ? 0.75f : 0.25f;
+                }
+            }
+        }
+        return heatColor(saturate((density - 1.0f) / 7.5f));
+    }
+    case 15u:
+    {
+        // NG-501: DAG `ClusterGroup` ID hash color (sibling clusters sharing a cut boundary share one color).
+        const uint visId = gVisibilityBuffer.Load(location);
+        if (!isVisBufferValid(visId))
+        {
+            return float3(0.05f, 0.06f, 0.09f);
+        }
+        const uint clusterSlot = unpackVisBufferClusterSlot(visId);
+        const VisibleCluster vc = gVisibleClusters[clusterSlot];
+        const ClusterPageFixupEntry fixup = gClusterPageFixups[vc.meshletIndex];
+        const uint groupKey =
+            (fixup.pageIndex != GP_CLUSTER_PAGE_INVALID_INDEX) ? fixup.groupIndex : (vc.meshletIndex >> 2u);
+        return visBufferHashColor((vc.instanceIndex * 2654435761u) ^ (groupKey * 40503u + 17u));
+    }
+    case 16u:
+    {
+        // NG-501: `GeometryPagePool` residency & physical slot visualization.
+        const uint visId = gVisibilityBuffer.Load(location);
+        if (!isVisBufferValid(visId))
+        {
+            return float3(0.05f, 0.06f, 0.09f);
+        }
+        const uint clusterSlot = unpackVisBufferClusterSlot(visId);
+        const VisibleCluster vc = gVisibleClusters[clusterSlot];
+        const ClusterPageFixupEntry fixup = gClusterPageFixups[vc.meshletIndex];
+        if (fixup.pageIndex == GP_CLUSTER_PAGE_INVALID_INDEX)
+        {
+            return float3(0.32f, 0.42f, 0.56f);   // Unpaged legacy GeometryPool mesh
+        }
+        const PageResidencyEntry res = gPageResidencyTable[fixup.pageIndex];
+        if ((res.flags & GP_PAGE_RESIDENCY_FLAG_PINNED) != 0u)
+        {
+            return float3(0.16f, 0.85f, 0.36f);   // Always-resident pinned Root Page 0 (emerald)
+        }
+        if ((res.flags & GP_PAGE_RESIDENCY_FLAG_RESIDENT) != 0u)
+        {
+            const float3 slotTint = visBufferHashColor(res.physicalSlot * 747796405u + 2891336453u);
+            return lerp(float3(0.12f, 0.78f, 0.94f), slotTint, 0.55f);   // Resident streaming physical slot
+        }
+        if ((res.flags & GP_PAGE_RESIDENCY_FLAG_PENDING_UPLOAD) != 0u)
+        {
+            return float3(0.98f, 0.72f, 0.14f);   // Async upload in flight (amber)
+        }
+        return float3(0.95f, 0.16f, 0.65f);       // Non-resident fallback (magenta)
     }
     default:
         return encodeSRGB(tonemapACES(gSceneColorHDR.Load(location).rgb * uParams.z));

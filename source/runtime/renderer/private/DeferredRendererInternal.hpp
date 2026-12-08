@@ -16,6 +16,7 @@
 #include "resources/RuntimeShaderRegistry.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "RHIPixelFormat.hpp"
+#include "scene/GpuLight.hpp"
 #include "scene/GpuScene.hpp"
 #include "SceneTextures.hpp"   // IWYU pragma: keep
 #include "views/ViewDesc.hpp"
@@ -124,6 +125,7 @@ struct ShadedView
     bool hasPrevViewProjection{ false };       ///< False on the first frame and on camera cuts.
     gp::Float32 nearPlane{ 0.1f };             ///< Camera near plane.
     gp::Float32 farPlane{ 100.0f };            ///< Camera far plane.
+    gp::Float32 tanHalfFov{ 0.57735f };        ///< Tangent of half vertical FOV for screen-space LOD projection.
     gp::Float32 deltaTime{ 1.0f / 60.0f };     ///< Frame delta time in seconds.
     gp::UInt32 frameIndex{ 0u };               ///< Monotonic frame counter (TAA jitter sequence).
     gp::Float32 cameraPosition[3]{};           ///< World-space camera position.
@@ -132,17 +134,19 @@ struct ShadedView
     gp::Float32 ambientIntensity{ 1.0f };              ///< Hemispherical ambient scale.
     bool isWireframe{ false };                         ///< Wireframe geometry passes.
     BufferVisualization visualization{ BufferVisualization::Off };   ///< Buffer shown instead of the lit image.
-    gp::Float32 visualizationDepthRange{ 15.0f };     ///< Eye distance the depth visualization maps to black.
-    gp::Name debugInspectTexture{};                   ///< RDG texture shown fullscreen (none: disabled).
-    ShadedPointLight lights[kMaxSceneLights]{};       ///< The scene's first point lights.
-    gp::UInt32 lightCount{ 0u };                      ///< Valid entries of `lights`.
+    gp::Float32 visualizationDepthRange{ 15.0f };   ///< Eye distance the depth visualization maps to black.
+    gp::Name debugInspectTexture{};                 ///< RDG texture shown fullscreen (none: disabled).
+    ShadedPointLight lights[kMaxSceneLights]{};     ///< Legacy capped point-light mirror for inline `$Globals`.
+    gp::UInt32 lightCount{ 0u };                    ///< Valid entries of `lights` (<= `kMaxSceneLights`).
+    gp::ConstVectorView<GpuLight>
+        analyticLights{};   ///< Unbounded view of all scene analytic lights (directional/point/spot/area).
     const RenderScene* scene{ nullptr };              ///< Instances (mirrored into `gpuScene` by `addCullingPasses`).
     const GpuResourceManager* resources{ nullptr };   ///< Geometry pool, materials and textures.
     const GpuScene* gpuScene{ nullptr };              ///< The renderer's GPU Scene.
 };
 
-/// @brief Vertex- and pixel-stage views of a scene raster pass: GPU Scene buffers, global material table, and split
-///        vertex streams.
+/// @brief Vertex- and pixel-stage views of a scene raster pass: GPU Scene buffers, global material table, split
+///        vertex streams, and optional cluster rasterization streams (`RND-805`).
 struct SceneGeometryViews
 {
     RDGSRVHandle materialTable{};        ///< Structured `GpuMaterial` table (read by pixel stages).
@@ -152,12 +156,27 @@ struct SceneGeometryViews
     RDGSRVHandle tangentFrames{};        ///< Raw `TangentFrame` stream.
     RDGSRVHandle uv0{};                  ///< Raw `UV0` stream.
     RDGSRVHandle instanceData{};         ///< Structured `SceneInstanceData` (stream offsets + material index).
+    RDGSRVHandle meshlets{};             ///< Structured `Meshlet` descriptors (cluster path).
+    RDGSRVHandle meshletVertices{};      ///< Raw `UInt32` meshlet vertex remap (cluster path).
+    RDGSRVHandle meshletTriangles{};     ///< Raw `UInt8` packed local triangles (cluster path).
+    RDGSRVHandle visibleClusters{};      ///< Structured `VisibleCluster` compacted table (cluster path).
+    RDGSRVHandle drawClusterArgs{};      ///< Structured `DrawIndirectParameters` table (mesh shader path).
+    RDGSRVHandle pagePoolBuffer{};       ///< Raw `GeometryPagePool` byte buffer (`VisBufferRaster.hlsl`).
+    RDGSRVHandle clusterPageFixups{};    ///< Structured `ClusterPageFixupEntry` table (`VisBufferRaster.hlsl`).
+    RDGSRVHandle pageResidencyTable{};   ///< Structured `PageResidencyEntry` table (`VisBufferRaster.hlsl`).
 
     /// @brief Returns true when every view exists (false on frames without a shaded view).
     [[nodiscard]] bool isValid() const noexcept
     {
         return materialTable.isValid() && worldFromLocal.isValid() && prevWorldFromLocal.isValid() &&
                positions.isValid() && tangentFrames.isValid() && uv0.isValid() && instanceData.isValid();
+    }
+
+    /// @brief Returns true when every cluster rasterization view exists.
+    [[nodiscard]] bool isClusterValid() const noexcept
+    {
+        return isValid() && meshlets.isValid() && meshletVertices.isValid() && meshletTriangles.isValid() &&
+               visibleClusters.isValid();
     }
 };
 
@@ -179,6 +198,9 @@ struct GeometryPassData
     gp::UInt32 indirectViewStride{ 1u };
     gp::UInt32 width{ 0u };
     gp::UInt32 height{ 0u };
+    bool useClusterPath{ false };
+    bool useMeshShader{ false };
+    bool isVisBuffer{ false };
 };
 
 /// @brief Per-frame view contract published by `addFrameSetup`, read by every other stage.
@@ -217,6 +239,18 @@ struct DeferredViewData
 
     /// @brief True when an RDG texture inspect was requested (and its shader exists).
     bool hasDebugInspectRequest{ false };
+
+    /// @brief True when `r.Cluster.UseMeshShaders` (or settings) requests `VK_EXT_mesh_shader` cluster rasterization
+    ///        and the active RHI supports mesh shaders.
+    bool useClusterMeshShaders{ false };
+
+    /// @brief True when `r.Renderer.UseVisBuffer` (or settings / VisBuffer debug view) enables Visibility Buffer
+    ///        rasterization into `SceneTextures::visibilityBuffer`.
+    bool useVisibilityBuffer{ false };
+
+    /// @brief True when HW + SW hybrid cluster rasterization (`MicropolyRaster.hlsl` + `VisBufferMerge.hlsl`) is
+    ///        active this frame (requires `useVisibilityBuffer`, `supportsBufferAtomicInt64`, and non-wireframe fill).
+    bool useSwRaster{ false };
 
     /// @brief Jittered view-projection of the raster passes.
     gp::Float32 jitteredViewProj[16]{};
@@ -295,6 +329,81 @@ struct CullingData
     RDGBufferHandle positions{};
     RDGBufferHandle tangentFrames{};
     RDGBufferHandle uv0{};
+
+    /// @brief `GeometryPool` meshlet descriptors, bounds, vertex remap, and local triangles imported for cluster
+    /// passes.
+    RDGBufferHandle meshlets{};
+    RDGBufferHandle meshletBounds{};
+    RDGBufferHandle meshletVertices{};
+    RDGBufferHandle meshletTriangles{};
+    gp::UInt32 meshletCapacity{ 0u };
+    bool allInstancesHaveMeshlets{ false };
+
+    /// @brief Compacted `VisibleCluster` records emitted by `ClusterCull` (Pass 1 + Pass 2).
+    RDGBufferHandle visibleClusters{};
+
+    /// @brief Compacted `DrawIndirectParameters` for all visible clusters (`kClusterCullCountSlotVisible`).
+    RDGBufferHandle clusterIndirectArgs{};
+
+    /// @brief Compacted `DrawIndirectParameters` for Pass 2 disoccluded clusters (`kClusterCullCountSlotDisoccluded`).
+    RDGBufferHandle disoccludedClusterArgs{};
+
+    /// @brief `UInt32` atomic cluster counts (`kClusterCullCountSlotCount` entries) for `drawIndirectCount`.
+    RDGBufferHandle clusterIndirectCounts{};
+
+    /// @brief `OccludedClusterRecord` list written by Pass 1 `ClusterCull` and re-tested by `ClusterCullPass2`.
+    RDGBufferHandle pass1OccludedClusters{};
+
+    /// @brief Single `UInt32` atomic count of Pass-1-occluded clusters.
+    RDGBufferHandle pass1OccludedClusterCount{};
+
+    /// @brief `ClusterCullStats` GPU atomic counters (8 `UInt32` entries).
+    RDGBufferHandle clusterStats{};
+
+    /// @brief Compacted `VisibleCluster` slot indices routed to compute software rasterization (Pass 1, `RND-1101`).
+    RDGBufferHandle swClusterIndices{};
+
+    /// @brief Compacted `VisibleCluster` slot indices for Pass 2 disoccluded SW clusters (`NG-402`).
+    RDGBufferHandle disoccludedSwClusterIndices{};
+
+    /// @brief Indirect compute dispatch args `{ pass1Count, 1, 1, pass2Count, 1, 1 }` for `MicropolyRaster` (`NG-402`).
+    RDGBufferHandle swIndirectArgs{};
+
+    /// @brief Allocated capacity of `visibleClusters`, `clusterIndirectArgs`, and `pass1OccludedClusters`.
+    gp::UInt32 maxVisibleClusters{ kDefaultMaxVisibleClusters };
+
+    /// @brief True when continuous GPU Cluster DAG traversal (`ClusterDagTraverse.hlsl`) replaces `ClusterCull`.
+    bool useClusterDag{ false };
+
+    /// @brief Persistent `GpuSceneDagInstances` buffer imported into the graph
+    /// (`StructuredBuffer<ClusterDagInstanceRecord>`).
+    RDGBufferHandle dagInstances{};
+    gp::UInt32 dagInstanceCount{ 0u };
+
+    /// @brief `GeometryPool` Cluster DAG arenas imported for `ClusterDagTraverse.hlsl`.
+    RDGBufferHandle clusterNodes{};
+    RDGBufferHandle clusterGroups{};
+    RDGBufferHandle clusterSourceGroups{};
+    RDGBufferHandle clusterPageFixups{};
+    gp::UInt32 clusterNodeCapacity{ 0u };
+    gp::UInt32 clusterGroupCapacity{ 0u };
+
+    /// @brief Virtual geometry page pool (`GeometryPagePool`) and streaming feedback ring (`NG-304` / `NG-305`).
+    RDGBufferHandle pagePoolBuffer{};
+    RDGBufferHandle pageResidencyTable{};
+    RDGBufferHandle pageFeedbackRing{};
+    gp::UInt32 clusterPageFixupCapacity{ 1u };
+    gp::UInt32 pageResidencyCapacity{ 1u };
+    bool usePageStreaming{ false };
+
+    /// @brief Transient BFS ping-pong node queues and Pass 1 occluded node list for Two-Pass DAG traversal.
+    RDGBufferHandle dagQueueA{};
+    RDGBufferHandle dagQueueB{};
+    RDGBufferHandle dagQueueArgsA{};
+    RDGBufferHandle dagQueueArgsB{};
+    RDGBufferHandle pass1OccludedNodes{};
+    RDGBufferHandle pass1OccludedNodeArgs{};
+    gp::UInt32 maxDagQueueItems{ kDefaultMaxVisibleClusters };
 };
 
 /// @brief Returns the number of draws a frame renders: one per GPU Scene instance.
@@ -367,6 +476,21 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
 /// @param[in] culling Culling output; its handles are invalid when the frame has no shaded view.
 /// @return Views of the pass, all invalid when `culling` carries no scene.
 [[nodiscard]] SceneGeometryViews readSceneGeometry(RDGPassBuilder& passBuilder, const CullingData& culling) noexcept;
+
+/// @brief Declares cluster rasterization SRVs on `passBuilder` into `views` (`GeometryPasses.cpp` /
+/// `ShadowPasses.cpp`).
+/// @param[in,out] passBuilder Builder of the reading cluster raster pass.
+/// @param[in] culling Culling output containing cluster arenas and `visibleClusters`.
+/// @param[in] drawClusterArgsBuffer Indirect draw args buffer (bound as SRV on mesh shader path).
+/// @param[in] useMeshShader True when binding for `VK_EXT_mesh_shader`.
+/// @param[in,out] views Target views populated with cluster SRVs.
+void readClusterGeometryViews(
+    RDGPassBuilder& passBuilder,
+    const CullingData& culling,
+    RDGBufferHandle drawClusterArgsBuffer,
+    bool useMeshShader,
+    SceneGeometryViews& views
+) noexcept;
 
 /// @brief Describes a UAV over mip 0 of a 2D texture.
 /// @return View description.

@@ -439,4 +439,271 @@ TEST_F(GpuSceneTest, ExpandsMultiSectionMeshesAndUpdatesDirtyTransformsInPlace)
     }
 }
 
+namespace
+{
+
+/// @brief Builds a synthetic 3-LOD mesh with distinct meshlet/index counts and monotonic geometric errors.
+struct MultiLodMeshFixture
+{
+    UInt8 positions[21u * 12u]{};
+    UInt8 tangentFrames[21u * 8u]{};
+    UInt8 uv0[21u * 4u]{};
+    UInt32 indices[63u]{};
+    rendercore::MeshLod lods[3]{};
+    rendercore::MeshSection sections[3]{};
+    rendercore::Meshlet meshlets[7]{};
+    rendercore::MeshletBounds meshletBounds[7]{};
+    UInt32 meshletVertices[21u]{};
+    UInt8 meshletTriangles[64u]{};
+    MeshUploadDesc desc{};
+
+    MultiLodMeshFixture() noexcept
+    {
+        for (UInt32 i = 0u; i < 63u; ++i)
+        {
+            indices[i] = i % 3u;
+        }
+        // LOD 0: 12 tris (36 indices), 4 meshlets, error 0.0
+        lods[0].firstVertex = 0u;
+        lods[0].vertexCount = 12u;
+        lods[0].firstIndex = 0u;
+        lods[0].indexCount = 36u;
+        lods[0].firstMeshlet = 0u;
+        lods[0].meshletCount = 4u;
+        lods[0].firstSection = 0u;
+        lods[0].sectionCount = 1u;
+        lods[0].geometricError = 0.0f;
+
+        // LOD 1: 6 tris (18 indices), 2 meshlets, error 0.02
+        lods[1].firstVertex = 12u;
+        lods[1].vertexCount = 6u;
+        lods[1].firstIndex = 36u;
+        lods[1].indexCount = 18u;
+        lods[1].firstMeshlet = 4u;
+        lods[1].meshletCount = 2u;
+        lods[1].firstSection = 1u;
+        lods[1].sectionCount = 1u;
+        lods[1].geometricError = 0.02f;
+
+        // LOD 2: 3 tris (9 indices), 1 meshlet, error 0.10
+        lods[2].firstVertex = 18u;
+        lods[2].vertexCount = 3u;
+        lods[2].firstIndex = 54u;
+        lods[2].indexCount = 9u;
+        lods[2].firstMeshlet = 6u;
+        lods[2].meshletCount = 1u;
+        lods[2].firstSection = 2u;
+        lods[2].sectionCount = 1u;
+        lods[2].geometricError = 0.10f;
+
+        for (UInt32 l = 0u; l < 3u; ++l)
+        {
+            sections[l].firstIndex = lods[l].firstIndex;
+            sections[l].indexCount = lods[l].indexCount;
+            sections[l].firstMeshlet = lods[l].firstMeshlet;
+            sections[l].meshletCount = lods[l].meshletCount;
+            sections[l].materialSlot = 0u;
+        }
+        for (UInt32 m = 0u; m < 7u; ++m)
+        {
+            meshlets[m].vertexOffset = 0u;
+            meshlets[m].triangleOffset = 0u;
+            meshlets[m].vertexCount = 3u;
+            meshlets[m].triangleCount = 1u;
+        }
+
+        desc.debugName = "MultiLodMesh";
+        desc.layout.bounds.center = math::Vector3<Float32>(0.0f, 0.0f, 0.0f);
+        desc.layout.bounds.sphereRadius = 1.0f;
+        desc.layout.bounds.extent = math::Vector3<Float32>(1.0f, 1.0f, 1.0f);
+        desc.layout.vertexCount = 21u;
+        desc.layout.indexCount = 63u;
+        desc.layout.lodCount = 3u;
+        desc.layout.sectionCount = 3u;
+        desc.layout.meshletCount = 7u;
+        desc.layout.meshletVertexCount = 21u;
+        desc.layout.meshletTriangleByteCount = 64u;
+        desc.layout.indexFormat = rendercore::IndexFormat::UInt32;
+        desc.lods = gp::ConstVectorView<rendercore::MeshLod>(lods, 3u);
+        desc.sections = gp::ConstVectorView<rendercore::MeshSection>(sections, 3u);
+        desc.meshlets = gp::ConstVectorView<rendercore::Meshlet>(meshlets, 7u);
+        desc.meshletBounds = gp::ConstVectorView<rendercore::MeshletBounds>(meshletBounds, 7u);
+        desc.meshletVertices = gp::ConstVectorView<UInt32>(meshletVertices, 21u);
+        desc.meshletTriangles = gp::ConstVectorView<UInt8>(meshletTriangles, 64u);
+        desc.vertexStreams[static_cast<UInt32>(rendercore::VertexStream::Position)] =
+            gp::ConstVectorView<UInt8>(positions, sizeof(positions));
+        desc.vertexStreams[static_cast<UInt32>(rendercore::VertexStream::TangentFrame)] =
+            gp::ConstVectorView<UInt8>(tangentFrames, sizeof(tangentFrames));
+        desc.vertexStreams[static_cast<UInt32>(rendercore::VertexStream::UV0)] =
+            gp::ConstVectorView<UInt8>(uv0, sizeof(uv0));
+        desc.indices = gp::ConstVectorView<UInt8>(reinterpret_cast<const UInt8*>(indices), sizeof(indices));
+    }
+};
+
+}   // namespace
+
+TEST_F(GpuSceneTest, VirtualizedGeometryLodSelectionTransitionsByDistanceAndReportsStats)
+{
+    GpuResourceManager resources(makeTestPoolDesc());
+    const MultiLodMeshFixture multiLod{};
+    const MeshHandle mesh = resources.createMesh(multiLod.desc);
+    ASSERT_TRUE(mesh.isValid());
+
+    RenderScene scene{};
+    static_cast<void>(scene.addInstance(makeInstance(mesh, 0.0f, {})));
+
+    GpuScene gpuScene{};
+    gpuScene.sync(scene, resources);
+    static_cast<void>(takeRecords(gpuScene));
+
+    constexpr Float32 kTanHalfFov = 0.5f;   // projScale = 1000 / (2 * 0.5) = 1000
+    constexpr UInt32 kViewportHeight = 1000u;
+    constexpr Float32 kThresholdPx = 2.0f;
+
+    // Near camera (dist=2 -> effDist=1): LOD 1 projects to 20px (> 2px) -> LOD 0.
+    const Float32 nearCam[3]{ 0.0f, 0.0f, 2.0f };
+    gpuScene.updateLodSelection(scene, resources, nearCam, kTanHalfFov, kViewportHeight, kThresholdPx, true);
+    EXPECT_EQ(gpuScene.getInstance(0u).instanceData.meshletRange[1], 4u);
+    EXPECT_EQ((gpuScene.getInstance(0u).instanceData.flags >> 8u) & 0xFu, 0u);
+    EXPECT_EQ(gpuScene.getLodStats().instancesPerLod[0], 1u);
+    EXPECT_EQ(gpuScene.getLodStats().activeMeshletCount, 4u);
+    EXPECT_EQ(gpuScene.getLodStats().lod0MeshletCount, 4u);
+
+    // Mid camera (dist=15 -> effDist=14): LOD 1 projects to 1.43px (<= 2px), LOD 2 to 7.14px (> 2px) -> LOD 1.
+    const Float32 midCam[3]{ 0.0f, 0.0f, 15.0f };
+    gpuScene.updateLodSelection(scene, resources, midCam, kTanHalfFov, kViewportHeight, kThresholdPx, true);
+    EXPECT_EQ(gpuScene.getDirtyCount(), 1u);
+    EXPECT_EQ(gpuScene.getInstance(0u).instanceData.meshletRange[1], 2u);
+    EXPECT_EQ(gpuScene.getInstance(0u).instanceData.indexCount, 18u);
+    EXPECT_EQ((gpuScene.getInstance(0u).instanceData.flags >> 8u) & 0xFu, 1u);
+    EXPECT_EQ(gpuScene.getLodStats().instancesPerLod[1], 1u);
+    EXPECT_EQ(gpuScene.getLodStats().activeMeshletCount, 2u);
+    EXPECT_EQ(gpuScene.getLodStats().activeTriangleCount, 6u);
+    EXPECT_EQ(gpuScene.getLodStats().lod0TriangleCount, 12u);
+
+    // Far camera (dist=80 -> effDist=79): LOD 2 projects to 1.27px (<= 2px) -> LOD 2.
+    const Float32 farCam[3]{ 0.0f, 0.0f, 80.0f };
+    gpuScene.updateLodSelection(scene, resources, farCam, kTanHalfFov, kViewportHeight, kThresholdPx, true);
+    EXPECT_EQ(gpuScene.getInstance(0u).instanceData.meshletRange[1], 1u);
+    EXPECT_EQ(gpuScene.getInstance(0u).instanceData.indexCount, 9u);
+    EXPECT_EQ((gpuScene.getInstance(0u).instanceData.flags >> 8u) & 0xFu, 2u);
+    EXPECT_EQ(gpuScene.getLodStats().instancesPerLod[2], 1u);
+    EXPECT_EQ(gpuScene.getLodStats().activeMeshletCount, 1u);
+}
+
+TEST_F(GpuSceneTest, VirtualizedGeometryForcedLodAndDirtySyncPreserveActiveLod)
+{
+    GpuResourceManager resources(makeTestPoolDesc());
+    const MultiLodMeshFixture multiLod{};
+    const MeshHandle mesh = resources.createMesh(multiLod.desc);
+    ASSERT_TRUE(mesh.isValid());
+
+    RenderScene scene{};
+    const RenderInstanceHandle inst = scene.addInstance(makeInstance(mesh, 0.0f, {}));
+
+    GpuScene gpuScene{};
+    gpuScene.sync(scene, resources);
+    static_cast<void>(takeRecords(gpuScene));
+    scene.clearDirty();
+
+    const Float32 nearCam[3]{ 0.0f, 0.0f, 2.0f };
+
+    // Force LOD 5 clamps to max available LOD (LOD 2) even when camera is right next to the mesh.
+    gpuScene.updateLodSelection(scene, resources, nearCam, 0.5f, 1000u, 2.0f, true, 5);
+    EXPECT_EQ(gpuScene.getInstance(0u).instanceData.meshletRange[1], 1u);
+    EXPECT_EQ((gpuScene.getInstance(0u).instanceData.flags >> 8u) & 0xFu, 2u);
+    static_cast<void>(takeRecords(gpuScene));
+
+    // Regression: moving the instance and calling `sync()` must preserve active LOD 2 instead of resetting to LOD 0.
+    const math::Matrix3x4F moved = math::Matrix3x4F::translation(math::Vector3<Float32>(3.0f, 0.0f, 0.0f));
+    scene.updateInstanceTransforms(
+        gp::ConstVectorView<RenderInstanceHandle>(&inst, 1u), gp::ConstVectorView<math::Matrix3x4F>(&moved, 1u)
+    );
+    gpuScene.sync(scene, resources);
+    EXPECT_EQ(gpuScene.getInstance(0u).instanceData.meshletRange[1], 1u);
+    EXPECT_EQ((gpuScene.getInstance(0u).instanceData.flags >> 8u) & 0xFu, 2u);
+}
+
+TEST_F(GpuSceneTest, SyncBuildsClusterDagInstanceRecordsForDagMeshes)
+{
+    GeometryPoolDesc poolDesc = makeTestPoolDesc();
+    poolDesc.capacities[static_cast<UInt32>(GeometryArena::ClusterNode)] = 16u;
+    poolDesc.capacities[static_cast<UInt32>(GeometryArena::ClusterGroup)] = 16u;
+    GpuResourceManager resources(poolDesc);
+
+    TriangleMesh dagMesh(rendercore::IndexFormat::UInt32);
+    rendercore::ClusterHierarchyNode dagNode{};
+    dagNode.boundsRadius = 1.0f;
+    dagNode.childOffset = 0u;
+    dagNode.childCount = 1u;
+    dagNode.flags = rendercore::ClusterHierarchyNodeFlags::Leaf;
+    rendercore::ClusterGroup dagGroup{};
+    dagGroup.boundsRadius = 1.0f;
+    dagGroup.parentBoundsRadius = 1.0f;
+    dagGroup.firstCluster = 0u;
+    dagGroup.clusterCount = 1u;
+    rendercore::Meshlet dagCluster{};
+    dagCluster.vertexCount = 3u;
+    dagCluster.triangleCount = 1u;
+    rendercore::MeshletBounds dagBounds{};
+    dagBounds.radius = 1.0f;
+    const UInt32 dagSourceGroup = kClusterDagLeafSourceGroup;
+    const UInt32 dagVertices[3]{ 0u, 1u, 2u };
+    const UInt8 dagTriangles[4]{ 0u, 1u, 2u, 0u };
+
+    dagMesh.desc.dagHeader.nodeCount = 1u;
+    dagMesh.desc.dagHeader.groupCount = 1u;
+    dagMesh.desc.dagHeader.clusterCount = 1u;
+    dagMesh.desc.dagHeader.rootNodeIndex = 0u;
+    dagMesh.desc.dagHeader.rootGroupIndex = 0u;
+    dagMesh.desc.dagNodes = gp::ConstVectorView<rendercore::ClusterHierarchyNode>(&dagNode, 1u);
+    dagMesh.desc.dagGroups = gp::ConstVectorView<rendercore::ClusterGroup>(&dagGroup, 1u);
+    dagMesh.desc.dagClusters = gp::ConstVectorView<rendercore::Meshlet>(&dagCluster, 1u);
+    dagMesh.desc.dagClusterBounds = gp::ConstVectorView<rendercore::MeshletBounds>(&dagBounds, 1u);
+    dagMesh.desc.dagClusterSourceGroups = gp::ConstVectorView<UInt32>(&dagSourceGroup, 1u);
+    dagMesh.desc.dagClusterVertices = gp::ConstVectorView<UInt32>(dagVertices, 3u);
+    dagMesh.desc.dagClusterTriangles = gp::ConstVectorView<UInt8>(dagTriangles, 4u);
+
+    const MeshHandle dagHandle = resources.createMesh(dagMesh.desc);
+    ASSERT_TRUE(dagHandle.isValid());
+    const TriangleMesh plainMesh(rendercore::IndexFormat::UInt32);
+    const MeshHandle plainHandle = resources.createMesh(plainMesh.desc);
+    ASSERT_TRUE(plainHandle.isValid());
+
+    const MaterialHandle mat = resources.createMaterial(MaterialDesc{});
+
+    // Scene with only DAG-capable instances reports `hasAllClusterDags() == true`.
+    RenderScene dagOnlyScene{};
+    static_cast<void>(
+        dagOnlyScene.addInstance(makeInstance(dagHandle, 1.0f, gp::ConstVectorView<MaterialHandle>(&mat, 1u)))
+    );
+
+    GpuScene gpuScene{};
+    ASSERT_TRUE(gpuScene.initialize());
+    EXPECT_TRUE(gpuScene.consumeIsDagInstanceBufferNew());
+    EXPECT_NE(gpuScene.getDagInstanceBuffer(), nullptr);
+
+    gpuScene.sync(dagOnlyScene, resources);
+    EXPECT_TRUE(gpuScene.hasAllClusterDags());
+    ASSERT_EQ(gpuScene.getDagInstanceCount(), 1u);
+    EXPECT_TRUE(gpuScene.hasDirtyDagInstances());
+
+    ClusterDagInstanceRecord uploaded{};
+    gpuScene.writeDagInstances(&uploaded);
+    EXPECT_FALSE(gpuScene.hasDirtyDagInstances());
+    EXPECT_EQ(uploaded.instanceIndex, 0u);
+    EXPECT_EQ(uploaded.rootNodeIndex, resources.getMesh(dagHandle).dagRootNodeIndex);
+    EXPECT_EQ(uploaded.materialIndex, resources.getMaterialIndex(mat));
+
+    // Mixing in a non-DAG mesh flips `hasAllClusterDags()` to false while still tracking DAG instances.
+    static_cast<void>(
+        dagOnlyScene.addInstance(makeInstance(plainHandle, 3.0f, gp::ConstVectorView<MaterialHandle>(&mat, 1u)))
+    );
+    gpuScene.sync(dagOnlyScene, resources);
+    EXPECT_FALSE(gpuScene.hasAllClusterDags());
+    EXPECT_EQ(gpuScene.getDagInstanceCount(), 1u);
+
+    gpuScene.release();
+}
+
 }   // namespace gp::renderer::tests

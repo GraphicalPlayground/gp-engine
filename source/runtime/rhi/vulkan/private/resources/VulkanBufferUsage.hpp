@@ -23,6 +23,16 @@ namespace gp::rhi::vulkan
     return (usage & flags) != resource::BufferUsageFlags::None;
 }
 
+/// @brief Reports whether `usage` contains every bit of `flags`.
+/// @param[in] usage Buffer usage to test.
+/// @param[in] flags Bits that must all be present.
+/// @return True when every bit in `flags` is set in `usage`.
+[[nodiscard]] constexpr bool
+    hasAllBufferUsage(const resource::BufferUsageFlags usage, const resource::BufferUsageFlags flags) noexcept
+{
+    return (usage & flags) == flags;
+}
+
 /// @brief Reports whether a buffer with `usage` lives in host-visible memory that is rewritten often.
 /// @param[in] usage Buffer usage.
 /// @return True for `Dynamic` or `Volatile` buffers.

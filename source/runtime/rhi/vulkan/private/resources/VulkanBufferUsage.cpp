@@ -38,6 +38,15 @@ VkBufferUsageFlags translateBufferUsageFlags(
     );
     translateFlag(BufferUsageFlags::UniformBuffer, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     translateFlag(BufferUsageFlags::AccelerationStructure, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR);
+    // RayTracingScratch is a composite flag (bit 19 | UnorderedAccess); require all bits so plain UAVs do not match.
+    if (hasAllBufferUsage(usage, BufferUsageFlags::RayTracingScratch))
+    {
+        outUsage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    }
+    if (hasAnyBufferUsage(usage, BufferUsageFlags::ShaderBindingTable))
+    {
+        outUsage |= VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    }
 
     if (!isZeroSize)
     {

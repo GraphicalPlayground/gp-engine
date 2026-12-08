@@ -269,6 +269,17 @@ public:
         const gp::UInt32 maxMaterialIndex
     ) noexcept override;
 
+    /// @copydoc command::ICommandContext::dispatchMeshShader()
+    /// @note Requires `VK_EXT_mesh_shader` (`vkCmdDrawMeshTasksEXT`).
+    virtual void dispatchMeshShader(
+        gp::UInt32 threadGroupCountX, gp::UInt32 threadGroupCountY, gp::UInt32 threadGroupCountZ
+    ) noexcept override;
+
+    /// @copydoc command::ICommandContext::dispatchIndirectMeshShader()
+    /// @note Requires `VK_EXT_mesh_shader` (`vkCmdDrawMeshTasksIndirectEXT`).
+    virtual void
+        dispatchIndirectMeshShader(resource::Buffer* argumentBuffer, gp::UInt32 argumentOffset) noexcept override;
+
     /// @copydoc command::ICommandContext::beginRenderQuery()
     virtual void beginRenderQuery(sync::RenderQuery* renderQuery) noexcept override;
 
@@ -289,6 +300,33 @@ public:
         resource::Buffer* sourceBuffer,
         gp::UInt64 srcOffset,
         gp::UInt64 numBytes
+    ) noexcept override;
+
+    /// @copydoc command::IComputeContext::buildAccelerationStructures()
+    virtual void buildAccelerationStructures(
+        gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
+        resource::Buffer* scratchBuffer,
+        gp::UInt64 scratchOffset = 0u
+    ) noexcept override;
+
+    /// @copydoc command::IComputeContext::buildRayTracingScene()
+    virtual void buildRayTracingScene(
+        const resource::RayTracingSceneBuildParams& params,
+        resource::Buffer* scratchBuffer,
+        gp::UInt64 scratchOffset = 0u
+    ) noexcept override;
+
+    /// @copydoc command::IComputeContext::compactAccelerationStructure()
+    virtual void compactAccelerationStructure(
+        resource::RayTracingGeometry* dstCompacted, resource::RayTracingGeometry* srcGeometry
+    ) noexcept override;
+
+    /// @copydoc command::IComputeContext::setRayTracingPipelineState()
+    virtual void setRayTracingPipelineState(pipeline::RayTracingPipelineState* pipelineState) noexcept override;
+
+    /// @copydoc command::IComputeContext::traceRays()
+    virtual void traceRays(
+        pipeline::ShaderBindingTable* sbt, gp::UInt32 width, gp::UInt32 height, gp::UInt32 depth = 1u
     ) noexcept override;
 
     /// @copydoc IVulkanPendingStateContext::acquirePoolSetAndDescriptorsIfNeeded()

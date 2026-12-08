@@ -5,6 +5,7 @@
 #include "resources/RuntimePSOCache.hpp"
 #include "device/DynamicRHI.hpp"
 #include "shaders/ComputeShader.hpp"
+#include "shaders/MeshShader.hpp"
 #include "shaders/PixelShader.hpp"
 #include "shaders/VertexShader.hpp"
 #include "threading/sync/UniqueLock.hpp"
@@ -26,6 +27,21 @@ PipelineHandle RuntimePSOCache::registerGraphicsPipeline(
     entry.graphicsInitializer = initializer;
     entry.shaders[0] = vertexShader;
     entry.shaders[1] = pixelShader;
+    const gp::thread::ScopedLock<gp::thread::Mutex> lock(m_mutex);
+    return m_pipelines.emplace(std::move(entry));
+}
+
+PipelineHandle RuntimePSOCache::registerMeshGraphicsPipeline(
+    const rhi::pipeline::GraphicsPipelineStateInitializer& initializer,
+    const ShaderAssetHandle meshShader,
+    const ShaderAssetHandle pixelShader
+) noexcept
+{
+    PipelineEntry entry{};
+    entry.graphicsInitializer = initializer;
+    entry.shaders[0] = meshShader;
+    entry.shaders[1] = pixelShader;
+    entry.isMeshPipeline = true;
     const gp::thread::ScopedLock<gp::thread::Mutex> lock(m_mutex);
     return m_pipelines.emplace(std::move(entry));
 }
@@ -126,14 +142,27 @@ void RuntimePSOCache::rebuild(PipelineEntry& entry) noexcept
         return;
     }
 
-    rhi::shader::VertexShader* const vertexShader =
-        m_shaderRegistry->getShaderAs<rhi::shader::VertexShader>(entry.shaders[0]);
-    if (vertexShader == nullptr)
-    {
-        return;
-    }
     rhi::pipeline::GraphicsPipelineStateInitializer initializer = entry.graphicsInitializer;
-    initializer.boundShaderState.setVertexShader(vertexShader);
+    if (entry.isMeshPipeline)
+    {
+        rhi::shader::MeshShader* const meshShader =
+            m_shaderRegistry->getShaderAs<rhi::shader::MeshShader>(entry.shaders[0]);
+        if (meshShader == nullptr)
+        {
+            return;
+        }
+        initializer.boundShaderState.setMeshShader(meshShader);
+    }
+    else
+    {
+        rhi::shader::VertexShader* const vertexShader =
+            m_shaderRegistry->getShaderAs<rhi::shader::VertexShader>(entry.shaders[0]);
+        if (vertexShader == nullptr)
+        {
+            return;
+        }
+        initializer.boundShaderState.setVertexShader(vertexShader);
+    }
     initializer.boundShaderState.setPixelShader(
         m_shaderRegistry->getShaderAs<rhi::shader::PixelShader>(entry.shaders[1])
     );

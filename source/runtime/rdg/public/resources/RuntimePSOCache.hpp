@@ -49,6 +49,18 @@ public:
         ShaderAssetHandle pixelShader
     ) noexcept;
 
+    /// @brief Registers a mesh-shader graphics pipeline (`MeshShader` + optional `PixelShader`); built on first
+    /// resolve.
+    /// @param[in] initializer Fixed-function state; its bound shader stages are overwritten at build time.
+    /// @param[in] meshShader Mesh shader handle.
+    /// @param[in] pixelShader Pixel shader handle (invalid for depth-only pipelines).
+    /// @return Handle of the new entry.
+    [[nodiscard]] PipelineHandle registerMeshGraphicsPipeline(
+        const rhi::pipeline::GraphicsPipelineStateInitializer& initializer,
+        ShaderAssetHandle meshShader,
+        ShaderAssetHandle pixelShader
+    ) noexcept;
+
     /// @brief Registers a compute pipeline; it is built on the first resolve.
     /// @param[in] computeShader Compute shader handle.
     /// @return Handle of the new entry.
@@ -109,6 +121,9 @@ private:
 
         /// @brief True for a compute entry.
         bool isCompute{ false };
+
+        /// @brief True for a mesh-shader graphics entry (`shaders[0]` is `MeshShader` instead of `VertexShader`).
+        bool isMeshPipeline{ false };
     };
 
     /// @brief Returns true when any tracked shader generation differs from the registry's.

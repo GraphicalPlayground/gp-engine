@@ -12,10 +12,12 @@
 #include "CoreMinimal.hpp"
 #include "EngineForward.hpp"
 #include "format/AssetBlobValidation.hpp"
+#include "geometry/ClusterPage.hpp"
 #include "io/AssetIOThread.hpp"
 #include "manifest/AssetManifest.hpp"
 #include "memory/pointers/UniquePtr.hpp"
 #include "resources/GpuUploader.hpp"
+#include "resources/PageStreamingManager.hpp"
 #include "resources/RenderResourceHandles.hpp"
 #include "streaming/AssetStreamer.hpp"
 #include "threading/jobs/JobSystemForward.hpp"
@@ -110,10 +112,38 @@ public:
     /// @return Current streaming statistics.
     [[nodiscard]] const RenderAssetStreamingStats& getStreamingStats() const noexcept;
 
+    /// @brief Returns the virtual geometry page streaming manager, or `nullptr` when running without a GPU.
+    /// @return Pointer to the active `PageStreamingManager`.
+    [[nodiscard]] renderer::PageStreamingManager* getPageStreamingManager() const noexcept;
+
     /// @brief Releases every resource the bridge created, shuts down streaming, and forgets all cached handles.
     void releaseAll() noexcept;
 
 private:
+    /// @brief Metadata retained per streamed mesh so `onPageFetchRequested` can issue ranged `AssetIOThread` reads.
+    struct PagedMeshRecord
+    {
+        asset::AssetId assetId{ asset::kInvalidAssetId };
+        gp::String blobUri{};
+        renderer::VirtualPageRange pageRange{};
+        UInt64 chunkFileOffset{ 0u };
+        UInt64 chunkStoredSize{ 0u };
+        UInt64 chunkRawSize{ 0u };
+        asset::ChunkCompression chunkCompression{ asset::ChunkCompression::None };
+        UInt32 pagesByteOffset{ 0u };
+        gp::Vector<rendercore::ClusterPageDirectoryEntry> directory{};
+    };
+
+    /// @brief Heap-allocated context passed through `AssetIORequest::userData` for one in-flight page read.
+    struct PageFetchContext
+    {
+        RenderAssetBridge* bridge{ nullptr };
+        UInt32 virtualPageId{ renderer::kInvalidVirtualPageId };
+        UInt32 sliceOffset{ 0u };
+        UInt32 sliceSize{ 0u };
+        bool sliceFromChunk{ false };
+    };
+
     static bool onMeshLoaded(
         asset::AssetId id, const asset::AssetBlobView& view, UInt64& outEstimatedBytes, void* userData
     ) noexcept;
@@ -124,6 +154,9 @@ private:
         asset::AssetId id, const asset::AssetBlobView& view, UInt64& outEstimatedBytes, void* userData
     ) noexcept;
     static void onMeshUploadRetired(renderer::UploadTicket ticket, void* userData) noexcept;
+    static void
+        onPageFetchRequested(UInt32 virtualPageId, renderer::PageKey key, UInt32 priority, void* userData) noexcept;
+    static void onPageReadComplete(asset::AssetIOResult&& result, void* userData) noexcept;
 
     void refreshStats(UInt64 lastFrameUploadBytes) noexcept;
 
@@ -134,10 +167,13 @@ private:
     asset::AssetIOThread m_ioThread{};
     asset::AssetStreamer m_streamer{};
     gp::UniquePtr<renderer::GpuUploader> m_uploader{};
+    gp::UniquePtr<renderer::PageStreamingManager> m_pageStreamer{};
     gp::Map<asset::AssetId, renderer::MeshHandle> m_meshes{};
     gp::Map<asset::AssetId, renderer::TextureHandle> m_textures{};
     gp::Map<asset::AssetId, renderer::MaterialHandle> m_materials{};
     gp::Map<renderer::UploadTicket, renderer::MeshHandle> m_pendingMeshUploads{};
+    gp::Map<UInt32, PagedMeshRecord> m_pagedMeshes{};
+    UInt32 m_nextPagedMeshId{ 1u };
     RenderAssetStreamingStats m_stats{};
 };
 
