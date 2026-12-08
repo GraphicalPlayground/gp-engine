@@ -266,6 +266,48 @@ VisBufferTriangle fetchVisBufferTriangleBda(
     return tri;
 }
 
+/// Fetches all 3 triangle vertices directly from `GeometryPagePool` (`NG-305`) using the cluster's
+/// `ClusterPageFixupEntry` and `PageResidencyEntry` (`physicalSlot * pageSlotBytes + localOffset`).
+VisBufferTriangle fetchPagedVisBufferTriangle(
+    ByteAddressBuffer pagePool,
+    ClusterPageFixupEntry fixup,
+    PageResidencyEntry residency,
+    PackedTransform3x4 worldFromLocal,
+    float4x4 viewProj,
+    uint triangleId
+)
+{
+    const uint pageBase = residency.byteOffset;
+    const ClusterPageHeader hdr = loadClusterPageHeader(pagePool, pageBase);
+    const Meshlet m = loadPageMeshlet(pagePool, pageBase, hdr, fixup.localClusterIndex);
+    const ClusterPositionQuantization quant = loadPageQuantization(pagePool, pageBase, hdr, fixup.localClusterIndex);
+    const float4 uvScaleBias = loadPageUvScaleBias(pagePool, pageBase, hdr, fixup.localClusterIndex);
+
+    const uint triByteBase = m.triangleOffset + triangleId * GP_MESHLET_TRIANGLE_STRIDE;
+    const uint local0 = loadPageTriangleByte(pagePool, pageBase, hdr, triByteBase + 0u);
+    const uint local1 = loadPageTriangleByte(pagePool, pageBase, hdr, triByteBase + 1u);
+    const uint local2 = loadPageTriangleByte(pagePool, pageBase, hdr, triByteBase + 2u);
+
+    VisBufferTriangle tri;
+    [unroll]
+    for (uint corner = 0u; corner < 3u; ++corner)
+    {
+        const uint localVert = (corner == 0u) ? local0 : ((corner == 1u) ? local1 : local2);
+        const uint pageVert = m.vertexOffset + localVert;
+        const float3 localPos = loadPageVertexPosition(pagePool, pageBase, hdr, quant, pageVert);
+        const TangentFrame frame = loadPageVertexTangentFrame(pagePool, pageBase, hdr, pageVert);
+
+        precise const float3 worldPos = transformPoint(worldFromLocal, localPos);
+        tri.localPos[corner] = localPos;
+        tri.worldPos[corner] = worldPos;
+        tri.clipPos[corner] = mul(viewProj, float4(worldPos, 1.0f));
+        tri.worldNormal[corner] = transformVector(worldFromLocal, frame.normal);
+        tri.worldTangent[corner] = float4(transformVector(worldFromLocal, frame.tangent), frame.bitangentSign);
+        tri.uv0[corner] = loadPageVertexUV0(pagePool, pageBase, hdr, pageVert, uvScaleBias);
+    }
+    return tri;
+}
+
 #endif // defined(__spirv__)
 
 #endif // GP_VISBUFFER_RESOLVE_HLSLI

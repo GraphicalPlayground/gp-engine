@@ -103,9 +103,14 @@ void RenderSyncSystem::update() noexcept
         {
             renderer::RenderInstanceDesc desc{};
             desc.mesh = meshes[row].mesh;
-            desc.materials = meshes[row].material.isValid()
-                                 ? gp::ConstVectorView<renderer::MaterialHandle>(&meshes[row].material, 1u)
-                                 : gp::ConstVectorView<renderer::MaterialHandle>{};
+            if (meshes[row].materialRunCount > 0u)
+            {
+                desc.materials = getStaticMeshMaterials(meshes[row].materialRunOffset, meshes[row].materialRunCount);
+            }
+            else if (meshes[row].material.isValid())
+            {
+                desc.materials = gp::ConstVectorView<renderer::MaterialHandle>(&meshes[row].material, 1u);
+            }
             desc.worldFromLocal = worlds[row].worldFromLocal;
             desc.flags = meshes[row].flags;
             const renderer::RenderInstanceHandle handle = m_renderScene->addInstance(desc);

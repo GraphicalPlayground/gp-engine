@@ -30,6 +30,28 @@ inline constexpr UInt32 kClusterCullCountSlotCount = 6u;
 /// @brief Number of `UInt32` atomic counters in `ClusterCullStats`.
 inline constexpr UInt32 kClusterCullStatsCounterCount = 8u;
 
+/// @brief Number of `UInt32` entries in `SwRasterIndirectArgs` (`{ pass1Count, 1, 1, pass2Count, 1, 1 }`, 24 bytes)
+///        for `dispatchIndirectComputeShader` at byte offsets `0` (Pass 1) and `12` (Pass 2) (`RND-1101` / `NG-402`).
+inline constexpr UInt32 kSwClusterIndirectArgsUintCount = 6u;
+
+/// @brief Byte offset of Pass 2 disoccluded SW cluster indirect dispatch args inside `SwRasterIndirectArgs`.
+inline constexpr UInt32 kSwClusterPass2IndirectByteOffset = 3u * static_cast<UInt32>(sizeof(UInt32));
+
+/// @brief Runtime routing bit stored in the high 16 bits of `VisibleCluster::flags` when a cluster is classified for
+///        compute software rasterization (`RND-1101`). Low 16 bits hold `rendercore::MeshletFlags`.
+inline constexpr UInt32 kVisibleClusterFlagSwRaster = 1u << 16u;
+
+/// @brief Runtime bit stored in `VisibleCluster::flags` when a cluster's geometry and attributes are resident in
+///        `GeometryPagePool` and can be decoded directly from the paged byte buffer (`NG-305`).
+inline constexpr UInt32 kVisibleClusterFlagPaged = 1u << 17u;
+
+/// @brief Default maximum estimated projected triangle edge length (in pixels) routed to compute software
+/// rasterization.
+inline constexpr Float32 kSwRasterDefaultMaxTriEdgePx = 4.0f;
+
+/// @brief Default maximum projected cluster bounding-box extent (in pixels) routed to compute software rasterization.
+inline constexpr Float32 kSwRasterDefaultMaxClusterBoundsPx = 64.0f;
+
 /// @brief Default per-frame capacity for compacted visible clusters and Pass-1-occluded cluster records.
 inline constexpr UInt32 kDefaultMaxVisibleClusters = 1u << 18u;
 
@@ -41,6 +63,10 @@ enum class ClusterCullFlags : UInt32
     NormalCone = 1u << 1u,   ///< Reject backfacing clusters via `MeshletBounds` normal cone (skipped if DoubleSided).
     HZB = 1u << 2u,          ///< Reject occluded clusters via Two-Pass Reverse-Z Hi-Z pyramid.
     Subpixel = 1u << 3u,     ///< Reject clusters whose projected screen footprint covers no pixel center.
+    SplitSwRaster =
+        1u << 4u,   ///< Route SW-classified clusters exclusively to `gSwClusterIndices` (omit from HW draw args).
+    PageStreaming =
+        1u << 5u,   ///< Enforce `GeometryPagePool` residency checks, emit feedback, and fall back to resident parents.
     All = Frustum | NormalCone | HZB | Subpixel
 };
 
@@ -85,6 +111,43 @@ struct ClusterCullParams
     Float32 viewportSize[4]{};       ///< `xy`: render width/height in pixels, `zw`: HZB mip-0 width/height.
     UInt32 cullFlags[4]{};   ///< `x`: `ClusterCullFlags`, `y`: hzbMaxMip, `z`: maxClusters, `w`: cullPass (0/1).
 };
+
+/// @brief Classifies whether a cluster should be routed to the compute software rasterizer (`RND-1101`).
+/// @details Mirrors `isClusterSwRasterCandidate` in `ClusterCull.hlsl` and `ClusterDagTraverse.hlsl`. Estimates
+///          characteristic projected triangle edge length `sqrt(2 * clusterAreaPx / triangleCount)` and checks it
+///          against `maxTriEdgePx` (default 4 px) while ensuring the cluster bounding box fits within
+///          `maxClusterBoundsPx` (default 64 px) and is not alpha-masked.
+/// @param[in] screenExtentX Projected screen-space bounding box width in pixels.
+/// @param[in] screenExtentY Projected screen-space bounding box height in pixels.
+/// @param[in] triangleCount Cluster triangle count (`1..124`).
+/// @param[in] isAlphaMasked True if the cluster uses alpha-tested discard (always routed to HW).
+/// @param[in] maxTriEdgePx Maximum estimated triangle edge length in pixels for SW routing.
+/// @param[in] maxClusterBoundsPx Maximum cluster bounding-box extent in pixels for SW routing.
+/// @return True if the cluster should route to compute SW rasterization, false for HW rasterization.
+[[nodiscard]] constexpr bool classifyClusterSwRaster(
+    const Float32 screenExtentX,
+    const Float32 screenExtentY,
+    const UInt32 triangleCount,
+    const bool isAlphaMasked,
+    const Float32 maxTriEdgePx = kSwRasterDefaultMaxTriEdgePx,
+    const Float32 maxClusterBoundsPx = kSwRasterDefaultMaxClusterBoundsPx
+) noexcept
+{
+    if (isAlphaMasked || triangleCount == 0u)
+    {
+        return false;
+    }
+    const Float32 maxExtent = (screenExtentX > screenExtentY) ? screenExtentX : screenExtentY;
+    if (maxExtent > maxClusterBoundsPx)
+    {
+        return false;
+    }
+    const Float32 areaPx =
+        ((screenExtentX > 1.0f) ? screenExtentX : 1.0f) * ((screenExtentY > 1.0f) ? screenExtentY : 1.0f);
+    // Avoid `std::sqrt` so this helper stays `constexpr`: `2 * areaPx / triCount <= maxTriEdgePx^2`.
+    const Float32 avgTriEdgeSq = (2.0f * areaPx) / static_cast<Float32>(triangleCount);
+    return avgTriEdgeSq <= (maxTriEdgePx * maxTriEdgePx);
+}
 
 static_assert(sizeof(VisibleCluster) == 16u, "VisibleCluster must match ClusterCull.hlsl (16 bytes).");
 static_assert(sizeof(OccludedClusterRecord) == 8u, "OccludedClusterRecord must match ClusterCull.hlsl (8 bytes).");

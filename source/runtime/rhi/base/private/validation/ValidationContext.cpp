@@ -1995,4 +1995,228 @@ void ValidationContext::copyBufferRegion(
     m_innerContext->copyBufferRegion(destBuffer, dstOffset, sourceBuffer, srcOffset, numBytes);
 }
 
+void ValidationComputeContext::buildAccelerationStructures(
+    const gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
+    resource::Buffer* const scratchBuffer,
+    const gp::UInt64 scratchOffset
+) noexcept
+{
+    if (scratchBuffer == nullptr)
+    {
+        validation::reportValidationFailure("buildAccelerationStructures requires a non-null scratchBuffer.");
+    }
+#if GP_ENABLE_RHI_VALIDATION
+    for (const resource::RayTracingGeometryBuildParams& p: params)
+    {
+        if (p.geometry != nullptr && p.geometry->getValidationTrackerResource() != nullptr)
+        {
+            m_stateTracker.assertAccess(
+                p.geometry->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHWrite
+            );
+        }
+        if (p.buildMode == resource::RayTracingBuildMode::Update)
+        {
+            resource::RayTracingGeometry* const src = (p.srcGeometry != nullptr) ? p.srcGeometry : p.geometry;
+            if (src != nullptr && src != p.geometry && src->getValidationTrackerResource() != nullptr)
+            {
+                m_stateTracker.assertAccess(
+                    src->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHRead
+                );
+            }
+        }
+    }
+#endif
+    m_innerContext->buildAccelerationStructures(params, scratchBuffer, scratchOffset);
+}
+
+void ValidationComputeContext::buildRayTracingScene(
+    const resource::RayTracingSceneBuildParams& params,
+    resource::Buffer* const scratchBuffer,
+    const gp::UInt64 scratchOffset
+) noexcept
+{
+    if (params.scene == nullptr || scratchBuffer == nullptr)
+    {
+        validation::reportValidationFailure("buildRayTracingScene requires non-null scene and scratchBuffer.");
+    }
+#if GP_ENABLE_RHI_VALIDATION
+    if (params.scene != nullptr && params.scene->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            params.scene->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHWrite
+        );
+    }
+#endif
+    m_innerContext->buildRayTracingScene(params, scratchBuffer, scratchOffset);
+}
+
+void ValidationComputeContext::compactAccelerationStructure(
+    resource::RayTracingGeometry* const dstCompacted, resource::RayTracingGeometry* const srcGeometry
+) noexcept
+{
+    if (dstCompacted == nullptr || srcGeometry == nullptr)
+    {
+        validation::reportValidationFailure(
+            "compactAccelerationStructure requires non-null dstCompacted and srcGeometry."
+        );
+    }
+#if GP_ENABLE_RHI_VALIDATION
+    if (srcGeometry != nullptr && srcGeometry->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            srcGeometry->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHRead
+        );
+    }
+    if (dstCompacted != nullptr && dstCompacted->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            dstCompacted->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHWrite
+        );
+    }
+#endif
+    m_innerContext->compactAccelerationStructure(dstCompacted, srcGeometry);
+}
+
+void ValidationComputeContext::setRayTracingPipelineState(
+    pipeline::RayTracingPipelineState* const pipelineState
+) noexcept
+{
+    m_boundRayTracingPSO = pipelineState;
+    m_innerContext->setRayTracingPipelineState(pipelineState);
+}
+
+void ValidationComputeContext::traceRays(
+    pipeline::ShaderBindingTable* const sbt, const gp::UInt32 width, const gp::UInt32 height, const gp::UInt32 depth
+) noexcept
+{
+    if (m_boundRayTracingPSO == nullptr)
+    {
+        validation::reportValidationFailure("traceRays called with no bound RayTracingPipelineState.");
+    }
+    if (sbt == nullptr)
+    {
+        validation::reportValidationFailure("traceRays requires a non-null ShaderBindingTable.");
+    }
+    m_innerContext->traceRays(sbt, width, height, depth);
+}
+
+void ValidationContext::buildAccelerationStructures(
+    const gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
+    resource::Buffer* const scratchBuffer,
+    const gp::UInt64 scratchOffset
+) noexcept
+{
+    if (m_insideRenderPass)
+    {
+        validation::reportValidationFailure("buildAccelerationStructures is forbidden inside an active render pass.");
+    }
+    if (scratchBuffer == nullptr)
+    {
+        validation::reportValidationFailure("buildAccelerationStructures requires a non-null scratchBuffer.");
+    }
+#if GP_ENABLE_RHI_VALIDATION
+    for (const resource::RayTracingGeometryBuildParams& p: params)
+    {
+        if (p.geometry != nullptr && p.geometry->getValidationTrackerResource() != nullptr)
+        {
+            m_stateTracker.assertAccess(
+                p.geometry->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHWrite
+            );
+        }
+        if (p.buildMode == resource::RayTracingBuildMode::Update)
+        {
+            resource::RayTracingGeometry* const src = (p.srcGeometry != nullptr) ? p.srcGeometry : p.geometry;
+            if (src != nullptr && src != p.geometry && src->getValidationTrackerResource() != nullptr)
+            {
+                m_stateTracker.assertAccess(
+                    src->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHRead
+                );
+            }
+        }
+    }
+#endif
+    m_innerContext->buildAccelerationStructures(params, scratchBuffer, scratchOffset);
+}
+
+void ValidationContext::buildRayTracingScene(
+    const resource::RayTracingSceneBuildParams& params,
+    resource::Buffer* const scratchBuffer,
+    const gp::UInt64 scratchOffset
+) noexcept
+{
+    if (m_insideRenderPass)
+    {
+        validation::reportValidationFailure("buildRayTracingScene is forbidden inside an active render pass.");
+    }
+    if (params.scene == nullptr || scratchBuffer == nullptr)
+    {
+        validation::reportValidationFailure("buildRayTracingScene requires non-null scene and scratchBuffer.");
+    }
+#if GP_ENABLE_RHI_VALIDATION
+    if (params.scene != nullptr && params.scene->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            params.scene->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHWrite
+        );
+    }
+#endif
+    m_innerContext->buildRayTracingScene(params, scratchBuffer, scratchOffset);
+}
+
+void ValidationContext::compactAccelerationStructure(
+    resource::RayTracingGeometry* const dstCompacted, resource::RayTracingGeometry* const srcGeometry
+) noexcept
+{
+    if (m_insideRenderPass)
+    {
+        validation::reportValidationFailure("compactAccelerationStructure is forbidden inside an active render pass.");
+    }
+    if (dstCompacted == nullptr || srcGeometry == nullptr)
+    {
+        validation::reportValidationFailure(
+            "compactAccelerationStructure requires non-null dstCompacted and srcGeometry."
+        );
+    }
+#if GP_ENABLE_RHI_VALIDATION
+    if (srcGeometry != nullptr && srcGeometry->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            srcGeometry->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHRead
+        );
+    }
+    if (dstCompacted != nullptr && dstCompacted->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            dstCompacted->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHWrite
+        );
+    }
+#endif
+    m_innerContext->compactAccelerationStructure(dstCompacted, srcGeometry);
+}
+
+void ValidationContext::setRayTracingPipelineState(pipeline::RayTracingPipelineState* const pipelineState) noexcept
+{
+    m_boundRayTracingPSO = pipelineState;
+    m_innerContext->setRayTracingPipelineState(pipelineState);
+}
+
+void ValidationContext::traceRays(
+    pipeline::ShaderBindingTable* const sbt, const gp::UInt32 width, const gp::UInt32 height, const gp::UInt32 depth
+) noexcept
+{
+    if (m_insideRenderPass)
+    {
+        validation::reportValidationFailure("traceRays is forbidden inside an active render pass.");
+    }
+    if (m_boundRayTracingPSO == nullptr)
+    {
+        validation::reportValidationFailure("traceRays called with no bound RayTracingPipelineState.");
+    }
+    if (sbt == nullptr)
+    {
+        validation::reportValidationFailure("traceRays requires a non-null ShaderBindingTable.");
+    }
+    m_innerContext->traceRays(sbt, width, height, depth);
+}
+
 }   // namespace gp::rhi

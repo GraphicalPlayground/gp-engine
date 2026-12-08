@@ -312,6 +312,46 @@ public:
     virtual void
         unlockTexture(command::CommandListImmediate& cmdList, const resource::TextureLockArgs& args) noexcept override;
 
+    /// @copydoc DynamicRHI::createRayGenShader()
+    [[nodiscard]] virtual shader::RayGenShaderRef
+        createRayGenShader(gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash) noexcept override;
+
+    /// @copydoc DynamicRHI::createRayMissShader()
+    [[nodiscard]] virtual shader::RayMissShaderRef
+        createRayMissShader(gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash) noexcept override;
+
+    /// @copydoc DynamicRHI::createRayHitGroupShader()
+    [[nodiscard]] virtual shader::RayHitGroupShaderRef
+        createRayHitGroupShader(gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash) noexcept override;
+
+    /// @copydoc DynamicRHI::createRayCallableShader()
+    [[nodiscard]] virtual shader::RayCallableShaderRef
+        createRayCallableShader(gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash) noexcept override;
+
+    /// @copydoc DynamicRHI::calcRayTracingGeometrySize()
+    [[nodiscard]] virtual resource::RayTracingAccelerationStructureSizeInfo
+        calcRayTracingGeometrySize(const resource::RayTracingGeometryInitializer& initializer) noexcept override;
+
+    /// @copydoc DynamicRHI::createRayTracingGeometry()
+    [[nodiscard]] virtual resource::RayTracingGeometryRef
+        createRayTracingGeometry(const resource::RayTracingGeometryInitializer& initializer) noexcept override;
+
+    /// @copydoc DynamicRHI::calcRayTracingSceneSize()
+    [[nodiscard]] virtual resource::RayTracingAccelerationStructureSizeInfo
+        calcRayTracingSceneSize(const resource::RayTracingSceneInitializer& initializer) noexcept override;
+
+    /// @copydoc DynamicRHI::createRayTracingScene()
+    [[nodiscard]] virtual resource::RayTracingSceneRef
+        createRayTracingScene(const resource::RayTracingSceneInitializer& initializer) noexcept override;
+
+    /// @copydoc DynamicRHI::createRayTracingPipelineState()
+    [[nodiscard]] virtual pipeline::RayTracingPipelineStateRef
+        createRayTracingPipelineState(const pipeline::RayTracingPipelineStateDesc& desc) noexcept override;
+
+    /// @copydoc DynamicRHI::createShaderBindingTable()
+    [[nodiscard]] virtual pipeline::ShaderBindingTableRef
+        createShaderBindingTable(pipeline::RayTracingPipelineState* pipelineState) noexcept override;
+
     /// @copydoc DynamicRHI::updateTexture2D()
     virtual void updateTexture2D(
         command::CommandListBase& cmdList,

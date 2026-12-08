@@ -57,6 +57,9 @@ float4 uLightColorIntensity[GP_MAX_SCENE_LIGHTS];
 [[vk::binding(20)]] [[vk::image_format("rgba8")]] RWTexture2D<float4> gAovRoughnessMetallic;
 [[vk::binding(21)]] [[vk::image_format("r32f")]] RWTexture2D<float> gAovLinearDepth;
 [[vk::binding(22)]] [[vk::image_format("rg16f")]] RWTexture2D<float2> gAovMotionVectors;
+[[vk::binding(23)]] ByteAddressBuffer gGeometryPagePool;
+[[vk::binding(24)]] StructuredBuffer<ClusterPageFixupEntry> gClusterPageFixups;
+[[vk::binding(25)]] StructuredBuffer<PageResidencyEntry> gPageResidencyTable;
 [[vk::binding(1, 5)]] Texture2D gBindlessTextures[];
 
 float4 sampleBindlessGrad(uint slot, float2 uv, float2 ddxUv, float2 ddyUv)
@@ -267,19 +270,29 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const uint clusterSlot = unpackVisBufferClusterSlot(visId);
     const uint triId = unpackVisBufferTriangleId(visId);
     const VisibleCluster vc = gVisibleClusters[clusterSlot];
-    const GpuMaterial material = gMaterialTable[vc.materialIndex];
+    const SceneInstanceData inst = gInstanceData[vc.instanceIndex];
+    const GpuMaterial material = gMaterialTable[inst.materialIndex];
     const uint pixelBin = classifyVisMaterialModel(material.textures2AndFlags.y);
     if (pixelBin != activeBin)
     {
         return;
     }
 
-    // Reconstruct triangle attributes & analytic UV partial derivatives via 64-bit BDA (`VisBufferResolve.hlsli`).
-    const SceneInstanceData inst = gInstanceData[vc.instanceIndex];
+    // Reconstruct triangle attributes & analytic UV partial derivatives directly from `GeometryPagePool` (paged
+    // clusters) or via 64-bit BDA from `GeometryPool` (`VisBufferResolve.hlsli`).
     const PackedTransform3x4 xform = gWorldFromLocal[vc.instanceIndex];
     const PackedTransform3x4 prevXform = gPrevWorldFromLocal[vc.instanceIndex];
-    const VisBufferTriangle tri =
-        fetchVisBufferTriangleBda(uGeometryPool, inst, xform, uViewProj, vc.meshletIndex, triId);
+    VisBufferTriangle tri;
+    if ((vc.flags & GP_VISIBLE_CLUSTER_FLAG_PAGED) != 0u)
+    {
+        const ClusterPageFixupEntry fixup = gClusterPageFixups[vc.meshletIndex];
+        const PageResidencyEntry res = gPageResidencyTable[fixup.pageIndex];
+        tri = fetchPagedVisBufferTriangle(gGeometryPagePool, fixup, res, xform, uViewProj, triId);
+    }
+    else
+    {
+        tri = fetchVisBufferTriangleBda(uGeometryPool, inst, xform, uViewProj, vc.meshletIndex, triId);
+    }
     const VisBufferSurface surf = resolveVisBufferSurface(tri, pixel, targetSize);
 
     // Sample material maps from the bindless heap using analytic `SampleGrad`.
