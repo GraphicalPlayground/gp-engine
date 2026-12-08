@@ -6,7 +6,7 @@
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
 #include "console/IConsoleManager.hpp"
-#include "console/IConsoleVariable.hpp"
+#include "console/IConsoleVariable.hpp"        // IWYU pragma: keep
 #include "core/ResourceDeletionQueue.hpp"
 #include "device/DeviceEnums.hpp"
 #include "device/DynamicRHI.hpp"
@@ -26,6 +26,7 @@
 #include "sandbox/SandboxDemos.hpp"
 #include "scene/components/CameraComponent.hpp"
 #include "scene/components/LightComponents.hpp"
+#include "scene/components/NameComponent.hpp"
 #include "scene/components/TransformComponents.hpp"
 #include "scene/CookedScene.hpp"
 #include "SceneTextures.hpp"
@@ -123,11 +124,7 @@ bool EditorApplication::onInitialize() noexcept
 
     if (gp::rhi::getRHIGlobals().supportsBufferDeviceAddress)
     {
-        if (gp::console::IConsoleVariable* const visVar =
-                getConsoleManager().findConsoleVariable("r.Renderer.UseVisBuffer"))
-        {
-            static_cast<void>(visVar->set(true));
-        }
+        m_engine.getDeferredRenderer().getRendererSettings().useVisibilityBuffer = true;
     }
 
     GP_LOG_INFO(
@@ -162,6 +159,10 @@ void EditorApplication::onUpdate(const gp::time::FrameTimeStats& timeStats) noex
     uiFrame.sceneTexture = m_overlay.getSceneTexture();
     uiFrame.renderGraph = &getRDGHost().getGraphSnapshot();
     uiFrame.streamingStats = (m_engine.getAssets() != nullptr) ? &m_engine.getAssets()->getStreamingStats() : nullptr;
+    uiFrame.world = &m_engine.getScene().getWorld();
+    uiFrame.resources = m_engine.getResources();
+    uiFrame.lodStats = &m_engine.getDeferredRenderer().getLodStats();
+    uiFrame.dagStats = &m_engine.getDeferredRenderer().getClusterDagStats();
     m_ui.update(uiFrame);
     // Copy the compiled graph only while the Render Graph panel can show it.
     getRDGHost().setGraphSnapshotEnabled(m_ui.isRenderGraphPanelVisible());
@@ -243,12 +244,14 @@ void EditorApplication::spawnSandboxEntities() noexcept
     const gp::math::Vector3<gp::Float32> worldUp{ 0.0f, 1.0f, 0.0f };
 
     m_cameraEntity = world.create();
+    world.add(m_cameraEntity, engine::NameComponent{ gp::Name("Viewport Camera") });
     world.add(m_cameraEntity, engine::LocalTransform{});
     world.add(m_cameraEntity, engine::WorldTransform{});
     world.add(m_cameraEntity, engine::CameraComponent{});
 
     // The sun's -Z axis is where its light travels: away from the sun.
     const ecs::Entity sun = world.create();
+    world.add(sun, engine::NameComponent{ gp::Name("Directional Sun") });
     const gp::math::Vector3<gp::Float32> toSun{ 0.40f, 0.80f, 0.45f };
     world.add(sun, engine::makeLookAtTransform(gp::math::Vector3<gp::Float32>::zero(), -toSun, worldUp));
     world.add(sun, engine::WorldTransform{});
@@ -259,6 +262,7 @@ void EditorApplication::spawnSandboxEntities() noexcept
 
     // Warm point light, moved by `buildSceneView()` and marked by the gizmo pass.
     m_pointLightEntity = world.create();
+    world.add(m_pointLightEntity, engine::NameComponent{ gp::Name("Orbiting Point Light") });
     world.add(m_pointLightEntity, engine::LocalTransform{});
     world.add(m_pointLightEntity, engine::WorldTransform{});
     engine::LightComponent pointLight{};
