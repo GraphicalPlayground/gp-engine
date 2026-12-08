@@ -33,16 +33,10 @@ namespace gp::renderer::deferred
 namespace
 {
 
-/// @brief `$Globals` of `BuildHZB.hlsl`.
-struct BuildHZBGlobals
-{
-    gp::Float32 sourceSize[4];
-};
-
 /// @brief `$Globals` of `InstanceCull.hlsl`.
 struct InstanceCullGlobals
 {
-    gp::Float32 prevViewProj[16];
+    gp::Float32 hzbViewProj[16];
     gp::Float32 cascadeViewProj[DeferredRenderer::kShadowCascadeCount][16];
     gp::Float32 frustumPlanes[6][4];
     gp::Float32 cullParams[4];
@@ -62,6 +56,8 @@ struct SceneUploadPassData
     RDGBufferHandle upload{};
     RDGBufferHandle materialTable{};
     RDGBufferHandle indirectCounts{};
+    RDGBufferHandle pass1OccludedCount{};
+    RDGBufferHandle hzbSpdCounter{};
     gp::UInt32 recordCount{ 0u };
     gp::UInt32 materialCount{ 0u };
 };
@@ -77,31 +73,36 @@ struct SceneScatterUploadPassData
     gp::UInt32 recordCount{ 0u };
 };
 
-/// @brief Pass data of the GPU frustum + Hi-Z instance culling pass.
+/// @brief Pass data of the GPU frustum + two-pass Hi-Z instance culling pass (Pass 1 or Pass 2).
 struct InstanceCullPassData
 {
     PassResources resources{};
     const ShadedView* view{ nullptr };
     gp::Float32 unjitteredViewProj[16]{};
-    gp::Float32 prevViewProj[16]{};
+    gp::Float32 hzbViewProj[16]{};
     gp::Float32 cascadeViewProj[DeferredRenderer::kShadowCascadeCount][16]{};
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
     gp::rhi::pipeline::SamplerState* pointClampSampler{ nullptr };
-    RDGTextureHandle prevHzb{};
+    RDGTextureHandle hzb{};
     RDGUAVHandle indirectArgs{};
     RDGUAVHandle indirectCounts{};
+    RDGUAVHandle pass1OccludedIndices{};
+    RDGUAVHandle pass1OccludedCount{};
+    RDGUAVHandle disoccludedIndirectArgs{};
     RDGSRVHandle bounds{};
     RDGSRVHandle instanceData{};
     gp::UInt32 instanceCount{ 0u };
     gp::UInt32 indirectViewStride{ 1u };
     gp::UInt32 hzbWidth{ 16u };
     gp::UInt32 hzbHeight{ 16u };
+    gp::UInt32 hzbMipCount{ 1u };
     bool enableFrustum{ true };
     bool enableHZB{ false };
+    bool isPass2{ false };
 };
 
-/// @brief Pass data of the 5-mip conservative Hi-Z pyramid builder pass.
+/// @brief Pass data of the single-pass full-chain conservative Hi-Z pyramid builder pass.
 struct BuildHZBPassData
 {
     PassResources resources{};
@@ -109,11 +110,13 @@ struct BuildHZBPassData
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
     RDGTextureHandle sceneDepth{};
-    RDGUAVHandle hzbMips[DeferredRenderer::kHzbMipCount]{};
+    RDGUAVHandle hzbMips[DeferredRenderer::kMaxHzbMipCount]{};
+    RDGUAVHandle spdCounter{};
     gp::UInt32 sourceWidth{ 1u };
     gp::UInt32 sourceHeight{ 1u };
-    gp::UInt32 hzbWidth{ 16u };
-    gp::UInt32 hzbHeight{ 16u };
+    gp::UInt32 hzbWidth{ 1u };
+    gp::UInt32 hzbHeight{ 1u };
+    gp::UInt32 hzbMipCount{ 1u };
 };
 
 /// @brief Extracts six normalized inward-pointing frustum planes from a column-major `[0, 1]`-depth view-projection
@@ -173,6 +176,7 @@ void DeferredRenderer::addCullingPasses(
     const gp::Float32(&cascadeVP)[kShadowCascadeCount][16] = viewData.cascadeViewProj;
     const gp::UInt32 hzbWidth = getHzbExtent(viewData.width);
     const gp::UInt32 hzbHeight = getHzbExtent(viewData.height);
+    const gp::UInt32 hzbMipCount = computeHzbMipCount(hzbWidth, hzbHeight);
 
     // Rotate the Hi-Z pyramid extracted by the previous executed frame; drop it when the render extent changed.
     if (renderer.m_host != nullptr)
@@ -225,9 +229,42 @@ void DeferredRenderer::addCullingPasses(
         "IndirectDrawCounts",
         gp::rhi::resource::BufferCreateDesc::create(
             "IndirectDrawCounts",
-            kCullViewCount * static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            kIndirectCountSlotCount * static_cast<gp::UInt32>(sizeof(gp::UInt32)),
             static_cast<gp::UInt32>(sizeof(gp::UInt32)),
             gp::rhi::resource::BufferUsageFlags::Static | kIndirectRW
+        )
+    );
+    const RDGBufferHandle disoccludedIndirectArgs = builder.createBuffer(
+        "DisoccludedIndirectArgs",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "DisoccludedIndirectArgs", indirectViewStride * kIndirectArgStride, kIndirectArgStride, kIndirectRW
+        )
+    );
+    const RDGBufferHandle pass1OccludedIndices = builder.createBuffer(
+        "Pass1OccludedIndices",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "Pass1OccludedIndices",
+            indirectViewStride * static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            kStructuredRW
+        )
+    );
+    const RDGBufferHandle pass1OccludedCount = builder.createBuffer(
+        "Pass1OccludedCount",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "Pass1OccludedCount",
+            static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            gp::rhi::resource::BufferUsageFlags::Static | kStructuredRW
+        )
+    );
+    const RDGBufferHandle hzbSpdCounter = builder.createBuffer(
+        "HZBSpdCounter",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "HZBSpdCounter",
+            static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            gp::rhi::resource::BufferUsageFlags::Static | kStructuredRW
         )
     );
 
@@ -257,6 +294,11 @@ void DeferredRenderer::addCullingPasses(
     CullingData& culling = builder.getBlackboard().create<CullingData>();
     culling.indirectDrawArgs = indirectDrawArgs;
     culling.indirectDrawCounts = indirectDrawCounts;
+    culling.disoccludedIndirectArgs = disoccludedIndirectArgs;
+    culling.pass1OccludedIndices = pass1OccludedIndices;
+    culling.pass1OccludedCount = pass1OccludedCount;
+    culling.instanceCount = instanceCount;
+    culling.hzbSpdCounter = hzbSpdCounter;
     culling.indirectViewStride = indirectViewStride;
     culling.gpuSceneCapacity = gpuSceneCapacity;
     culling.materialTableCapacity = materialTableCapacity;
@@ -295,17 +337,26 @@ void DeferredRenderer::addCullingPasses(
         static_cast<void>(builder.addPass<SceneUploadPassData>(
             "SceneUpload",
             RDGPassFlags::Copy,
-            [&gpuScene, upload, materialTable, indirectDrawCounts, recordCount, materialUploadCount](
-                RDGPassBuilder& passBuilder, SceneUploadPassData& passData
-            ) -> void
+            [&gpuScene,
+             upload,
+             materialTable,
+             indirectDrawCounts,
+             pass1OccludedCount,
+             hzbSpdCounter,
+             recordCount,
+             materialUploadCount](RDGPassBuilder& passBuilder, SceneUploadPassData& passData) -> void
         {
             static_cast<void>(passBuilder.writeBuffer(upload, ResourceAccess::CopyDest));
             static_cast<void>(passBuilder.writeBuffer(materialTable, ResourceAccess::CopyDest));
             static_cast<void>(passBuilder.writeBuffer(indirectDrawCounts, ResourceAccess::CopyDest));
+            static_cast<void>(passBuilder.writeBuffer(pass1OccludedCount, ResourceAccess::CopyDest));
+            static_cast<void>(passBuilder.writeBuffer(hzbSpdCounter, ResourceAccess::CopyDest));
             passData.scene = &gpuScene;
             passData.upload = upload;
             passData.materialTable = materialTable;
             passData.indirectCounts = indirectDrawCounts;
+            passData.pass1OccludedCount = pass1OccludedCount;
+            passData.hzbSpdCounter = hzbSpdCounter;
             passData.recordCount = recordCount;
             passData.materialCount = materialUploadCount;
         },
@@ -315,7 +366,7 @@ void DeferredRenderer::addCullingPasses(
                 countsBuffer != nullptr)
             {
                 constexpr gp::UInt32 kCountsBytes =
-                    (1u + DeferredRenderer::kShadowCascadeCount) * static_cast<gp::UInt32>(sizeof(gp::UInt32));
+                    kIndirectCountSlotCount * static_cast<gp::UInt32>(sizeof(gp::UInt32));
                 void* const mappedCounts = ctx.cmdList.lockBuffer(
                     countsBuffer, 0u, kCountsBytes, gp::rhi::resource::ResourceLockMode::WriteOnly
                 );
@@ -323,6 +374,35 @@ void DeferredRenderer::addCullingPasses(
                 {
                     std::memset(mappedCounts, 0, kCountsBytes);
                     ctx.cmdList.unlockBuffer(countsBuffer);
+                }
+            }
+
+            if (gp::rhi::resource::Buffer* const occludedCountBuffer =
+                    ctx.resources.getBuffer(passData.pass1OccludedCount);
+                occludedCountBuffer != nullptr)
+            {
+                constexpr gp::UInt32 kCountBytes = static_cast<gp::UInt32>(sizeof(gp::UInt32));
+                void* const mappedOccludedCount = ctx.cmdList.lockBuffer(
+                    occludedCountBuffer, 0u, kCountBytes, gp::rhi::resource::ResourceLockMode::WriteOnly
+                );
+                if (mappedOccludedCount != nullptr)
+                {
+                    std::memset(mappedOccludedCount, 0, kCountBytes);
+                    ctx.cmdList.unlockBuffer(occludedCountBuffer);
+                }
+            }
+
+            if (gp::rhi::resource::Buffer* const spdCounterBuffer = ctx.resources.getBuffer(passData.hzbSpdCounter);
+                spdCounterBuffer != nullptr)
+            {
+                constexpr gp::UInt32 kCounterBytes = static_cast<gp::UInt32>(sizeof(gp::UInt32));
+                void* const mappedCounter = ctx.cmdList.lockBuffer(
+                    spdCounterBuffer, 0u, kCounterBytes, gp::rhi::resource::ResourceLockMode::WriteOnly
+                );
+                if (mappedCounter != nullptr)
+                {
+                    std::memset(mappedCounter, 0, kCounterBytes);
+                    ctx.cmdList.unlockBuffer(spdCounterBuffer);
                 }
             }
 
@@ -424,7 +504,8 @@ void DeferredRenderer::addCullingPasses(
         ));
     }
 
-    // Wave 2: InstanceCull (Async), feeding compacted indirect draw args + counts to shadow, depth, G-buffer, velocity.
+    // Wave 2: InstanceCull (Pass 1, Async), feeding compacted indirect draw args + counts to shadow cascades and
+    // Pass 1 depth pre-pass, and recording Pass-1-occluded draw indices for InstanceCullPass2.
     static_cast<void>(builder.addPass<InstanceCullPassData>(
         "InstanceCull",
         RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
@@ -441,14 +522,21 @@ void DeferredRenderer::addCullingPasses(
          hzbHistoryPrev,
          indirectDrawArgs,
          indirectDrawCounts,
+         disoccludedIndirectArgs,
+         pass1OccludedIndices,
+         pass1OccludedCount,
          hzbWidth,
          hzbHeight,
+         hzbMipCount,
          hasValidHzbHistory,
          &settings](RDGPassBuilder& passBuilder, InstanceCullPassData& passData) -> void
     {
         static_cast<void>(passBuilder.readTexture(hzbHistoryPrev, ResourceAccess::SRVCompute));
         static_cast<void>(passBuilder.writeBuffer(indirectDrawArgs, ResourceAccess::UAVCompute));
         static_cast<void>(passBuilder.writeBuffer(indirectDrawCounts, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(pass1OccludedIndices, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(pass1OccludedCount, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(disoccludedIndirectArgs, ResourceAccess::UAVCompute));
         const RDGBufferHandle bounds = culling.getGpuScene(GpuSceneBuffer::Bounds);
         const RDGBufferHandle instanceData = culling.getGpuScene(GpuSceneBuffer::InstanceData);
         if (bounds.isValid() && instanceData.isValid())
@@ -470,23 +558,36 @@ void DeferredRenderer::addCullingPasses(
         {
             std::memcpy(passData.unjitteredViewProj, shadedView->viewProjection, sizeof(passData.unjitteredViewProj));
         }
-        std::memcpy(passData.prevViewProj, prevUnjitteredVP, sizeof(passData.prevViewProj));
+        std::memcpy(passData.hzbViewProj, prevUnjitteredVP, sizeof(passData.hzbViewProj));
         std::memcpy(passData.cascadeViewProj, cascadeVP, sizeof(passData.cascadeViewProj));
         passData.pipeline = renderer.m_instanceCullPipeline;
         passData.computeShader = settings.shaders.instanceCullCS;
         passData.pointClampSampler = renderer.m_clampPointSampler.get();
-        passData.prevHzb = hzbHistoryPrev;
+        passData.hzb = hzbHistoryPrev;
         passData.indirectArgs =
             passBuilder.createUAV(indirectDrawArgs, makeStructuredBufferUAVDesc(kIndirectArgStride, indirectArgCount));
         passData.indirectCounts = passBuilder.createUAV(
-            indirectDrawCounts, makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kCullViewCount)
+            indirectDrawCounts,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kIndirectCountSlotCount)
+        );
+        passData.pass1OccludedIndices = passBuilder.createUAV(
+            pass1OccludedIndices,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), indirectViewStride)
+        );
+        passData.pass1OccludedCount = passBuilder.createUAV(
+            pass1OccludedCount, makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), 1u)
+        );
+        passData.disoccludedIndirectArgs = passBuilder.createUAV(
+            disoccludedIndirectArgs, makeStructuredBufferUAVDesc(kIndirectArgStride, indirectViewStride)
         );
         passData.indirectViewStride = indirectViewStride;
         passData.hzbWidth = hzbWidth;
         passData.hzbHeight = hzbHeight;
+        passData.hzbMipCount = hzbMipCount;
         passData.enableFrustum = settings.enableGPUCulling;
         passData.enableHZB = settings.enableGPUCulling && settings.enableHZBOcclusion && hasValidHzbHistory &&
                              (shadedView != nullptr) && shadedView->hasPrevViewProjection;
+        passData.isPass2 = false;
     },
         [](const RDGPassExecutionContext& ctx, const InstanceCullPassData& passData) -> void
     {
@@ -505,26 +606,31 @@ void DeferredRenderer::addCullingPasses(
 
         const gp::UInt32 drawCount = passData.instanceCount;
         InstanceCullGlobals globals{};
-        std::memcpy(globals.prevViewProj, passData.prevViewProj, sizeof(globals.prevViewProj));
+        std::memcpy(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
         std::memcpy(globals.cascadeViewProj, passData.cascadeViewProj, sizeof(globals.cascadeViewProj));
         extractFrustumPlanes(passData.unjitteredViewProj, globals.frustumPlanes);
         globals.cullParams[0] = static_cast<gp::Float32>(drawCount);
         globals.cullParams[1] = passData.enableFrustum ? 1.0f : 0.0f;
         globals.cullParams[2] = passData.enableHZB ? 1.0f : 0.0f;
-        globals.cullParams[3] = static_cast<gp::Float32>(kHzbMipCount - 1u);
+        globals.cullParams[3] =
+            static_cast<gp::Float32>((passData.hzbMipCount > 0u) ? (passData.hzbMipCount - 1u) : 0u);
         globals.hzbSize[0] = static_cast<gp::Float32>(passData.hzbWidth);
         globals.hzbSize[1] = static_cast<gp::Float32>(passData.hzbHeight);
         globals.hzbSize[2] = static_cast<gp::Float32>(passData.indirectViewStride);
+        globals.hzbSize[3] = passData.isPass2 ? 1.0f : 0.0f;
 
         ctx.cmdList.setComputePipelineState(pipeline);
         gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
         params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
-        params.setShaderTexture(1u, ctx.resources.getTexture(passData.prevHzb));
+        params.setShaderTexture(1u, ctx.resources.getTexture(passData.hzb));
         params.setShaderSampler(2u, passData.pointClampSampler);
         params.setUAVParameter(3u, ctx.resources.getUAV(passData.indirectArgs));
         params.setShaderResourceViewParameter(4u, ctx.resources.getSRV(passData.bounds));
         params.setShaderResourceViewParameter(5u, ctx.resources.getSRV(passData.instanceData));
         params.setUAVParameter(6u, ctx.resources.getUAV(passData.indirectCounts));
+        params.setUAVParameter(7u, ctx.resources.getUAV(passData.pass1OccludedIndices));
+        params.setUAVParameter(8u, ctx.resources.getUAV(passData.pass1OccludedCount));
+        params.setUAVParameter(9u, ctx.resources.getUAV(passData.disoccludedIndirectArgs));
         ctx.cmdList.setBatchedShaderParameters(shader, params);
         ctx.cmdList.dispatchComputeShader(getGroupCount(drawCount, 64u), 1u, 1u);
     }
@@ -559,11 +665,15 @@ void DeferredRenderer::addCullingPasses(
     }
 }
 
-void DeferredRenderer::addHZBPasses(
-    gp::rdg::RDGBuilder& builder, [[maybe_unused]] const RDGTextureHandle backBuffer, void* const userData
+gp::rdg::RDGTextureHandle DeferredRenderer::addBuildHzbPass(
+    gp::rdg::RDGBuilder& builder,
+    DeferredRenderer& renderer,
+    const RDGTextureHandle sceneDepth,
+    const char* const passName,
+    const char* const textureName,
+    gp::rdg::RDGPooledTextureHandle* const outExtractTarget
 ) noexcept
 {
-    DeferredRenderer& renderer = *static_cast<DeferredRenderer*>(userData);
     const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
     const DeferredRendererSettings& settings = viewData.settings;
     const PassResources& passResources = viewData.resources;
@@ -572,42 +682,88 @@ void DeferredRenderer::addHZBPasses(
     const gp::UInt32 height = viewData.height;
     const gp::UInt32 hzbWidth = getHzbExtent(width);
     const gp::UInt32 hzbHeight = getHzbExtent(height);
-    const RDGTextureHandle sceneDepth = builder.getBlackboard().get<SceneTextures>().sceneDepth;
+    const gp::UInt32 hzbMipCount = computeHzbMipCount(hzbWidth, hzbHeight);
+    const RDGBufferHandle spdCounter = builder.getBlackboard().get<CullingData>().hzbSpdCounter;
 
-    const gp::rhi::resource::TextureDesc hzbDesc =
-        TextureCreateDesc::create2D(
-            "HZB", static_cast<gp::Int32>(hzbWidth), static_cast<gp::Int32>(hzbHeight), gp::rhi::PixelFormat::R32_Float
-        )
-            .setNumMips(static_cast<gp::UInt8>(kHzbMipCount))
-            .setFlags(kStorage);
-    const RDGTextureHandle hzb = builder.createTexture("HZB", hzbDesc);
-    renderer.m_hzbHistoryWidth = hzbWidth;
-    renderer.m_hzbHistoryHeight = hzbHeight;
-    builder.queueTextureExtraction(hzb, &renderer.m_pendingHzbHistory, ResourceAccess::SRVCompute);
+    const gp::rhi::resource::TextureDesc hzbDesc = TextureCreateDesc::create2D(
+                                                       textureName,
+                                                       static_cast<gp::Int32>(hzbWidth),
+                                                       static_cast<gp::Int32>(hzbHeight),
+                                                       gp::rhi::PixelFormat::R32_Float
+    )
+                                                       .setNumMips(static_cast<gp::UInt8>(hzbMipCount))
+                                                       .setFlags(kStorage);
+    const RDGTextureHandle hzb = builder.createTexture(textureName, hzbDesc);
+    RDGTextureHandle hzbDummyMips{};
+    if (hzbMipCount < kMaxHzbMipCount)
+    {
+        const gp::rhi::resource::TextureDesc dummyDesc =
+            TextureCreateDesc::create2DArray(
+                "HZBDummyMips", 1, 1, static_cast<gp::UInt16>(kMaxHzbMipCount), gp::rhi::PixelFormat::R32_Float
+            )
+                .setFlags(kStorage);
+        hzbDummyMips = builder.createTexture("HZBDummyMips", dummyDesc);
+    }
+    if (outExtractTarget != nullptr)
+    {
+        renderer.m_hzbHistoryWidth = hzbWidth;
+        renderer.m_hzbHistoryHeight = hzbHeight;
+        builder.queueTextureExtraction(hzb, outExtractTarget, ResourceAccess::SRVCompute);
+    }
 
-    // Wave 2: BuildHZB (Async) overlaps the G-buffer and velocity passes; extracted for next frame's InstanceCull.
     static_cast<void>(builder.addPass<BuildHZBPassData>(
-        "BuildHZB",
+        passName,
         RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
-        [&renderer, &passResources, shadedView, sceneDepth, hzb, width, height, hzbWidth, hzbHeight, &settings](
-            RDGPassBuilder& passBuilder, BuildHZBPassData& passData
-        ) -> void
+        [&renderer,
+         &passResources,
+         shadedView,
+         sceneDepth,
+         hzb,
+         hzbDummyMips,
+         spdCounter,
+         width,
+         height,
+         hzbWidth,
+         hzbHeight,
+         hzbMipCount,
+         &settings](RDGPassBuilder& passBuilder, BuildHZBPassData& passData) -> void
     {
         static_cast<void>(passBuilder.readTexture(sceneDepth, ResourceAccess::SRVCompute));
         static_cast<void>(passBuilder.writeTexture(hzb, ResourceAccess::UAVCompute));
+        if (hzbDummyMips.isValid())
+        {
+            static_cast<void>(passBuilder.writeTexture(hzbDummyMips, ResourceAccess::UAVCompute));
+        }
+        static_cast<void>(passBuilder.writeBuffer(spdCounter, ResourceAccess::UAVCompute));
         passData.resources = passResources;
         passData.view = shadedView;
         passData.pipeline = renderer.m_buildHzbPipeline;
         passData.computeShader = settings.shaders.buildHzbCS;
         passData.sceneDepth = sceneDepth;
-        for (gp::UInt32 mip = 0u; mip < kHzbMipCount; ++mip)
+        for (gp::UInt32 mip = 0u; mip < hzbMipCount; ++mip)
         {
             passData.hzbMips[mip] = passBuilder.createUAV(hzb, makeTexture2DMipUAVDesc(mip));
         }
+        // Bind distinct 1x1 dummy slices to unused trailing shader mip slots so every UAV slot has a unique
+        // subresource (no UAV aliasing in ValidationRHI, valid VkImageView in every Vulkan descriptor slot).
+        for (gp::UInt32 mip = hzbMipCount; mip < kMaxHzbMipCount; ++mip)
+        {
+            const gp::rhi::view::ViewDesc dummySliceDesc =
+                gp::rhi::view::ViewDesc::createTextureUAV()
+                    .setDimension(gp::rhi::resource::TextureDimension::Texture2D)
+                    .setMipLevel(0u)
+                    .setArrayRange(static_cast<gp::UInt16>(mip), 1u)
+                    .asViewDesc();
+            passData.hzbMips[mip] = passBuilder.createUAV(hzbDummyMips, dummySliceDesc);
+        }
+        passData.spdCounter = passBuilder.createUAV(
+            spdCounter, makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), 1u)
+        );
         passData.sourceWidth = width;
         passData.sourceHeight = height;
         passData.hzbWidth = hzbWidth;
         passData.hzbHeight = hzbHeight;
+        passData.hzbMipCount = hzbMipCount;
     },
         [](const RDGPassExecutionContext& ctx, const BuildHZBPassData& passData) -> void
     {
@@ -624,26 +780,169 @@ void DeferredRenderer::addHZBPasses(
             return;
         }
 
-        BuildHZBGlobals globals{};
-        globals.sourceSize[0] = static_cast<gp::Float32>(passData.sourceWidth);
-        globals.sourceSize[1] = static_cast<gp::Float32>(passData.sourceHeight);
-        globals.sourceSize[2] = static_cast<gp::Float32>(passData.hzbWidth);
-        globals.sourceSize[3] = static_cast<gp::Float32>(passData.hzbHeight);
+        const BuildHzbParams globals =
+            makeBuildHzbParams(passData.sourceWidth, passData.sourceHeight, passData.hzbWidth, passData.hzbHeight);
 
         ctx.cmdList.setComputePipelineState(pipeline);
         gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
         params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
         params.setShaderTexture(1u, ctx.resources.getTexture(passData.sceneDepth));
-        for (gp::UInt32 mip = 0u; mip < kHzbMipCount; ++mip)
+        for (gp::UInt32 mip = 0u; mip < kMaxHzbMipCount; ++mip)
         {
             params.setUAVParameter(2u + mip, ctx.resources.getUAV(passData.hzbMips[mip]));
         }
+        params.setUAVParameter(2u + kMaxHzbMipCount, ctx.resources.getUAV(passData.spdCounter));
         ctx.cmdList.setBatchedShaderParameters(shader, params);
-        ctx.cmdList.dispatchComputeShader(
-            getGroupCount(passData.hzbWidth, 16u), getGroupCount(passData.hzbHeight, 16u), 1u
-        );
+        ctx.cmdList.dispatchComputeShader(globals.spdParams[2], globals.spdParams[3], 1u);
     }
     ));
+    return hzb;
+}
+
+void DeferredRenderer::addInstanceCullPass2(
+    gp::rdg::RDGBuilder& builder, DeferredRenderer& renderer, const RDGTextureHandle hzbPass1
+) noexcept
+{
+    const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
+    const DeferredRendererSettings& settings = viewData.settings;
+    const PassResources& passResources = viewData.resources;
+    const ShadedView* const shadedView = viewData.view;
+    const CullingData& culling = builder.getBlackboard().get<CullingData>();
+    const gp::UInt32 hzbWidth = getHzbExtent(viewData.width);
+    const gp::UInt32 hzbHeight = getHzbExtent(viewData.height);
+    const gp::UInt32 hzbMipCount = computeHzbMipCount(hzbWidth, hzbHeight);
+    constexpr gp::UInt32 kCullViewCount = 1u + kShadowCascadeCount;
+    const gp::UInt32 indirectViewStride = culling.indirectViewStride;
+    const gp::UInt32 indirectArgCount = kCullViewCount * indirectViewStride;
+    constexpr gp::UInt32 kIndirectArgStride =
+        static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndexedIndirectParameters));
+
+    static_cast<void>(builder.addPass<InstanceCullPassData>(
+        "InstanceCullPass2",
+        RDGPassFlags::Compute,
+        [&renderer,
+         &passResources,
+         &culling,
+         shadedView,
+         indirectViewStride,
+         indirectArgCount,
+         hzbPass1,
+         hzbWidth,
+         hzbHeight,
+         hzbMipCount,
+         &settings](RDGPassBuilder& passBuilder, InstanceCullPassData& passData) -> void
+    {
+        static_cast<void>(passBuilder.readTexture(hzbPass1, ResourceAccess::SRVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.indirectDrawArgs, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.indirectDrawCounts, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.pass1OccludedIndices, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.pass1OccludedCount, ResourceAccess::UAVCompute));
+        static_cast<void>(passBuilder.writeBuffer(culling.disoccludedIndirectArgs, ResourceAccess::UAVCompute));
+        const RDGBufferHandle bounds = culling.getGpuScene(GpuSceneBuffer::Bounds);
+        const RDGBufferHandle instanceData = culling.getGpuScene(GpuSceneBuffer::InstanceData);
+        if (bounds.isValid() && instanceData.isValid())
+        {
+            static_cast<void>(passBuilder.readBuffer(bounds, ResourceAccess::SRVCompute));
+            static_cast<void>(passBuilder.readBuffer(instanceData, ResourceAccess::SRVCompute));
+            passData.bounds = passBuilder.createSRV(
+                bounds,
+                makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::Bounds), culling.gpuSceneCapacity)
+            );
+            passData.instanceData = passBuilder.createSRV(
+                instanceData,
+                makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::InstanceData), culling.gpuSceneCapacity)
+            );
+            passData.instanceCount = culling.instanceCount;
+        }
+        passData.resources = passResources;
+        passData.view = shadedView;
+        if (shadedView != nullptr)
+        {
+            std::memcpy(passData.unjitteredViewProj, shadedView->viewProjection, sizeof(passData.unjitteredViewProj));
+            std::memcpy(passData.hzbViewProj, shadedView->viewProjection, sizeof(passData.hzbViewProj));
+        }
+        passData.pipeline = renderer.m_instanceCullPipeline;
+        passData.computeShader = settings.shaders.instanceCullCS;
+        passData.pointClampSampler = renderer.m_clampPointSampler.get();
+        passData.hzb = hzbPass1;
+        passData.indirectArgs = passBuilder.createUAV(
+            culling.indirectDrawArgs, makeStructuredBufferUAVDesc(kIndirectArgStride, indirectArgCount)
+        );
+        passData.indirectCounts = passBuilder.createUAV(
+            culling.indirectDrawCounts,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kIndirectCountSlotCount)
+        );
+        passData.pass1OccludedIndices = passBuilder.createUAV(
+            culling.pass1OccludedIndices,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), indirectViewStride)
+        );
+        passData.pass1OccludedCount = passBuilder.createUAV(
+            culling.pass1OccludedCount, makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), 1u)
+        );
+        passData.disoccludedIndirectArgs = passBuilder.createUAV(
+            culling.disoccludedIndirectArgs, makeStructuredBufferUAVDesc(kIndirectArgStride, indirectViewStride)
+        );
+        passData.indirectViewStride = indirectViewStride;
+        passData.hzbWidth = hzbWidth;
+        passData.hzbHeight = hzbHeight;
+        passData.hzbMipCount = hzbMipCount;
+        passData.enableFrustum = settings.enableGPUCulling;
+        passData.enableHZB = settings.enableGPUCulling && settings.enableHZBOcclusion && (shadedView != nullptr);
+        passData.isPass2 = true;
+    },
+        [](const RDGPassExecutionContext& ctx, const InstanceCullPassData& passData) -> void
+    {
+        if (passData.view == nullptr || passData.instanceCount == 0u)
+        {
+            return;
+        }
+        gp::rhi::pipeline::ComputePipelineState* const pipeline =
+            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
+        gp::rhi::shader::ComputeShader* const shader =
+            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
+        if (pipeline == nullptr || shader == nullptr)
+        {
+            return;
+        }
+
+        const gp::UInt32 drawCount = passData.instanceCount;
+        InstanceCullGlobals globals{};
+        std::memcpy(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
+        globals.cullParams[0] = static_cast<gp::Float32>(drawCount);
+        globals.cullParams[1] = passData.enableFrustum ? 1.0f : 0.0f;
+        globals.cullParams[2] = passData.enableHZB ? 1.0f : 0.0f;
+        globals.cullParams[3] =
+            static_cast<gp::Float32>((passData.hzbMipCount > 0u) ? (passData.hzbMipCount - 1u) : 0u);
+        globals.hzbSize[0] = static_cast<gp::Float32>(passData.hzbWidth);
+        globals.hzbSize[1] = static_cast<gp::Float32>(passData.hzbHeight);
+        globals.hzbSize[2] = static_cast<gp::Float32>(passData.indirectViewStride);
+        globals.hzbSize[3] = 1.0f;
+
+        ctx.cmdList.setComputePipelineState(pipeline);
+        gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
+        params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
+        params.setShaderTexture(1u, ctx.resources.getTexture(passData.hzb));
+        params.setShaderSampler(2u, passData.pointClampSampler);
+        params.setUAVParameter(3u, ctx.resources.getUAV(passData.indirectArgs));
+        params.setShaderResourceViewParameter(4u, ctx.resources.getSRV(passData.bounds));
+        params.setShaderResourceViewParameter(5u, ctx.resources.getSRV(passData.instanceData));
+        params.setUAVParameter(6u, ctx.resources.getUAV(passData.indirectCounts));
+        params.setUAVParameter(7u, ctx.resources.getUAV(passData.pass1OccludedIndices));
+        params.setUAVParameter(8u, ctx.resources.getUAV(passData.pass1OccludedCount));
+        params.setUAVParameter(9u, ctx.resources.getUAV(passData.disoccludedIndirectArgs));
+        ctx.cmdList.setBatchedShaderParameters(shader, params);
+        ctx.cmdList.dispatchComputeShader(getGroupCount(drawCount, 64u), 1u, 1u);
+    }
+    ));
+}
+
+void DeferredRenderer::addHZBPasses(
+    gp::rdg::RDGBuilder& builder, [[maybe_unused]] const RDGTextureHandle backBuffer, void* const userData
+) noexcept
+{
+    DeferredRenderer& renderer = *static_cast<DeferredRenderer*>(userData);
+    const RDGTextureHandle sceneDepth = builder.getBlackboard().get<SceneTextures>().sceneDepth;
+    static_cast<void>(addBuildHzbPass(builder, renderer, sceneDepth, "BuildHZB", "HZB", &renderer.m_pendingHzbHistory));
 }
 
 }   // namespace gp::renderer

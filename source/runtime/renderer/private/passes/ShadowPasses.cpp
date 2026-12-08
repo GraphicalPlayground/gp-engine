@@ -248,6 +248,7 @@ void DeferredRenderer::addShadowPasses(
         shadowData.indirectArgs = indirectDrawArgs;
         shadowData.indirectCounts = indirectDrawCounts;
         shadowData.viewSlot = 1u + c;
+        shadowData.countSlot = 1u + c;
         shadowData.indirectViewStride = culling.indirectViewStride;
         shadowData.width = shadowMapSize;
         shadowData.height = shadowMapSize;

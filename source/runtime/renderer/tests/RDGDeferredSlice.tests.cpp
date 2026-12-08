@@ -116,6 +116,9 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     const gp::rdg::RDGPassHandle shadow3 = findPass(builder, "ShadowCascade3");
     const gp::rdg::RDGPassHandle skyIBL = findPass(builder, "SkyIBL");
     const gp::rdg::RDGPassHandle depthPrePass = findPass(builder, "DepthPrePass");
+    const gp::rdg::RDGPassHandle buildHzbPass1 = findPass(builder, "BuildHZBPass1");
+    const gp::rdg::RDGPassHandle instanceCullPass2 = findPass(builder, "InstanceCullPass2");
+    const gp::rdg::RDGPassHandle depthPrePass2 = findPass(builder, "DepthPrePassPass2");
     const gp::rdg::RDGPassHandle buildHzb = findPass(builder, "BuildHZB");
     const gp::rdg::RDGPassHandle gbuffer = findPass(builder, "GBuffer");
     const gp::rdg::RDGPassHandle velocity = findPass(builder, "Velocity");
@@ -131,7 +134,8 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     const gp::rdg::RDGPassHandle bloomUp = findPass(builder, "BloomUpsample");
     const gp::rdg::RDGPassHandle tonemap = findPass(builder, "Tonemap");
     ASSERT_TRUE(sceneUpload.isValid() && sceneScatter.isValid());
-    ASSERT_TRUE(instanceCull.isValid() && buildHzb.isValid());
+    ASSERT_TRUE(instanceCull.isValid() && buildHzbPass1.isValid() && instanceCullPass2.isValid());
+    ASSERT_TRUE(depthPrePass2.isValid() && buildHzb.isValid());
     ASSERT_TRUE(shadow0.isValid() && shadow1.isValid() && shadow2.isValid() && shadow3.isValid());
     ASSERT_TRUE(skyIBL.isValid() && depthPrePass.isValid() && gbuffer.isValid() && velocity.isValid());
     ASSERT_TRUE(lightCull.isValid() && ssao.isValid() && ssaoBlur.isValid() && lighting.isValid());
@@ -160,10 +164,20 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     );
     EXPECT_NE(builder.getPassNode(buildHzb)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
     EXPECT_TRUE(builder.getPassDependents(instanceCull).contains(depthPrePass.getIndex()));
-    EXPECT_TRUE(builder.getPassDependents(instanceCull).contains(gbuffer.getIndex()));
-    EXPECT_TRUE(builder.getPassDependents(instanceCull).contains(velocity.getIndex()));
-    EXPECT_TRUE(builder.getPassDependents(depthPrePass).contains(buildHzb.getIndex()));
-    EXPECT_TRUE(builder.findTextureByName("HZB").isValid());
+    EXPECT_TRUE(builder.getPassDependents(depthPrePass).contains(buildHzbPass1.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(buildHzbPass1).contains(instanceCullPass2.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(instanceCullPass2).contains(depthPrePass2.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(depthPrePass2).contains(buildHzb.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(depthPrePass2).contains(gbuffer.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(depthPrePass2).contains(velocity.getIndex()));
+    const gp::rdg::RDGTextureHandle hzbHandle = builder.findTextureByName("HZB");
+    ASSERT_TRUE(hzbHandle.isValid());
+    const gp::rdg::RDGTextureNode* const hzbNode = builder.getTextureNode(hzbHandle);
+    ASSERT_NE(hzbNode, nullptr);
+    EXPECT_EQ(hzbNode->desc.extent.x, static_cast<gp::Int32>(computeHzbExtent(64u)));
+    EXPECT_EQ(hzbNode->desc.extent.y, static_cast<gp::Int32>(computeHzbExtent(48u)));
+    EXPECT_EQ(hzbNode->desc.numMips, static_cast<gp::UInt8>(computeHzbMipCount(64u, 32u)));
+    EXPECT_TRUE(builder.getPassDependents(sceneUpload).contains(buildHzbPass1.getIndex()));
 
     // Feature 1: All four shadow cascades are independent views one wave after InstanceCull, feeding lighting.
     for (const gp::rdg::RDGPassHandle cascade: { shadow0, shadow1, shadow2, shadow3 })
@@ -173,8 +187,8 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
         EXPECT_TRUE(builder.getPassDependents(cascade).contains(lighting.getIndex()));
     }
 
-    // Feature 2: Velocity runs after DepthPrePass and feeds TAA alongside DeferredLighting.
-    EXPECT_TRUE(builder.getPassDependents(depthPrePass).contains(velocity.getIndex()));
+    // Feature 2: Velocity runs after DepthPrePassPass2 and feeds TAA alongside DeferredLighting.
+    EXPECT_TRUE(builder.getPassDependents(depthPrePass2).contains(velocity.getIndex()));
     EXPECT_TRUE(builder.getPassDependents(velocity).contains(taa.getIndex()));
     EXPECT_TRUE(builder.getPassDependents(lighting).contains(taa.getIndex()));
 

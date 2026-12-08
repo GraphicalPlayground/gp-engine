@@ -412,6 +412,12 @@ bool DeferredRenderer::ensurePipelines() noexcept
             depthPrePass, m_settings.shaders.depthPrePassVS, m_settings.shaders.depthPrePassPS
         );
 
+        GraphicsPipelineStateInitializer depthPrePassLoad = depthPrePass;
+        depthPrePassLoad.depthTargetLoadAction = RenderTargetLoadAction::Load;
+        m_depthPrePassLoadPipelines[fill] = cache.registerGraphicsPipeline(
+            depthPrePassLoad, m_settings.shaders.depthPrePassVS, m_settings.shaders.depthPrePassPS
+        );
+
         GraphicsPipelineStateInitializer gbuffer = geometry;
         gbuffer.rasterizerState = m_rasterizerStates[fill].get();
         gbuffer.depthStencilState = m_depthEqualState.get();
@@ -457,6 +463,7 @@ bool DeferredRenderer::ensurePipelines() noexcept
     for (gp::UInt32 fill = 0u; fill < 2u; ++fill)
     {
         static_cast<void>(cache.resolveGraphicsPipeline(m_depthPrePassPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_depthPrePassLoadPipelines[fill]));
         static_cast<void>(cache.resolveGraphicsPipeline(m_gbufferPipelines[fill]));
         static_cast<void>(cache.resolveGraphicsPipeline(m_velocityPipelines[fill]));
     }
@@ -531,6 +538,7 @@ void DeferredRenderer::releasePipelines() noexcept
         for (gp::UInt32 fill = 0u; fill < 2u; ++fill)
         {
             static_cast<void>(cache.unregisterPipeline(m_depthPrePassPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_depthPrePassLoadPipelines[fill]));
             static_cast<void>(cache.unregisterPipeline(m_gbufferPipelines[fill]));
             static_cast<void>(cache.unregisterPipeline(m_velocityPipelines[fill]));
         }
@@ -558,6 +566,7 @@ void DeferredRenderer::releasePipelines() noexcept
     for (gp::UInt32 fill = 0u; fill < 2u; ++fill)
     {
         m_depthPrePassPipelines[fill] = PipelineHandle{};
+        m_depthPrePassLoadPipelines[fill] = PipelineHandle{};
         m_gbufferPipelines[fill] = PipelineHandle{};
         m_velocityPipelines[fill] = PipelineHandle{};
         m_rasterizerStates[fill].reset();
