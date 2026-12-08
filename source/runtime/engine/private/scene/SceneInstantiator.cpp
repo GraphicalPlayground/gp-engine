@@ -9,11 +9,45 @@
 #include "scene/components/CameraComponent.hpp"
 #include "scene/components/LightComponents.hpp"
 #include "scene/components/MeshComponents.hpp"
+#include "scene/components/NameComponent.hpp"
 #include "scene/components/TransformComponents.hpp"
 #include "world/World.hpp"
+#include <cstdio>
 
 namespace gp::engine
 {
+
+namespace
+{
+
+gp::Vector<renderer::MaterialHandle>& getStaticMeshMaterialPool() noexcept
+{
+    static gp::Vector<renderer::MaterialHandle> s_pool{};
+    return s_pool;
+}
+
+}   // namespace
+
+UInt32 appendStaticMeshMaterials(const gp::ConstVectorView<renderer::MaterialHandle> materials) noexcept
+{
+    gp::Vector<renderer::MaterialHandle>& pool = getStaticMeshMaterialPool();
+    const UInt32 offset = static_cast<UInt32>(pool.size());
+    for (USize i = 0u; i < materials.size(); ++i)
+    {
+        pool.pushBack(materials[i]);
+    }
+    return offset;
+}
+
+gp::ConstVectorView<renderer::MaterialHandle> getStaticMeshMaterials(const UInt32 offset, const UInt32 count) noexcept
+{
+    const gp::Vector<renderer::MaterialHandle>& pool = getStaticMeshMaterialPool();
+    if (count == 0u || static_cast<USize>(offset) + static_cast<USize>(count) > pool.size())
+    {
+        return {};
+    }
+    return gp::ConstVectorView<renderer::MaterialHandle>(pool.data() + offset, count);
+}
 
 void spawnSceneEntities(
     const asset::SceneBlobView& scene,
@@ -30,6 +64,25 @@ void spawnSceneEntities(
         const ecs::Entity entity = world.create();
         outEntities.pushBack(entity);
 
+        char nameBuf[48]{};
+        if (source.mesh != asset::kInvalidAssetId)
+        {
+            (void)std::snprintf(nameBuf, sizeof(nameBuf), "StaticMesh_%u", static_cast<unsigned>(row));
+        }
+        else if (source.lightIndex >= 0 && static_cast<USize>(source.lightIndex) < scene.lights.size())
+        {
+            (void)std::snprintf(nameBuf, sizeof(nameBuf), "SceneLight_%u", static_cast<unsigned>(row));
+        }
+        else if (source.cameraIndex >= 0 && static_cast<USize>(source.cameraIndex) < scene.cameras.size())
+        {
+            (void)std::snprintf(nameBuf, sizeof(nameBuf), "SceneCamera_%u", static_cast<unsigned>(row));
+        }
+        else
+        {
+            (void)std::snprintf(nameBuf, sizeof(nameBuf), "SceneNode_%u", static_cast<unsigned>(row));
+        }
+        world.add(entity, NameComponent{ gp::Name(nameBuf) });
+
         LocalTransform local{};
         local.transform.rotation = simd::quatLoad(source.rotation);
         local.transform.translation = simd::vectorLoad3(source.translation);
@@ -44,13 +97,28 @@ void spawnSceneEntities(
 
         if (source.mesh != asset::kInvalidAssetId)
         {
-            // shortcut: section 0's material only, as `StaticMeshComponent` draws one section; pass the material
-            //           range once the renderer draws every section.
             StaticMeshComponent mesh{};
             mesh.mesh = bridge.getMesh(source.mesh);
-            mesh.material = source.materialCount > 0u && source.firstMaterial < scene.materials.size()
-                                ? bridge.getMaterial(scene.materials[source.firstMaterial])
-                                : renderer::MaterialHandle::invalid();
+            if (source.materialCount > 0u && source.firstMaterial < scene.materials.size())
+            {
+                const USize available = scene.materials.size() - static_cast<USize>(source.firstMaterial);
+                const UInt32 count =
+                    static_cast<UInt32>(source.materialCount < available ? source.materialCount : available);
+                gp::Vector<renderer::MaterialHandle> resolved{};
+                resolved.reserve(count);
+                for (UInt32 m = 0u; m < count; ++m)
+                {
+                    resolved.pushBack(bridge.getMaterial(scene.materials[source.firstMaterial + m]));
+                }
+                mesh.material = resolved[0];
+                if (count > 1u)
+                {
+                    mesh.materialRunOffset = appendStaticMeshMaterials(
+                        gp::ConstVectorView<renderer::MaterialHandle>(resolved.data(), count)
+                    );
+                    mesh.materialRunCount = count;
+                }
+            }
             world.add(entity, mesh);
         }
 
