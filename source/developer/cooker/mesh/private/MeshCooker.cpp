@@ -3,6 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "MeshCooker.hpp"
+#include "ClusterDagCooker.hpp"
+#include "ClusterPageCooker.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "geometry/Meshlet.hpp"
 #include "geometry/VertexPacking.hpp"
@@ -404,15 +406,18 @@ void emitLod(
     streams.lods.pushBack(lod);
 }
 
-/// @brief Step 7: quantizes the accumulated vertices and writes every chunk.
+/// @brief Step 7-8: quantizes the accumulated vertices, writes every discrete chunk, and emits the `ClusterDag` chunk.
 /// @param[in] streams Accumulated output.
 /// @param[in] runs Section runs (for the UV scale/bias of each vertex).
 /// @param[in] desc Source mesh (which optional streams exist).
+/// @param[in] settings Cook settings (cone weight for DAG meshlets).
 /// @param[in,out] writer Blob writer.
-void writeChunks(
+/// @return True if all chunks including `ClusterDag` were written successfully.
+[[nodiscard]] bool writeChunks(
     const CookedStreams& streams,
     const gp::Vector<SectionRun>& runs,
     const MeshDescription& desc,
+    const MeshCookSettings& settings,
     AssetBlobWriter& writer
 ) noexcept
 {
@@ -527,6 +532,71 @@ void writeChunks(
     writer.addChunkOf(asset::ChunkType::MeshletBounds, gp::ConstVectorView<MeshletBounds>(streams.meshletBounds));
     writer.addChunkOf(asset::ChunkType::MeshletVertices, gp::ConstVectorView<UInt32>(streams.meshletVertices));
     writer.addChunk(asset::ChunkType::MeshletTriangles, streams.meshletTriangles);
+
+    // Build and emit the continuous Cluster DAG from LOD 0's fetch-reordered vertices and indices so every DAG cluster
+    // indexes directly into LOD 0's uploaded GPU vertex streams.
+    const gp::ConstVectorView<VertexPosition> lod0Positions(positions.data() + lod0.firstVertex, lod0.vertexCount);
+    const gp::ConstVectorView<UInt32> lod0Indices(streams.indices.data() + lod0.firstIndex, lod0.indexCount);
+    gp::Vector<UInt32> lod0TriangleMaterials{};
+    lod0TriangleMaterials.resize(lod0.indexCount / 3u, 0u);
+    for (UInt32 s = 0u; s < lod0.sectionCount; ++s)
+    {
+        const MeshSection& section = streams.sections[lod0.firstSection + s];
+        const UInt32 firstTri = (section.firstIndex - lod0.firstIndex) / 3u;
+        const UInt32 triCount = section.indexCount / 3u;
+        for (UInt32 t = 0u; t < triCount; ++t)
+        {
+            lod0TriangleMaterials[firstTri + t] = section.materialSlot;
+        }
+    }
+
+    ClusterDagCookSettings dagSettings{};
+    dagSettings.meshletConeWeight = settings.meshletConeWeight;
+    ClusterDagData dag{};
+    if (!buildClusterDag(
+            lod0Positions, lod0Indices, gp::ConstVectorView<UInt32>(lod0TriangleMaterials), dagSettings, dag
+        ))
+    {
+        return false;
+    }
+    if (!writeClusterDagChunk(dag, writer))
+    {
+        return false;
+    }
+
+    // Pack the Cluster DAG and LOD 0 vertex attributes into self-contained <= 128 KiB streaming pages (NG-302).
+    const gp::ConstVectorView<VertexTangentFrame> lod0Tangents(
+        tangentFrames.data() + lod0.firstVertex, lod0.vertexCount
+    );
+    const gp::ConstVectorView<VertexUV> lod0Uv0(uv0.data() + lod0.firstVertex, lod0.vertexCount);
+
+    gp::Vector<UVScaleBias> clusterUvScaleBias{};
+    clusterUvScaleBias.resize(dag.clusters.size(), UVScaleBias{});
+    for (USize c = 0u; c < dag.clusters.size(); ++c)
+    {
+        const UInt32 matSlot = dag.clusters[c].materialSlot;
+        for (UInt32 s = 0u; s < lod0.sectionCount; ++s)
+        {
+            const MeshSection& section = streams.sections[lod0.firstSection + s];
+            if (section.materialSlot == matSlot)
+            {
+                clusterUvScaleBias[c] = section.uv0ScaleBias;
+                break;
+            }
+        }
+    }
+
+    ClusterPageAttributeStreams pageAttrs{};
+    pageAttrs.tangentFrames = lod0Tangents;
+    pageAttrs.uv0 = lod0Uv0;
+    pageAttrs.clusterUvScaleBias = gp::ConstVectorView<UVScaleBias>(clusterUvScaleBias);
+
+    ClusterPagesData clusterPages{};
+    if (!buildClusterPages(dag, lod0Positions, pageAttrs, ClusterPageCookSettings{}, clusterPages))
+    {
+        return false;
+    }
+    return writeClusterPagesChunk(clusterPages, writer);
 }
 
 }   // namespace
@@ -710,9 +780,8 @@ bool cookMesh(const MeshDescription& description, const MeshCookSettings& settin
         emitLod(vertices, runs, lodIndices, runIndexCounts, lodError, settings, streams);
     }
 
-    // 8. Quantize and write.
-    writeChunks(streams, runs, description, writer);
-    return true;
+    // 8. Quantize, emit discrete chunks, and build/write the Cluster DAG chunk.
+    return writeChunks(streams, runs, description, settings, writer);
 }
 
 }   // namespace gp::cooker
