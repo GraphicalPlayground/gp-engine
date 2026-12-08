@@ -6,6 +6,8 @@
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "device/RHIGlobals.hpp"
+#include "geometry/ClusterDag.hpp"
+#include "geometry/ClusterPage.hpp"
 #include "geometry/Meshlet.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "sync/SyncEnums.hpp"
@@ -35,18 +37,26 @@ struct ArenaInfo
 
 /// @brief Per-arena buffer layout, indexed by `GeometryArena`.
 constexpr ArenaInfo kArenaInfos[kGeometryArenaCount]{
-    {        "GeometryPool.Position",                                                    12u, ArenaKind::ByteAddress },
-    {    "GeometryPool.TangentFrame",                                                     8u, ArenaKind::ByteAddress },
-    {             "GeometryPool.UV0",                                                     4u, ArenaKind::ByteAddress },
-    {             "GeometryPool.UV1",                                                     4u, ArenaKind::ByteAddress },
-    {           "GeometryPool.Color",                                                     4u, ArenaKind::ByteAddress },
-    {            "GeometryPool.Skin",                                                    16u, ArenaKind::ByteAddress },
-    {         "GeometryPool.Index16",                                                     2u,       ArenaKind::Index },
-    {         "GeometryPool.Index32",                                                     4u,       ArenaKind::Index },
-    {         "GeometryPool.Meshlet",       static_cast<UInt32>(sizeof(rendercore::Meshlet)),  ArenaKind::Structured },
-    {   "GeometryPool.MeshletBounds", static_cast<UInt32>(sizeof(rendercore::MeshletBounds)),  ArenaKind::Structured },
-    {   "GeometryPool.MeshletVertex",                                                     4u, ArenaKind::ByteAddress },
-    { "GeometryPool.MeshletTriangle",                  rendercore::kMeshletTriangleAlignment, ArenaKind::ByteAddress },
+    {           "GeometryPool.Position",            12u,ArenaKind::ByteAddress                                                                                                },
+    {       "GeometryPool.TangentFrame",                                                     8u, ArenaKind::ByteAddress },
+    {                "GeometryPool.UV0",                                                     4u, ArenaKind::ByteAddress },
+    {                "GeometryPool.UV1",                                                     4u, ArenaKind::ByteAddress },
+    {              "GeometryPool.Color",                                                     4u, ArenaKind::ByteAddress },
+    {               "GeometryPool.Skin",                                                    16u, ArenaKind::ByteAddress },
+    {            "GeometryPool.Index16",                                                     2u,       ArenaKind::Index },
+    {            "GeometryPool.Index32",                                                     4u,       ArenaKind::Index },
+    {            "GeometryPool.Meshlet",       static_cast<UInt32>(sizeof(rendercore::Meshlet)),  ArenaKind::Structured },
+    {      "GeometryPool.MeshletBounds", static_cast<UInt32>(sizeof(rendercore::MeshletBounds)),  ArenaKind::Structured },
+    {      "GeometryPool.MeshletVertex",                                                     4u, ArenaKind::ByteAddress },
+    {    "GeometryPool.MeshletTriangle",                  rendercore::kMeshletTriangleAlignment, ArenaKind::ByteAddress },
+    {        "GeometryPool.ClusterNode",
+     static_cast<UInt32>(sizeof(rendercore::ClusterHierarchyNode)),
+     ArenaKind::Structured                                                                                             },
+    {       "GeometryPool.ClusterGroup",  static_cast<UInt32>(sizeof(rendercore::ClusterGroup)),  ArenaKind::Structured },
+    { "GeometryPool.ClusterSourceGroup",                    static_cast<UInt32>(sizeof(UInt32)),  ArenaKind::Structured },
+    {   "GeometryPool.ClusterPageFixup",
+     static_cast<UInt32>(sizeof(rendercore::ClusterPageFixupEntry)),
+     ArenaKind::Structured                                                                                             },
 };
 
 static_assert(kArenaInfos[0].stride == rendercore::getVertexStreamStride(rendercore::VertexStream::Position));
@@ -91,11 +101,32 @@ static_assert(static_cast<UInt32>(GeometryArena::Skin) + 1u == rendercore::kVert
     );
 }
 
+/// @brief Returns true if `arena` shares its capacity and allocator with `GeometryArena::Meshlet`.
+/// @param[in] arena Arena to inspect.
+/// @return True for `MeshletBounds`, `ClusterSourceGroup`, and `ClusterPageFixup`.
+[[nodiscard]] constexpr bool sharesMeshletAllocator(const GeometryArena arena) noexcept
+{
+    return arena == GeometryArena::MeshletBounds || arena == GeometryArena::ClusterSourceGroup ||
+           arena == GeometryArena::ClusterPageFixup;
+}
+
+/// @brief Rounds a byte count up to 4-byte triangle alignment units (`kMeshletTriangleAlignment`).
+/// @param[in] byteCount Raw triangle byte count.
+/// @return Count in 4-byte units.
+[[nodiscard]] constexpr UInt32 toTriangleUnits(const UInt32 byteCount) noexcept
+{
+    return (byteCount / rendercore::kMeshletTriangleAlignment) +
+           ((byteCount % rendercore::kMeshletTriangleAlignment) != 0u ? 1u : 0u);
+}
+
 /// @brief Elements a mesh needs in one arena (0: nothing to allocate).
 /// @param[in] layout Mesh counts.
 /// @param[in] arena Arena to size.
+/// @param[in] dagDesc Optional Cluster DAG counts co-allocated with the mesh.
 /// @return Element count, in the arena's units.
-[[nodiscard]] UInt32 getRequiredElements(const rendercore::MeshLayoutHeader& layout, const GeometryArena arena) noexcept
+[[nodiscard]] UInt32 getRequiredElements(
+    const rendercore::MeshLayoutHeader& layout, const GeometryArena arena, const ClusterDagAllocationDesc* const dagDesc
+) noexcept
 {
     const UInt32 index = static_cast<UInt32>(arena);
     if (index < rendercore::kVertexStreamCount)
@@ -111,14 +142,19 @@ static_assert(static_cast<UInt32>(GeometryArena::Skin) + 1u == rendercore::kVert
     case GeometryArena::Index32:
         return layout.indexFormat == rendercore::IndexFormat::UInt32 ? layout.indexCount : 0u;
     case GeometryArena::Meshlet:
-        return layout.meshletCount;
+        return layout.meshletCount + (dagDesc != nullptr ? dagDesc->clusterCount : 0u);
     case GeometryArena::MeshletVertex:
-        return layout.meshletVertexCount;
+        return layout.meshletVertexCount + (dagDesc != nullptr ? dagDesc->clusterVertexCount : 0u);
     case GeometryArena::MeshletTriangle:
-        // 4-byte units keep every mesh's first triangle byte aligned for `ByteAddressBuffer.Load`.
-        return (layout.meshletTriangleByteCount / rendercore::kMeshletTriangleAlignment) +
-               ((layout.meshletTriangleByteCount % rendercore::kMeshletTriangleAlignment) != 0u ? 1u : 0u);
-    case GeometryArena::MeshletBounds:   // Shares the `Meshlet` range.
+        // 4-byte units keep every mesh's discrete and DAG triangle slices aligned for `ByteAddressBuffer.Load`.
+        return toTriangleUnits(layout.meshletTriangleByteCount) +
+               (dagDesc != nullptr ? toTriangleUnits(dagDesc->clusterTriangleByteCount) : 0u);
+    case GeometryArena::ClusterNode:
+        return dagDesc != nullptr ? dagDesc->nodeCount : 0u;
+    case GeometryArena::ClusterGroup:
+        return dagDesc != nullptr ? dagDesc->groupCount : 0u;
+    case GeometryArena::MeshletBounds:        // Shares the `Meshlet` range.
+    case GeometryArena::ClusterSourceGroup:   // Shares the `Meshlet` range.
     default:
         return 0u;
     }
@@ -132,7 +168,7 @@ GeometryPool::GeometryPool(const GeometryPoolDesc& desc) noexcept
     {
         const GeometryArena arena = static_cast<GeometryArena>(i);
         const UInt32 capacity =
-            desc.capacities[arena == GeometryArena::MeshletBounds ? static_cast<UInt32>(GeometryArena::Meshlet) : i];
+            desc.capacities[sharesMeshletAllocator(arena) ? static_cast<UInt32>(GeometryArena::Meshlet) : i];
         const UInt64 sizeInBytes = static_cast<UInt64>(capacity) * kArenaInfos[i].stride;
         if (capacity == 0u || sizeInBytes > 0xFFFFFFFFull)
         {
@@ -140,7 +176,7 @@ GeometryPool::GeometryPool(const GeometryPoolDesc& desc) noexcept
         }
 
         m_arenas[i].buffer = createArenaBuffer(kArenaInfos[i], static_cast<UInt32>(sizeInBytes));
-        if (m_arenas[i].buffer.isValid() && arena != GeometryArena::MeshletBounds)
+        if (m_arenas[i].buffer.isValid() && !sharesMeshletAllocator(arena))
         {
             m_arenas[i].allocator = gp::makeUnique<memory::OffsetAllocator>(capacity, desc.maxAllocations);
         }
@@ -149,7 +185,11 @@ GeometryPool::GeometryPool(const GeometryPoolDesc& desc) noexcept
 
 GeometryPool::~GeometryPool() noexcept = default;
 
-bool GeometryPool::allocate(const rendercore::MeshLayoutHeader& layout, GeometryAllocation& outAllocation) noexcept
+bool GeometryPool::allocate(
+    const rendercore::MeshLayoutHeader& layout,
+    GeometryAllocation& outAllocation,
+    const ClusterDagAllocationDesc* const dagDesc
+) noexcept
 {
     outAllocation = GeometryAllocation{};
     if (layout.vertexCount == 0u ||
@@ -162,7 +202,7 @@ bool GeometryPool::allocate(const rendercore::MeshLayoutHeader& layout, Geometry
     for (UInt32 i = 0u; i < kGeometryArenaCount; ++i)
     {
         offsets[i] = rendercore::kInvalidStreamOffset;
-        const UInt32 count = getRequiredElements(layout, static_cast<GeometryArena>(i));
+        const UInt32 count = getRequiredElements(layout, static_cast<GeometryArena>(i), dagDesc);
         if (count == 0u)
         {
             continue;
@@ -260,7 +300,7 @@ UInt64 GeometryPool::getBufferDeviceAddress(const GeometryArena arena) const noe
 GeometryPoolAddresses GeometryPool::getBufferDeviceAddresses() const noexcept
 {
     GeometryPoolAddresses addresses{};
-    for (UInt32 i = 0u; i < kGeometryArenaCount; ++i)
+    for (UInt32 i = 0u; i < kGeometryPoolBdaArenaCount; ++i)
     {
         const rhi::resource::Buffer* const buffer = m_arenas[i].buffer.get();
         addresses.arenas[i] = (buffer != nullptr) ? buffer->getDeviceAddress() : 0ull;
@@ -285,7 +325,7 @@ memory::OffsetAllocator* GeometryPool::getAllocator(const GeometryArena arena) c
     {
         return nullptr;
     }
-    const GeometryArena owner = arena == GeometryArena::MeshletBounds ? GeometryArena::Meshlet : arena;
+    const GeometryArena owner = sharesMeshletAllocator(arena) ? GeometryArena::Meshlet : arena;
     return m_arenas[static_cast<UInt32>(owner)].allocator.get();
 }
 

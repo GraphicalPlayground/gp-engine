@@ -3,6 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "GltfImporter.hpp"
+#include "ClusterDagCooker.hpp"
+#include "ClusterPageCooker.hpp"
 #include "CookContext.hpp"
 #include "DerivedDataCache.hpp"
 #include "format/AssetBlobValidation.hpp"
@@ -191,6 +193,42 @@ TEST_F(GltfImporterTest, SceneKeepsHierarchyTransformsAndSectionMaterials)
     EXPECT_NE(loaded.find(sceneId), nullptr);
     EXPECT_NE(loaded.find(subAssetId("#mesh0")), nullptr);
     EXPECT_NE(loaded.find(subAssetId("#image0.basecolor")), nullptr);
+}
+
+TEST_F(GltfImporterTest, CookedGltfMeshEmitsValidClusterDagWithMonotonicErrors)
+{
+    ManifestWriter manifest{};
+    ASSERT_NE(import(manifest), asset::kInvalidAssetId);
+
+    gp::Vector<UInt8> meshBytes{};
+    asset::AssetBlobView meshBlob{};
+    readBlob(subAssetId("#mesh0"), asset::AssetType::Mesh, meshBytes, meshBlob);
+
+    const gp::ConstVectorView<UInt8> dagBytes = meshBlob.getRawChunkBytes(asset::ChunkType::ClusterDag);
+    ASSERT_FALSE(dagBytes.isEmpty());
+
+    ClusterDagData dag{};
+    ASSERT_TRUE(deserializeClusterDag(dagBytes, dag));
+    EXPECT_EQ(dag.header.rootNodeIndex, 0u);
+    EXPECT_GT(dag.header.nodeCount, 0u);
+    EXPECT_GT(dag.header.groupCount, 0u);
+    EXPECT_GT(dag.header.clusterCount, 0u);
+    ASSERT_LT(dag.header.rootGroupIndex, dag.groups.size());
+    EXPECT_EQ(dag.groups[dag.header.rootGroupIndex].parentError, rendercore::kClusterDagInfiniteError);
+
+    for (const rendercore::ClusterGroup& group: dag.groups)
+    {
+        EXPECT_TRUE(rendercore::isClusterErrorMonotonic(group));
+    }
+
+    const gp::ConstVectorView<UInt8> pagesBytes = meshBlob.getRawChunkBytes(asset::ChunkType::ClusterPages);
+    ASSERT_FALSE(pagesBytes.isEmpty());
+    ClusterPagesData pages{};
+    ASSERT_TRUE(deserializeClusterPages(pagesBytes, pages));
+    EXPECT_TRUE(validateClusterPages(pages, dag));
+    EXPECT_NE(
+        pages.pages[0u].header.flags & rendercore::ClusterPageFlags::HasAttributes, rendercore::ClusterPageFlags::None
+    );
 }
 
 TEST_F(GltfImporterTest, TextureUsageComesFromTheMaterialSlot)

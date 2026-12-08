@@ -302,6 +302,33 @@ public:
         gp::UInt64 numBytes
     ) noexcept override;
 
+    /// @copydoc command::IComputeContext::buildAccelerationStructures()
+    virtual void buildAccelerationStructures(
+        gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
+        resource::Buffer* scratchBuffer,
+        gp::UInt64 scratchOffset = 0u
+    ) noexcept override;
+
+    /// @copydoc command::IComputeContext::buildRayTracingScene()
+    virtual void buildRayTracingScene(
+        const resource::RayTracingSceneBuildParams& params,
+        resource::Buffer* scratchBuffer,
+        gp::UInt64 scratchOffset = 0u
+    ) noexcept override;
+
+    /// @copydoc command::IComputeContext::compactAccelerationStructure()
+    virtual void compactAccelerationStructure(
+        resource::RayTracingGeometry* dstCompacted, resource::RayTracingGeometry* srcGeometry
+    ) noexcept override;
+
+    /// @copydoc command::IComputeContext::setRayTracingPipelineState()
+    virtual void setRayTracingPipelineState(pipeline::RayTracingPipelineState* pipelineState) noexcept override;
+
+    /// @copydoc command::IComputeContext::traceRays()
+    virtual void traceRays(
+        pipeline::ShaderBindingTable* sbt, gp::UInt32 width, gp::UInt32 height, gp::UInt32 depth = 1u
+    ) noexcept override;
+
     /// @copydoc IVulkanPendingStateContext::acquirePoolSetAndDescriptorsIfNeeded()
     [[nodiscard]] virtual bool acquirePoolSetAndDescriptorsIfNeeded(
         const VulkanDescriptorSetsLayout& layout, bool needDescriptors, VkDescriptorSet* outSets

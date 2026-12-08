@@ -34,6 +34,9 @@ uint4 uRasterParams;   // x: width, y: height, z: cullBackfaces (0/1), w: unused
 [[vk::binding(7)]] StructuredBuffer<VisibleCluster> gVisibleClusters;
 [[vk::binding(8)]] StructuredBuffer<uint> gSwClusterIndices;
 [[vk::binding(9)]] RWStructuredBuffer<uint64_t> gSwVisBuffer64;
+[[vk::binding(10)]] ByteAddressBuffer gGeometryPagePool;
+[[vk::binding(11)]] StructuredBuffer<ClusterPageFixupEntry> gClusterPageFixups;
+[[vk::binding(12)]] StructuredBuffer<PageResidencyEntry> gPageResidencyTable;
 
 [numthreads(8, 8, 1)]
 void clearCS(uint3 dtid : SV_DispatchThreadID)
@@ -67,9 +70,28 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 {
     const uint visibleClusterSlot = gSwClusterIndices[groupId.x];
     const VisibleCluster vc = gVisibleClusters[visibleClusterSlot];
-    const SceneInstanceData inst = gInstanceData[vc.instanceIndex];
     const PackedTransform3x4 xform = gWorldFromLocal[vc.instanceIndex];
-    const Meshlet m = gMeshlets[vc.meshletIndex];
+    const bool isPaged = (vc.flags & GP_VISIBLE_CLUSTER_FLAG_PAGED) != 0u;
+
+    Meshlet m;
+    ClusterPageHeader pageHdr;
+    ClusterPositionQuantization pageQuant;
+    uint pageBase = 0u;
+    SceneInstanceData inst;
+    if (isPaged)
+    {
+        const ClusterPageFixupEntry fixup = gClusterPageFixups[vc.meshletIndex];
+        const PageResidencyEntry res = gPageResidencyTable[fixup.pageIndex];
+        pageBase = res.byteOffset;
+        pageHdr = loadClusterPageHeader(gGeometryPagePool, pageBase);
+        m = loadPageMeshlet(gGeometryPagePool, pageBase, pageHdr, fixup.localClusterIndex);
+        pageQuant = loadPageQuantization(gGeometryPagePool, pageBase, pageHdr, fixup.localClusterIndex);
+    }
+    else
+    {
+        inst = gInstanceData[vc.instanceIndex];
+        m = gMeshlets[vc.meshletIndex];
+    }
 
     const uint vertexCount = getMeshletVertexCount(m);
     const uint triangleCount = getMeshletTriangleCount(m);
@@ -78,10 +100,18 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     // Phase A: Transform all cluster vertices (<= 64) into LDS screen space (`xy`: pixel coords, `z`: Reverse-Z, `w`: clipW).
     if (gtid.x < vertexCount)
     {
-        const uint globalMeshletVertex = inst.meshletRange.z + m.vertexOffset + gtid.x;
-        const uint localVertexIndex = gMeshletVertices.Load(globalMeshletVertex * 4u);
-        const uint globalVertexIndex = inst.vertexOffsets.x + localVertexIndex;
-        const float3 localPos = loadVertexPosition(gPositions, globalVertexIndex);
+        float3 localPos;
+        if (isPaged)
+        {
+            localPos = loadPageVertexPosition(gGeometryPagePool, pageBase, pageHdr, pageQuant, m.vertexOffset + gtid.x);
+        }
+        else
+        {
+            const uint globalMeshletVertex = inst.meshletRange.z + m.vertexOffset + gtid.x;
+            const uint localVertexIndex = gMeshletVertices.Load(globalMeshletVertex * 4u);
+            const uint globalVertexIndex = inst.vertexOffsets.x + localVertexIndex;
+            localPos = loadVertexPosition(gPositions, globalVertexIndex);
+        }
         precise const float3 worldPos = transformPoint(xform, localPos);
         const float4 clipPos = mul(uViewProj, float4(worldPos, 1.0f));
         const float invW = (clipPos.w > 1.0e-6f) ? (1.0f / clipPos.w) : 0.0f;
@@ -101,10 +131,23 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     }
 
     const uint triId = gtid.x;
-    const uint triByteBase = inst.meshletRange.w + m.triangleOffset + triId * GP_MESHLET_TRIANGLE_STRIDE;
-    const uint i0 = loadMeshletTriangleByte(triByteBase + 0u);
-    const uint i1 = loadMeshletTriangleByte(triByteBase + 1u);
-    const uint i2 = loadMeshletTriangleByte(triByteBase + 2u);
+    uint i0;
+    uint i1;
+    uint i2;
+    if (isPaged)
+    {
+        const uint triByteBase = m.triangleOffset + triId * GP_MESHLET_TRIANGLE_STRIDE;
+        i0 = loadPageTriangleByte(gGeometryPagePool, pageBase, pageHdr, triByteBase + 0u);
+        i1 = loadPageTriangleByte(gGeometryPagePool, pageBase, pageHdr, triByteBase + 1u);
+        i2 = loadPageTriangleByte(gGeometryPagePool, pageBase, pageHdr, triByteBase + 2u);
+    }
+    else
+    {
+        const uint triByteBase = inst.meshletRange.w + m.triangleOffset + triId * GP_MESHLET_TRIANGLE_STRIDE;
+        i0 = loadMeshletTriangleByte(triByteBase + 0u);
+        i1 = loadMeshletTriangleByte(triByteBase + 1u);
+        i2 = loadMeshletTriangleByte(triByteBase + 2u);
+    }
 
     float4 sv0 = sScreenVerts[i0];
     float4 sv1 = sScreenVerts[i1];
@@ -123,6 +166,25 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float z1 = sv1.z;
     float z2 = sv2.z;
 
+    // Early screen-space frustum & sub-pixel bounding-box culling before edge-equation setup (NG-402).
+    const float2 minF = min(p0, min(p1, p2));
+    const float2 maxF = max(p0, max(p1, p2));
+    if (maxF.x < 0.5f || maxF.y < 0.5f || minF.x >= (targetSize.x - 0.5f) || minF.y >= (targetSize.y - 0.5f))
+    {
+        return;
+    }
+
+    // Pixel centers lie at `(x + 0.5, y + 0.5)`; reject sub-pixel triangles covering zero pixel centers.
+    const int minX = max(int(ceil(minF.x - 0.5f)), 0);
+    const int minY = max(int(ceil(minF.y - 0.5f)), 0);
+    const int maxX = min(int(floor(maxF.x - 0.5f)), int(uRasterParams.x) - 1);
+    const int maxY = min(int(floor(maxF.y - 0.5f)), int(uRasterParams.y) - 1);
+    if (minX > maxX || minY > maxY)
+    {
+        return;
+    }
+
+    // Zero-area & backface culling before edge setup.
     float area2 = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
     if (abs(area2) < 1.0e-8f)
     {
@@ -148,20 +210,6 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         area2 = -area2;
     }
 
-    const float2 minF = min(p0, min(p1, p2));
-    const float2 maxF = max(p0, max(p1, p2));
-
-    // Pixel centers lie at `(x + 0.5, y + 0.5)`.
-    const int minX = max(int(ceil(minF.x - 0.5f)), 0);
-    const int minY = max(int(ceil(minF.y - 0.5f)), 0);
-    const int maxX = min(int(floor(maxF.x - 0.5f)), int(uRasterParams.x) - 1);
-    const int maxY = min(int(floor(maxF.y - 0.5f)), int(uRasterParams.y) - 1);
-
-    if (minX > maxX || minY > maxY)
-    {
-        return;
-    }
-
     // Edge equations: E0(P) for (p1 -> p2), E1(P) for (p2 -> p0), E2(P) for (p0 -> p1).
     const float2 d0 = p2 - p1;
     const float2 d1 = p0 - p2;
@@ -182,11 +230,19 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float e1Row = d1.x * (startY - p2.y) - d1.y * (startX - p2.x);
     float e2Row = d2.x * (startY - p0.y) - d2.y * (startX - p0.x);
 
+    // Precompute incremental scanline depth gradients (`dz/dx`, `dz/dy`) to avoid per-pixel barycentric division.
+    const float dz0 = z0 - z2;
+    const float dz1 = z1 - z2;
+    float zRow = z2 + (e0Row * dz0 + e1Row * dz1) * invArea2;
+    const float dzDx = (-d0.y * dz0 - d1.y * dz1) * invArea2;
+    const float dzDy = (d0.x * dz0 + d1.x * dz1) * invArea2;
+
     for (int py = minY; py <= maxY; ++py)
     {
         float e0 = e0Row;
         float e1 = e1Row;
         float e2 = e2Row;
+        float depth = zRow;
 
         for (int px = minX; px <= maxX; ++px)
         {
@@ -194,24 +250,19 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                 (e0 > 0.0f || (e0 == 0.0f && tl0)) &&
                 (e1 > 0.0f || (e1 == 0.0f && tl1)) &&
                 (e2 > 0.0f || (e2 == 0.0f && tl2));
-            if (inside)
+            if (inside && depth > 0.0f && depth <= 1.0f)
             {
-                const float w0 = e0 * invArea2;
-                const float w1 = e1 * invArea2;
-                const float w2 = 1.0f - w0 - w1;
-                const float depth = w0 * z0 + w1 * z1 + w2 * z2;
-                if (depth > 0.0f && depth <= 1.0f)
-                {
-                    const uint64_t packed64 = packVisBuffer64(asuint(depth), visId);
-                    InterlockedMax(gSwVisBuffer64[uint(py) * width + uint(px)], packed64);
-                }
+                const uint64_t packed64 = packVisBuffer64(asuint(depth), visId);
+                InterlockedMax(gSwVisBuffer64[uint(py) * width + uint(px)], packed64);
             }
             e0 -= d0.y;
             e1 -= d1.y;
             e2 -= d2.y;
+            depth += dzDx;
         }
         e0Row += d0.x;
         e1Row += d1.x;
         e2Row += d2.x;
+        zRow += dzDy;
     }
 }

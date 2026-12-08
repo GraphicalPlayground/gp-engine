@@ -13,16 +13,29 @@
 #include "imgui.h"
 #include "imgui_internal.h"   // BeginViewportSideBar(), DockBuilder*(), ImStristr().
 #include "ImGuiLayerDesc.hpp"
+#include "maths/base/Constants.hpp"
+#include "maths/simd/vector/Vector4F.hpp"
+#include "PathTracerDenoiser.hpp"
+#include "query/ChunkView.hpp"
+#include "query/QueryDesc.hpp"
 #include "renderer/ImGuiRendererDesc.hpp"
 #include "renderer/ImGuiRHIRenderer.hpp"
+#include "resources/GpuResourceManager.hpp"
+#include "scene/components/CameraComponent.hpp"
+#include "scene/components/LightComponents.hpp"
+#include "scene/components/MeshComponents.hpp"
+#include "scene/components/NameComponent.hpp"
+#include "scene/components/TransformComponents.hpp"
+#include "scene/GpuScene.hpp"
 #include "scene/SandboxScene.hpp"
 #include "style/ImGuiDesign.hpp"
 #include "style/ImGuiTheme.hpp"
-#include "widgets/ImGuiColorWidgets.hpp"
+#include "widgets/ImGuiColorWidgets.hpp"   // IWYU pragma: keep
 #include "widgets/ImGuiEditorWidgets.hpp"
 #include "widgets/ImGuiPropertyGrid.hpp"
 #include "widgets/ImGuiVectorWidgets.hpp"
 #include "window/IWindow.hpp"
+#include "world/World.hpp"
 #include <cstdio>
 
 namespace gp::editor
@@ -38,10 +51,25 @@ constexpr gp::Float32 kSideDockWidth = 340.0f;
 constexpr gp::Float32 kBottomDockHeight = 260.0f;
 
 /// @brief Display names of `gp::renderer::BufferVisualization`, indexed by enumerator value.
-constexpr const char* kBufferVisualizationNames[] = {
-    "Off",  "Overview", "Lit",   "Base Color",  "World Normal", "Scene Depth", "Metallic / Roughness", "Light Tiles",
-    "SSAO", "Velocity", "Bloom", "Shadow Mask", "Cluster ID",   "Triangle ID", "HW vs SW Raster"
-};
+constexpr const char* kBufferVisualizationNames[] = { "Off",
+                                                      "Overview",
+                                                      "Lit",
+                                                      "Base Color",
+                                                      "World Normal",
+                                                      "Scene Depth",
+                                                      "Metallic / Roughness",
+                                                      "Light Tiles",
+                                                      "SSAO",
+                                                      "Velocity",
+                                                      "Bloom",
+                                                      "Shadow Mask",
+                                                      "Cluster ID",
+                                                      "Triangle ID",
+                                                      "HW vs SW Raster",
+                                                      "LOD Level",
+                                                      "Overdraw",
+                                                      "DAG Group ID",
+                                                      "Page Residency" };
 
 /// @brief Returns the display name of a buffer visualization mode.
 /// @param[in] mode Visualization mode.
@@ -151,11 +179,11 @@ void EditorUI::update(const EditorUIFrame& frame) noexcept
     drawViewportPanel(frame);
     if (m_showOutlinerPanel)
     {
-        drawOutlinerPanel();
+        drawOutlinerPanel(frame);
     }
     if (m_showScenePanel)
     {
-        drawScenePanel(*frame.scene, frame.rendererSettings);
+        drawScenePanel(*frame.scene, frame.rendererSettings, frame.lodStats, frame.dagStats);
     }
     if (m_showStatsPanel)
     {
@@ -163,7 +191,7 @@ void EditorUI::update(const EditorUIFrame& frame) noexcept
     }
     if (m_showDetailsPanel)
     {
-        drawDetailsPanel();
+        drawDetailsPanel(frame);
     }
     m_isRenderGraphPanelVisible =
         m_showRenderGraphPanel && frame.renderGraph != nullptr &&
@@ -558,24 +586,8 @@ void EditorUI::buildDefaultDockLayout(const gp::UInt32 dockspaceId) noexcept
     ImGui::DockBuilderFinish(dockspaceId);
 }
 
-void EditorUI::drawOutlinerPanel() noexcept
+void EditorUI::drawOutlinerPanel(const EditorUIFrame& frame) noexcept
 {
-    /// @brief One row of the sandbox hierarchy (the objects the editor renders).
-    struct OutlinerItem
-    {
-        const char* label;
-        const char* type;
-    };
-
-    static constexpr OutlinerItem kItems[] = {
-        {         "Sandbox",       "World" },
-        { "Viewport Camera",      "Camera" },
-        {            "Cube", "Static Mesh" },
-        {           "Floor", "Static Mesh" },
-        {     "Point Light", "Point Light" },
-    };
-    static constexpr gp::Int32 kItemCount = static_cast<gp::Int32>(sizeof(kItems) / sizeof(kItems[0]));
-
     if (!ImGui::Begin("Outliner", &m_showOutlinerPanel))
     {
         ImGui::End();
@@ -583,79 +595,230 @@ void EditorUI::drawOutlinerPanel() noexcept
     }
 
     ImGui::SetNextItemWidth(-FLT_MIN);
-    (void)ImGui::SearchBox("##outlinerSearch", m_outlinerQuery, sizeof(m_outlinerQuery), "Search...");
+    (void)ImGui::SearchBox("##outlinerSearch", m_outlinerQuery, sizeof(m_outlinerQuery), "Search entities...");
     const bool isFiltering = m_outlinerQuery[0] != '\0';
+
+    struct OutlinerRow
+    {
+        gp::ecs::Entity entity{};
+        gp::ecs::Entity parent{};
+        char label[64]{};
+        const char* type{ "Node" };
+        gp::UInt32 firstChild{ 0xFFFFFFFFu };
+        gp::UInt32 nextSibling{ 0xFFFFFFFFu };
+    };
+
+    gp::Vector<OutlinerRow> rows{};
+    if (frame.world != nullptr)
+    {
+        gp::ecs::World& world = *frame.world;
+        world.query<gp::ecs::With<const gp::engine::LocalTransform>>().forEachChunk(
+            [&world, &rows](gp::ecs::ChunkView& chunk) -> void
+        {
+            const gp::ConstVectorView<gp::ecs::Entity> entities = chunk.getEntities();
+            for (gp::UInt32 i = 0u; i < chunk.getCount(); ++i)
+            {
+                const gp::ecs::Entity entity = entities[i];
+                OutlinerRow row{};
+                row.entity = entity;
+                if (const gp::engine::Parent* const parentComp = world.get<gp::engine::Parent>(entity))
+                {
+                    row.parent = parentComp->entity;
+                }
+
+                if (world.has<gp::engine::CameraComponent>(entity))
+                {
+                    row.type = "Camera";
+                }
+                else if (const gp::engine::LightComponent* const light = world.get<gp::engine::LightComponent>(entity))
+                {
+                    row.type = (light->type == gp::renderer::GpuLightType::Directional) ? "Directional Light"
+                               : (light->type == gp::renderer::GpuLightType::Spot)      ? "Spot Light"
+                                                                                        : "Point Light";
+                }
+                else if (world.has<gp::engine::StaticMeshComponent>(entity))
+                {
+                    row.type = "Static Mesh";
+                }
+                else
+                {
+                    row.type = "Node";
+                }
+
+                if (const gp::engine::NameComponent* const nameComp = world.get<gp::engine::NameComponent>(entity);
+                    nameComp != nullptr && !nameComp->name.isNone())
+                {
+                    (void)std::snprintf(row.label, sizeof(row.label), "%s", nameComp->name.baseCString());
+                }
+                else
+                {
+                    (void)std::snprintf(
+                        row.label, sizeof(row.label), "%s #%u", row.type, static_cast<unsigned>(entity.index)
+                    );
+                }
+                rows.pushBack(row);
+            }
+        }
+        );
+
+        // Link parent -> children for hierarchical display.
+        for (gp::USize i = 0u; i < rows.size(); ++i)
+        {
+            if (!rows[i].parent.isValid())
+            {
+                continue;
+            }
+            for (gp::USize p = 0u; p < rows.size(); ++p)
+            {
+                if (rows[p].entity == rows[i].parent)
+                {
+                    rows[i].nextSibling = rows[p].firstChild;
+                    rows[p].firstChild = static_cast<gp::UInt32>(i);
+                    break;
+                }
+            }
+        }
+    }
+
+    if (frame.world == nullptr || !m_selectedEntity.isValid() || !frame.world->isAlive(m_selectedEntity))
+    {
+        m_selectedEntity = !rows.isEmpty() ? rows[0].entity : gp::ecs::Entity{};
+    }
+
+    const auto focusEntity = [&frame](const gp::ecs::Entity entity) -> void
+    {
+        if (frame.world == nullptr || frame.scene == nullptr || !entity.isValid())
+        {
+            return;
+        }
+        if (const gp::engine::WorldTransform* const wt = frame.world->get<gp::engine::WorldTransform>(entity))
+        {
+            const gp::math::Vector3<gp::Float32> pos(
+                wt->worldFromLocal(0, 3), wt->worldFromLocal(1, 3), wt->worldFromLocal(2, 3)
+            );
+            gp::Float32 radius = 2.0f;
+            if (frame.resources != nullptr)
+            {
+                if (const gp::engine::StaticMeshComponent* const meshComp =
+                        frame.world->get<gp::engine::StaticMeshComponent>(entity))
+                {
+                    const gp::renderer::GpuMesh& mesh = frame.resources->getMesh(meshComp->mesh);
+                    if (mesh.layout.bounds.sphereRadius > 0.01f)
+                    {
+                        radius = mesh.layout.bounds.sphereRadius;
+                    }
+                }
+            }
+            frame.scene->camera.frame(pos, radius);
+        }
+    };
 
     const ImGuiTableFlags tableFlags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
                                        ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY |
                                        ImGuiTableFlags_NoSavedSettings;
-    // Leave one line for the "N items (1 selected)" footer every AAA outliner keeps under its list.
     const ImVec2 tableSize(0.0f, -ImGui::GetTextLineHeightWithSpacing());
+    gp::UInt32 visibleRows = 0u;
     if (ImGui::BeginTable("##outliner", 2, tableFlags, tableSize))
     {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Item Label", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 100.0f * m_layer.getUIScale());
+        ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 110.0f * m_layer.getUIScale());
         ImGui::TableHeadersRow();
 
-        const ImGuiTreeNodeFlags rowFlags =
+        const ImGuiTreeNodeFlags baseFlags =
             ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick;
-        const auto selectedFlag = [this](const gp::Int32 index) -> ImGuiTreeNodeFlags
-        {
-            return m_outlinerSelection == index ? ImGuiTreeNodeFlags_Selected : ImGuiTreeNodeFlags_None;
-        };
 
-        // While searching, matches are listed flat (the hierarchy would only add empty parents), as UE5 does.
-        bool isRootOpen = true;
-        if (!isFiltering)
+        if (isFiltering)
         {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            isRootOpen =
-                ImGui::TreeNodeEx(kItems[0].label, rowFlags | ImGuiTreeNodeFlags_DefaultOpen | selectedFlag(0));
-            if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
+            for (gp::USize i = 0u; i < rows.size(); ++i)
             {
-                m_outlinerSelection = 0;
-            }
-            ImGui::TableNextColumn();
-            ImGui::TextDisabled("%s", kItems[0].type);
-        }
-
-        if (isRootOpen)
-        {
-            for (gp::Int32 index = 1; index < kItemCount; ++index)
-            {
-                if (isFiltering && ImStristr(kItems[index].label, nullptr, m_outlinerQuery, nullptr) == nullptr)
+                const OutlinerRow& row = rows[i];
+                if (ImStristr(row.label, nullptr, m_outlinerQuery, nullptr) == nullptr &&
+                    ImStristr(row.type, nullptr, m_outlinerQuery, nullptr) == nullptr)
                 {
                     continue;
                 }
+                ++visibleRows;
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
+                ImGui::PushID(static_cast<int>(row.entity.index));
+                const ImGuiTreeNodeFlags sel =
+                    (m_selectedEntity == row.entity) ? ImGuiTreeNodeFlags_Selected : ImGuiTreeNodeFlags_None;
                 ImGui::TreeNodeEx(
-                    kItems[index].label,
-                    rowFlags | ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen | selectedFlag(index)
+                    row.label, baseFlags | ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen | sel
                 );
                 if (ImGui::IsItemClicked())
                 {
-                    m_outlinerSelection = index;
+                    m_selectedEntity = row.entity;
                 }
+                if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                {
+                    focusEntity(row.entity);
+                }
+                ImGui::PopID();
                 ImGui::TableNextColumn();
-                ImGui::TextDisabled("%s", kItems[index].type);
+                ImGui::TextDisabled("%s", row.type);
             }
-            if (!isFiltering)
+        }
+        else
+        {
+            const auto drawSubtree = [&](auto&& self, const gp::USize idx) -> void
             {
-                ImGui::TreePop();
+                const OutlinerRow& row = rows[idx];
+                ++visibleRows;
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::PushID(static_cast<int>(row.entity.index));
+                const bool hasChildren = (row.firstChild != 0xFFFFFFFFu);
+                const ImGuiTreeNodeFlags sel =
+                    (m_selectedEntity == row.entity) ? ImGuiTreeNodeFlags_Selected : ImGuiTreeNodeFlags_None;
+                const ImGuiTreeNodeFlags leaf = hasChildren
+                                                    ? ImGuiTreeNodeFlags_None
+                                                    : (ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen);
+                const bool opened = ImGui::TreeNodeEx(row.label, baseFlags | leaf | sel);
+                if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
+                {
+                    m_selectedEntity = row.entity;
+                }
+                if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                {
+                    focusEntity(row.entity);
+                }
+                ImGui::PopID();
+                ImGui::TableNextColumn();
+                ImGui::TextDisabled("%s", row.type);
+                if (hasChildren && opened)
+                {
+                    for (gp::UInt32 child = row.firstChild; child != 0xFFFFFFFFu; child = rows[child].nextSibling)
+                    {
+                        self(self, child);
+                    }
+                    ImGui::TreePop();
+                }
+            };
+
+            for (gp::USize i = 0u; i < rows.size(); ++i)
+            {
+                if (!rows[i].parent.isValid())
+                {
+                    drawSubtree(drawSubtree, i);
+                }
             }
         }
         ImGui::EndTable();
     }
-    ImGui::TextDisabled("%d items (1 selected)", kItemCount);
+    ImGui::TextDisabled(
+        "%u entities%s", static_cast<unsigned>(rows.size()), isFiltering ? " (filtered)" : "  |  Double-click to focus"
+    );
 
     ImGui::End();
 }
 
 void EditorUI::drawScenePanel(
-    SandboxScene& scene, gp::renderer::DeferredRendererSettings* const rendererSettings
+    SandboxScene& scene,
+    gp::renderer::DeferredRendererSettings* const rendererSettings,
+    const gp::renderer::GpuSceneLodStats* const lodStats,
+    const gp::renderer::ClusterDagLiveStats* const dagStats
 ) noexcept
 {
     // Initial layout sizes are authored at 100 % and multiplied by the DPI-driven UI scale.
@@ -733,6 +896,138 @@ void EditorUI::drawScenePanel(
 
     if (rendererSettings != nullptr)
     {
+        if (ImGui::SectionHeader("Virtualized Geometry (Clusters)"))
+        {
+            // One-click visualization bar for inspecting clusters, triangles, LOD levels, and HW/SW split.
+            const auto vizBtn = [&scene](const char* const label, const gp::renderer::BufferVisualization mode) -> void
+            {
+                const bool active = (scene.bufferVisualization == mode);
+                if (active)
+                {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_CheckMark));
+                }
+                if (ImGui::SmallButton(label))
+                {
+                    scene.bufferVisualization = mode;
+                    scene.debugInspectTexture = gp::Name{};
+                }
+                if (active)
+                {
+                    ImGui::PopStyleColor();
+                }
+            };
+            vizBtn("Lit", gp::renderer::BufferVisualization::Off);
+            ImGui::SameLine();
+            vizBtn("Clusters", gp::renderer::BufferVisualization::ClusterID);
+            ImGui::SameLine();
+            vizBtn("Tris", gp::renderer::BufferVisualization::TriangleID);
+            ImGui::SameLine();
+            vizBtn("LOD", gp::renderer::BufferVisualization::LodLevel);
+            ImGui::SameLine();
+            vizBtn("HW/SW", gp::renderer::BufferVisualization::RasterizerPath);
+
+            if (ImGui::BeginPropertyGrid("##nanite"))
+            {
+                ImGui::PropertyRow("Cluster Raster");
+                ImGui::ToggleSwitch("##clusterraster", &rendererSettings->enableClusterRasterization);
+                ImGui::PropertyRow("Continuous Cluster DAG");
+                ImGui::ToggleSwitch("##clusterdag", &rendererSettings->useClusterDag);
+                ImGui::PropertyRow("Max Pixels Per Edge");
+                ImGui::SliderFloat(
+                    "##dagmaxpx", &rendererSettings->clusterDagMaxPixelsPerEdge, 0.25f, 16.0f, "%.2f px"
+                );
+                ImGui::PropertyRow("Visibility Buffer");
+                ImGui::ToggleSwitch("##visbuffer", &rendererSettings->useVisibilityBuffer);
+                ImGui::PropertyRow("SW Micropolygon");
+                ImGui::ToggleSwitch("##swraster", &rendererSettings->enableSwRaster);
+                ImGui::PropertyRow("Mesh Shaders");
+                ImGui::ToggleSwitch("##meshshaders", &rendererSettings->useClusterMeshShaders);
+                ImGui::PropertyRow("Distance LOD");
+                ImGui::ToggleSwitch("##clusterlod", &rendererSettings->enableClusterLod);
+                ImGui::PropertyRow("LOD Error");
+                ImGui::SliderFloat("##loderr", &rendererSettings->lodErrorThresholdPx, 0.25f, 32.0f, "%.2f px");
+                ImGui::PropertyRow("Force LOD");
+                const char* const forceFmt = (rendererSettings->forcedClusterLod < 0) ? "Auto" : "LOD %d";
+                ImGui::SliderInt("##forcelod", &rendererSettings->forcedClusterLod, -1, 3, forceFmt);
+                ImGui::PropertyRow("Freeze Culling");
+                ImGui::ToggleSwitch("##freezecull", &rendererSettings->freezeCulling);
+                ImGui::PropertyRow("Frustum Cull");
+                ImGui::ToggleSwitch("##cfrustum", &rendererSettings->enableClusterFrustumCull);
+                ImGui::PropertyRow("Cone Backface");
+                ImGui::ToggleSwitch("##ccone", &rendererSettings->enableClusterConeCull);
+                ImGui::PropertyRow("Subpixel Cull");
+                ImGui::ToggleSwitch("##csubpx", &rendererSettings->enableClusterSubpixelCull);
+                ImGui::EndPropertyGrid();
+            }
+
+            if (lodStats != nullptr && lodStats->instanceCount > 0u)
+            {
+                const gp::Float32 triSaved =
+                    (lodStats->lod0TriangleCount > 0u)
+                        ? 100.0f * (1.0f - static_cast<gp::Float32>(lodStats->activeTriangleCount) /
+                                               static_cast<gp::Float32>(lodStats->lod0TriangleCount))
+                        : 0.0f;
+                gp::imgui::pushThemeFont(gp::imgui::FontRole::Mono);
+                ImGui::TextDisabled(
+                    "LODs: [0:%u  1:%u  2:%u  3+:%u]",
+                    lodStats->instancesPerLod[0],
+                    lodStats->instancesPerLod[1],
+                    lodStats->instancesPerLod[2],
+                    lodStats->instancesPerLod[3]
+                );
+                ImGui::TextDisabled("Meshlets: %u / %u", lodStats->activeMeshletCount, lodStats->lod0MeshletCount);
+                ImGui::TextDisabled(
+                    "Tris: %u / %u (-%.0f%%)",
+                    lodStats->activeTriangleCount,
+                    lodStats->lod0TriangleCount,
+                    static_cast<gp::Float64>(triSaved)
+                );
+                gp::imgui::popThemeFont();
+            }
+
+            if (dagStats != nullptr && dagStats->isActive)
+            {
+                const gp::renderer::ClusterDagLiveStats& dag = *dagStats;
+                gp::imgui::pushThemeFont(gp::imgui::FontRole::Mono);
+                ImGui::TextDisabled(
+                    "DAG Nodes: visited %u  pruned %u", dag.traverse.nodesVisited, dag.traverse.nodesPrunedByError
+                );
+                ImGui::TextDisabled(
+                    "DAG Clusters: %u (HW %u / SW %u)", dag.traverse.clustersSelected, dag.hwClusters, dag.swClusters
+                );
+                ImGui::TextDisabled("DAG Visible Tris: %u", dag.traverse.visibleTriangles);
+                gp::imgui::popThemeFont();
+            }
+        }
+
+        if (ImGui::SectionHeader("Path Tracing & ReSTIR") && ImGui::BeginPropertyGrid("##pathtracing"))
+        {
+            ImGui::PropertyRow("Path Tracing (RT)");
+            ImGui::ToggleSwitch("##pathtracing", &rendererSettings->enablePathTracing);
+            int bounces = static_cast<int>(rendererSettings->pathTracingMaxBounces);
+            ImGui::PropertyRow("Max Bounces");
+            if (ImGui::SliderInt("##ptbounces", &bounces, 1, 6))
+            {
+                rendererSettings->pathTracingMaxBounces = static_cast<gp::UInt32>(bounces);
+            }
+            int spp = static_cast<int>(rendererSettings->pathTracingSpp);
+            ImGui::PropertyRow("Samples / Pixel");
+            if (ImGui::SliderInt("##ptspp", &spp, 1, 8))
+            {
+                rendererSettings->pathTracingSpp = static_cast<gp::UInt32>(spp);
+            }
+            ImGui::PropertyRow("ReSTIR (RIS)");
+            ImGui::ToggleSwitch("##restir", &rendererSettings->enableRestir);
+            ImGui::PropertyRow("SVGF Denoiser");
+            ImGui::ToggleSwitch("##denoiser", &rendererSettings->enableDenoiser);
+            ImGui::PropertyRow("Reference Mode");
+            if (ImGui::ToggleSwitch("##refmode", &rendererSettings->pathTracingReferenceMode))
+            {
+                gp::renderer::setPathTracingReferenceMode(rendererSettings->pathTracingReferenceMode);
+            }
+            ImGui::EndPropertyGrid();
+        }
+
         if (ImGui::SectionHeader("Shadows & AO") && ImGui::BeginPropertyGrid("##shadowsao"))
         {
             ImGui::PropertyRow("Shadows (CSM)");
@@ -797,16 +1092,10 @@ void EditorUI::drawScenePanel(
     ImGui::End();
 }
 
-void EditorUI::drawDetailsPanel() noexcept
+void EditorUI::drawDetailsPanel(const EditorUIFrame& frame) noexcept
 {
-    // Defaults the reset arrows compare against (UE5 shows the arrow only while a property differs from its CDO).
     static constexpr gp::math::Vector3<gp::Float32> kDefaultLocation{ 0.0f, 0.0f, 0.0f };
-    static constexpr gp::math::Vector3<gp::Float32> kDefaultRotation{ 0.0f, 0.0f, 0.0f };
     static constexpr gp::math::Vector3<gp::Float32> kDefaultScale{ 1.0f, 1.0f, 1.0f };
-    static constexpr gp::math::Vector2<gp::Float32> kDefaultTiling{ 1.0f, 1.0f };
-    static constexpr gp::math::Vector4<gp::Float32> kDefaultPlane{ 0.0f, 1.0f, 0.0f, 0.0f };
-    static constexpr gp::math::Color kDefaultTint{ 255u, 255u, 255u, 255u };
-    static constexpr gp::math::LinearColor kDefaultEmissive{ 0.0f, 0.0f, 0.0f, 1.0f };
 
     const gp::Float32 uiScale = m_layer.getUIScale();
     ImGui::SetNextWindowSize(ImVec2(380.0f * uiScale, 0.0f), ImGuiCond_FirstUseEver);
@@ -816,29 +1105,147 @@ void EditorUI::drawDetailsPanel() noexcept
         return;
     }
 
-    if (ImGui::SectionHeader("Transform") && ImGui::BeginPropertyGrid("##transform"))
+    if (frame.world == nullptr || !m_selectedEntity.isValid() || !frame.world->isAlive(m_selectedEntity))
     {
-        ImGui::PropertyRow("Location");
-        ImGui::DragVector("##location", m_detailsLocation, 1.0f, 0.0, 0.0, "%.1f", 0, &kDefaultLocation);
-        ImGui::PropertyRow("Rotation");
-        ImGui::DragVector("##rotation", m_detailsRotation, 0.5f, 0.0, 0.0, "%.1f\xC2\xB0", 0, &kDefaultRotation);
-        ImGui::PropertyRow("Scale");
-        ImGui::DragVector("##scale", m_detailsScale, 0.01f, 0.0, 0.0, "%.2f", 0, &kDefaultScale);
-        ImGui::EndPropertyGrid();
+        ImGui::TextDisabled("Select an entity in the Outliner to inspect or edit it.");
+        ImGui::End();
+        return;
     }
 
-    if (ImGui::SectionHeader("Material") && ImGui::BeginPropertyGrid("##material"))
+    gp::ecs::World& world = *frame.world;
+    const gp::ecs::Entity entity = m_selectedEntity;
+    if (const gp::engine::NameComponent* const nameComp = world.get<gp::engine::NameComponent>(entity);
+        nameComp != nullptr && !nameComp->name.isNone())
     {
-        ImGui::PropertyRow("Tint");
-        ImGui::ColorEdit("##tint", m_detailsTint, 0, &kDefaultTint);
-        ImGui::PropertyRow("Emissive");
-        ImGui::ColorEdit("##emissive", m_detailsEmissive, 0, &kDefaultEmissive);
-        ImGui::PropertyRow("UV Tiling");
-        ImGui::DragVector("##tiling", m_detailsTiling, 0.01f, 0.01, 64.0, "%.2f", 0, &kDefaultTiling);
-        ImGui::PropertyRow("Clip Plane");
-        ImGui::DragVector("##plane", m_detailsPlane, 0.01f, 0.0, 0.0, "%.3f", 0, &kDefaultPlane);
-        ImGui::EndPropertyGrid();
+        ImGui::TextUnformatted(nameComp->name.baseCString());
     }
+    else
+    {
+        ImGui::Text("Entity #%u", static_cast<unsigned>(entity.index));
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("(ID %u)", static_cast<unsigned>(entity.index));
+
+    if (const gp::engine::LocalTransform* const localRead = world.get<gp::engine::LocalTransform>(entity))
+    {
+        if (ImGui::SectionHeader("Transform") && ImGui::BeginPropertyGrid("##transform"))
+        {
+            gp::math::Vector3<gp::Float32> location{ gp::simd::vectorGetX(localRead->transform.translation),
+                                                     gp::simd::vectorGetY(localRead->transform.translation),
+                                                     gp::simd::vectorGetZ(localRead->transform.translation) };
+            gp::math::Vector3<gp::Float32> scale{ gp::simd::vectorGetX(localRead->transform.scale),
+                                                  gp::simd::vectorGetY(localRead->transform.scale),
+                                                  gp::simd::vectorGetZ(localRead->transform.scale) };
+
+            ImGui::PropertyRow("Location");
+            if (ImGui::DragVector("##location", location, 0.05f, 0.0, 0.0, "%.2f", 0, &kDefaultLocation))
+            {
+                if (gp::engine::LocalTransform* const localWrite = world.getMutable<gp::engine::LocalTransform>(entity))
+                {
+                    localWrite->transform.translation = gp::simd::vectorSet(location.x, location.y, location.z, 0.0f);
+                }
+            }
+            ImGui::PropertyRow("Scale");
+            if (ImGui::DragVector("##scale", scale, 0.01f, 0.001, 1000.0, "%.2f", 0, &kDefaultScale))
+            {
+                if (gp::engine::LocalTransform* const localWrite = world.getMutable<gp::engine::LocalTransform>(entity))
+                {
+                    localWrite->transform.scale = gp::simd::vectorSet(scale.x, scale.y, scale.z, 0.0f);
+                }
+            }
+            ImGui::EndPropertyGrid();
+        }
+    }
+
+    if (const gp::engine::LightComponent* const lightRead = world.get<gp::engine::LightComponent>(entity))
+    {
+        if (ImGui::SectionHeader("Light") && ImGui::BeginPropertyGrid("##light"))
+        {
+            gp::Float32 color[3]{ lightRead->color[0], lightRead->color[1], lightRead->color[2] };
+            gp::Float32 intensity = lightRead->intensity;
+            gp::Float32 range = lightRead->range;
+            bool changed = false;
+
+            ImGui::PropertyRow("Color");
+            changed |= ImGui::ColorEdit3("##lightColor", color);
+            ImGui::PropertyRow("Intensity");
+            changed |= ImGui::DragFloat("##lightIntensity", &intensity, 0.1f, 0.0f, 500.0f, "%.2f");
+            if (lightRead->type != gp::renderer::GpuLightType::Directional)
+            {
+                ImGui::PropertyRow("Range");
+                changed |= ImGui::DragFloat("##lightRange", &range, 0.1f, 0.1f, 500.0f, "%.2f m");
+            }
+            if (changed)
+            {
+                if (gp::engine::LightComponent* const lightWrite = world.getMutable<gp::engine::LightComponent>(entity))
+                {
+                    lightWrite->color[0] = color[0];
+                    lightWrite->color[1] = color[1];
+                    lightWrite->color[2] = color[2];
+                    lightWrite->intensity = intensity;
+                    lightWrite->range = range;
+                }
+            }
+            ImGui::EndPropertyGrid();
+        }
+    }
+
+    if (const gp::engine::StaticMeshComponent* const meshComp = world.get<gp::engine::StaticMeshComponent>(entity))
+    {
+        if (ImGui::SectionHeader("Static Mesh") && ImGui::BeginPropertyGrid("##mesh"))
+        {
+            if (frame.resources != nullptr && meshComp->mesh.isValid())
+            {
+                const gp::renderer::GpuMesh& mesh = frame.resources->getMesh(meshComp->mesh);
+                char buf[64]{};
+                (void)std::snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(mesh.lods.size()));
+                propertyText("LOD Count", buf);
+                (void)std::snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(mesh.layout.sectionCount));
+                propertyText("Sections", buf);
+                (void)std::snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(mesh.layout.vertexCount));
+                propertyText("Vertices (all LODs)", buf);
+                (void)std::snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(mesh.layout.indexCount / 3u));
+                propertyText("Triangles (all LODs)", buf);
+                (void)std::snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(mesh.layout.meshletCount));
+                propertyText("Meshlets (all LODs)", buf);
+                (void)std::snprintf(buf, sizeof(buf), "%.2f m", static_cast<double>(mesh.layout.bounds.sphereRadius));
+                propertyText("Bounds Radius", buf);
+            }
+            else
+            {
+                propertyText("Status", "Streaming / Unloaded");
+            }
+            ImGui::EndPropertyGrid();
+        }
+    }
+
+    if (const gp::engine::CameraComponent* const camRead = world.get<gp::engine::CameraComponent>(entity))
+    {
+        if (ImGui::SectionHeader("Camera") && ImGui::BeginPropertyGrid("##camcomp"))
+        {
+            gp::Float32 fovDeg = camRead->verticalFovRadians * (180.0f / gp::math::Constants<gp::Float32>::pi);
+            gp::Float32 nearP = camRead->nearPlane;
+            gp::Float32 farP = camRead->farPlane;
+            bool changed = false;
+            ImGui::PropertyRow("Vertical FOV");
+            changed |= ImGui::SliderFloat("##camFov", &fovDeg, 20.0f, 120.0f, "%.1f deg");
+            ImGui::PropertyRow("Near Plane");
+            changed |= ImGui::DragFloat("##camNear", &nearP, 0.01f, 0.01f, 10.0f, "%.3f m");
+            ImGui::PropertyRow("Far Plane");
+            changed |= ImGui::DragFloat("##camFar", &farP, 1.0f, 10.0f, 10000.0f, "%.1f m");
+            if (changed)
+            {
+                if (gp::engine::CameraComponent* const camWrite = world.getMutable<gp::engine::CameraComponent>(entity))
+                {
+                    camWrite->verticalFovRadians = fovDeg * (gp::math::Constants<gp::Float32>::pi / 180.0f);
+                    camWrite->nearPlane = nearP;
+                    camWrite->farPlane = farP;
+                }
+            }
+            ImGui::EndPropertyGrid();
+        }
+    }
+
     ImGui::End();
 }
 
