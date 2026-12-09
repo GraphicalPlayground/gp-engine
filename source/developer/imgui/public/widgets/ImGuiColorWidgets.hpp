@@ -13,7 +13,7 @@
 namespace ImGui
 {
 
-/// @brief Draws an Unreal Engine 5 style color field for an 8-bit sRGB `Color`: a full-width swatch (left half
+/// @brief Draws a details-panel style color field for an 8-bit sRGB `Color`: a full-width swatch (left half
 ///        opaque, right half over a checkerboard to reveal alpha) that opens a picker popup when clicked, followed by
 ///        an optional "reset to default" arrow and the visible part of @p label.
 /// @details The picker shows a hue bar, alpha bar and RGB / HSV / hex inputs displayed as `0..255`. Edits are
@@ -31,7 +31,7 @@ GP_IMGUI_API bool ColorEdit(
     const gp::math::Color* resetValue = nullptr
 ) noexcept;
 
-/// @brief Draws an Unreal Engine 5 style color field for a linear, HDR-capable `LinearColor`.
+/// @brief Draws a details-panel style color field for a linear, HDR-capable `LinearColor`.
 /// @details Identical layout to the `Color` overload. The swatch is sRGB-encoded for display (linear values would
 ///          look too dark) and tagged "HDR" when any channel exceeds `1.0`. The picker edits raw linear floats with
 ///          the `0..1` limit lifted on its inputs, so emissive intensities can be typed directly.

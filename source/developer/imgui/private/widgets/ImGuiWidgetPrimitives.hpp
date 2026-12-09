@@ -11,7 +11,7 @@ namespace gp::imgui::detail
 
 /// @brief Computes the width left for a widget's value area once the optional reset slot is reserved.
 /// @details The reset slot is reserved whenever a default exists, even while the value matches it, so rows never
-///          jump horizontally the moment the arrow appears (the same fixed gutter UE5's Details view keeps).
+///          jump horizontally the moment the arrow appears (a fixed gutter, as editor details panels keep).
 /// @param[in] hasResetSlot True when the widget was given a default value.
 /// @return Width in pixels for the value area (at least 1 px).
 [[nodiscard]] gp::Float32 calcValueAreaWidth(const bool hasResetSlot) noexcept;
@@ -22,7 +22,7 @@ namespace gp::imgui::detail
 /// @param[in] label Widget label.
 void renderTrailingLabel(const char* label) noexcept;
 
-/// @brief Draws the UE5-style "reset to default" circular arrow in a square, frame-height slot.
+/// @brief Draws the "reset to default" circular arrow in a square, frame-height slot.
 /// @details When @p isDifferent is false the slot is an empty `Dummy()` keeping the layout stable. Otherwise an
 ///          invisible button hosts a hand-drawn counter-clockwise arrow (no icon font dependency), tinted with the
 ///          theme accent while hovered.

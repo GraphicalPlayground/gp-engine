@@ -16,7 +16,7 @@
 namespace ImGui
 {
 
-/// @brief Draws an Unreal Engine 5 style vector field: one drag box per component, each tagged with an axis-colored
+/// @brief Draws a details-panel style vector field: one drag box per component, each tagged with an axis-colored
 ///        stripe (X red, Y green, Z blue, W grey), followed by an optional "reset to default" arrow.
 /// @details Mirrors `DragFloat3()`: the boxes fill the current item width, the visible part of @p label is drawn
 ///          after them, drag scrubs (Shift 10x, Alt 0.1x), double-click or Ctrl+click types, and hovering a box names

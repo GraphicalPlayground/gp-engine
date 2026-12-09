@@ -28,7 +28,7 @@ static_assert(sizeof(gp::math::Vector4<gp::Float64>) == 4u * sizeof(gp::Float64)
 /// @brief Axis tags, indexed by component.
 constexpr const char* kAxisNames[4] = { "X", "Y", "Z", "W" };
 
-/// @brief UE5 axis palette: saturated enough to read as a tag at 4 px wide, dark enough not to glow on charcoal.
+/// @brief Axis palette: saturated enough to read as a tag at 4 px wide, dark enough not to glow on charcoal.
 constexpr ImVec4 kAxisColors[4] = {
     ImVec4(0.86f, 0.25f, 0.22f, 1.0f),   // X red.
     ImVec4(0.42f, 0.71f, 0.20f, 1.0f),   // Y green.
@@ -112,7 +112,7 @@ template <typename InScalar>
         );
         popThemeFont();
 
-        // Active/hovered boxes brighten their stripe, the only feedback UE5 gives besides the frame tint.
+        // Active/hovered boxes brighten their stripe, the only feedback besides the frame tint.
         const bool isHot = ImGui::IsItemActive() || ImGui::IsItemHovered();
         const ImVec4 axisColor = kAxisColors[index];
         const ImVec4 stripeColor = isHot ? ImLerp(axisColor, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.25f) : axisColor;
@@ -136,7 +136,7 @@ template <typename InScalar>
         bool isDifferent = false;
         for (gp::Int32 index = 0; index < componentCount; ++index)
         {
-            // Exact compare on purpose: "is default" means bit-identical to the default, as in UE5.
+            // Exact compare on purpose: "is default" means bit-identical to the default.
             isDifferent |= components[index] != resetComponents[index];
         }
 

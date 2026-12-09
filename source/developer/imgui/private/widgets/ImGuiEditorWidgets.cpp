@@ -14,10 +14,10 @@ namespace gp::imgui
 namespace
 {
 
-/// @brief UE5 play-in-editor green.
+/// @brief Play-in-editor green.
 constexpr ImVec4 kPlayColor = ImVec4(0.24f, 0.75f, 0.35f, 1.0f);
 
-/// @brief UE5 stop red.
+/// @brief Stop red.
 constexpr ImVec4 kStopColor = ImVec4(0.88f, 0.29f, 0.24f, 1.0f);
 
 /// @brief Fill of `ButtonVariant::Danger`.

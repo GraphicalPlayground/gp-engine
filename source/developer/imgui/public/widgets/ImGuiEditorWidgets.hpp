@@ -43,7 +43,7 @@ enum class ButtonVariant : gp::UInt8
 namespace ImGui
 {
 
-/// @brief Draws a UE5 Details-style category bar: a full-width, square, slightly raised band that collapses the
+/// @brief Draws a details-panel category bar: a full-width, square, slightly raised band that collapses the
 ///        properties below it.
 /// @details Fully custom-drawn (it no longer wraps `CollapsingHeader()`): the table-header surface fades toward the
 ///          hover color, the chevron rotates between collapsed and expanded over `motion::kExpand`, and the title is
@@ -57,9 +57,9 @@ namespace ImGui
 /// @brief Draws a flat toolbar button: transparent at rest, raised on hover, accent-tinted while @p isToggled.
 /// @details Hover and toggle states cross-fade over `motion::kHover`. With an icon the button is a square, frame-height
 ///          slot holding a hand-drawn glyph (Play is drawn green
-///          and Stop red, as in UE5's play-in-editor controls); the visible part of @p label follows the glyph. With
+///          and Stop red, the usual play-in-editor colors); the visible part of @p label follows the glyph. With
 ///          `ToolbarIcon::None` it is a compact text button. Toggled buttons also get a 2 px accent underline, the
-///          mode-indicator idiom of REDengine and Anvil toolbars.
+///          usual mode-indicator idiom of editor toolbars.
 /// @param[in] label Button label and ID (`"##id"` for an icon-only button).
 /// @param[in] icon Glyph drawn before the label.
 /// @param[in] isToggled True to draw the button in its "on" state.
