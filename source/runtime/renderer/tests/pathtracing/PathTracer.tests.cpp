@@ -4,6 +4,7 @@
 
 #include "pathtracing/PathTracer.hpp"
 #include "../support/RendererTestRHI.hpp"
+#include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "CoreMinimal.hpp"
 #include "device/DynamicRHI.hpp"
@@ -13,7 +14,6 @@
 #include "geometry/VertexStreams.hpp"
 #include "lighting/LightTree.hpp"
 #include "maths/matrix/Matrix3x4.hpp"
-#include "PathTracerTestShaders.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/BufferCreateDesc.hpp"
@@ -394,8 +394,12 @@ TEST(PathTracerTest, MultiBounceCornellBoxRendersColorBleedingReflectionsAndShad
     );
 
     const rhi::shader::ShaderHash hash{};
-    const rhi::shader::ComputeShaderRef ptCS =
-        rhi->createComputeShader(gp::ConstVectorView<UInt8>(kPathTracerCSBlob, sizeof(kPathTracerCSBlob)), hash);
+    const rhi::shader::ComputeShaderRef ptCS = rhi->createComputeShader(
+        compileTestShader(
+            "pathtracing/PathTracer.hlsl", "mainCS", rhi::shader::ShaderFrequency::Compute, shaderc::ShaderModel::SM_6_6
+        ),
+        hash
+    );
     ASSERT_TRUE(ptCS.isValid());
     const rhi::pipeline::ComputePipelineStateRef ptPSO = rhi->createComputePipelineState(ptCS.get());
     ASSERT_TRUE(ptPSO.isValid());

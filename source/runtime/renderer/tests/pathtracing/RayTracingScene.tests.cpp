@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "../support/RendererTestRHI.hpp"
+#include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "CoreMinimal.hpp"
 #include "device/DynamicRHI.hpp"
@@ -13,7 +14,6 @@
 #include "maths/matrix/Matrix3x4.hpp"
 #include "pipeline/ComputePipelineState.hpp"
 #include "pipeline/SamplerStateDesc.hpp"
-#include "RayTracingTestShaders.hpp"
 #include "resources/Buffer.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/GeometryPool.hpp"
@@ -345,7 +345,13 @@ TEST(RayTracingSceneTest, TlasTracksAddMoveRemoveAndReturnsExactGpuSceneInstance
 
     const rhi::shader::ShaderHash hash{};
     const rhi::shader::ComputeShaderRef probeCS = rhi->createComputeShader(
-        gp::ConstVectorView<UInt8>(kRayHitFetchProbeCSBlob, sizeof(kRayHitFetchProbeCSBlob)), hash
+        compileTestShader(
+            "/Engine/RendererTests/pathtracing/RayHitFetchProbe.hlsl",
+            "mainCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     ASSERT_TRUE(probeCS.isValid());
     const rhi::pipeline::ComputePipelineStateRef probePSO = rhi->createComputePipelineState(probeCS.get());
@@ -620,7 +626,13 @@ TEST(RayHitFetchTest, PrimaryRayTracedAlbedoAndNormalMatchVisibilityBuffer)
 
     const rhi::shader::ShaderHash hash{};
     const rhi::shader::ComputeShaderRef probeCS = rhi->createComputeShader(
-        gp::ConstVectorView<UInt8>(kRayHitFetchProbeCSBlob, sizeof(kRayHitFetchProbeCSBlob)), hash
+        compileTestShader(
+            "/Engine/RendererTests/pathtracing/RayHitFetchProbe.hlsl",
+            "mainCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     ASSERT_TRUE(probeCS.isValid());
     const rhi::pipeline::ComputePipelineStateRef probePSO = rhi->createComputePipelineState(probeCS.get());

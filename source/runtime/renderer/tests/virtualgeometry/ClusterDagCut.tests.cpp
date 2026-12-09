@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "../support/RendererTestRHI.hpp"
-#include "ClusterDagCutTestShaders.hpp"
+#include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
 #include "core/ResourceEnums.hpp"
@@ -757,14 +757,29 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
 
     const rhi::shader::ShaderHash hash{};
+    const gp::StringView kDagShader = "virtualgeometry/ClusterDagTraverse.hlsl";
     const rhi::shader::ComputeShaderRef clearCS = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kClusterDagClearQueueCSBlob, sizeof(kClusterDagClearQueueCSBlob)), hash
+        compileTestShader(
+            kDagShader,
+            "clearQueueCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_0,
+            "GP_DAG_ENTRY_CLEAR"
+        ),
+        hash
     );
     const rhi::shader::ComputeShaderRef seedCS = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kClusterDagSeedCSBlob, sizeof(kClusterDagSeedCSBlob)), hash
+        compileTestShader(
+            kDagShader,
+            "seedCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_0,
+            "GP_DAG_ENTRY_SEED"
+        ),
+        hash
     );
     const rhi::shader::ComputeShaderRef traverseCS = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kClusterDagTraverseNodeCSBlob, sizeof(kClusterDagTraverseNodeCSBlob)), hash
+        compileTestShader(kDagShader, "traverseNodeCS", rhi::shader::ShaderFrequency::Compute), hash
     );
     ASSERT_TRUE(clearCS.isValid() && seedCS.isValid() && traverseCS.isValid());
 

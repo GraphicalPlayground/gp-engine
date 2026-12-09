@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "../support/RendererTestRHI.hpp"
+#include "../support/TestShaderCompiler.hpp"
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
@@ -40,8 +41,6 @@
 #include "views/ViewDesc.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
-#include "VisBufferShadeTestShaders.hpp"
-#include "VisBufferTestShaders.hpp"
 #include <cmath>   // IWYU pragma: keep
 #include <cstring>
 #include <gtest/gtest.h>
@@ -355,19 +354,23 @@ TEST(VisBufferTest, RasterizesPackedIdsWithOpaqueAndAlphaMaskedClustersOnVulkan)
 
     // Create VisBuffer VS/PS (and MS/MeshPS if supported).
     const rhi::shader::ShaderHash hash{};
-    const rhi::shader::VertexShaderRef visVS =
-        rhi->createVertexShader(gp::ConstVectorView<gp::UInt8>(kVisBufferVSBlob, sizeof(kVisBufferVSBlob)), hash);
-    const rhi::shader::PixelShaderRef visPS =
-        rhi->createPixelShader(gp::ConstVectorView<gp::UInt8>(kVisBufferPSBlob, sizeof(kVisBufferPSBlob)), hash);
+    const rhi::shader::VertexShaderRef visVS = rhi->createVertexShader(
+        compileTestShader("visbuffer/VisBufferRaster.hlsl", "mainVS", rhi::shader::ShaderFrequency::Vertex), hash
+    );
+    const rhi::shader::PixelShaderRef visPS = rhi->createPixelShader(
+        compileTestShader("visbuffer/VisBufferRaster.hlsl", "mainPS", rhi::shader::ShaderFrequency::Pixel), hash
+    );
     ASSERT_TRUE(visVS.isValid() && visPS.isValid());
 
     rhi::shader::MeshShaderRef visMS{};
     rhi::shader::PixelShaderRef visMeshPS{};
     if (testMeshShader)
     {
-        visMS = rhi->createMeshShader(gp::ConstVectorView<gp::UInt8>(kVisBufferMSBlob, sizeof(kVisBufferMSBlob)), hash);
+        visMS = rhi->createMeshShader(
+            compileTestShader("visbuffer/VisBufferRaster.hlsl", "mainMS", rhi::shader::ShaderFrequency::Mesh), hash
+        );
         visMeshPS = rhi->createPixelShader(
-            gp::ConstVectorView<gp::UInt8>(kVisBufferMeshPSBlob, sizeof(kVisBufferMeshPSBlob)), hash
+            compileTestShader("visbuffer/VisBufferRaster.hlsl", "mainPSMesh", rhi::shader::ShaderFrequency::Pixel), hash
         );
         ASSERT_TRUE(visMS.isValid() && visMeshPS.isValid());
     }
@@ -830,18 +833,38 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
 
     const rhi::shader::ShaderHash hash{};
-    const rhi::shader::VertexShaderRef visVS =
-        rhi->createVertexShader(gp::ConstVectorView<gp::UInt8>(kVisBufferVSBlob, sizeof(kVisBufferVSBlob)), hash);
-    const rhi::shader::PixelShaderRef visPS =
-        rhi->createPixelShader(gp::ConstVectorView<gp::UInt8>(kVisBufferPSBlob, sizeof(kVisBufferPSBlob)), hash);
+    const rhi::shader::VertexShaderRef visVS = rhi->createVertexShader(
+        compileTestShader("visbuffer/VisBufferRaster.hlsl", "mainVS", rhi::shader::ShaderFrequency::Vertex), hash
+    );
+    const rhi::shader::PixelShaderRef visPS = rhi->createPixelShader(
+        compileTestShader("visbuffer/VisBufferRaster.hlsl", "mainPS", rhi::shader::ShaderFrequency::Pixel), hash
+    );
     const rhi::shader::ComputeShaderRef clearCS = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kVisTileClearCSBlob, sizeof(kVisTileClearCSBlob)), hash
+        compileTestShader(
+            "visbuffer/VisBufferTileClassify.hlsl",
+            "clearCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     const rhi::shader::ComputeShaderRef classifyCS = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kVisTileClassifyCSBlob, sizeof(kVisTileClassifyCSBlob)), hash
+        compileTestShader(
+            "visbuffer/VisBufferTileClassify.hlsl",
+            "mainCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     const rhi::shader::ComputeShaderRef shadeCS = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kVisBufferShadeCSBlob, sizeof(kVisBufferShadeCSBlob)), hash
+        compileTestShader(
+            "visbuffer/VisBufferShade.hlsl",
+            "mainCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     ASSERT_TRUE(visVS.isValid() && visPS.isValid() && clearCS.isValid() && classifyCS.isValid() && shadeCS.isValid());
 

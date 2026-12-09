@@ -4,6 +4,7 @@
 
 #include "lighting/Restir.hpp"
 #include "../support/RendererTestRHI.hpp"
+#include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
@@ -19,7 +20,6 @@
 #include "resources/GpuResourceManager.hpp"
 #include "resources/MaterialDesc.hpp"
 #include "resources/MeshUploadDesc.hpp"
-#include "RestirTestShaders.hpp"
 #include "scene/GpuLight.hpp"
 #include "scene/GpuScene.hpp"
 #include "scene/RayTracingSceneManager.hpp"
@@ -328,10 +328,22 @@ TEST(RestirTest, ReStirDiReducesVarianceOver1SppUnderComplexManyLightSceneOnVulk
 
     const rhi::shader::ShaderHash hash{};
     const rhi::shader::ComputeShaderRef diInitCS = rhi->createComputeShader(
-        gp::ConstVectorView<UInt8>(kRestirDiInitialTemporalCSBlob, sizeof(kRestirDiInitialTemporalCSBlob)), hash
+        compileTestShader(
+            "lighting/restir/RestirDi.hlsl",
+            "mainDiInitialTemporalCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     const rhi::shader::ComputeShaderRef diSpatialCS = rhi->createComputeShader(
-        gp::ConstVectorView<UInt8>(kRestirDiSpatialResolveCSBlob, sizeof(kRestirDiSpatialResolveCSBlob)), hash
+        compileTestShader(
+            "lighting/restir/RestirDi.hlsl",
+            "mainDiSpatialResolveCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     ASSERT_TRUE(diInitCS.isValid());
     ASSERT_TRUE(diSpatialCS.isValid());
@@ -753,10 +765,22 @@ TEST(RestirTest, ReStirGiConvergesIndirectColorBleedingWithLowerVarianceThan1Spp
 
     const rhi::shader::ShaderHash hash{};
     const rhi::shader::ComputeShaderRef giInitCS = rhi->createComputeShader(
-        gp::ConstVectorView<UInt8>(kRestirGiInitialTemporalCSBlob, sizeof(kRestirGiInitialTemporalCSBlob)), hash
+        compileTestShader(
+            "lighting/restir/RestirGi.hlsl",
+            "mainGiInitialTemporalCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     const rhi::shader::ComputeShaderRef giSpatialCS = rhi->createComputeShader(
-        gp::ConstVectorView<UInt8>(kRestirGiSpatialResolveCSBlob, sizeof(kRestirGiSpatialResolveCSBlob)), hash
+        compileTestShader(
+            "lighting/restir/RestirGi.hlsl",
+            "mainGiSpatialResolveCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     ASSERT_TRUE(giInitCS.isValid());
     ASSERT_TRUE(giSpatialCS.isValid());

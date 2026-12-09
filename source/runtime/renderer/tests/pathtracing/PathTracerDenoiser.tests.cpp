@@ -4,8 +4,8 @@
 
 #include "pathtracing/PathTracerDenoiser.hpp"
 #include "../support/RendererTestRHI.hpp"
+#include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
-#include "DenoiserTestShaders.hpp"
 #include "device/DynamicRHI.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
@@ -195,10 +195,22 @@ TEST(PathTracerDenoiserTest, SvgFReblurConvergesSmoothlyPreservesEdgesAndRejects
 
     const rhi::shader::ShaderHash hash{};
     const rhi::shader::ComputeShaderRef temporalCS = rhi->createComputeShader(
-        gp::ConstVectorView<UInt8>(kDenoiserTemporalReprojectCSBlob, sizeof(kDenoiserTemporalReprojectCSBlob)), hash
+        compileTestShader(
+            "pathtracing/SpatiotemporalDenoiser.hlsl",
+            "mainTemporalReprojectCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     const rhi::shader::ComputeShaderRef atrousCS = rhi->createComputeShader(
-        gp::ConstVectorView<UInt8>(kDenoiserAtrousWaveletCSBlob, sizeof(kDenoiserAtrousWaveletCSBlob)), hash
+        compileTestShader(
+            "pathtracing/SpatiotemporalDenoiser.hlsl",
+            "mainAtrousWaveletCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     ASSERT_TRUE(temporalCS.isValid());
     ASSERT_TRUE(atrousCS.isValid());
@@ -495,7 +507,13 @@ TEST(PathTracerDenoiserTest, ReferenceModeProgressiveAccumulationMatchesGroundTr
 
     const rhi::shader::ShaderHash hash{};
     const rhi::shader::ComputeShaderRef temporalCS = rhi->createComputeShader(
-        gp::ConstVectorView<UInt8>(kDenoiserTemporalReprojectCSBlob, sizeof(kDenoiserTemporalReprojectCSBlob)), hash
+        compileTestShader(
+            "pathtracing/SpatiotemporalDenoiser.hlsl",
+            "mainTemporalReprojectCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     ASSERT_TRUE(temporalCS.isValid());
     const rhi::pipeline::ComputePipelineStateRef temporalPSO = rhi->createComputePipelineState(temporalCS.get());

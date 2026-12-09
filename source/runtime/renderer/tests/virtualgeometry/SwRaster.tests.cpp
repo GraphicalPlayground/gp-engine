@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "../support/RendererTestRHI.hpp"
-#include "../visbuffer/VisBufferTestShaders.hpp"
+#include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
 #include "core/ClearValueBinding.hpp"
@@ -29,7 +29,6 @@
 #include "shaders/PixelShader.hpp"         // IWYU pragma: keep
 #include "shaders/ShaderParameters.hpp"
 #include "shaders/VertexShader.hpp"        // IWYU pragma: keep
-#include "SwRasterTestShaders.hpp"
 #include "sync/Transition.hpp"             // IWYU pragma: keep
 #include "views/ShaderResourceView.hpp"    // IWYU pragma: keep
 #include "views/UnorderedAccessView.hpp"   // IWYU pragma: keep
@@ -250,15 +249,29 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
 
     const rhi::shader::ShaderHash hash{};
-    const rhi::shader::VertexShaderRef visVS =
-        rhi->createVertexShader(gp::ConstVectorView<gp::UInt8>(kVisBufferVSBlob, sizeof(kVisBufferVSBlob)), hash);
-    const rhi::shader::PixelShaderRef visPS =
-        rhi->createPixelShader(gp::ConstVectorView<gp::UInt8>(kVisBufferPSBlob, sizeof(kVisBufferPSBlob)), hash);
+    const rhi::shader::VertexShaderRef visVS = rhi->createVertexShader(
+        compileTestShader("visbuffer/VisBufferRaster.hlsl", "mainVS", rhi::shader::ShaderFrequency::Vertex), hash
+    );
+    const rhi::shader::PixelShaderRef visPS = rhi->createPixelShader(
+        compileTestShader("visbuffer/VisBufferRaster.hlsl", "mainPS", rhi::shader::ShaderFrequency::Pixel), hash
+    );
     const rhi::shader::ComputeShaderRef swClearCS = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kSwRasterClearCSBlob, sizeof(kSwRasterClearCSBlob)), hash
+        compileTestShader(
+            "virtualgeometry/MicropolyRaster.hlsl",
+            "clearCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     const rhi::shader::ComputeShaderRef swMainCS = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kSwRasterMainCSBlob, sizeof(kSwRasterMainCSBlob)), hash
+        compileTestShader(
+            "virtualgeometry/MicropolyRaster.hlsl",
+            "mainCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     ASSERT_TRUE(visVS.isValid() && visPS.isValid() && swClearCS.isValid() && swMainCS.isValid());
 
@@ -949,23 +962,40 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
 
     // Shaders & Pipelines
     const rhi::shader::VertexShaderRef visVS = rhi->createVertexShader(
-        gp::ConstVectorView<gp::UInt8>(kVisBufferVSBlob, sizeof(kVisBufferVSBlob)), rhi::shader::ShaderHash{}
+        compileTestShader("visbuffer/VisBufferRaster.hlsl", "mainVS", rhi::shader::ShaderFrequency::Vertex),
+        rhi::shader::ShaderHash{}
     );
     const rhi::shader::PixelShaderRef visPS = rhi->createPixelShader(
-        gp::ConstVectorView<gp::UInt8>(kVisBufferPSBlob, sizeof(kVisBufferPSBlob)), rhi::shader::ShaderHash{}
+        compileTestShader("visbuffer/VisBufferRaster.hlsl", "mainPS", rhi::shader::ShaderFrequency::Pixel),
+        rhi::shader::ShaderHash{}
     );
     const rhi::shader::ComputeShaderRef swClearCS = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kSwRasterClearCSBlob, sizeof(kSwRasterClearCSBlob)), rhi::shader::ShaderHash{}
+        compileTestShader(
+            "virtualgeometry/MicropolyRaster.hlsl",
+            "clearCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        rhi::shader::ShaderHash{}
     );
     const rhi::shader::ComputeShaderRef swMainCS = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kSwRasterMainCSBlob, sizeof(kSwRasterMainCSBlob)), rhi::shader::ShaderHash{}
+        compileTestShader(
+            "virtualgeometry/MicropolyRaster.hlsl",
+            "mainCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        rhi::shader::ShaderHash{}
     );
     const rhi::shader::VertexShaderRef fsVS = rhi->createVertexShader(
-        gp::ConstVectorView<gp::UInt8>(kFullscreenTriangleVSBlob, sizeof(kFullscreenTriangleVSBlob)),
+        compileTestShader("postprocess/Tonemap.hlsl", "mainVS", rhi::shader::ShaderFrequency::Vertex),
         rhi::shader::ShaderHash{}
     );
     const rhi::shader::PixelShaderRef mergePS = rhi->createPixelShader(
-        gp::ConstVectorView<gp::UInt8>(kVisBufferMergePSBlob, sizeof(kVisBufferMergePSBlob)), rhi::shader::ShaderHash{}
+        compileTestShader(
+            "visbuffer/VisBufferMerge.hlsl", "mainPS", rhi::shader::ShaderFrequency::Pixel, shaderc::ShaderModel::SM_6_6
+        ),
+        rhi::shader::ShaderHash{}
     );
     ASSERT_TRUE(
         visVS.isValid() && visPS.isValid() && swClearCS.isValid() && swMainCS.isValid() && fsVS.isValid() &&
@@ -1443,23 +1473,40 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
     ASSERT_TRUE(visTex.isValid() && depthTex.isValid());
 
     const rhi::shader::VertexShaderRef visVS = rhi->createVertexShader(
-        gp::ConstVectorView<gp::UInt8>(kVisBufferVSBlob, sizeof(kVisBufferVSBlob)), rhi::shader::ShaderHash{}
+        compileTestShader("visbuffer/VisBufferRaster.hlsl", "mainVS", rhi::shader::ShaderFrequency::Vertex),
+        rhi::shader::ShaderHash{}
     );
     const rhi::shader::PixelShaderRef visPS = rhi->createPixelShader(
-        gp::ConstVectorView<gp::UInt8>(kVisBufferPSBlob, sizeof(kVisBufferPSBlob)), rhi::shader::ShaderHash{}
+        compileTestShader("visbuffer/VisBufferRaster.hlsl", "mainPS", rhi::shader::ShaderFrequency::Pixel),
+        rhi::shader::ShaderHash{}
     );
     const rhi::shader::ComputeShaderRef swClearCS = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kSwRasterClearCSBlob, sizeof(kSwRasterClearCSBlob)), rhi::shader::ShaderHash{}
+        compileTestShader(
+            "virtualgeometry/MicropolyRaster.hlsl",
+            "clearCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        rhi::shader::ShaderHash{}
     );
     const rhi::shader::ComputeShaderRef swMainCS = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kSwRasterMainCSBlob, sizeof(kSwRasterMainCSBlob)), rhi::shader::ShaderHash{}
+        compileTestShader(
+            "virtualgeometry/MicropolyRaster.hlsl",
+            "mainCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        rhi::shader::ShaderHash{}
     );
     const rhi::shader::VertexShaderRef fsVS = rhi->createVertexShader(
-        gp::ConstVectorView<gp::UInt8>(kFullscreenTriangleVSBlob, sizeof(kFullscreenTriangleVSBlob)),
+        compileTestShader("postprocess/Tonemap.hlsl", "mainVS", rhi::shader::ShaderFrequency::Vertex),
         rhi::shader::ShaderHash{}
     );
     const rhi::shader::PixelShaderRef mergePS = rhi->createPixelShader(
-        gp::ConstVectorView<gp::UInt8>(kVisBufferMergePSBlob, sizeof(kVisBufferMergePSBlob)), rhi::shader::ShaderHash{}
+        compileTestShader(
+            "visbuffer/VisBufferMerge.hlsl", "mainPS", rhi::shader::ShaderFrequency::Pixel, shaderc::ShaderModel::SM_6_6
+        ),
+        rhi::shader::ShaderHash{}
     );
 
     const rhi::pipeline::BlendStateRef blendState = rhi->createBlendState(rhi::pipeline::BlendStateDesc{});

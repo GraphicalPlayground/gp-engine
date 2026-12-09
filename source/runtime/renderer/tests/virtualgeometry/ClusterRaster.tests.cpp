@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "../support/RendererTestRHI.hpp"
-#include "ClusterRasterTestShaders.hpp"
+#include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
 #include "console/IConsoleManager.hpp"
@@ -157,13 +157,16 @@ TEST(ClusterRasterTest, VertexPullingAndMeshShaderRenderPixelIdenticallyOnVulkan
     // Compile shaders (VS, MS, PS).
     const rhi::shader::ShaderHash hash{};
     const rhi::shader::VertexShaderRef clusterVS = rhi->createVertexShader(
-        gp::ConstVectorView<gp::UInt8>(kClusterGeometryVSBlob, sizeof(kClusterGeometryVSBlob)), hash
+        compileTestShader("virtualgeometry/ClusterGeometry.hlsl", "mainVS", rhi::shader::ShaderFrequency::Vertex), hash
     );
     const rhi::shader::MeshShaderRef clusterMS = rhi->createMeshShader(
-        gp::ConstVectorView<gp::UInt8>(kClusterGeometryMSBlob, sizeof(kClusterGeometryMSBlob)), hash
+        compileTestShader("virtualgeometry/ClusterGeometry.hlsl", "mainMS", rhi::shader::ShaderFrequency::Mesh), hash
     );
     const rhi::shader::PixelShaderRef parityPS = rhi->createPixelShader(
-        gp::ConstVectorView<gp::UInt8>(kClusterParityPSBlob, sizeof(kClusterParityPSBlob)), hash
+        compileTestShader(
+            "/Engine/RendererTests/virtualgeometry/ClusterParity.hlsl", "mainPS", rhi::shader::ShaderFrequency::Pixel
+        ),
+        hash
     );
     ASSERT_TRUE(clusterVS.isValid() && clusterMS.isValid() && parityPS.isValid());
 

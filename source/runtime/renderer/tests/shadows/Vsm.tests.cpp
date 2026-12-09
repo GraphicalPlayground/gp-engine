@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "../support/RendererTestRHI.hpp"
+#include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "core/ClearValueBinding.hpp"   // IWYU pragma: keep
 #include "device/DynamicRHI.hpp"
@@ -19,7 +20,6 @@
 #include "views/ShaderResourceView.hpp"    // IWYU pragma: keep
 #include "views/UnorderedAccessView.hpp"   // IWYU pragma: keep
 #include "views/ViewDesc.hpp"
-#include "VsmTestShaders.hpp"
 #include <bit>
 #include <cstring>
 #include <gtest/gtest.h>
@@ -174,10 +174,20 @@ TEST(VSMTest, GpuPageMarkingAndDirtyOnlyMicropolygonShadowRasterOnVulkan)
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
 
     const rhi::shader::ShaderHash hash{};
-    const rhi::shader::ComputeShaderRef markCS =
-        rhi->createComputeShader(gp::ConstVectorView<UInt8>(kVsmMarkPagesCSBlob, sizeof(kVsmMarkPagesCSBlob)), hash);
+    const rhi::shader::ComputeShaderRef markCS = rhi->createComputeShader(
+        compileTestShader(
+            "shadows/VsmMarkPages.hlsl", "mainCS", rhi::shader::ShaderFrequency::Compute, shaderc::ShaderModel::SM_6_6
+        ),
+        hash
+    );
     const rhi::shader::ComputeShaderRef rasterCS = rhi->createComputeShader(
-        gp::ConstVectorView<UInt8>(kVsmRasterShadowCSBlob, sizeof(kVsmRasterShadowCSBlob)), hash
+        compileTestShader(
+            "shadows/VsmRasterShadow.hlsl",
+            "mainCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     ASSERT_TRUE(markCS.isValid() && rasterCS.isValid());
 
