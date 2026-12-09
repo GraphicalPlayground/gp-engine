@@ -292,7 +292,16 @@
       "builder": "tools",
       "compiler": "assembly",
       "execution": "powershell",
-      "support": "layout"
+      "support": "layout",
+      "culling": "review",
+      "deferred": "batch",
+      "lighting": "skills",
+      "pathtracing": "claude",
+      "postprocess": "aws",
+      "forward": "input",
+      "shadows": "cluster",
+      "virtualgeometry": "snippet",
+      "visbuffer": "delta"
     },
     /* File Associations */
     "files.associations": {
