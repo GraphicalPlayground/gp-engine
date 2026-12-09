@@ -269,6 +269,8 @@ bool EditorShaderLibrary::initialize(
     shaders.tonemapPS = compileAndRegister("Tonemap.hlsl", "mainPS", ShaderFrequency::Pixel);
     shaders.bufferVisualizationPS = compileAndRegister("BufferVisualization.hlsl", "mainPS", ShaderFrequency::Pixel);
     shaders.debugInspectPS = compileAndRegister("DebugInspect.hlsl", "mainPS", ShaderFrequency::Pixel);
+    shaders.selectionOutlinePS = compileAndRegister("SelectionOutline.hlsl", "mainPS", ShaderFrequency::Pixel);
+    shaders.selectionMaskResolvePS = compileAndRegister("SelectionOutline.hlsl", "resolvePS", ShaderFrequency::Pixel);
     m_gizmoVertexShader = compileAndRegister("EditorGizmo.hlsl", "mainVS", ShaderFrequency::Vertex);
     m_gizmoPixelShader = compileAndRegister("EditorGizmo.hlsl", "mainPS", ShaderFrequency::Pixel);
     if (!shaders.isComplete() || !m_gizmoVertexShader.isValid() || !m_gizmoPixelShader.isValid())
