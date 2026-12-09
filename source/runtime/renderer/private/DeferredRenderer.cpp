@@ -138,6 +138,7 @@ void resolveShadedView(const RenderFrameInputs& inputs, const GpuScene& gpuScene
     outView.visualization = view.visualization;
     outView.visualizationDepthRange = view.visualizationDepthRange;
     outView.debugInspectTexture = view.debugInspectTexture;
+    outView.selectedInstance = view.selectedInstance;
 
     bool hasSun = false;
     outView.analyticLights = inputs.scene->getLights();
@@ -350,6 +351,14 @@ void DeferredRenderer::releaseHistoryResources() noexcept
         {
             static_cast<void>(pool.releaseExtractedBuffer(m_pendingExposureHistory));
         }
+        if (m_selectionHistory.isValid())
+        {
+            static_cast<void>(pool.releaseExtractedTexture(m_selectionHistory));
+        }
+        if (m_pendingSelectionHistory.isValid() && m_pendingSelectionHistory != m_selectionHistory)
+        {
+            static_cast<void>(pool.releaseExtractedTexture(m_pendingSelectionHistory));
+        }
         if (m_hzbHistory.isValid())
         {
             static_cast<void>(pool.releaseExtractedTexture(m_hzbHistory));
@@ -373,6 +382,10 @@ void DeferredRenderer::releaseHistoryResources() noexcept
     m_taaHistoryHeight = 0u;
     m_exposureHistory = gp::rdg::RDGPooledBufferHandle{};
     m_pendingExposureHistory = gp::rdg::RDGPooledBufferHandle{};
+    m_selectionHistory = gp::rdg::RDGPooledTextureHandle{};
+    m_pendingSelectionHistory = gp::rdg::RDGPooledTextureHandle{};
+    m_selectionHistoryWidth = 0u;
+    m_selectionHistoryHeight = 0u;
     m_hzbHistory = gp::rdg::RDGPooledTextureHandle{};
     m_pendingHzbHistory = gp::rdg::RDGPooledTextureHandle{};
     m_hzbHistoryWidth = 0u;

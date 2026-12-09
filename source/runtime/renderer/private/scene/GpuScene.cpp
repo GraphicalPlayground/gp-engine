@@ -737,6 +737,17 @@ UInt32 GpuScene::getInstanceCount() const noexcept
     return static_cast<UInt32>(m_instances.size());
 }
 
+bool GpuScene::findDrawRange(const UInt32 sceneInstanceIndex, UInt32& outFirstDraw, UInt32& outDrawCount) const noexcept
+{
+    if (sceneInstanceIndex >= m_instanceDrawRanges.size())
+    {
+        return false;
+    }
+    outFirstDraw = m_instanceDrawRanges[sceneInstanceIndex].firstDraw;
+    outDrawCount = m_instanceDrawRanges[sceneInstanceIndex].sectionCount;
+    return true;
+}
+
 UInt32 GpuScene::getDirtyCount() const noexcept
 {
     return m_dirtyCount;

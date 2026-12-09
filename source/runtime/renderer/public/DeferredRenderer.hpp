@@ -207,6 +207,14 @@ struct DeferredRendererShaders
     /// @brief Live RDG texture inspector pixel shader, drawn with `tonemapVS` (optional).
     gp::rdg::ShaderAssetHandle debugInspectPS{};
 
+    /// @brief Editor selection outline pixel shader (`SelectionOutline.hlsl`, `mainPS`), drawn with `tonemapVS`
+    ///        (optional, with `selectionMaskResolvePS`).
+    gp::rdg::ShaderAssetHandle selectionOutlinePS{};
+
+    /// @brief Temporal selection mask resolve pixel shader (`SelectionOutline.hlsl`, `resolvePS`), drawn with
+    ///        `tonemapVS` (optional, with `selectionOutlinePS`).
+    gp::rdg::ShaderAssetHandle selectionMaskResolvePS{};
+
     /// @brief Live hybrid `VK_KHR_ray_query` Path Tracer + ReSTIR + Denoiser compute shader (`DeferredPathTrace.hlsl`,
     ///        optional).
     gp::rdg::ShaderAssetHandle pathTraceLiveCS{};
@@ -798,6 +806,18 @@ private:
 
     /// @brief Height in pixels of `m_taaHistory`.
     gp::UInt32 m_taaHistoryHeight{ 0u };
+
+    /// @brief Extracted temporally resolved selection mask from the previous frame (`SelectionMask`).
+    gp::rdg::RDGPooledTextureHandle m_selectionHistory{};
+
+    /// @brief Extraction slot populated when the active frame's `SelectionMaskResolve` pass executes.
+    gp::rdg::RDGPooledTextureHandle m_pendingSelectionHistory{};
+
+    /// @brief Width in pixels of `m_selectionHistory`.
+    gp::UInt32 m_selectionHistoryWidth{ 0u };
+
+    /// @brief Height in pixels of `m_selectionHistory`.
+    gp::UInt32 m_selectionHistoryHeight{ 0u };
 
     /// @brief Extracted auto-exposure buffer from the previous frame.
     gp::rdg::RDGPooledBufferHandle m_exposureHistory{};

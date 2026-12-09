@@ -406,6 +406,7 @@ void EditorUI::drawViewportPanel(const EditorUIFrame& frame) noexcept
     m_viewportPixelHeight = 0u;
     m_isViewportMouseOwner = false;
     m_isViewportFocused = false;
+    m_wasViewportClicked = false;
 
     // Edge to edge: the image is the panel's content, as in UE5 / REDengine level viewports.
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
@@ -428,16 +429,24 @@ void EditorUI::drawViewportPanel(const EditorUIFrame& frame) noexcept
 
         // Claims the press, so dragging inside the viewport steers the camera instead of moving the panel.
         const ImVec2 origin = ImGui::GetCursorScreenPos();
-        (void)ImGui::InvisibleButton(
+        const bool isReleased = ImGui::InvisibleButton(
             "##ViewportCanvas",
             size,
             ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle
         );
+        // A button "press" is a release over it; keep only short left clicks, so LMB orbit drags never select.
+        const ImGuiIO& io = ImGui::GetIO();
+        m_wasViewportClicked =
+            isReleased && ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+            io.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left] < io.MouseDragThreshold * io.MouseDragThreshold;
         if (ImGui::IsItemHovered() &&
             (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsMouseClicked(ImGuiMouseButton_Middle)))
         {
             ImGui::SetWindowFocus();
         }
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        m_viewportMouseUv =
+            gp::math::Vector2<gp::Float32>((mouse.x - origin.x) / size.x, (mouse.y - origin.y) / size.y);
         m_isViewportMouseOwner = ImGui::IsItemHovered() || ImGui::IsItemActive();
         m_isViewportFocused = ImGui::IsWindowFocused();
 
@@ -680,9 +689,10 @@ void EditorUI::drawOutlinerPanel(const EditorUIFrame& frame) noexcept
         }
     }
 
-    if (frame.world == nullptr || !m_selectedEntity.isValid() || !frame.world->isAlive(m_selectedEntity))
+    // An empty selection is valid (a viewport click on nothing clears it); only a destroyed entity is dropped.
+    if (m_selectedEntity.isValid() && (frame.world == nullptr || !frame.world->isAlive(m_selectedEntity)))
     {
-        m_selectedEntity = !rows.isEmpty() ? rows[0].entity : gp::ecs::Entity{};
+        m_selectedEntity = gp::ecs::Entity{};
     }
 
     const auto focusEntity = [&frame](const gp::ecs::Entity entity) -> void

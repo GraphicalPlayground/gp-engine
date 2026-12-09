@@ -268,6 +268,16 @@ public:
     /// @return Stride in bytes.
     [[nodiscard]] static UInt32 getStride(const GpuSceneBuffer buffer) noexcept;
 
+    /// @brief Returns the GPU draw slots of a `RenderScene` instance (one per mesh section), as of the last `sync()`.
+    /// @details These slots are what `VisibleCluster::instanceIndex` stores, so a Visibility Buffer pixel belongs to
+    ///          the instance when its cluster's slot falls in `[outFirstDraw, outFirstDraw + outDrawCount)`.
+    /// @param[in] sceneInstanceIndex Dense `RenderScene` instance index (`RenderScene::findInstanceIndex()`).
+    /// @param[out] outFirstDraw First draw slot.
+    /// @param[out] outDrawCount Number of draw slots.
+    /// @return False when the instance is not mirrored yet (e.g. added after the last `sync()`).
+    [[nodiscard]] bool
+        findDrawRange(const UInt32 sceneInstanceIndex, UInt32& outFirstDraw, UInt32& outDrawCount) const noexcept;
+
 private:
     /// @brief Contiguous range of GPU draw slots owned by one `RenderScene` instance.
     struct InstanceDrawRange

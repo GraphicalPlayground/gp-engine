@@ -173,6 +173,36 @@ public:
         return m_isViewportFocused;
     }
 
+    /// @brief Returns the mouse position across the Viewport image, `(0, 0)` top-left to `(1, 1)` bottom-right.
+    /// @return Normalized position (outside `[0, 1]` when the mouse is off the image); valid while
+    ///         `getViewportPixelWidth()` is non-zero.
+    [[nodiscard]] gp::math::Vector2<gp::Float32> getViewportMouseUv() const noexcept
+    {
+        return m_viewportMouseUv;
+    }
+
+    /// @brief Returns the entity selected in the Outliner (the one the transform gizmo edits).
+    /// @return Selected entity, or an invalid one.
+    [[nodiscard]] gp::ecs::Entity getSelectedEntity() const noexcept
+    {
+        return m_selectedEntity;
+    }
+
+    /// @brief Selects an entity, as a click on its Outliner row would (e.g. after a viewport pick).
+    /// @param[in] entity Entity to select, or an invalid one to clear the selection.
+    void setSelectedEntity(const gp::ecs::Entity entity) noexcept
+    {
+        m_selectedEntity = entity;
+    }
+
+    /// @brief Checks whether the left mouse button was clicked on the Viewport image this frame.
+    /// @return True on the release of a press that started in the viewport and moved less than the drag threshold
+    ///         (a drag orbits the camera instead).
+    [[nodiscard]] bool wasViewportClicked() const noexcept
+    {
+        return m_wasViewportClicked;
+    }
+
     /// @brief Returns whether the Render Graph panel showed its contents last frame (so the graph is worth capturing).
     /// @return True if the panel is open and not a hidden tab.
     [[nodiscard]] bool isRenderGraphPanelVisible() const noexcept
@@ -275,8 +305,14 @@ private:
     /// @brief Viewport image height in framebuffer pixels (`0` while hidden).
     gp::UInt32 m_viewportPixelHeight{ 0u };
 
+    /// @brief Mouse position across the Viewport image, normalized to `[0, 1]` over the image.
+    gp::math::Vector2<gp::Float32> m_viewportMouseUv{ 0.0f, 0.0f };
+
     /// @brief True while the Viewport panel is hovered or being dragged.
     bool m_isViewportMouseOwner{ false };
+
+    /// @brief True on the frame the Viewport image was left-clicked (see `wasViewportClicked()`).
+    bool m_wasViewportClicked{ false };
 
     /// @brief True while the Viewport panel has keyboard focus.
     bool m_isViewportFocused{ false };

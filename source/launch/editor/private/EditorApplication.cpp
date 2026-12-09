@@ -26,9 +26,11 @@
 #include "sandbox/SandboxDemos.hpp"
 #include "scene/components/CameraComponent.hpp"
 #include "scene/components/LightComponents.hpp"
+#include "scene/components/MeshComponents.hpp"
 #include "scene/components/NameComponent.hpp"
 #include "scene/components/TransformComponents.hpp"
 #include "scene/CookedScene.hpp"
+#include "scene/EntityPicker.hpp"
 #include "SceneTextures.hpp"
 #include "vfs/VirtualFileSystem.hpp"
 #include "window/IWindow.hpp"
@@ -129,7 +131,7 @@ bool EditorApplication::onInitialize() noexcept
 
     GP_LOG_INFO(
         LogEditor,
-        "Controls: RMB+Drag look | RMB+WASD/QE fly (Shift boost, Wheel speed) | MMB pan | LMB/Arrows orbit | Wheel zoom | 'F' reset | 'Space' wireframe | 'ESC' exit | 'F1'/'`' console."
+        "Controls: RMB+Drag look | RMB+WASD/QE fly (Shift boost, Wheel speed) | MMB pan | LMB/Arrows orbit | Wheel zoom | LMB click select | 'W'/'E'/'R' gizmo move/rotate/scale (LMB drag a handle) | 'F' reset | 'Space' wireframe | 'ESC' exit | 'F1'/'`' console."
     );
     return true;
 }
@@ -200,8 +202,50 @@ void EditorApplication::onUpdate(const gp::time::FrameTimeStats& timeStats) noex
         GP_LOG_INFO(LogEditor, "[TEMP] Wireframe mode: {}", m_scene.isWireframe ? "ON" : "OFF");
     }
 
+    // W / E / R switch the gizmo as in UE5 and Unity; with RMB held they are fly keys instead.
+    if (!isKeyboardCaptured && !isRightMouseDown)
+    {
+        if (input.wasScancodeJustPressed(gp::hal::input::Scancode::W))
+        {
+            m_gizmo.setMode(GizmoMode::Translate);
+        }
+        else if (input.wasScancodeJustPressed(gp::hal::input::Scancode::E))
+        {
+            m_gizmo.setMode(GizmoMode::Rotate);
+        }
+        else if (input.wasScancodeJustPressed(gp::hal::input::Scancode::R))
+        {
+            m_gizmo.setMode(GizmoMode::Scale);
+        }
+    }
+
+    // Picked against last frame's camera: the image under the mouse. A grabbed handle keeps the mouse from the camera.
+    const gp::hal::input::IMouse& mouse = input.getMouse();
+    const gp::math::Vector2<gp::Float32> mouseUv = m_ui.getViewportMouseUv();
+    const GizmoView gizmoView =
+        GizmoView::fromCamera(m_scene.camera, m_ui.getViewportPixelWidth(), m_ui.getViewportPixelHeight());
+    // Checked before `m_gizmo.update()` ends the drag, so releasing a grabbed handle never re-picks.
+    if (m_ui.wasViewportClicked() && !m_gizmo.isDragging() && m_engine.getResources() != nullptr)
+    {
+        m_ui.setSelectedEntity(
+            pickEntity(m_engine.getScene().getWorld(), *m_engine.getResources(), gizmoView, mouseUv.x, mouseUv.y)
+        );
+    }
+    m_gizmo.update(
+        m_engine.getScene().getWorld(),
+        getGizmoEntity(),
+        gizmoView,
+        mouseUv.x,
+        mouseUv.y,
+        m_ui.isViewportMouseOwner(),
+        mouse.wasButtonJustPressed(gp::hal::input::MouseButton::Left),
+        mouse.isButtonDown(gp::hal::input::MouseButton::Left)
+    );
+
     m_scene.elapsedTime += timeStats.unscaledDeltaTime * m_scene.animationSpeed;
-    m_scene.camera.updateFromInput(input, timeStats.unscaledDeltaTime, !isKeyboardCaptured, !isMouseCaptured);
+    m_scene.camera.updateFromInput(
+        input, timeStats.unscaledDeltaTime, !isKeyboardCaptured, !isMouseCaptured && !m_gizmo.isDragging()
+    );
 
     updateSandboxDemos(*this, timeStats, isKeyboardCaptured);
 }
@@ -236,6 +280,13 @@ void EditorApplication::onRender(const gp::time::FrameTimeStats& timeStats) noex
                                          ? timeStats.unscaledDeltaTime
                                          : (1.0f / 60.0f);
     buildSceneView(clampedDelta);
+}
+
+ecs::Entity EditorApplication::getGizmoEntity() const noexcept
+{
+    // The camera entity sits at the eye, where its own gizmo would fill the view.
+    const ecs::Entity selected = m_ui.getSelectedEntity();
+    return (selected == m_cameraEntity) ? ecs::Entity{} : selected;
 }
 
 void EditorApplication::spawnSandboxEntities() noexcept
@@ -327,6 +378,9 @@ void EditorApplication::buildSceneView(const gp::Float32 deltaSeconds) noexcept
     view.isWireframe = m_scene.isWireframe;
     view.visualization = m_scene.bufferVisualization;
     view.debugInspectTexture = m_scene.debugInspectTexture;
+    const engine::RenderInstanceLink* const selectedInstance =
+        world.get<engine::RenderInstanceLink>(m_ui.getSelectedEntity());
+    view.selectedInstance = (selectedInstance != nullptr) ? selectedInstance->handle : renderer::RenderInstanceHandle{};
     // Both matrices are column-major: column c of the product is `clipFromView * column c of viewFromWorld`.
     for (gp::UInt32 column = 0u; column < 4u; ++column)
     {
@@ -351,12 +405,21 @@ void EditorApplication::onBuildRDG(
     const renderer::SceneTextures* const sceneTextures = builder.getBlackboard().tryGet<renderer::SceneTextures>();
     if (sceneTextures != nullptr)
     {
+        const renderer::DeferredRendererSettings& settings = m_engine.getDeferredRenderer().getRendererSettings();
+        GizmoDraw handles[TransformGizmo::kMaxDraws]{};
+        const gp::UInt32 handleCount = m_gizmo.buildDraws(
+            m_engine.getScene().getWorld(),
+            getGizmoEntity(),
+            GizmoView::fromCamera(m_scene.camera, settings.renderWidth, settings.renderHeight),
+            handles
+        );
         m_overlay.addGizmoPass(
             builder,
             sceneTextures->sceneColor,
             sceneTextures->sceneDepth,
             m_viewProjection,
-            m_engine.getRenderScene().getLights()
+            m_engine.getRenderScene().getLights(),
+            gp::ConstVectorView<GizmoDraw>(handles, handleCount)
         );
     }
 
