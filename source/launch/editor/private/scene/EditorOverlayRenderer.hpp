@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "core/RDGHandle.hpp"
 #include "core/ResourceTypes.hpp"              // IWYU pragma: keep
 #include "CoreMinimal.hpp"                     // IWYU pragma: keep
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
@@ -12,9 +13,8 @@
 #include "pipeline/RasterizerState.hpp"        // IWYU pragma: keep
 #include "pipeline/VertexDeclaration.hpp"      // IWYU pragma: keep
 #include "RDGForward.hpp"
-#include "RDGHandle.hpp"
-#include "resources/Buffer.hpp"    // IWYU pragma: keep
-#include "resources/Texture.hpp"   // IWYU pragma: keep
+#include "resources/Buffer.hpp"                // IWYU pragma: keep
+#include "resources/Texture.hpp"               // IWYU pragma: keep
 #include "RHIPixelFormat.hpp"
 #include "scene/GpuLight.hpp"
 

@@ -7,8 +7,8 @@
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "containers/strings/Name.hpp"
 #include "CoreMinimal.hpp"
+#include "debug/RDGGraphSnapshot.hpp"
 #include "RDGForward.hpp"
-#include "RDGGraphSnapshot.hpp"
 
 namespace gp::editor
 {

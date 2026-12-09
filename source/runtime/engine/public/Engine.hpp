@@ -5,11 +5,11 @@
 #pragma once
 
 #include "assets/RenderAssetBridge.hpp"
+#include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"
 #include "DeferredRenderer.hpp"
 #include "EngineForward.hpp"
 #include "memory/pointers/UniquePtr.hpp"
-#include "RDGHandle.hpp"
 #include "resources/GpuResourceManager.hpp"
 #include "scene/RenderScene.hpp"
 #include "scene/RenderView.hpp"
