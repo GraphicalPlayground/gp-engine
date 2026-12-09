@@ -290,6 +290,7 @@
       "camera": "review",
       "clangd": "assembly",
       "builder": "tools",
+      "restir": "claude",
       "compiler": "assembly",
       "execution": "powershell",
       "support": "layout",
