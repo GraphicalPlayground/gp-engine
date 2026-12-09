@@ -4,7 +4,8 @@
 
 /// @file DebugOutputPasses.cpp
 /// @brief Output stage: exactly one fullscreen pass writes the frame's output target. It is `DebugTextureInspect` when
-///        an RDG texture is picked, `BufferVisualization` when a debug view is on, and `Tonemap` otherwise.
+///        an RDG texture is picked, `BufferVisualization` when a debug view is on, and `Tonemap` otherwise; after
+///        `Tonemap`, `SelectionMaskResolve` + `SelectionOutline` draw the editor selection's outline over it.
 /// @details Runs last because it reads every other contract (and may inspect any texture by name). The target is
 ///          `SceneViewOutput::colorTarget`, else the backbuffer, else (headless) a transient `SceneColorLDR` kept alive
 ///          with `NeverCull`. It completes `SceneTextures::sceneColor` for callbacks registered after the renderer.
@@ -13,12 +14,17 @@
 #include "core/ClearValueBinding.hpp"
 #include "DeferredRendererInternal.hpp"
 #include "RDGBuilder.hpp"
+#include "RDGHost.hpp"
+#include "RDGResourcePool.hpp"
 #include "RDGResourceResolver.hpp"
 #include "resources/GeometryPagePool.hpp"
 #include "resources/GeometryPool.hpp"
+#include "scene/GpuScene.hpp"
+#include "scene/RenderScene.hpp"
 #include "shaders/PixelShader.hpp"
 #include "shaders/ShaderParameters.hpp"
 #include "VisibilityBuffer.hpp"
+#include <cmath>
 #include <cstring>
 
 namespace gp::renderer::deferred
@@ -86,6 +92,73 @@ struct TonemapPassData
     gp::UInt32 outputWidth{ 0u };
     gp::UInt32 outputHeight{ 0u };
 };
+
+/// @brief `$Globals` of `SelectionOutline.hlsl`.
+struct SelectionOutlineGlobals
+{
+    gp::Float32 color[4];
+    gp::Float32 params[4];
+    gp::UInt32 selection[4];
+};
+
+/// @brief Pass data of the selection mask resolve and selection outline passes (`SelectionOutline.hlsl`).
+struct SelectionOutlinePassData
+{
+    PassResources resources{};
+    PipelineHandle pipeline{};
+    ShaderAssetHandle pixelShader{};
+    gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
+    RDGTextureHandle visibilityBuffer{};
+    RDGSRVHandle visibleClusters{};
+    RDGTextureHandle velocity{};
+    RDGTextureHandle selectionMask{};
+    SelectionOutlineGlobals globals{};
+    gp::UInt32 outputWidth{ 0u };
+    gp::UInt32 outputHeight{ 0u };
+};
+
+/// @brief Weight of the current frame in the temporal selection mask (TAA's own blend factor).
+constexpr gp::Float32 kSelectionMaskBlend = 0.1f;
+
+/// @brief Records one fullscreen `SelectionOutline.hlsl` draw (resolve or outline: unused bindings stay null).
+/// @param[in] ctx Pass execution context.
+/// @param[in] passData Pass snapshot.
+void recordSelectionOutlineDraw(const RDGPassExecutionContext& ctx, const SelectionOutlinePassData& passData) noexcept
+{
+    gp::rhi::pipeline::GraphicsPipelineState* const pipeline =
+        passData.resources.pipelines->resolveGraphicsPipeline(passData.pipeline);
+    gp::rhi::shader::PixelShader* const pixelShader =
+        passData.resources.shaders->getShaderAs<gp::rhi::shader::PixelShader>(passData.pixelShader);
+    if (pipeline == nullptr || pixelShader == nullptr)
+    {
+        return;
+    }
+
+    ctx.cmdList.setViewport(
+        0.0f,
+        0.0f,
+        0.0f,
+        static_cast<gp::Float32>(passData.outputWidth),
+        static_cast<gp::Float32>(passData.outputHeight),
+        1.0f
+    );
+    ctx.cmdList.setGraphicsPipelineState(pipeline, 0u, true);
+    gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
+    params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.globals)), &passData.globals);
+    params.setShaderTexture(1u, ctx.resources.getTexture(passData.selectionMask));
+    params.setShaderSampler(2u, passData.linearClampSampler);
+    if (passData.visibilityBuffer.isValid())
+    {
+        params.setShaderTexture(3u, ctx.resources.getTexture(passData.visibilityBuffer));
+        params.setShaderResourceViewParameter(4u, ctx.resources.getSRV(passData.visibleClusters));
+        params.setShaderTexture(5u, ctx.resources.getTexture(passData.velocity));
+    }
+    ctx.cmdList.setBatchedShaderParameters(pixelShader, params);
+    ctx.cmdList.drawPrimitive(0u, 1u, 1u);
+}
+
+/// @brief Display-referred (sRGB-encoded) selection outline color: Unreal Editor's amber-yellow.
+constexpr gp::Float32 kSelectionOutlineColor[3] = { 1.0f, 0.75f, 0.05f };
 
 /// @brief Pass data of the live RDG texture inspector pass.
 struct DebugInspectPassData
@@ -548,6 +621,162 @@ void DeferredRenderer::addOutputPasses(
             params.setShaderResourceViewParameter(4u, ctx.resources.getSRV(passData.exposure));
             ctx.cmdList.setBatchedShaderParameters(pixelShader, params);
             ctx.cmdList.drawPrimitive(0u, 1u, 1u);
+        }
+        ));
+    }
+
+    // Editor selection outline over the lit image (debug views remap the screen, so they get none).
+    gp::UInt32 selectionFirstDraw = 0u;
+    gp::UInt32 selectionDrawCount = 0u;
+    const bool hasSelection =
+        canShade && view->selectedInstance.isValid() && view->scene != nullptr && view->gpuScene != nullptr &&
+        view->gpuScene->findDrawRange(
+            view->scene->findInstanceIndex(view->selectedInstance), selectionFirstDraw, selectionDrawCount
+        ) &&
+        selectionDrawCount > 0u;
+    const bool drawsSelectionOutline =
+        hasSelection && writesEveryPixel && !isInspectingTexture && !isVisualizing &&
+        settings.shaders.selectionOutlinePS.isValid() && settings.shaders.selectionMaskResolvePS.isValid() &&
+        visibilityBuffer.isValid() && culling.visibleClusters.isValid() && velocityBuffer.isValid();
+
+    // Rotate the selection mask history like TAA's; drop it on resize, and when nothing is outlined, so a later
+    // selection never blends in a stale mask.
+    RDGTextureHandle selectionHistoryPrev{};
+    if (renderer.m_host != nullptr)
+    {
+        gp::rdg::RDGResourcePool& pool = renderer.m_host->getResourcePool();
+        if (renderer.m_pendingSelectionHistory.isValid())
+        {
+            if (renderer.m_selectionHistory.isValid() &&
+                renderer.m_selectionHistory != renderer.m_pendingSelectionHistory)
+            {
+                static_cast<void>(pool.releaseExtractedTexture(renderer.m_selectionHistory));
+            }
+            renderer.m_selectionHistory = renderer.m_pendingSelectionHistory;
+            renderer.m_pendingSelectionHistory = gp::rdg::RDGPooledTextureHandle{};
+        }
+        if (renderer.m_selectionHistory.isValid() &&
+            (!drawsSelectionOutline || renderer.m_selectionHistoryWidth != width ||
+             renderer.m_selectionHistoryHeight != height))
+        {
+            static_cast<void>(pool.releaseExtractedTexture(renderer.m_selectionHistory));
+            renderer.m_selectionHistory = gp::rdg::RDGPooledTextureHandle{};
+        }
+        if (drawsSelectionOutline && renderer.m_selectionHistory.isValid())
+        {
+            gp::rhi::resource::Texture* const prevTexture =
+                renderer.m_host->getResourcePool().resolveTexture(renderer.m_selectionHistory);
+            if (prevTexture != nullptr)
+            {
+                selectionHistoryPrev = builder.importExternalTexture(
+                    "SelectionMaskPrev", prevTexture, ResourceAccess::SRVGraphicsPixel, ResourceAccess::SRVGraphicsPixel
+                );
+            }
+        }
+    }
+
+    if (drawsSelectionOutline)
+    {
+        const RDGTextureHandle selectionMask = builder.createTexture(
+            "SelectionMask",
+            makeTargetDesc("SelectionMask", width, height, gp::rhi::PixelFormat::R8_UNorm, kRenderTarget)
+        );
+        renderer.m_selectionHistoryWidth = width;
+        renderer.m_selectionHistoryHeight = height;
+        builder.queueTextureExtraction(
+            selectionMask, &renderer.m_pendingSelectionHistory, ResourceAccess::SRVGraphicsPixel
+        );
+        const bool hasHistory = selectionHistoryPrev.isValid();
+
+        SelectionOutlinePassData resolveData{};
+        resolveData.resources = passResources;
+        resolveData.pipeline = renderer.findOrRegisterOutputPipeline(
+            gp::rhi::PixelFormat::R8_UNorm, kRenderTarget, settings.shaders.selectionMaskResolvePS
+        );
+        resolveData.pixelShader = settings.shaders.selectionMaskResolvePS;
+        resolveData.linearClampSampler = renderer.m_clampLinearSampler.get();
+        resolveData.outputWidth = width;
+        resolveData.outputHeight = height;
+        resolveData.globals.params[0] = 1.0f;
+        resolveData.globals.params[1] = 1.0f;
+        resolveData.globals.params[2] = hasHistory ? 1.0f : 0.0f;
+        resolveData.globals.params[3] = kSelectionMaskBlend;
+        resolveData.globals.selection[0] = selectionFirstDraw;
+        resolveData.globals.selection[1] = selectionDrawCount;
+        resolveData.globals.selection[2] = width;
+        resolveData.globals.selection[3] = height;
+
+        static_cast<void>(builder.addPass<SelectionOutlinePassData>(
+            "SelectionMaskResolve",
+            RDGPassFlags::Raster,
+            [visibilityBuffer, velocityBuffer, selectionHistoryPrev, hasHistory, selectionMask, &culling, &resolveData](
+                RDGPassBuilder& passBuilder, SelectionOutlinePassData& passData
+            ) -> void
+        {
+            passData = resolveData;
+            static_cast<void>(passBuilder.readTexture(visibilityBuffer, ResourceAccess::SRVGraphicsPixel));
+            passData.visibilityBuffer = visibilityBuffer;
+            static_cast<void>(passBuilder.readBuffer(culling.visibleClusters, ResourceAccess::SRVGraphicsPixel));
+            passData.visibleClusters = passBuilder.createSRV(
+                culling.visibleClusters,
+                makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
+            );
+            static_cast<void>(passBuilder.readTexture(velocityBuffer, ResourceAccess::SRVGraphicsPixel));
+            passData.velocity = velocityBuffer;
+            // Without a history the shader never samples it: velocity just keeps the descriptor valid.
+            if (hasHistory)
+            {
+                static_cast<void>(passBuilder.readTexture(selectionHistoryPrev, ResourceAccess::SRVGraphicsPixel));
+            }
+            passData.selectionMask = hasHistory ? selectionHistoryPrev : velocityBuffer;
+            static_cast<void>(passBuilder.writeRenderTarget(
+                0u, selectionMask, RenderTargetLoadAction::NoAction, RenderTargetStoreAction::Store
+            ));
+        },
+            [](const RDGPassExecutionContext& ctx, const SelectionOutlinePassData& passData) -> void
+        {
+            recordSelectionOutlineDraw(ctx, passData);
+        }
+        ));
+
+        SelectionOutlinePassData outlineData{};
+        outlineData.resources = passResources;
+        outlineData.pipeline = renderer.findOrRegisterOutputPipeline(
+            outputNode->desc.format, outputNode->desc.flags, settings.shaders.selectionOutlinePS
+        );
+        outlineData.pixelShader = settings.shaders.selectionOutlinePS;
+        outlineData.linearClampSampler = renderer.m_clampLinearSampler.get();
+        outlineData.outputWidth = tonemapData.outputWidth;
+        outlineData.outputHeight = tonemapData.outputHeight;
+        // An sRGB target encodes on write: hand it the linear value of the display color.
+        const bool isSRGBTarget = tonemapData.globals.params[3] < 0.5f;
+        for (gp::UInt32 channel = 0u; channel < 3u; ++channel)
+        {
+            const gp::Float32 encoded = kSelectionOutlineColor[channel];
+            outlineData.globals.color[channel] = isSRGBTarget ? std::pow(encoded, 2.2f) : encoded;
+        }
+        outlineData.globals.color[3] = 1.0f;
+        outlineData.globals.params[0] = tonemapData.globals.params[0];
+        outlineData.globals.params[1] = tonemapData.globals.params[1];
+        outlineData.globals.selection[2] = width;
+        outlineData.globals.selection[3] = height;
+
+        static_cast<void>(builder.addPass<SelectionOutlinePassData>(
+            "SelectionOutline",
+            RDGPassFlags::Raster,
+            [selectionMask, output, &outlineData](RDGPassBuilder& passBuilder, SelectionOutlinePassData& passData)
+                -> void
+        {
+            passData = outlineData;
+            static_cast<void>(passBuilder.readTexture(selectionMask, ResourceAccess::SRVGraphicsPixel));
+            passData.selectionMask = selectionMask;
+            static_cast<void>(
+                passBuilder.writeRenderTarget(0u, output, RenderTargetLoadAction::Load, RenderTargetStoreAction::Store)
+            );
+        },
+            [](const RDGPassExecutionContext& ctx, const SelectionOutlinePassData& passData) -> void
+        {
+            recordSelectionOutlineDraw(ctx, passData);
         }
         ));
     }
