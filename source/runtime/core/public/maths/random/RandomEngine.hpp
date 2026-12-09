@@ -67,7 +67,7 @@ public:
 
     /// @brief Seeds the generator deterministically from an ASCII/UTF-8 label (such as a subsystem or biome name).
     /// @details Hashes @p label using `gp::hashing::Fnv1a64` and mixes @p salt into the stream identifier, following
-    ///          the string-seeded stream pattern used in Ubisoft Anvil and Guerrilla Decima.
+    ///          the string-seeded stream pattern common in procedural world generation.
     /// @tparam InStrT String-like type satisfying `gp::hashing::concepts::IsCharacterSequence`.
     /// @param[in] label Descriptive stream identifier string.
     /// @param[in] salt Optional 64-bit numeric salt (defaults to `0ULL`).

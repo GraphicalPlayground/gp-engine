@@ -26,7 +26,7 @@ namespace gp
 
 /// @brief Handle-stable sparse hash map backed by a contiguous slot pool, `BitWord` occupancy mask, and zero-tombstone
 ///        bucket chaining (ADR-0062).
-/// @details Modeled after Unreal Engine 5's `TMap` / `TSparseArray`. Erasing an entry unlinks it from its hash bucket
+/// @details Sparse-array map design. Erasing an entry unlinks it from its hash bucket
 ///          in O(1) without leaving tombstones or moving any other element, keeping `MapSlotId` handles valid across
 ///          insertions, rehashes, and erasures until explicit `compact()` or `compactStable()`.
 /// @tparam InKeyType Map key type.
@@ -372,14 +372,14 @@ public:
         return res.first.value();
     }
 
-    /// @brief Unreal-style `findOrAdd`.
+    /// @brief Returns the value for @p key, default-inserting it when absent.
     [[nodiscard]] MappedType& findOrAdd(const InKeyType& key) noexcept
         requires gp::concepts::IsDefaultConstructible<InValueType>
     {
         return (*this)[key];
     }
 
-    /// @brief Unreal-style `findOrAdd` with explicit fallback value.
+    /// @brief Returns the value for the key, inserting the explicit fallback value when absent.
     template <typename InValArg>
     requires gp::concepts::IsConstructibleWith<InValueType, InValArg&&>
     [[nodiscard]] MappedType& findOrAdd(const InKeyType& key, InValArg&& defaultValue) noexcept

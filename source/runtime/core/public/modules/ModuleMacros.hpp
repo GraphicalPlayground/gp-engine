@@ -31,7 +31,7 @@
     GP_IMPLEMENT_DYNAMIC_MODULE_ENTRY_POINTS_NAMED(ModuleClass, nullptr)
 
 /// @brief Registers a statically linked module class into the `.bss` intrusive module list ([ADR-0061]).
-/// @note Uses `__COUNTER__` so Unity Builds merging multiple module translation units never suffer symbol collisions.
+/// @note Uses `__COUNTER__` so jumbo builds merging multiple module translation units never suffer symbol collisions.
 /// @param ModuleClass Concrete `gp::modules::IModule` subclass to instantiate when loaded.
 /// @param ModuleNameLiteral String literal naming the module (e.g., `"rhi/null"` or `"audio/openal"`).
 #define GP_REGISTER_STATIC_MODULE(ModuleClass, ModuleNameLiteral)                                                      \

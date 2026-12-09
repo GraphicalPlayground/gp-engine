@@ -21,9 +21,8 @@ namespace gp::thread
 /// @brief One bounded lock-free task queue per named thread, drained only by the thread that owns that role.
 /// @details This covers the work that must happen on a specific thread and cannot go to the job system: graphics API
 ///          calls bound to the RHI thread, render-resource updates owned by the render thread, and gameplay callbacks
-///          that must land on the game thread. Unreal Engine exposes the same idea through
-///          `FTaskGraphInterface::QueueTask(..., ENamedThreads::RenderThread)` and
-///          `ProcessThreadUntilIdle(ENamedThreads::GameThread)`.
+///          that must land on the game thread. Task-graph schedulers usually expose the same idea as "queue a task
+///          on named thread X" plus "pump thread X until idle".
 ///
 ///          Design:
 ///          - Producers on any thread call `dispatch()`. Each queue is an `MPMCRingQueue<NamedThreadTask>`

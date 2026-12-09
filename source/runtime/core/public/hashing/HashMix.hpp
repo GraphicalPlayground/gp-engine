@@ -123,7 +123,7 @@ GP_FORCEINLINE_HINT constexpr void
 }
 
 /// @brief Reduces two 64-bit words into a single 64-bit hash using CityHash `Hash128to64`.
-/// @details Identical to the mixing kernel used by Unreal Engine 5 `HashCombine` and Abseil. Provides full 64-bit
+/// @details Identical to the mixing kernel used by CityHash and Abseil. Provides full 64-bit
 ///          avalanche in three 64-bit multiplies without the low-bit weakness of simple golden-ratio XOR-shift.
 /// @param[in] low First 64-bit word.
 /// @param[in] high Second 64-bit word.

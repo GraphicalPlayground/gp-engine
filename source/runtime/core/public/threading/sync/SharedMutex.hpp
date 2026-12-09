@@ -17,7 +17,7 @@ namespace gp::thread
 
 /// @brief 8-byte writer-preferring reader-writer lock (`gp::thread::SharedMutex`) backed by inline atomic fast paths
 ///        and dual-channel futex parking ([ADR-0058]).
-/// @details Modeled after Unreal Engine 5's `UE::FSharedMutex` and Decima's RWLock architecture:
+/// @details Compact futex-parked reader-writer lock design:
 ///          - **8-Byte Compact Layout:** Consists of two 32-bit atomic words:
 ///            1. `m_state`: Packs `kSharedMutexWriterLockedBit` (`bit 31`), `kSharedMutexWriterWaitingBit` (`bit 30`),
 ///               `kSharedMutexReaderWaitingBit` (`bit 29`), and a 29-bit active shared reader count (`bits [0..28]`,

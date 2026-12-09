@@ -23,7 +23,7 @@ namespace gp
 {
 
 /// @brief Dynamically sized, allocator-aware bit array packed into 64-bit words.
-/// @details Modeled after Unreal's `TBitArray` and Decima / Anvil sparse occupancy masks. Storage occupies 24 bytes
+/// @details Modeled after engine sparse occupancy masks. Storage occupies 24 bytes
 ///          for stateless allocators via `GP_NO_UNIQUE_ADDRESS`, grows through the bound `gp::concepts::IsAllocator`
 ///          using amortized slack calculation, and packs 512 bits per 64-byte cache line. Unused padding bits in the
 ///          final active word stay strictly zeroed so word-wide `popcnt`, comparisons, scans, and hashing stay

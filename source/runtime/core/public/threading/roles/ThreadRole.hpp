@@ -19,8 +19,8 @@ namespace gp::thread
 ///            AND, with no shared cache line touched, so asserts can call it on hot paths.
 ///          - A table of `kNamedThreadCount` atomic owner ids. Attaching a named thread is a compare-and-swap from
 ///            `kUnclaimedThreadId` to the caller's OS thread id, which is how exclusivity is enforced across threads.
-///          Unreal Engine answers the same questions by comparing the current thread id with globals such as
-///          `GGameThreadId` (`IsInGameThread()` in `CoreGlobals.h`). A role mask costs the same single load but also
+///          A common alternative compares the current thread id with one
+///          global id per named thread. A role mask costs the same single load but also
 ///          lets one thread hold several roles and lets job workers borrow `ParallelRender` for a scope, which a bare
 ///          id comparison cannot express.
 /// @note Roles belong to the OS thread, not to a fiber. A job that pushes `ParallelRender` must pop it before it

@@ -49,9 +49,9 @@ TEST(CharTraitsTests, LengthAndElementComparison)
 {
     static_assert(Traits::length(nullptr) == 0u);
     static_assert(Traits::length("") == 0u);
-    static_assert(Traits::length("Frostbite") == 9u);
-    static_assert(WTraits::length(L"Decima") == 6u);
-    static_assert(U16Traits::length(u"Anvil") == 5u);
+    static_assert(Traits::length("Raytracer") == 9u);
+    static_assert(WTraits::length(L"Raster") == 6u);
+    static_assert(U16Traits::length(u"Pixel") == 5u);
     static_assert(U32Traits::length(U"idTech") == 6u);
 
     EXPECT_TRUE(Traits::eq('a', 'a'));

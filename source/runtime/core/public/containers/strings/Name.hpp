@@ -52,7 +52,7 @@ public:
     /// @return Reference to the global `NamePool`.
     [[nodiscard]] static NamePool& instance() noexcept;
 
-    /// @brief Splits an input identifier into its base string and optional Unreal-style `_N` instance suffix.
+    /// @brief Splits an input identifier into its base string and optional `_N` instance suffix.
     /// @details A trailing `_N` is treated as a split numeric suffix if and only if:
     ///          1. There is at least one character before `'_'` (e.g., `"_0"` is kept as a literal base string).
     ///          2. The characters following `'_'` form a canonical non-negative decimal `gp::Int32` with no leading
@@ -218,7 +218,7 @@ private:
 };
 
 /// @brief 8-byte, trivially copyable, $O(1)$-comparable interned string identifier (ADR-0047).
-/// @details Combines a 32-bit `NameEntryId` handle into `gp::NamePool` with a 32-bit Unreal-style split numeric
+/// @details Combines a 32-bit `NameEntryId` handle into `gp::NamePool` with a 32-bit split numeric
 ///          instance suffix (`m_number`). Equality (`==`, `!=`) and fast table ordering (`<=>`) execute in a single
 ///          64-bit register comparison without dereferencing character memory.
 class GP_CORE_API Name

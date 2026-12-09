@@ -150,7 +150,7 @@ public:
 
 /// @brief CIE 1931 RGB Color Space defined by 3 primary chromaticities, a reference white point, and cached `4x4`
 ///        RGB <-> XYZ conversion matrices.
-/// @details Mirrors Unreal Engine's `UE::Color::FColorSpace`. Maintains a global working color space (defaulting to
+/// @details Maintains a global working color space (defaulting to
 ///          `sRGB`) queried by `LinearColor::getLuminance()`.
 class GP_CORE_API ColorSpace final
 {
@@ -310,7 +310,6 @@ private:
 
 /// @brief Precomputed `4x4` linear RGB transformation between two `ColorSpace` instances with optional chromatic
 ///        adaptation (Bradford, CAT02, or XYZ scaling).
-/// @details Mirrors Unreal Engine's `UE::Color::FColorSpaceTransform`.
 class GP_CORE_API ColorSpaceTransform final
 {
 public:

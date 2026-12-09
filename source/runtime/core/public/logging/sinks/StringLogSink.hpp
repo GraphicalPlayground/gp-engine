@@ -17,7 +17,7 @@ namespace gp::log
 {
 
 /// @brief Zero-allocation in-memory text sink capturing formatted log lines into a contiguous buffer.
-/// @details Analogous to Unreal's `FStringOutputDevice`, without dynamic memory allocation. Lines accumulate up to
+/// @details String output device without dynamic memory allocation. Lines accumulate up to
 ///          `kCapacity` bytes in an inline fixed buffer. Once full, `isTruncated()` flips to `true` and extra writes
 ///          append only as many characters as fit cleanly, keeping a trailing null terminator.
 class GP_CORE_API StringLogSink final : public ILogSink

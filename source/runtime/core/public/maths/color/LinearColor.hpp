@@ -21,7 +21,7 @@ namespace gp::math
 {
 
 /// @brief A linear, 32-bit floating-point per-component RGBA color (`16 bytes`).
-/// @details Mirrors Unreal Engine's `FLinearColor`. Designed for linear-light shading, HDR rendering, color-space
+/// @details Designed for linear-light shading, HDR rendering, color-space
 ///          transformations, HSV interpolation, and black-body temperature conversions.
 struct LinearColor final
 {
@@ -577,7 +577,7 @@ public:
     /// @return sRGB-encoded 8-bit `Color`.
     [[nodiscard]] GP_CORE_API Color toColorSRGB() const noexcept;
 
-    /// @brief Alias for `toColorSRGB()` preserving Unreal `ToFColorSRGB()` naming familiarity.
+    /// @brief Alias for `toColorSRGB()`.
     /// @return sRGB-encoded 8-bit `Color`.
     [[nodiscard]] GP_FORCEINLINE_HINT Color toFColorSRGB() const noexcept
     {
@@ -592,7 +592,7 @@ public:
         return srgb ? toColorSRGB() : quantizeRound();
     }
 
-    /// @brief Alias for `toColor(srgb)` preserving Unreal `ToFColor()` naming familiarity.
+    /// @brief Alias for `toColor(srgb)`.
     /// @param[in] srgb When `true`, applies sRGB OETF; when `false`, uses `quantizeRound()`.
     /// @return 8-bit `Color`.
     [[nodiscard]] GP_FORCEINLINE_HINT Color toFColor(const bool srgb) const noexcept

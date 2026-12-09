@@ -25,7 +25,7 @@
 namespace gp::hashing
 {
 
-/// @brief Fixed-size compile-time and runtime string hash handle modeled after Ubisoft Anvil StringIDs.
+/// @brief Fixed-size compile-time and runtime string hash handle (a "string ID").
 /// @details Occupies only the underlying digest size (`4` bytes for 32-bit, `8` bytes for 64-bit, `16` bytes for
 ///          128-bit) and is trivially copyable. Empty strings map to `kEmptyHash` (`0`) so default-constructed values
 ///          act as an invalid sentinel. Integer-backed variants convert implicitly to `DigestType` for `switch`
@@ -168,7 +168,7 @@ private:
     DigestType m_hash{ kEmptyHash };
 };
 
-/// @brief Non-owning `StringView` paired with its precomputed `constexpr` digest (Decima/LLVM `CachedHashStringRef`).
+/// @brief Non-owning `StringView` paired with its precomputed `constexpr` digest (LLVM `CachedHashStringRef`).
 /// @details Equality checks compare the cached integer digest in one instruction before inspecting characters, skipping
 ///          99.9%+ of string mismatches without dereferencing string memory while still verifying exact character
 ///          equality on matching hashes so collisions never produce false positives.

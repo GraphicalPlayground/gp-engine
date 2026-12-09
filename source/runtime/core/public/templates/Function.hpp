@@ -81,7 +81,7 @@ template <typename InRet, typename... InArgs, gp::USize InInlineSize>
 struct IsFunction<Function<InRet(InArgs...), InInlineSize>> final : std::true_type
 {};
 
-/// @brief Shared SBO + heap-spillover polymorphic callable storage core modeled on `UE::Core::Private::Function`.
+/// @brief Shared SBO + heap-spillover polymorphic callable storage core.
 /// @details Deconstructive Architecture Notes:
 ///          1. **Zero-Branch Hot-Path Dispatch:** `m_callablePtr` always caches the active payload address (`m_storage`
 ///             when stored inline, or the allocated heap block when spilled). Invoking `operator()` or `execute()`
@@ -544,7 +544,7 @@ protected:
 
 }   // namespace detail
 
-/// @brief Non-owning, 16-byte lightweight callable reference modeled after `UE::TFunctionRef<InRet(InArgs...)>`.
+/// @brief Non-owning, 16-byte lightweight callable reference (`FunctionRef<InRet(InArgs...)>`).
 /// @details `FunctionRef` never allocates memory and never copies the referenced callable. It stores a non-null pointer
 ///          to an external callable alongside a static thunk function pointer.
 /// @note Because `FunctionRef` does not own its target, it must only be used for synchronous function parameters (such
@@ -559,8 +559,7 @@ private:
     using InvokeFn = InRet (*)(void*, InArgs...);
 
 public:
-    /// @brief Default construction is deleted because `FunctionRef` is a non-nullable reference wrapper (like
-    ///        `UE::TFunctionRef`).
+    /// @brief Default construction is deleted because `FunctionRef` is a non-nullable reference wrapper.
     FunctionRef() = delete;
     FunctionRef(gp::NullPtrT) = delete;
 
@@ -658,7 +657,7 @@ private:
     InvokeFn m_invoke{ nullptr };
 };
 
-/// @brief Move-only owning polymorphic callable wrapper modeled after `UE::TUniqueFunction<InRet(InArgs...)>`.
+/// @brief Move-only owning polymorphic callable wrapper (`UniqueFunction<InRet(InArgs...)>`).
 /// @details Supports move-only captures (such as `gp::UniquePtr<T>`) alongside regular lambdas, functors, member
 ///          bindings, and function pointers. Closures up to `InInlineStorageSize` bytes (default 32 bytes) live inside
 ///          the inline SBO buffer with zero heap allocations; larger closures spill over to
@@ -892,7 +891,7 @@ public:
         Base::bindCallable(std::forward<InCallableT>(callable));
     }
 
-    /// @brief Resets this `UniqueFunction` to the unbound state (alias for `unbind()` matching `UE::TUniqueFunction`).
+    /// @brief Resets this `UniqueFunction` to the unbound state (alias for `unbind()`).
     void reset() noexcept
     {
         this->unbind();
@@ -913,8 +912,7 @@ public:
     }
 
     /// @brief Invokes the bound callable unconditionally.
-    /// @note Triggers `GP_ASSERT` if called on an unbound `UniqueFunction` (matching
-    ///       `UE::TUniqueFunction::operator()`).
+    /// @note Triggers `GP_ASSERT` if called on an unbound `UniqueFunction`.
     /// @param[in] args Arguments forwarded to the target callable.
     /// @return Return value produced by the callable.
     InRet execute(InArgs... args) const
@@ -959,7 +957,7 @@ public:
     }
 };
 
-/// @brief Copyable and movable owning polymorphic callable wrapper modeled after `UE::TFunction<InRet(InArgs...)>`.
+/// @brief Copyable and movable owning polymorphic callable wrapper (`Function<InRet(InArgs...)>`).
 /// @details Unlike `gp::Delegate` (which rejects closures larger than 32 bytes at compile time), `gp::Function`
 ///          stores closures up to `InInlineStorageSize` bytes (default 32 bytes) inside its embedded SBO buffer with
 ///          zero heap allocations and seamlessly spills larger or over-aligned closures to `gp::memory::HeapAllocator`.
@@ -1204,7 +1202,7 @@ public:
         Base::bindCallable(std::forward<InCallableT>(callable));
     }
 
-    /// @brief Resets this `Function` to the unbound state (alias for `unbind()` matching `UE::TFunction::Reset()`).
+    /// @brief Resets this `Function` to the unbound state (alias for `unbind()`).
     void reset() noexcept
     {
         this->unbind();
@@ -1225,7 +1223,7 @@ public:
     }
 
     /// @brief Invokes the bound callable unconditionally.
-    /// @note Triggers `GP_ASSERT` if called on an unbound `Function` (matching `UE::TFunction::operator()`).
+    /// @note Triggers `GP_ASSERT` if called on an unbound `Function`.
     /// @param[in] args Arguments forwarded to the target callable.
     /// @return Return value produced by the callable.
     InRet execute(InArgs... args) const

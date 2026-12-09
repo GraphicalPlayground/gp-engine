@@ -25,7 +25,7 @@ namespace gp
 {
 
 /// @brief Dense-array hash map with zero-hole random-access iteration and O(1) tail-swap erasure (ADR-0062).
-/// @details Inspired by id Tech's `idHashIndex`, Bitsquid's decoupled hash arrays, and UE5's `TCompactSet`.
+/// @details Inspired by decoupled hash-index arrays (as in Bitsquid's data-oriented containers).
 ///          Stores active `Pair<const Key, Value>` entries contiguously in `[0 .. size() - 1]` and indexes them
 ///          through a lightweight 5-byte/slot SwissTable index table, keeping iteration at 100% cache-line efficiency
 ///          even after heavy erasures or with large mapped payloads.
@@ -346,14 +346,14 @@ public:
         return res.first.value();
     }
 
-    /// @brief Unreal-style `findOrAdd`.
+    /// @brief Returns the value for @p key, default-inserting it when absent.
     [[nodiscard]] MappedType& findOrAdd(const InKeyType& key) noexcept
         requires gp::concepts::IsDefaultConstructible<InValueType>
     {
         return (*this)[key];
     }
 
-    /// @brief Unreal-style `findOrAdd` with explicit fallback value.
+    /// @brief Returns the value for the key, inserting the explicit fallback value when absent.
     template <typename InValArg>
     requires gp::concepts::IsConstructibleWith<InValueType, InValArg&&>
     [[nodiscard]] MappedType& findOrAdd(const InKeyType& key, InValArg&& defaultValue) noexcept

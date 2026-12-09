@@ -17,7 +17,7 @@ namespace gp::thread
 
 /// @brief 4-byte, `constexpr`-constructible one-time initialization flag (`gp::thread::OnceFlag`) ([ADR-0058]).
 /// @details Uses a 4-state atomic + futex protocol (`NotStarted = 0`, `Running = 1`, `RunningWithWaiters = 2`,
-///          `Completed = 3`) modeled after Ulrich Drepper's futex `pthread_once` and Unreal Engine's low-level
+///          `Completed = 3`) modeled after Ulrich Drepper's futex `pthread_once` and production engines' low-level
 ///          initialization guards:
 ///          - **Single-Load Fast Path:** Once initialized, `isCompleted()` / `callOnce()` executes a single inline
 ///            `Acquire` load (`m_state.load(Acquire) == Completed`) with zero atomic RMW instructions and zero

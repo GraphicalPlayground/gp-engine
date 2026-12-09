@@ -11,7 +11,7 @@ namespace gp::container
 {
 
 /// @brief Controls whether string comparisons, searches, and hashes distinguish between uppercase and lowercase ASCII.
-/// @details Modeled after Unreal Engine's `ESearchCase::Type`. `CaseSensitive` compares exact character code units,
+/// @details `CaseSensitive` compares exact character code units,
 ///          whereas `IgnoreCase` folds ASCII `'A'`..`'Z'` to `'a'`..`'z'` without consulting OS locales.
 enum class SearchCase : gp::UInt8
 {
@@ -23,7 +23,6 @@ enum class SearchCase : gp::UInt8
 };
 
 /// @brief Controls the scan direction of string search and replacement operations.
-/// @details Modeled after Unreal Engine's `ESearchDir::Type`.
 enum class SearchDir : gp::UInt8
 {
     /// @brief Scans forward from the beginning of the string toward the end.
@@ -42,7 +41,7 @@ enum class StringSplitOptions : gp::UInt8
     /// @brief Omits empty tokens (after optional whitespace trimming).
     SkipEmpty = 0x01u,
 
-    /// @brief Alias for `SkipEmpty` (Unreal Engine `ParseIntoArray` terminology).
+    /// @brief Alias for `SkipEmpty` ("cull empty" split terminology).
     CullEmpty = SkipEmpty,
 
     /// @brief Trims leading and trailing ASCII whitespace from each token before emission.

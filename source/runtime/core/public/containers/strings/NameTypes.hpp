@@ -31,7 +31,7 @@ inline constexpr NameEntryId kNameNoneId = 0u;
 inline constexpr NameEntryId kNameValidIdBit = 0x80000000u;
 
 /// @brief Sentinel internal number stored in `gp::Name` when no `_N` numeric suffix is present.
-/// @details Following Unreal Engine's `NAME_NO_NUMBER_INTERNAL` convention, `0` indicates no suffix, while positive
+/// @details `0` indicates no suffix, while positive
 ///          values store `externalNumber + 1` (so `"Enemy_0"` stores `1`, and `"Enemy_42"` stores `43`).
 inline constexpr gp::Int32 kNameNoNumber = 0;
 
