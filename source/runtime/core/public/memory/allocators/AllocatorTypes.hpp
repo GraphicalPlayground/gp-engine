@@ -56,7 +56,7 @@ struct AllocatorStats
 };
 
 /// @brief RAII scope guard that automatically rewinds a markable arena allocator to its saved state upon scope exit.
-/// @details Models the AAA frame/task marker pattern (e.g., id Tech / Unreal `FMemMark` / Decima scratch markers).
+/// @details Models the AAA frame/task marker pattern (scoped mem-mark / scratch markers).
 ///          All allocations made from the bound arena within the C++ lexical scope are reclaimed in a single O(1)
 ///          cursor rewind when `ScopedMemoryMark` is destroyed.
 /// @tparam InArenaAllocator Type of the arena allocator (must provide `mark()` and `rewind(const MemoryMark&)`).

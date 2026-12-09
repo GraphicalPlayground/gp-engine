@@ -17,7 +17,7 @@ namespace gp::thread
 
 /// @brief Compact 4-byte non-recursive mutual exclusion lock backed by an inline atomic fast path and OS kernel
 ///        address-based parking (`gp::platform::Futex`) ([ADR-0058]).
-/// @details Modeled after Unreal Engine 5's `UE::FMutex` and WebKit/Rust `ParkingLot`:
+/// @details Modeled after the WebKit/Rust `ParkingLot` design:
 ///          - **4-Byte Footprint & `constexpr` Construction:** Packs `kMutexLockedBit` (`0x1`) and
 ///            `kMutexMayHaveWaitersBit` (`0x2`) into a single 32-bit `Atomic<UInt32>`, allowing 16 mutexes to fit
 ///            inside one 64-byte CPU cache line with zero dynamic memory allocation and zero static initialization

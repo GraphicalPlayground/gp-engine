@@ -29,7 +29,7 @@ namespace gp
 
 /// @brief Dense-array hash set with zero-hole random-access iteration, `ConstVectorView` interop, and O(1) tail-swap
 ///        erasure (ADR-0062).
-/// @details Inspired by id Tech's `idHashIndex`, Bitsquid's decoupled hash arrays, and UE5's `TCompactSet`.
+/// @details Inspired by decoupled hash-index arrays (as in Bitsquid's data-oriented containers).
 ///          Stores active elements contiguously in `[0 .. size() - 1]` and indexes them via a 5-byte/slot SwissTable
 ///          index table, maintaining 100% cache-line density during iteration even after heavy erasures.
 /// @tparam InKeyType Set element type.

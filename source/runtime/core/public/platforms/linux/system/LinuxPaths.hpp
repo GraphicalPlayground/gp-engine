@@ -44,7 +44,7 @@ public:
     /// @return Standardized full `PathBuffer`.
     [[nodiscard]] static PathBuffer resolve(const gp::StringView path) noexcept;
 
-    /// @brief Unreal Engine `FPaths::ConvertRelativePathToFull(InPath)` compatibility overload using
+    /// @brief Converts a relative path to a full path, resolved against
     ///        `linux::Paths::baseDir()`.
     /// @param[in] inPath Relative or absolute target path view.
     /// @return Standardized full `PathBuffer`.

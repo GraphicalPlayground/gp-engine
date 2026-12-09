@@ -62,7 +62,7 @@ struct GizmoView
     gp::Float32 aspect{ 0.0f };                 ///< Width over height.
 };
 
-/// @brief Interactive translate / rotate / scale gizmo for one ECS entity, as in UE5, Unity or Maya.
+/// @brief Interactive translate / rotate / scale gizmo for one ECS entity, as in common DCC tools.
 /// @details CPU-only: it picks its handles analytically against the mouse ray (ray-to-segment distance for arrows
 ///          and boxes, ray-to-plane hit for rings), turns a drag into a new world matrix computed from the matrix at
 ///          drag start (so no error accumulates), and writes it back as a `LocalTransform` relative to the parent.

@@ -449,7 +449,7 @@ public:
         return data();
     }
 
-    /// @brief Returns a const pointer to the underlying null-terminated C-string (Unreal `*Str` idiom).
+    /// @brief Returns a const pointer to the underlying null-terminated C-string (`*str` idiom).
     /// @return Null-terminated `const InCharT*`.
     [[nodiscard]] GP_FORCEINLINE_HINT constexpr ConstPointer operator*() const noexcept
     {
@@ -1076,7 +1076,7 @@ public:
         return *this;
     }
 
-    /// @brief Removes `count` characters starting at `index` (Unreal `RemoveAt` equivalent; asserts bounds).
+    /// @brief Removes `count` characters starting at `index` (asserts bounds).
     /// @param[in] index Starting position.
     /// @param[in] count Exact number of characters to remove (`index + count <= size()`).
     /// @return Reference to `*this`.

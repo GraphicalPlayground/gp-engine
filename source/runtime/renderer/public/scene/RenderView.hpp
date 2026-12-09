@@ -64,7 +64,7 @@ enum class BufferVisualization : gp::UInt8
     /// @brief Active cluster/meshlet LOD level (green = LOD 0, cyan = LOD 1, yellow = LOD 2, red = LOD 3+).
     LodLevel,
 
-    /// @brief Nanite micropolygon overdraw / local cluster-triangle density heat map (`NG-501`).
+    /// @brief Virtual geometry micropolygon overdraw / local cluster-triangle density heat map (`NG-501`).
     Overdraw,
 
     /// @brief Cluster DAG sibling `ClusterGroup` ID hash color verifying crack-free LOD cuts (`NG-501`).
@@ -148,7 +148,7 @@ struct RenderView
     /// @brief Optional RDG texture name shown fullscreen instead of the final image (none: disabled).
     gp::Name debugInspectTexture{};
 
-    /// @brief Instance outlined by the `SelectionOutline` pass, as in UE's editor (invalid: no outline).
+    /// @brief Instance outlined by the `SelectionOutline` pass (invalid: no outline).
     /// @note Needs the Visibility Buffer (`r.Renderer.UseVisBuffer`); without it no outline is drawn.
     RenderInstanceHandle selectedInstance{};
 };

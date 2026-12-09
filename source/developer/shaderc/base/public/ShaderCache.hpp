@@ -96,7 +96,7 @@ struct ShaderCacheEntry
 };
 
 /// @brief Thread-safe, two-tier Content-Addressed Derived Data Cache (L1 RAM + L2 Atomic Disk) for compiled shaders.
-/// @details Modeled after Decima and Unreal Engine DDC pipelines:
+/// @details Modeled after production derived-data-cache (DDC) pipelines:
 ///          - **L1 (RAM):** Bounded LRU cache keyed by 256-bit `ShaderCacheKey`.
 ///          - **L2 (Disk):** Sharded two-hex-prefix directory layout (`<root>/<hh>/<64-hex>.gpshc`) written via
 ///            crash-safe `gp::platform::FileSystem::writeAtomic()` (ADR-0060).

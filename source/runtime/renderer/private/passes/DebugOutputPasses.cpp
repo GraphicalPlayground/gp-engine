@@ -157,7 +157,7 @@ void recordSelectionOutlineDraw(const RDGPassExecutionContext& ctx, const Select
     ctx.cmdList.drawPrimitive(0u, 1u, 1u);
 }
 
-/// @brief Display-referred (sRGB-encoded) selection outline color: Unreal Editor's amber-yellow.
+/// @brief Display-referred (sRGB-encoded) selection outline color: amber-yellow.
 constexpr gp::Float32 kSelectionOutlineColor[3] = { 1.0f, 0.75f, 0.05f };
 
 /// @brief Pass data of the live RDG texture inspector pass.

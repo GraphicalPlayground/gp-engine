@@ -28,7 +28,7 @@ namespace gp
 
 /// @brief Handle-stable sparse hash set backed by a contiguous slot pool, `BitWord` occupancy mask, and zero-tombstone
 ///        bucket chaining (ADR-0062).
-/// @details Modeled after Unreal Engine 5's `TSet` / `TSparseArray`. Erasing an element unlinks it from its hash
+/// @details Sparse-array set design. Erasing an element unlinks it from its hash
 ///          bucket in O(1) without leaving tombstones or moving any other element, keeping `SetSlotId` handles valid
 ///          across insertions, rehashes, and erasures until explicit `compact()` or `compactStable()`.
 /// @tparam InKeyType Set element type.

@@ -165,7 +165,7 @@ public:
     }
 };
 
-/// @brief Rational frame rate representation (`numerator / denominator` Hz) used by Frostbite and Unreal.
+/// @brief Rational frame rate representation (`numerator / denominator` Hz).
 /// @details Eliminates repeating-decimal drift for both integer rates (`60/1`, `120/1`, `240/1`) and
 ///          broadcast NTSC rates (`60000/1001` = 59.94 Hz, `24000/1001` = 23.976 Hz).
 struct FrameRate

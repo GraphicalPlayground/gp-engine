@@ -444,7 +444,7 @@ requires(!std::is_pointer_v<std::remove_cvref_t<InPodT>>) [[nodiscard]] inline t
 }
 
 /// @brief Computes a domain-separated digest so identical values across distinct subsystems never collide.
-/// @details Modeled after Decima and Anvil subsystem tags (for example `"ShaderPSO"`, `"AssetPath"`, `"Material"`).
+/// @details Uses subsystem tags (for example `"ShaderPSO"`, `"AssetPath"`, `"Material"`).
 ///          Feeds @p domainTag with length framing before appending @p args.
 /// @tparam InHasher Concrete hasher satisfying `concepts::IsStreamingHasher` (defaults to `Fnv1a64`).
 /// @tparam InArgs Types of the payload fields.

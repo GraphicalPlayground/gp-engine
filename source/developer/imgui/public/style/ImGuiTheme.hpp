@@ -22,7 +22,7 @@ enum class ImGuiTheme : gp::UInt8
 
 /// @brief Applies a theme to @p style.
 /// @details `Dark`, `Light` and `Classic` are Dear ImGui's stock palettes and only rewrite colors, keeping every size
-///          the caller tuned. `Modern` is the engine's editor look (Unreal Engine 5 / REDengine / Anvil inspired): a
+///          the caller tuned. `Modern` is the engine's editor look (inspired by production engine editors): a
 ///          strictly neutral layered palette, near-black recessed inputs, dark carved hairlines, square panels cut out
 ///          of a dock background by 3 px gaps, one accent color for selection, and dense metrics (22 px controls, 14 px
 ///          base font meant for `addThemeFont()`'s Mona Sans). It resets sizes to their unscaled values,

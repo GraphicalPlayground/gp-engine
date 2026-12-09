@@ -29,7 +29,7 @@ concept IsHashWord64 =
 }   // namespace detail
 
 /// @brief Combines two 32-bit hashes using a fast golden-ratio shift-add mix (`0x9E3779B9`).
-/// @details Matches Boost/Unreal `HashCombineFast`. Very cheap (zero integer multiplies), suited for hot lookups when
+/// @details Matches Boost `hash_combine`. Very cheap (zero integer multiplies), suited for hot lookups when
 ///          inputs already have decent bit spread. Use `hashCombine()` when sequential small keys need full avalanche.
 /// @tparam InSeedT 32-bit unsigned seed type (`gp::UInt32`).
 /// @tparam InHashT 32-bit unsigned hash type (`gp::UInt32`).

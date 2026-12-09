@@ -269,15 +269,15 @@ TEST(StringTests, MutatingOperationsAndInPlaceReplacement)
 
 TEST(StringTests, CaseConversionTrimmingPaddingAndReversal)
 {
-    gp::String s("  \t  Decima Engine  \r\n ");
-    EXPECT_EQ(s.trimStart(), "Decima Engine  \r\n ");
-    EXPECT_EQ(s.trimEnd(), "  \t  Decima Engine");
-    EXPECT_EQ(s.trim(), "Decima Engine");
+    gp::String s("  \t  Render Engine  \r\n ");
+    EXPECT_EQ(s.trimStart(), "Render Engine  \r\n ");
+    EXPECT_EQ(s.trimEnd(), "  \t  Render Engine");
+    EXPECT_EQ(s.trim(), "Render Engine");
 
     s.trimInPlace();
-    EXPECT_EQ(s, "Decima Engine");
-    EXPECT_EQ(s.toLower(), "decima engine");
-    EXPECT_EQ(s.toUpper(), "DECIMA ENGINE");
+    EXPECT_EQ(s, "Render Engine");
+    EXPECT_EQ(s.toLower(), "render engine");
+    EXPECT_EQ(s.toUpper(), "RENDER ENGINE");
 
     gp::String num("42");
     EXPECT_EQ(num.padLeft(5u, '0'), "00042");

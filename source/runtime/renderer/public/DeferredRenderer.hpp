@@ -313,7 +313,7 @@ struct DeferredRendererSettings
     /// @brief True to dynamically select coarser meshlet/cluster LODs based on camera distance and screen-space error.
     bool enableClusterLod{ true };
 
-    /// @brief True to traverse cooked Cluster DAGs on the GPU for continuous per-cluster Nanite LOD (`NG-2`).
+    /// @brief True to traverse cooked Cluster DAGs on the GPU for continuous per-cluster virtual geometry LOD (`NG-2`).
     bool useClusterDag{ true };
 
     /// @brief True to use single-dispatch persistent-threads DAG traversal instead of 12-level BFS (`NG-401`).

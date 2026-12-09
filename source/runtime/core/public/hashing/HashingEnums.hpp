@@ -28,7 +28,7 @@ enum class HashAlgorithm : gp::UInt8
     /// @brief MurmurHash3 x86 32-bit block-mixed hash.
     Murmur3_32 = 4u,
 
-    /// @brief MurmurHash3 x64 128-bit digest (`Hash128`), modeled after Decima asset and path digests.
+    /// @brief MurmurHash3 x64 128-bit digest (`Hash128`), used for asset and path digests.
     Murmur3_128 = 5u,
 
     /// @brief XXH32 32-bit streaming hash for bulk asset and buffer checks.

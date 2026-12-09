@@ -265,7 +265,7 @@ void ImGuiConsole::refreshSuggestions() noexcept
         return;
     }
 
-    // Full registry scan with substring matching (Unreal's console matches anywhere in the name, not just the
+    // Full registry scan with substring matching (the console matches anywhere in the name, not just the
     // prefix). `autoComplete()` would be cheaper but is prefix-only, so it would miss `TargetFps` -> `app.TargetFps`.
     const gp::console::ConsoleObjectVisitor visitor = gp::console::ConsoleObjectVisitor::createLambda(
         [this, query](gp::console::IConsoleObject* const object) noexcept -> bool
@@ -318,7 +318,7 @@ bool ImGuiConsole::moveSuggestionSelection(const gp::Int32 delta) noexcept
         m_selectedSuggestion = (((m_selectedSuggestion + delta) % count) + count) % count;
     }
 
-    // Unreal behavior: browsing writes the name into the input line but keeps the list filtered by the typed query.
+    // Browsing writes the name into the input line but keeps the list filtered by the typed query.
     writeInputBuffer(m_suggestions[static_cast<gp::USize>(m_selectedSuggestion)].name);
     m_shouldScrollToSelection = true;
     return true;

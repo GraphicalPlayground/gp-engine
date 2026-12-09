@@ -2,7 +2,7 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-// Editor selection outline (UE-style), two fullscreen passes with the Tonemap vertex stage (fullscreen triangle):
+// Editor selection outline, two fullscreen passes with the Tonemap vertex stage (fullscreen triangle):
 //
 // 1. `resolvePS` (`SelectionMaskResolve`, render resolution): a pixel is selected when the Visibility Buffer's cluster
 //    there was drawn from one of the selected instance's GPU draw slots. That binary mask inherits TAA's sub-pixel

@@ -48,18 +48,18 @@ namespace
     );
 }
 
-/// @brief Default `Modern` accent: the selection blue of Unreal Engine 5's Slate editor.
+/// @brief Default `Modern` accent: a saturated selection blue.
 constexpr ImVec4 kModernAccent = fromHex(0x0E7AF0);
 
 /// @brief Base font size of the `Modern` theme at 100 % DPI (Mona Sans, see `addThemeFont()` in ImGuiDesign.hpp).
 constexpr gp::Float32 kModernFontSize = 14.0f;
 
 /// @brief Writes the `Modern` metrics (unscaled, authored at 100 % DPI).
-/// @details Deconstructive note: AAA editors (UE5, REDengine, Anvil) read "professional" mostly through *density* and
+/// @details Deconstructive note: AAA editors read "professional" mostly through *density* and
 ///          *discipline*, not decoration. Every control is 22 px tall (14 px text + 2 x 4 px padding), spacing sits on
 ///          a strict 2/4 px grid, panels are square, and only controls get a small 3 px rounding. Panels are not
 ///          outlined by light borders: they are cut out of a near-black dock background by 3 px gaps, the "machined"
-///          look of Slate and Qt-based tools.
+///          look of professional desktop tools.
 /// @param[in,out] style Style receiving the metrics.
 void applyModernMetrics(ImGuiStyle& style) noexcept
 {
@@ -94,7 +94,7 @@ void applyModernMetrics(ImGuiStyle& style) noexcept
     style.TabRounding = 3.0f;
 
     style.WindowTitleAlign = ImVec2(0.0f, 0.5f);
-    style.WindowMenuButtonPosition = ImGuiDir_None;   // Clean title bars and dock tabs (UE5 style).
+    style.WindowMenuButtonPosition = ImGuiDir_None;   // Clean title bars and dock tabs.
     style.ColorButtonPosition = ImGuiDir_Left;
     style.SeparatorTextAlign = ImVec2(0.0f, 0.5f);
     style.SeparatorTextPadding = ImVec2(0.0f, 3.0f);
