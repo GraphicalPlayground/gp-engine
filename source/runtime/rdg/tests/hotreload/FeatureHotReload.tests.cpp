@@ -8,9 +8,9 @@
 #include "device/DynamicRHI.hpp"
 #include "device/IDynamicRHIModule.hpp"
 #include "device/RHIModuleDiscovery.hpp"
+#include "execution/RDGHost.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
 #include "modules/ModuleManager.hpp"
-#include "RDGHost.hpp"
 #include "validation/ValidationRHI.hpp"
 #include "validation/ValidationTypes.hpp"
 #include <cstring>

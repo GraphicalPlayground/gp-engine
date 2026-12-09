@@ -6,9 +6,9 @@
 
 #include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
+#include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"
-#include "RDGBase.hpp"                       // IWYU pragma: keep
-#include "RDGHandle.hpp"
+#include "RDGBase.hpp"   // IWYU pragma: keep
 #include "shaders/ShaderForward.hpp"
 
 namespace gp::rdg
