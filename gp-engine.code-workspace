@@ -288,7 +288,11 @@
       "ecs": "directive",
       "rendercore": "review",
       "camera": "review",
-      "clangd": "assembly"
+      "clangd": "assembly",
+      "builder": "tools",
+      "compiler": "assembly",
+      "execution": "powershell",
+      "support": "layout"
     },
     /* File Associations */
     "files.associations": {
