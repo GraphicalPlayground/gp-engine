@@ -48,7 +48,8 @@ struct PathTracerParams
     uint   height;
 };
 
-[[vk::binding(0, 0)]] ConstantBuffer<PathTracerParams> gParams : register(b0);
+// Loose global struct: packed into `$Globals` (binding 0), the engine's parameter convention.
+PathTracerParams gParams;
 [[vk::binding(1, 0)]] StructuredBuffer<PrimaryHitSurface> gPrimaryHits : register(t0);
 [[vk::binding(2, 0)]] StructuredBuffer<SceneInstanceData> gInstanceData : register(t1);
 [[vk::binding(3, 0)]] StructuredBuffer<PackedTransform3x4> gWorldFromLocal : register(t2);

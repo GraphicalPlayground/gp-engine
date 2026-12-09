@@ -17,7 +17,8 @@ struct BuildCdfParams
     uint  pad2;
 };
 
-[[vk::binding(0, 0)]] ConstantBuffer<BuildCdfParams> gParams : register(b0);
+// Loose global struct: packed into `$Globals` (binding 0), the engine's parameter convention.
+BuildCdfParams gParams;
 [[vk::binding(1, 0)]] StructuredBuffer<float> gEmitterWeights : register(t0);
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> gOutCdf : register(u0);
 
