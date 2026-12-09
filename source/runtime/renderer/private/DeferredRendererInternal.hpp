@@ -136,6 +136,7 @@ struct ShadedView
     BufferVisualization visualization{ BufferVisualization::Off };   ///< Buffer shown instead of the lit image.
     gp::Float32 visualizationDepthRange{ 15.0f };   ///< Eye distance the depth visualization maps to black.
     gp::Name debugInspectTexture{};                 ///< RDG texture shown fullscreen (none: disabled).
+    RenderInstanceHandle selectedInstance{};        ///< Instance outlined by `SelectionOutline` (invalid: none).
     ShadedPointLight lights[kMaxSceneLights]{};     ///< Legacy capped point-light mirror for inline `$Globals`.
     gp::UInt32 lightCount{ 0u };                    ///< Valid entries of `lights` (<= `kMaxSceneLights`).
     gp::ConstVectorView<GpuLight>
