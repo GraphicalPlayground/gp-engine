@@ -6,6 +6,7 @@
 
 #include "containers/strings/Name.hpp"
 #include "CoreMinimal.hpp"
+#include "scene/RenderSceneTypes.hpp"
 
 namespace gp::renderer
 {
@@ -146,6 +147,10 @@ struct RenderView
 
     /// @brief Optional RDG texture name shown fullscreen instead of the final image (none: disabled).
     gp::Name debugInspectTexture{};
+
+    /// @brief Instance outlined by the `SelectionOutline` pass, as in UE's editor (invalid: no outline).
+    /// @note Needs the Visibility Buffer (`r.Renderer.UseVisBuffer`); without it no outline is drawn.
+    RenderInstanceHandle selectedInstance{};
 };
 
 }   // namespace gp::renderer
