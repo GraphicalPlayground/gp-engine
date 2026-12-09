@@ -7,7 +7,7 @@
 #include "assets/RenderAssetBridge.hpp"
 #include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"
-#include "DeferredRenderer.hpp"
+#include "deferred/DeferredRenderer.hpp"
 #include "EngineForward.hpp"
 #include "memory/pointers/UniquePtr.hpp"
 #include "resources/GpuResourceManager.hpp"

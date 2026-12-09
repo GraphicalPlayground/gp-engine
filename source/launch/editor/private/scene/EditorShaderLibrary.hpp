@@ -7,7 +7,7 @@
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"                // IWYU pragma: keep
-#include "DeferredRenderer.hpp"
+#include "deferred/DeferredRenderer.hpp"
 #include "FileSystemIncludeResolver.hpp"
 #include "hotreload/IShaderReloadBridge.hpp"
 #include "hotreload/PollingShaderFileWatcher.hpp"
