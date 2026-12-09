@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "resources/GeometryPool.hpp"
-#include "../RendererTestRHI.hpp"
+#include "../support/RendererTestRHI.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests

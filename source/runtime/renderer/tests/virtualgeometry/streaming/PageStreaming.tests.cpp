@@ -2,14 +2,14 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-#include "ClusterDagTraversal.hpp"
+#include "../../support/RendererTestRHI.hpp"
 #include "device/RHIGlobals.hpp"   // IWYU pragma: keep
 #include "geometry/ClusterDag.hpp"
 #include "geometry/ClusterPage.hpp"
-#include "RendererTestRHI.hpp"
-#include "resources/GeometryPagePool.hpp"
 #include "resources/GpuUploader.hpp"
-#include "resources/PageStreamingManager.hpp"
+#include "virtualgeometry/ClusterDagTraversal.hpp"
+#include "virtualgeometry/streaming/GeometryPagePool.hpp"
+#include "virtualgeometry/streaming/PageStreamingManager.hpp"
 #include <atomic>
 #include <chrono>   // IWYU pragma: keep
 #include <cstring>

@@ -2,9 +2,9 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "../../support/RendererTestRHI.hpp"
 #include "device/RHIGlobals.hpp"
-#include "RendererTestRHI.hpp"
-#include "resources/GeometryPagePool.hpp"
+#include "virtualgeometry/streaming/GeometryPagePool.hpp"
 #include <gtest/gtest.h>
 #include <vector>
 

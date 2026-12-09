@@ -2,23 +2,23 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "../support/RendererTestRHI.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "core/ClearValueBinding.hpp"   // IWYU pragma: keep
 #include "device/DynamicRHI.hpp"
 #include "geometry/Meshlet.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
-#include "RendererTestRHI.hpp"
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/Texture.hpp"               // IWYU pragma: keep
 #include "resources/TextureCreateDesc.hpp"
 #include "shaders/ComputeShader.hpp"           // IWYU pragma: keep
 #include "shaders/ShaderParameters.hpp"
-#include "sync/Transition.hpp"                 // IWYU pragma: keep
-#include "views/ShaderResourceView.hpp"        // IWYU pragma: keep
-#include "views/UnorderedAccessView.hpp"       // IWYU pragma: keep
+#include "shadows/VirtualShadowMaps.hpp"
+#include "sync/Transition.hpp"             // IWYU pragma: keep
+#include "views/ShaderResourceView.hpp"    // IWYU pragma: keep
+#include "views/UnorderedAccessView.hpp"   // IWYU pragma: keep
 #include "views/ViewDesc.hpp"
-#include "VirtualShadowMaps.hpp"
 #include "VsmTestShaders.hpp"
 #include <bit>
 #include <cstring>

@@ -2,18 +2,18 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-#include "Restir.hpp"
+#include "lighting/Restir.hpp"
+#include "../support/RendererTestRHI.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "geometry/VertexPacking.hpp"
 #include "geometry/VertexStreams.hpp"
-#include "LightTree.hpp"
+#include "lighting/LightTree.hpp"
 #include "maths/matrix/Matrix3x4.hpp"
-#include "PathTracer.hpp"
+#include "pathtracing/PathTracer.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
-#include "RendererTestRHI.hpp"
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/GpuResourceManager.hpp"

@@ -2,19 +2,19 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "../culling/BuildHzbTestShader.hpp"
+#include "../culling/InstanceCullTestShader.hpp"
+#include "../support/RendererTestRHI.hpp"
 #include "builder/RDGBuilder.hpp"
-#include "BuildHzbTestShader.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
 #include "core/ResourceEnums.hpp"
-#include "DeferredRenderer.hpp"
+#include "culling/HzbPyramid.hpp"
+#include "deferred/DeferredRenderer.hpp"
 #include "device/DynamicRHI.hpp"
 #include "execution/RDGHost.hpp"
-#include "HzbPyramid.hpp"
-#include "InstanceCullTestShader.hpp"
 #include "pipeline/ComputePipelineState.hpp"
 #include "pipeline/SamplerState.hpp"   // IWYU pragma: keep
-#include "RendererTestRHI.hpp"
 #include "resources/Buffer.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/Texture.hpp"

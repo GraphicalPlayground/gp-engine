@@ -2,8 +2,8 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "../support/RendererTestRHI.hpp"
 #include "ClusterDagCutTestShaders.hpp"
-#include "ClusterDagTraversal.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
 #include "core/ResourceEnums.hpp"
@@ -16,7 +16,6 @@
 #include "maths/vector/Vector3.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
 #include "pipeline/SamplerStateDesc.hpp"
-#include "RendererTestRHI.hpp"
 #include "resources/Buffer.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/Texture.hpp"
@@ -28,6 +27,7 @@
 #include "views/ShaderResourceView.hpp"    // IWYU pragma: keep
 #include "views/UnorderedAccessView.hpp"   // IWYU pragma: keep
 #include "views/ViewDesc.hpp"
+#include "virtualgeometry/ClusterDagTraversal.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>

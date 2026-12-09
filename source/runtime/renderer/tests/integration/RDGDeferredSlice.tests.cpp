@@ -2,11 +2,11 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "../support/RendererTestRHI.hpp"
 #include "builder/RDGBuilder.hpp"
-#include "DeferredRenderer.hpp"
+#include "deferred/DeferredRenderer.hpp"
 #include "execution/RDGHost.hpp"
 #include "hotreload/RDGPassRegistry.hpp"
-#include "RendererTestRHI.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests

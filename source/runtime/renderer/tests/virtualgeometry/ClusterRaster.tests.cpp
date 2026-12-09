@@ -2,7 +2,7 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-#include "ClusterCulling.hpp"
+#include "../support/RendererTestRHI.hpp"
 #include "ClusterRasterTestShaders.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
@@ -18,7 +18,6 @@
 #include "pipeline/GraphicsPipelineState.hpp"   // IWYU pragma: keep
 #include "pipeline/GraphicsPipelineStateDesc.hpp"
 #include "pipeline/RasterizerStateDesc.hpp"
-#include "RendererTestRHI.hpp"
 #include "resources/Buffer.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/Texture.hpp"
@@ -31,6 +30,7 @@
 #include "sync/Transition.hpp"            // IWYU pragma: keep
 #include "views/ShaderResourceView.hpp"   // IWYU pragma: keep
 #include "views/ViewDesc.hpp"
+#include "virtualgeometry/ClusterCulling.hpp"
 #include <cstring>
 #include <gtest/gtest.h>
 #include <vector>

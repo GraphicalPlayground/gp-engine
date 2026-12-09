@@ -2,12 +2,12 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-#include "PathTracerDenoiser.hpp"
+#include "pathtracing/PathTracerDenoiser.hpp"
+#include "../support/RendererTestRHI.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "DenoiserTestShaders.hpp"
 #include "device/DynamicRHI.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
-#include "RendererTestRHI.hpp"
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/BufferCreateDesc.hpp"
 #include <cmath>                               // IWYU pragma: keep

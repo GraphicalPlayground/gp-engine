@@ -2,12 +2,12 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "../support/RendererTestRHI.hpp"
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandTypes.hpp"
 #include "core/ClearValueBinding.hpp"
 #include "maths/vector/Vector4.hpp"
 #include "memory/allocators/LinearAllocator.hpp"
-#include "RendererTestRHI.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/RDGResourcePool.hpp"
 #include "resources/RDGResourceResolver.hpp"

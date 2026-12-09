@@ -2,6 +2,7 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "../support/RendererTestRHI.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "CoreMinimal.hpp"
 #include "device/DynamicRHI.hpp"
@@ -13,7 +14,6 @@
 #include "pipeline/ComputePipelineState.hpp"
 #include "pipeline/SamplerStateDesc.hpp"
 #include "RayTracingTestShaders.hpp"
-#include "RendererTestRHI.hpp"
 #include "resources/Buffer.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/GeometryPool.hpp"

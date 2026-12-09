@@ -2,13 +2,13 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-#include "LightTree.hpp"
+#include "lighting/LightTree.hpp"
+#include "../support/RendererTestRHI.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "CoreMinimal.hpp"
 #include "device/DynamicRHI.hpp"
 #include "LightTreeTestShaders.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
-#include "RendererTestRHI.hpp"
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/BufferCreateDesc.hpp"
 #include "scene/GpuLight.hpp"
