@@ -11,6 +11,7 @@
 #include "scene/EditorOverlayRenderer.hpp"
 #include "scene/EditorShaderLibrary.hpp"
 #include "scene/SandboxScene.hpp"
+#include "scene/TransformGizmo.hpp"
 #include "ui/EditorUI.hpp"
 
 namespace gp::editor
@@ -24,6 +25,8 @@ namespace gp::editor
 ///            DamagedHelmet by default) or the built-in cube demo when it fails to load, and renders it through its
 ///            deferred renderer into the Viewport texture or the backbuffer;
 ///          - `EditorShaderLibrary` compiles the engine shaders into the RDG host's registry and hot-reloads them;
+///          - a viewport click selects the mesh or point light under the mouse (`pickEntity()`), and
+///            `TransformGizmo` edits the selection with translate / rotate / scale handles (W / E / R);
 ///          - `EditorOverlayRenderer` adds the forward gizmo pass on top, and ImGui is the last RDG pass;
 ///          - `SandboxDemos` hosts the temporary HAL smoke tests (dialogs, clipboard, gamepad, stdin shell).
 class EditorApplication final : public gp::Application
@@ -85,6 +88,10 @@ private:
     /// @param[in] userData The `EditorApplication`.
     static void publishSceneView(rdg::RDGBuilder& builder, rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
 
+    /// @brief Returns the entity the transform gizmo edits: the Outliner selection, except the viewport camera.
+    /// @return Edited entity, or an invalid one.
+    [[nodiscard]] ecs::Entity getGizmoEntity() const noexcept;
+
     /// @brief Spawns the sandbox entities: viewport camera, sun and orbiting point light.
     void spawnSandboxEntities() noexcept;
 
@@ -116,6 +123,9 @@ private:
 
     /// @brief Forward gizmo pass, plus the Viewport panel's color target.
     EditorOverlayRenderer m_overlay{};
+
+    /// @brief Translate / rotate / scale gizmo of the selected entity.
+    TransformGizmo m_gizmo{};
 
     /// @brief Column-major unjittered view-projection of this frame (gizmo markers).
     gp::Float32 m_viewProjection[16]{};
