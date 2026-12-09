@@ -202,7 +202,7 @@ void EditorApplication::onUpdate(const gp::time::FrameTimeStats& timeStats) noex
         GP_LOG_INFO(LogEditor, "[TEMP] Wireframe mode: {}", m_scene.isWireframe ? "ON" : "OFF");
     }
 
-    // W / E / R switch the gizmo as in UE5 and Unity; with RMB held they are fly keys instead.
+    // W / E / R switch the gizmo (the common editor convention); with RMB held they are fly keys instead.
     if (!isKeyboardCaptured && !isRightMouseDown)
     {
         if (input.wasScancodeJustPressed(gp::hal::input::Scancode::W))

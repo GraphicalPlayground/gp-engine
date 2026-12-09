@@ -231,7 +231,7 @@ private:
     void drawStatusBar(const EditorUIFrame& frame) noexcept;
 
     /// @brief Draws the toolbar strip under the menu bar: animation transport (play, pause, step, stop), view mode and
-    ///        camera reset, as in the play-in-editor bars of UE5 and REDengine.
+    ///        camera reset, the usual play-in-editor bar layout.
     /// @param[in,out] scene Scene state driven by the toolbar.
     void drawToolbar(SandboxScene& scene) noexcept;
 

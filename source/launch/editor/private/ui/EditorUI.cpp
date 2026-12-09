@@ -131,7 +131,7 @@ bool EditorUI::initialize(gp::hal::IWindow* const window, gp::console::IConsoleM
     m_accentColor[1] = accent.y;
     m_accentColor[2] = accent.z;
 
-    // Unreal-style drop-down console bound to the process-wide console manager (` / ² toggles it).
+    // Drop-down console bound to the process-wide console manager (` / ² toggles it).
     m_console.initialize(&consoleManager, gp::imgui::ImGuiConsoleDesc{});
     GP_LOG_INFO(LogEditor, "Dear ImGui {} editor UI ready.", gp::StringView(ImGui::GetVersion()));
     return true;
@@ -228,7 +228,7 @@ void EditorUI::drawMainMenuBar(const EditorUIFrame& frame) noexcept
         return;
     }
 
-    // Engine badge in the accent color, like the product logo slot in UE5 / Anvil title bars.
+    // Engine badge in the accent color, in the product logo slot of the title bar.
     ImGui::StatusBadge("GP", ImGui::GetStyleColorVec4(ImGuiCol_CheckMark));
     ImGui::Spacing();
 
@@ -408,7 +408,7 @@ void EditorUI::drawViewportPanel(const EditorUIFrame& frame) noexcept
     m_isViewportFocused = false;
     m_wasViewportClicked = false;
 
-    // Edge to edge: the image is the panel's content, as in UE5 / REDengine level viewports.
+    // Edge to edge: the image is the panel's content, with no padding around the level viewport.
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     const ImGuiWindowFlags flags =
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse;
@@ -936,7 +936,7 @@ void EditorUI::drawScenePanel(
             ImGui::SameLine();
             vizBtn("HW/SW", gp::renderer::BufferVisualization::RasterizerPath);
 
-            if (ImGui::BeginPropertyGrid("##nanite"))
+            if (ImGui::BeginPropertyGrid("##virtualGeometry"))
             {
                 ImGui::PropertyRow("Cluster Raster");
                 ImGui::ToggleSwitch("##clusterraster", &rendererSettings->enableClusterRasterization);
