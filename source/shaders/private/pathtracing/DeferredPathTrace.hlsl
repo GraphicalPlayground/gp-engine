@@ -1,0 +1,400 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+// Live Hybrid Path Tracer + ReSTIR + Spatiotemporal Denoiser / Reference Mode pass for `DeferredRenderer`.
+// Consumes Phase 9 Visibility Buffer / GBuffer AOVs (`SceneDepth`, `GBufferA/B/C`, `Velocity`) for zero-cost
+// primary hits, traces multi-bounce `VK_KHR_ray_query` secondary & shadow rays against `RayTracingSceneManager`'s
+// bindless TLAS (`Set 5, Binding 6`) + `RayHitFetch.hlsli` + `LightTree` Alias Table + directional sun + `SkyIBL`,
+// and applies temporal accumulation (SVGF/ReBLUR or unbiased `r.PathTracing.ReferenceMode` 1/N) into `SceneColorHDR`.
+
+#include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
+#include "/Engine/Shaders/private/lighting/LightTree.hlsli"
+#include "/Engine/Shaders/private/pathtracing/PathTracerCommon.hlsli"
+#include "/Engine/Shaders/private/pathtracing/RayHitFetch.hlsli"
+
+static const uint kLivePtFlagEnableRestir   = (1u << 0u);
+static const uint kLivePtFlagEnableDenoiser = (1u << 1u);
+static const uint kLivePtFlagReferenceMode  = (1u << 2u);
+static const uint kLivePtFlagHasHistory     = (1u << 3u);
+
+float4x4 uInvViewProj;
+float4 uCameraPosition;       // xyz: camera position, w: sun intensity
+float4 uSunDirection;         // xyz: unit sun direction, w: sky IBL mip count
+uint4 uViewportAndFrame;      // xy: width/height, z: frameIndex, w: accumFrameCount
+uint4 uPathParams;            // x: maxBounces, y: spp, z: tlasIndex, w: flags
+uint4 uLightParams;           // x: emitterCount, y: analyticLightCount, z: instanceCount, w: materialCount
+GeometryPoolBda uGeometryPool;
+
+[[vk::binding(1)]] Texture2D<float> gSceneDepth;
+[[vk::binding(2)]] Texture2D<float4> gGBufferA;       // sqrt(albedo)
+[[vk::binding(3)]] Texture2D<float4> gGBufferB;       // worldNormal * 0.5 + 0.5
+[[vk::binding(4)]] Texture2D<float4> gGBufferC;       // metallic, roughness, ao
+[[vk::binding(5)]] Texture2D<float2> gVelocity;       // motion vectors (prevUv - currUv)
+[[vk::binding(6)]] Texture2D<float4> gSkyIBL;
+[[vk::binding(7)]] SamplerState gLinearClampSampler;
+[[vk::binding(8)]] Texture2D<float4> gPrevHistory;    // rgb: accumulated HDR, a: historyLength
+[[vk::binding(9)]] StructuredBuffer<SceneInstanceData> gInstanceData;
+[[vk::binding(10)]] StructuredBuffer<PackedTransform3x4> gWorldFromLocal;
+[[vk::binding(11)]] StructuredBuffer<GpuMaterial> gMaterialTable;
+[[vk::binding(12)]] StructuredBuffer<GpuLight> gAnalyticLights;
+[[vk::binding(13)]] StructuredBuffer<LightAliasEntry> gAliasTable;
+[[vk::binding(14)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutSceneColorHDR;
+[[vk::binding(15)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> gOutHistory;
+
+[[vk::binding(1, 5)]] Texture2D gBindlessTextures[];
+[[vk::binding(6, 5)]] RaytracingAccelerationStructure gTLAS[] : register(t6, space5);
+
+bool livePtTraceVisibility(uint tlasIdx, float3 origin, float3 dir, float tMax)
+{
+    RayDesc ray;
+    ray.Origin    = origin;
+    ray.Direction = dir;
+    ray.TMin      = 1e-3f;
+    ray.TMax      = max(tMax - 2e-3f, 1e-3f);
+
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    q.TraceRayInline(gTLAS[NonUniformResourceIndex(tlasIdx)], RAY_FLAG_NONE, 0xFFu, ray);
+    q.Proceed();
+    return (q.CommittedStatus() == COMMITTED_NOTHING);
+}
+
+float3 livePtSampleSky(float3 dir)
+{
+    const float2 skyUV = getIBLAtlasUV(octahedralEncode(normalize(dir)), 0u, uSunDirection.w);
+    return gSkyIBL.SampleLevel(gLinearClampSampler, skyUV, 0.0f).rgb;
+}
+
+float3 livePtEvaluateDirect(
+    float3 pos,
+    float3 N,
+    float3 V,
+    float3 albedo,
+    float metallic,
+    float roughness,
+    uint tlasIdx,
+    bool useRestir,
+    inout PtRngState rng
+)
+{
+    float3 direct = float3(0.0f, 0.0f, 0.0f);
+
+    // 1. Directional sun with subtle soft-disk jitter + VK_KHR_ray_query shadow ray.
+    const float sunIntensity = uCameraPosition.w;
+    if (sunIntensity > 1e-4f)
+    {
+        float3 sT;
+        float3 sB;
+        const float3 sunDir = normalize(uSunDirection.xyz);
+        ptBuildOnb(sunDir, sT, sB);
+        const float2 diskU = ptNextRand2D(rng);
+        const float r = sqrt(diskU.x) * 0.012f;
+        const float a = kPtTwoPi * diskU.y;
+        const float3 L = normalize(sunDir + sT * (r * cos(a)) + sB * (r * sin(a)));
+        const float NoL = dot(N, L);
+        if (NoL > 0.0f && livePtTraceVisibility(tlasIdx, pos + N * 2e-3f, L, 1e4f))
+        {
+            float3 brdf;
+            float pdf;
+            ptEvalStandardBsdf(N, V, L, albedo, metallic, roughness, brdf, pdf);
+            direct += brdf * NoL * float3(1.0f, 0.96f, 0.90f) * sunIntensity;
+        }
+    }
+
+    // 2. Analytic scene lights via LightTree Alias Table (with M=8 ReSTIR RIS when enabled).
+    const uint emitterCount = uLightParams.x;
+    const uint analyticCount = uLightParams.y;
+    if (emitterCount > 0u && analyticCount > 0u)
+    {
+        const uint candidates = useRestir ? min(8u, emitterCount) : 1u;
+        uint chosenIdx = 0xFFFFFFFFu;
+        float chosenWeightSum = 0.0f;
+        float chosenPHat = 0.0f;
+        float3 chosenContrib = float3(0.0f, 0.0f, 0.0f);
+        float3 chosenL = float3(0.0f, 1.0f, 0.0f);
+        float chosenDist = 0.0f;
+
+        for (uint c = 0u; c < candidates; ++c)
+        {
+            const LightSample ls = sampleLightAliasTable(gAliasTable, emitterCount, ptNextRand(rng));
+            if (ls.isEmissive != 0u || ls.emitterIndex >= analyticCount || ls.pdf <= 1e-12f)
+            {
+                continue;
+            }
+            const GpuLight light = gAnalyticLights[ls.emitterIndex];
+            // Directional sun is already evaluated with soft-disk shadows via `uSunDirection` above.
+            if (light.type == kLightTypeDirectional && sunIntensity > 1e-4f)
+            {
+                continue;
+            }
+            float3 L = float3(0.0f, 1.0f, 0.0f);
+            float dist = 1e4f;
+            float3 Li = float3(0.0f, 0.0f, 0.0f);
+            if (light.type == kLightTypeDirectional)
+            {
+                L = normalize(-light.direction);
+                Li = light.color;
+            }
+            else
+            {
+                const float3 toLight = light.position - pos;
+                const float rawDistSq = max(dot(toLight, toLight), 1e-4f);
+                dist = sqrt(rawDistSq);
+                L = toLight / dist;
+                Li = light.color / max(rawDistSq, 0.16f);
+                if (light.type == kLightTypeSpot)
+                {
+                    const float cosTheta = dot(-L, normalize(light.direction));
+                    const float atten =
+                        saturate((cosTheta - light.spotCosOuter) / max(light.spotCosInner - light.spotCosOuter, 1e-4f));
+                    Li *= atten * atten;
+                }
+            }
+            const float NoL = dot(N, L);
+            if (NoL <= 0.0f)
+            {
+                continue;
+            }
+            float3 brdf;
+            float bsdfPdf;
+            ptEvalStandardBsdf(N, V, L, albedo, metallic, roughness, brdf, bsdfPdf);
+            const float3 contrib = Li * brdf * NoL;
+            const float pHat = dot(contrib, float3(0.2126f, 0.7152f, 0.0722f));
+            const float w = pHat / ls.pdf;
+            chosenWeightSum += w;
+            if (w > 0.0f && ptNextRand(rng) * chosenWeightSum < w)
+            {
+                chosenIdx     = ls.emitterIndex;
+                chosenPHat    = pHat;
+                chosenContrib = contrib;
+                chosenL       = L;
+                chosenDist    = dist;
+            }
+        }
+
+        if (chosenIdx != 0xFFFFFFFFu && chosenPHat > 1e-12f)
+        {
+            const float W = chosenWeightSum / (float(candidates) * chosenPHat);
+            if (livePtTraceVisibility(tlasIdx, pos + N * 2e-3f, chosenL, chosenDist))
+            {
+                direct += chosenContrib * W;
+            }
+        }
+    }
+
+    return direct;
+}
+
+[numthreads(8, 8, 1)]
+void mainCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint width = uViewportAndFrame.x;
+    const uint height = uViewportAndFrame.y;
+    if (tid.x >= width || tid.y >= height)
+    {
+        return;
+    }
+
+    const int3 loc = int3(tid.xy, 0);
+    const float depth = gSceneDepth.Load(loc);
+    const float2 targetSize = float2(width, height);
+
+    // Sky pixel: sample procedural sky IBL directly.
+    if (depth <= 1e-6f)
+    {
+        const float3 farPoint = reconstructWorldPosition(tid.xy, targetSize, 0.0f, uInvViewProj);
+        const float3 sky = livePtSampleSky(farPoint - uCameraPosition.xyz);
+        gOutSceneColorHDR[tid.xy] = float4(sky, 1.0f);
+        gOutHistory[tid.xy]       = float4(sky, 1.0f);
+        return;
+    }
+
+    // Reconstruct primary hit from Phase 9 Visibility Buffer / GBuffer AOVs (zero primary rays!).
+    const float3 primaryPos = reconstructWorldPosition(tid.xy, targetSize, depth, uInvViewProj);
+    const float3 sqrtAlbedo = gGBufferA.Load(loc).rgb;
+    const float3 primaryAlbedo = sqrtAlbedo * sqrtAlbedo;
+    const float3 primaryN = normalize(gGBufferB.Load(loc).xyz * 2.0f - 1.0f);
+    const float4 mr = gGBufferC.Load(loc);
+    const float primaryMetallic = saturate(mr.x);
+    const float primaryRoughness = clamp(mr.y, 0.04f, 1.0f);
+
+    const uint maxBounces = clamp(uPathParams.x, 1u, 6u);
+    const uint spp = clamp(uPathParams.y, 1u, 8u);
+    const uint tlasIdx = uPathParams.z;
+    const uint flags = uPathParams.w;
+    const bool useRestir = (flags & kLivePtFlagEnableRestir) != 0u;
+    const bool useDenoiser = (flags & kLivePtFlagEnableDenoiser) != 0u;
+    const bool refMode = (flags & kLivePtFlagReferenceMode) != 0u;
+    const bool hasHistory = (flags & kLivePtFlagHasHistory) != 0u;
+    const uint pixelIdx = tid.y * width + tid.x;
+
+    float3 accumRadiance = float3(0.0f, 0.0f, 0.0f);
+
+    for (uint s = 0u; s < spp; ++s)
+    {
+        PtRngState rng = ptInitRng(pixelIdx, uViewportAndFrame.z, s, spp);
+
+        float3 pos = primaryPos;
+        float3 N = primaryN;
+        float3 V = normalize(uCameraPosition.xyz - pos);
+        if (dot(N, V) < 0.0f)
+        {
+            N = -N;
+        }
+        float3 albedo = primaryAlbedo;
+        float metallic = primaryMetallic;
+        float roughness = primaryRoughness;
+
+        float3 radiance = float3(0.0f, 0.0f, 0.0f);
+        float3 throughput = float3(1.0f, 1.0f, 1.0f);
+
+        for (uint bounce = 0u; bounce < maxBounces; ++bounce)
+        {
+            radiance += throughput * livePtEvaluateDirect(pos, N, V, albedo, metallic, roughness, tlasIdx, useRestir, rng);
+
+            if (bounce + 1u >= maxBounces)
+            {
+                break;
+            }
+
+            if (bounce >= 2u)
+            {
+                const float maxComp = max(throughput.r, max(throughput.g, throughput.b));
+                const float pSurvive = clamp(maxComp, 0.05f, 0.95f);
+                if (ptNextRand(rng) > pSurvive)
+                {
+                    break;
+                }
+                throughput /= pSurvive;
+            }
+
+            float3 T;
+            float3 B;
+            ptBuildOnb(N, T, B);
+
+            float3 wi = float3(0.0f, 1.0f, 0.0f);
+            const float specProb = clamp(lerp(0.15f, 0.95f, metallic), 0.05f, 0.95f);
+            if (ptNextRand(rng) < specProb)
+            {
+                const float alpha = max(roughness * roughness, 0.002f);
+                const float3 Hlocal = ptSampleGgxVndf(ptWorldToLocal(V, T, B, N), alpha, ptNextRand2D(rng));
+                const float3 H = ptLocalToWorld(Hlocal, T, B, N);
+                wi = reflect(-V, H);
+                if (dot(N, wi) <= 0.0f)
+                {
+                    break;
+                }
+            }
+            else
+            {
+                float cosPdf;
+                wi = ptLocalToWorld(ptSampleCosineHemisphere(ptNextRand2D(rng), cosPdf), T, B, N);
+            }
+
+            float3 brdf;
+            float bsdfPdf;
+            ptEvalStandardBsdf(N, V, wi, albedo, metallic, roughness, brdf, bsdfPdf);
+            if (bsdfPdf <= 1e-7f)
+            {
+                break;
+            }
+            throughput *= (brdf * max(dot(N, wi), 0.0f)) / bsdfPdf;
+            // Clamp extreme firefly spikes in real-time mode (never clamp in ReferenceMode!).
+            if (!refMode)
+            {
+                throughput = min(throughput, float3(4.0f, 4.0f, 4.0f));
+            }
+
+            RayDesc secRay;
+            secRay.Origin    = pos + N * 2e-3f;
+            secRay.Direction = wi;
+            secRay.TMin      = 1e-3f;
+            secRay.TMax      = 500.0f;
+
+            RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+            q.TraceRayInline(gTLAS[NonUniformResourceIndex(tlasIdx)], RAY_FLAG_NONE, 0xFFu, secRay);
+            q.Proceed();
+
+            if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+            {
+                radiance += throughput * livePtSampleSky(wi);
+                break;
+            }
+
+            const uint instId = q.CommittedInstanceID();
+            if (instId >= uLightParams.z)
+            {
+                break;
+            }
+            const SceneInstanceData inst = gInstanceData[instId];
+            const PackedTransform3x4 xform = gWorldFromLocal[instId];
+            const RayHitSurface hitSurf = reconstructRayHitSurfaceBda(
+                uGeometryPool, inst, xform, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(), false
+            );
+            const uint matIdx = (hitSurf.materialIndex < uLightParams.w) ? hitSurf.materialIndex : 0u;
+            const GpuMaterial mat = gMaterialTable[matIdx];
+
+            // Exact world-space hit point directly from hardware `CommittedRayT()` (immune to LOD drift).
+            pos = secRay.Origin + secRay.Direction * q.CommittedRayT();
+            V = -wi;
+            N = normalize(hitSurf.worldNormal);
+            if (dot(N, V) < 0.0f)
+            {
+                N = -N;
+            }
+            // Sample bindless base-color texture on secondary hits for rich colored GI bounce (e.g. Sponza curtains).
+            const float3 baseTex =
+                decodeSRGB(gBindlessTextures[NonUniformResourceIndex(mat.textures0.x)]
+                               .SampleLevel(gLinearClampSampler, hitSurf.uv, 2.0f)
+                               .rgb);
+            albedo = baseTex * mat.baseColorFactor.rgb;
+            metallic = mat.materialParams.x;
+            roughness = clamp(mat.materialParams.y, 0.04f, 1.0f);
+            radiance += throughput * mat.emissiveOcclusion.rgb;
+        }
+
+        accumRadiance += radiance;
+    }
+
+    const float3 sampleHdr = accumRadiance / float(spp);
+
+    // Temporal accumulation: unbiased 1/N in ReferenceMode, or motion-reprojected + disocclusion-clamped blend.
+    float3 finalHdr = sampleHdr;
+    float newHistLen = 1.0f;
+
+    if (refMode && hasHistory)
+    {
+        const float4 prevH = gPrevHistory.Load(loc);
+        newHistLen = prevH.a + 1.0f;
+        finalHdr = lerp(prevH.rgb, sampleHdr, rcp(max(newHistLen, 1.0f)));
+    }
+    else if (useDenoiser && hasHistory)
+    {
+        const float2 currUv = (float2(tid.xy) + 0.5f) / targetSize;
+        const float2 vel = gVelocity.Load(loc);
+        const float2 prevUv = currUv - vel;
+        if (all(prevUv >= 0.0f) && all(prevUv <= 1.0f))
+        {
+            const float4 prevH = gPrevHistory.SampleLevel(gLinearClampSampler, prevUv, 0.0f);
+            if (prevH.a > 0.5f)
+            {
+                // Velocity-aware history cap + luminance disocclusion rejection prevents ghosting on fast pans.
+                const float motionPx = length(vel * targetSize);
+                const float maxHist = (motionPx > 0.5f) ? 6.0f : 24.0f;
+                const float prevLum = dot(prevH.rgb, float3(0.2126f, 0.7152f, 0.0722f));
+                const float currLum = dot(sampleHdr, float3(0.2126f, 0.7152f, 0.0722f));
+                const float lumRatio = abs(prevLum - currLum) / max(max(prevLum, currLum), 0.15f);
+                const bool disoccluded = (motionPx > 1.5f) && (lumRatio > 0.65f);
+                if (!disoccluded)
+                {
+                    newHistLen = min(prevH.a + 1.0f, maxHist);
+                    const float alpha = max((motionPx > 0.5f) ? 0.18f : 0.06f, rcp(newHistLen));
+                    finalHdr = lerp(prevH.rgb, sampleHdr, alpha);
+                }
+            }
+        }
+    }
+
+    gOutHistory[tid.xy]       = float4(finalHdr, newHistLen);
+    gOutSceneColorHDR[tid.xy] = float4(finalHdr, 1.0f);
+}

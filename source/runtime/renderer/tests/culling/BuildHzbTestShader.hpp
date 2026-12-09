@@ -10,7 +10,7 @@
 namespace gp::renderer::tests
 {
 
-/// @brief Precompiled Vulkan GPVS v1 compute shader blob for `source/shaders/private/BuildHZB.hlsl` (`mainCS`).
+/// @brief Precompiled Vulkan GPVS v1 compute shader blob for `source/shaders/private/culling/BuildHZB.hlsl` (`mainCS`).
 /// @details Compiled with DXC (`-T cs_6_6 -E mainCS -O3 -spirv -fspv-target-env=vulkan1.2`) and `spirv-opt -Os`,
 ///          so `gp-renderer-tests` can execute and read back the full-chain SPD Hi-Z shader on live Vulkan
 ///          without adding a `shaderc` dependency to `runtime/renderer` (ADR-0064 Rule R1).

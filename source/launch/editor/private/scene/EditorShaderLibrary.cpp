@@ -49,7 +49,8 @@ void logShaderDiagnostics(const gp::StringView label, const gp::shaderc::ShaderC
 
 /// @brief Locates the physical shader root, preferring `<repo>/source/shaders` over packaged content.
 /// @details Walks up to 4 parent directories from `Paths::executableDir()` looking for
-///          `source/shaders/private/GBuffer.hlsl`, so live edits in a checkout trigger hot reload. Falls back to
+///          `source/shaders/private/deferred/GBuffer.hlsl`, so live edits in a checkout trigger hot reload. Falls back
+///          to
 ///          `<executableDir>/content/shaders` outside a source checkout. The `rendercore` layout headers live with
 ///          their module (`source/runtime/rendercore/shaders`), or under `content/shaders/rendercore` when packaged.
 /// @param[out] outPhysicalRoot Receives the directory mounted at `kShaderMount`.
@@ -73,7 +74,7 @@ void logShaderDiagnostics(const gp::StringView label, const gp::shaderc::ShaderC
         gp::String candidateRoot = probeDir;
         candidateRoot.append("/source/shaders");
         gp::String candidateFile = candidateRoot;
-        candidateFile.append("/private/GBuffer.hlsl");
+        candidateFile.append("/private/deferred/GBuffer.hlsl");
         if (gp::platform::FileSystem::isFile(candidateFile))
         {
             outRenderCoreRoot = probeDir;
@@ -94,7 +95,7 @@ void logShaderDiagnostics(const gp::StringView label, const gp::shaderc::ShaderC
     gp::String fallbackRoot = currentDir;
     fallbackRoot.append("/content/shaders");
     gp::String fallbackFile = fallbackRoot;
-    fallbackFile.append("/GBuffer.hlsl");
+    fallbackFile.append("/deferred/GBuffer.hlsl");
     if (gp::platform::FileSystem::isFile(fallbackFile))
     {
         outRenderCoreRoot = fallbackRoot;
@@ -184,95 +185,108 @@ bool EditorShaderLibrary::initialize(
 
     using gp::rhi::shader::ShaderFrequency;
     gp::renderer::DeferredRendererShaders& shaders = m_deferredShaders;
-    shaders.depthPrePassVS = compileAndRegister("DepthPrePass.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.depthPrePassPS = compileAndRegister("DepthPrePass.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.gbufferVS = compileAndRegister("GBuffer.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.gbufferPS = compileAndRegister("GBuffer.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.velocityVS = compileAndRegister("Velocity.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.velocityPS = compileAndRegister("Velocity.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.skyIBLCS = compileAndRegister("SkyIBL.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.lightCullCS = compileAndRegister("LightCull.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.ssaoCS = compileAndRegister("SSAO.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.ssaoBlurCS = compileAndRegister("SSAOBlur.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.lightingCS = compileAndRegister("DeferredLighting.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.taaCS = compileAndRegister("TAA.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.histogramClearCS = compileAndRegister("LuminanceHistogramClear.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.histogramCS = compileAndRegister("LuminanceHistogram.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.autoExposureCS = compileAndRegister("AutoExposure.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.bloomDownsampleCS = compileAndRegister("Bloom.hlsl", "downsampleCS", ShaderFrequency::Compute);
-    shaders.bloomUpsampleCS = compileAndRegister("Bloom.hlsl", "upsampleCS", ShaderFrequency::Compute);
-    shaders.buildHzbCS = compileAndRegister("BuildHZB.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.sceneScatterUploadCS = compileAndRegister("SceneScatterUpload.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.instanceCullCS = compileAndRegister("InstanceCull.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.clusterCullCS = compileAndRegister("ClusterCull.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.depthPrePassVS = compileAndRegister("deferred/DepthPrePass.hlsl", "mainVS", ShaderFrequency::Vertex);
+    shaders.depthPrePassPS = compileAndRegister("deferred/DepthPrePass.hlsl", "mainPS", ShaderFrequency::Pixel);
+    shaders.gbufferVS = compileAndRegister("deferred/GBuffer.hlsl", "mainVS", ShaderFrequency::Vertex);
+    shaders.gbufferPS = compileAndRegister("deferred/GBuffer.hlsl", "mainPS", ShaderFrequency::Pixel);
+    shaders.velocityVS = compileAndRegister("deferred/Velocity.hlsl", "mainVS", ShaderFrequency::Vertex);
+    shaders.velocityPS = compileAndRegister("deferred/Velocity.hlsl", "mainPS", ShaderFrequency::Pixel);
+    shaders.skyIBLCS = compileAndRegister("lighting/SkyIBL.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.lightCullCS = compileAndRegister("lighting/LightCull.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.ssaoCS = compileAndRegister("postprocess/SSAO.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.ssaoBlurCS = compileAndRegister("postprocess/SSAOBlur.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.lightingCS = compileAndRegister("lighting/DeferredLighting.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.taaCS = compileAndRegister("postprocess/TAA.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.histogramClearCS =
+        compileAndRegister("postprocess/LuminanceHistogramClear.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.histogramCS = compileAndRegister("postprocess/LuminanceHistogram.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.autoExposureCS = compileAndRegister("postprocess/AutoExposure.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.bloomDownsampleCS = compileAndRegister("postprocess/Bloom.hlsl", "downsampleCS", ShaderFrequency::Compute);
+    shaders.bloomUpsampleCS = compileAndRegister("postprocess/Bloom.hlsl", "upsampleCS", ShaderFrequency::Compute);
+    shaders.buildHzbCS = compileAndRegister("culling/BuildHZB.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.sceneScatterUploadCS =
+        compileAndRegister("scene/SceneScatterUpload.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.instanceCullCS = compileAndRegister("culling/InstanceCull.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.clusterCullCS = compileAndRegister("virtualgeometry/ClusterCull.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.clusterDagClearQueueCS = compileAndRegister(
-        "ClusterDagTraverse.hlsl",
+        "virtualgeometry/ClusterDagTraverse.hlsl",
         "clearQueueCS",
         ShaderFrequency::Compute,
         gp::shaderc::ShaderModel::SM_6_0,
         "GP_DAG_ENTRY_CLEAR"
     );
     shaders.clusterDagSeedCS = compileAndRegister(
-        "ClusterDagTraverse.hlsl",
+        "virtualgeometry/ClusterDagTraverse.hlsl",
         "seedCS",
         ShaderFrequency::Compute,
         gp::shaderc::ShaderModel::SM_6_0,
         "GP_DAG_ENTRY_SEED"
     );
     shaders.clusterDagTraverseCS =
-        compileAndRegister("ClusterDagTraverse.hlsl", "traverseNodeCS", ShaderFrequency::Compute);
+        compileAndRegister("virtualgeometry/ClusterDagTraverse.hlsl", "traverseNodeCS", ShaderFrequency::Compute);
     shaders.clusterDagPersistentCS = compileAndRegister(
-        "ClusterDagTraverse.hlsl",
+        "virtualgeometry/ClusterDagTraverse.hlsl",
         "persistentTraverseCS",
         ShaderFrequency::Compute,
         gp::shaderc::ShaderModel::SM_6_0,
         "GP_DAG_ENTRY_PERSISTENT"
     );
-    shaders.clusterGeometryVS = compileAndRegister("ClusterGeometry.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.clusterVelocityVS = compileAndRegister("ClusterVelocity.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.visBufferVS = compileAndRegister("VisBufferRaster.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.visBufferPS = compileAndRegister("VisBufferRaster.hlsl", "mainPS", ShaderFrequency::Pixel);
+    shaders.clusterGeometryVS =
+        compileAndRegister("virtualgeometry/ClusterGeometry.hlsl", "mainVS", ShaderFrequency::Vertex);
+    shaders.clusterVelocityVS =
+        compileAndRegister("virtualgeometry/ClusterVelocity.hlsl", "mainVS", ShaderFrequency::Vertex);
+    shaders.visBufferVS = compileAndRegister("visbuffer/VisBufferRaster.hlsl", "mainVS", ShaderFrequency::Vertex);
+    shaders.visBufferPS = compileAndRegister("visbuffer/VisBufferRaster.hlsl", "mainPS", ShaderFrequency::Pixel);
     shaders.visTileClearCS = compileAndRegister(
-        "VisBufferTileClassify.hlsl", "clearCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
+        "visbuffer/VisBufferTileClassify.hlsl", "clearCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
     );
     shaders.visTileClassifyCS = compileAndRegister(
-        "VisBufferTileClassify.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
+        "visbuffer/VisBufferTileClassify.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
     );
-    shaders.visBufferShadeCS =
-        compileAndRegister("VisBufferShade.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6);
+    shaders.visBufferShadeCS = compileAndRegister(
+        "visbuffer/VisBufferShade.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
+    );
     if (gp::rhi::getRHIGlobals().supportsBufferAtomicInt64)
     {
         shaders.swRasterClearCS = compileAndRegister(
-            "MicropolyRaster.hlsl", "clearCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
+            "virtualgeometry/MicropolyRaster.hlsl",
+            "clearCS",
+            ShaderFrequency::Compute,
+            gp::shaderc::ShaderModel::SM_6_6
         );
         shaders.swRasterCS = compileAndRegister(
-            "MicropolyRaster.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
+            "virtualgeometry/MicropolyRaster.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
         );
         shaders.visBufferMergePS = compileAndRegister(
-            "VisBufferMerge.hlsl", "mainPS", ShaderFrequency::Pixel, gp::shaderc::ShaderModel::SM_6_6
+            "visbuffer/VisBufferMerge.hlsl", "mainPS", ShaderFrequency::Pixel, gp::shaderc::ShaderModel::SM_6_6
         );
     }
     if (gp::rhi::getRHIGlobals().supportsMeshShadersTier0)
     {
-        shaders.clusterGeometryMS = compileAndRegister("ClusterGeometry.hlsl", "mainMS", ShaderFrequency::Mesh);
-        shaders.clusterVelocityMS = compileAndRegister("ClusterVelocity.hlsl", "mainMS", ShaderFrequency::Mesh);
-        shaders.visBufferMS = compileAndRegister("VisBufferRaster.hlsl", "mainMS", ShaderFrequency::Mesh);
-        shaders.visBufferMeshPS = compileAndRegister("VisBufferRaster.hlsl", "mainPSMesh", ShaderFrequency::Pixel);
+        shaders.clusterGeometryMS =
+            compileAndRegister("virtualgeometry/ClusterGeometry.hlsl", "mainMS", ShaderFrequency::Mesh);
+        shaders.clusterVelocityMS =
+            compileAndRegister("virtualgeometry/ClusterVelocity.hlsl", "mainMS", ShaderFrequency::Mesh);
+        shaders.visBufferMS = compileAndRegister("visbuffer/VisBufferRaster.hlsl", "mainMS", ShaderFrequency::Mesh);
+        shaders.visBufferMeshPS =
+            compileAndRegister("visbuffer/VisBufferRaster.hlsl", "mainPSMesh", ShaderFrequency::Pixel);
     }
     if (gp::rhi::getRHIGlobals().rayTracing.supported && gp::rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing)
     {
         shaders.pathTraceLiveCS = compileAndRegister(
-            "DeferredPathTrace.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
+            "pathtracing/DeferredPathTrace.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
         );
     }
-    shaders.tonemapVS = compileAndRegister("Tonemap.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.tonemapPS = compileAndRegister("Tonemap.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.bufferVisualizationPS = compileAndRegister("BufferVisualization.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.debugInspectPS = compileAndRegister("DebugInspect.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.selectionOutlinePS = compileAndRegister("SelectionOutline.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.selectionMaskResolvePS = compileAndRegister("SelectionOutline.hlsl", "resolvePS", ShaderFrequency::Pixel);
-    m_gizmoVertexShader = compileAndRegister("EditorGizmo.hlsl", "mainVS", ShaderFrequency::Vertex);
-    m_gizmoPixelShader = compileAndRegister("EditorGizmo.hlsl", "mainPS", ShaderFrequency::Pixel);
+    shaders.tonemapVS = compileAndRegister("postprocess/Tonemap.hlsl", "mainVS", ShaderFrequency::Vertex);
+    shaders.tonemapPS = compileAndRegister("postprocess/Tonemap.hlsl", "mainPS", ShaderFrequency::Pixel);
+    shaders.bufferVisualizationPS =
+        compileAndRegister("debug/BufferVisualization.hlsl", "mainPS", ShaderFrequency::Pixel);
+    shaders.debugInspectPS = compileAndRegister("debug/DebugInspect.hlsl", "mainPS", ShaderFrequency::Pixel);
+    shaders.selectionOutlinePS = compileAndRegister("editor/SelectionOutline.hlsl", "mainPS", ShaderFrequency::Pixel);
+    shaders.selectionMaskResolvePS =
+        compileAndRegister("editor/SelectionOutline.hlsl", "resolvePS", ShaderFrequency::Pixel);
+    m_gizmoVertexShader = compileAndRegister("editor/EditorGizmo.hlsl", "mainVS", ShaderFrequency::Vertex);
+    m_gizmoPixelShader = compileAndRegister("editor/EditorGizmo.hlsl", "mainPS", ShaderFrequency::Pixel);
     if (!shaders.isComplete() || !m_gizmoVertexShader.isValid() || !m_gizmoPixelShader.isValid())
     {
         shutdown();

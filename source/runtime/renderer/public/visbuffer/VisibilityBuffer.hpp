@@ -158,7 +158,7 @@ struct VisBufferHit
 }
 
 /// @brief Perspective-correct barycentrics and exact analytic screen-space derivatives (`ddx`/`ddy`).
-/// @details CPU mirror of `VisBufferBarycentrics` in `source/shaders/private/VisBufferResolve.hlsli`.
+/// @details CPU mirror of `VisBufferBarycentrics` in `source/shaders/private/visbuffer/VisBufferResolve.hlsli`.
 struct VisBufferBarycentrics
 {
     Float32 lambda[3]{ 0.0f, 0.0f, 0.0f };   ///< Perspective-correct weights `(w0, w1, w2)`.

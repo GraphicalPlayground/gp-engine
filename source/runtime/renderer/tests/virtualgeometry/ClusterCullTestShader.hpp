@@ -9,7 +9,7 @@
 namespace gp::renderer::tests
 {
 
-/// @brief Precompiled Vulkan GPVS v1 compute blob of `source/shaders/private/ClusterCull.hlsl:mainCS`.
+/// @brief Precompiled Vulkan GPVS v1 compute blob of `source/shaders/private/virtualgeometry/ClusterCull.hlsl:mainCS`.
 /// @details Kept inline so `gp-renderer-tests` stays free of any `shaderc` link dependency (Rule R1).
 inline constexpr gp::UInt8 kClusterCullShaderBlob[21344] = {
     0x47u, 0x50u, 0x56u, 0x53u, 0x01u, 0x00u, 0x00u, 0x00u, 0x10u, 0x00u, 0x00u, 0x00u, 0x06u, 0x00u, 0x00u, 0x00u,
