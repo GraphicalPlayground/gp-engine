@@ -4,9 +4,9 @@
 
 #pragma once
 
+#include "builder/RDGBlackboard.hpp"
+#include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
-#include "RDGBlackboard.hpp"
-#include "RDGHandle.hpp"
 
 namespace gp::renderer
 {

@@ -8,14 +8,14 @@
 /// @details The G-buffer and velocity passes test depth with `Equal` against the pre-pass (zero overdraw) and only
 ///          read it, so they overlap the async compute passes that sample depth (`LightCull`, `SSAO`, `BuildHZB`).
 
+#include "builder/RDGBuilder.hpp"
 #include "commands/CommandList.hpp"
 #include "core/ClearValueBinding.hpp"
 #include "DeferredRendererInternal.hpp"
 #include "device/RHIGlobals.hpp"
 #include "pipeline/PipelineEnums.hpp"   // IWYU pragma: keep
-#include "RDGBuilder.hpp"
-#include "RDGResourceResolver.hpp"
 #include "resources/GpuResourceManager.hpp"
+#include "resources/RDGResourceResolver.hpp"
 #include "shaders/ComputeShader.hpp"
 #include "shaders/MeshShader.hpp"
 #include "shaders/PixelShader.hpp"

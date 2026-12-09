@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "DeferredRenderer.hpp"
+#include "builder/RDGBuilder.hpp"
 #include "commands/CommandListExecutor.hpp"    // IWYU pragma: keep
 #include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
 #include "commands/CommandTypes.hpp"           // IWYU pragma: keep
@@ -11,6 +12,7 @@
 #include "DeferredRendererInternal.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
+#include "execution/RDGHost.hpp"
 #include "hotreload/RDGPassRegistry.hpp"
 #include "LightTree.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
@@ -23,10 +25,8 @@
 #include "pipeline/PipelineEnums.hpp"
 #include "pipeline/RasterizerStateDesc.hpp"
 #include "pipeline/SamplerStateDesc.hpp"
-#include "RDGBuilder.hpp"
-#include "RDGHost.hpp"
-#include "RDGResourcePool.hpp"
 #include "RenderFrameInputs.hpp"
+#include "resources/RDGResourcePool.hpp"
 #include "scene/RayTracingSceneManager.hpp"
 #include "scene/RenderScene.hpp"
 #include "VisibilityBuffer.hpp"

@@ -7,9 +7,9 @@
 /// @details The cascade matrices are computed during frame setup (`computeShadowCascades()`), not here: GPU culling
 ///          runs before this stage and already needs them to build each cascade's indirect draw list.
 
+#include "builder/RDGBuilder.hpp"
 #include "core/ClearValueBinding.hpp"
 #include "DeferredRendererInternal.hpp"
-#include "RDGBuilder.hpp"
 #include <cmath>
 #include <cstring>
 

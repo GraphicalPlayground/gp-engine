@@ -11,19 +11,19 @@
 ///          pre-pass, while `InstanceCull` must precede every raster pass, so they are registered on either side of
 ///          the geometry stage.
 
+#include "builder/RDGBuilder.hpp"
 #include "commands/CommandList.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
 #include "core/ResourceEnums.hpp"
 #include "DeferredRendererInternal.hpp"
+#include "execution/RDGHost.hpp"
 #include "geometry/ClusterDag.hpp"   // IWYU pragma: keep
-#include "RDGBuilder.hpp"
-#include "RDGHost.hpp"
-#include "RDGResourcePool.hpp"
-#include "RDGResourceResolver.hpp"
 #include "resources/GpuResourceManager.hpp"
 #include "resources/PageStreamingManager.hpp"
+#include "resources/RDGResourcePool.hpp"
+#include "resources/RDGResourceResolver.hpp"
 #include "resources/Texture.hpp"
 #include "scene/RenderScene.hpp"   // IWYU pragma: keep
 #include "shaders/ComputeShader.hpp"

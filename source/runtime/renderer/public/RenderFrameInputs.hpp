@@ -4,8 +4,8 @@
 
 #pragma once
 
+#include "builder/RDGBlackboard.hpp"
 #include "CoreMinimal.hpp"
-#include "RDGBlackboard.hpp"
 #include "scene/RenderView.hpp"
 
 namespace gp::renderer

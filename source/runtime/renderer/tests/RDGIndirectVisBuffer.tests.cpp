@@ -2,19 +2,19 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "builder/RDGBuilder.hpp"
 #include "commands/CommandTypes.hpp"
 #include "core/ClearValueBinding.hpp"
 #include "maths/vector/Vector4.hpp"
 #include "memory/allocators/LinearAllocator.hpp"
-#include "RDGBuilder.hpp"
-#include "RDGResourcePool.hpp"
-#include "RDGResourceResolver.hpp"
-#include "RDGResources.hpp"
 #include "RendererTestRHI.hpp"
 #include "resources/BufferCreateDesc.hpp"
-#include "resources/RuntimePSOCache.hpp"
-#include "resources/RuntimeShaderRegistry.hpp"
+#include "resources/RDGResourcePool.hpp"
+#include "resources/RDGResourceResolver.hpp"
+#include "resources/RDGResources.hpp"
 #include "resources/TextureCreateDesc.hpp"
+#include "shaders/RuntimePSOCache.hpp"
+#include "shaders/RuntimeShaderRegistry.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests
