@@ -5,10 +5,10 @@
 #include "TextureEncode.hpp"
 #include "maths/color/PixelFormat.hpp"
 #include "maths/simd/packing/PackVector4F.hpp"
+#include "memory/Memory.hpp"
 #include "threading/jobs/JobSystem.hpp"
 #include "threading/jobs/JobSystemDesc.hpp"
 #include <cmath>
-#include <cstring>
 #include <gtest/gtest.h>
 
 GP_THIRD_PARTY_INCLUDES_START
@@ -102,7 +102,7 @@ gp::Vector<UInt8> decodeBlocks(const gp::Vector<UInt8>& encoded, const UInt32 bl
             const UInt32 y = by * 4u + i / 4u;
             if (x < kWidth && y < kHeight)
             {
-                std::memcpy(&image[(static_cast<USize>(y) * kWidth + x) * 4u], &rgba[i * 4u], 4u);
+                gp::memory::copyMemory(&image[(static_cast<USize>(y) * kWidth + x) * 4u], &rgba[i * 4u], 4u);
             }
         }
     }
@@ -134,7 +134,7 @@ TEST(TextureEncodeTest, BC7MeetsQualityBar)
         [](const UInt8* const block, UInt8* const outRgba) -> void
     {
         UInt8 cmp[16]{};
-        std::memcpy(cmp, block, 16u);
+        gp::memory::copyMemory(cmp, block, 16u);
         DecompressBlockBC7(cmp, outRgba, nullptr);
     }
     );
@@ -154,7 +154,7 @@ TEST(TextureEncodeTest, BC5AndBC4MeetQualityBar)
         UInt8 cmp[16]{};
         UInt8 red[16]{};
         UInt8 green[16]{};
-        std::memcpy(cmp, block, 16u);
+        gp::memory::copyMemory(cmp, block, 16u);
         DecompressBlockBC5(cmp, red, green, nullptr);
         for (UInt32 i = 0u; i < 16u; ++i)
         {
@@ -175,7 +175,7 @@ TEST(TextureEncodeTest, BC5AndBC4MeetQualityBar)
     {
         UInt8 cmp[8]{};
         UInt8 red[16]{};
-        std::memcpy(cmp, block, 8u);
+        gp::memory::copyMemory(cmp, block, 8u);
         DecompressBlockBC4(cmp, red, nullptr);
         for (UInt32 i = 0u; i < 16u; ++i)
         {
@@ -203,7 +203,7 @@ TEST(TextureEncodeTest, BC6HKeepsHdrRange)
     {
         UInt8 cmp[16]{};
         UInt16 rgb[48]{};
-        std::memcpy(cmp, &encoded[blockIndex * 16u], 16u);
+        gp::memory::copyMemory(cmp, &encoded[blockIndex * 16u], 16u);
         DecompressBlockBC6(cmp, rgb, nullptr);
         for (UInt32 i = 0u; i < 16u; ++i)
         {
@@ -292,7 +292,7 @@ TEST(TextureEncodeTest, ParallelJobSystemMatchesSingleThreadedOutput)
         ASSERT_TRUE(encodeTexels(texels.data(), kWidth, kHeight, format, false, serialBytes, 0.1f, nullptr));
         ASSERT_TRUE(encodeTexels(texels.data(), kWidth, kHeight, format, false, parallelBytes, 0.1f, &jobSystem));
         ASSERT_EQ(parallelBytes.size(), serialBytes.size());
-        EXPECT_EQ(std::memcmp(parallelBytes.data(), serialBytes.data(), serialBytes.size()), 0);
+        EXPECT_EQ(gp::memory::compareMemory(parallelBytes.data(), serialBytes.data(), serialBytes.size()), 0);
     }
 
     jobSystem.shutdown();

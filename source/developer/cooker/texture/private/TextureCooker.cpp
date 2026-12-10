@@ -3,11 +3,11 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "TextureCooker.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "maths/color/ColorTransfer.hpp"
+#include "memory/Memory.hpp"
 #include "TextureEncode.hpp"
-#include <algorithm>
-#include <cmath>
-#include <cstring>
+#include <cmath>   // IWYU pragma: keep
 
 namespace gp::cooker
 {
@@ -35,7 +35,7 @@ void toLinear(const ImageDescription& image, LinearMip& outMip) noexcept
     outMip.texels.resize(valueCount);
     if (image.pixelType == ImagePixelType::Float32)
     {
-        std::memcpy(outMip.texels.data(), image.pixels.data(), valueCount * sizeof(Float32));
+        gp::memory::copyMemory(outMip.texels.data(), image.pixels.data(), valueCount * sizeof(Float32));
     }
     else
     {
@@ -62,17 +62,17 @@ void toLinear(const ImageDescription& image, LinearMip& outMip) noexcept
 /// @param[out] outMip Receives the half-size mip.
 void downsample(const LinearMip& source, LinearMip& outMip) noexcept
 {
-    outMip.width = std::max(1u, source.width / 2u);
-    outMip.height = std::max(1u, source.height / 2u);
+    outMip.width = gp::math::max(1u, source.width / 2u);
+    outMip.height = gp::math::max(1u, source.height / 2u);
     outMip.texels.resize(static_cast<USize>(outMip.width) * outMip.height * 4u);
     for (UInt32 y = 0u; y < outMip.height; ++y)
     {
-        const UInt32 y0 = std::min(y * 2u, source.height - 1u);
-        const UInt32 y1 = std::min(y * 2u + 1u, source.height - 1u);
+        const UInt32 y0 = gp::math::min(y * 2u, source.height - 1u);
+        const UInt32 y1 = gp::math::min(y * 2u + 1u, source.height - 1u);
         for (UInt32 x = 0u; x < outMip.width; ++x)
         {
-            const UInt32 x0 = std::min(x * 2u, source.width - 1u);
-            const UInt32 x1 = std::min(x * 2u + 1u, source.width - 1u);
+            const UInt32 x0 = gp::math::min(x * 2u, source.width - 1u);
+            const UInt32 x1 = gp::math::min(x * 2u + 1u, source.width - 1u);
             const Float32* const a = &source.texels[(static_cast<USize>(y0) * source.width + x0) * 4u];
             const Float32* const b = &source.texels[(static_cast<USize>(y0) * source.width + x1) * 4u];
             const Float32* const c = &source.texels[(static_cast<USize>(y1) * source.width + x0) * 4u];
@@ -95,7 +95,7 @@ void renormalizeNormals(LinearMip& mip) noexcept
         Float32 x = mip.texels[i] * 2.0f - 1.0f;
         Float32 y = mip.texels[i + 1u] * 2.0f - 1.0f;
         Float32 z = mip.texels[i + 2u] * 2.0f - 1.0f;
-        const Float32 length = std::sqrt(x * x + y * y + z * z);
+        const Float32 length = gp::math::sqrt(x * x + y * y + z * z);
         if (length > 1e-6f)
         {
             x /= length;
@@ -124,7 +124,7 @@ void renormalizeNormals(LinearMip& mip) noexcept
     USize passing = 0u;
     for (USize i = 3u; i < mip.texels.size(); i += 4u)
     {
-        passing += std::min(1.0f, mip.texels[i] * scale) > cutoff ? 1u : 0u;
+        passing += gp::math::min(1.0f, mip.texels[i] * scale) > cutoff ? 1u : 0u;
     }
     return static_cast<Float32>(passing) / (static_cast<Float32>(mip.texels.size()) * 0.25f);
 }
@@ -136,14 +136,14 @@ void renormalizeNormals(LinearMip& mip) noexcept
 void preserveAlphaCoverage(LinearMip& mip, const Float32 cutoff, const Float32 targetCoverage) noexcept
 {
     Float32 low = 0.0f;
-    Float32 high = 1.0f / std::max(cutoff, 1e-3f) * 4.0f;
+    Float32 high = 1.0f / gp::math::max(cutoff, 1e-3f) * 4.0f;
     Float32 bestScale = 1.0f;
-    Float32 bestError = std::abs(computeAlphaCoverage(mip, cutoff, 1.0f) - targetCoverage);
+    Float32 bestError = gp::math::abs(computeAlphaCoverage(mip, cutoff, 1.0f) - targetCoverage);
     for (UInt32 iteration = 0u; iteration < 24u; ++iteration)
     {
         const Float32 scale = (low + high) * 0.5f;
         const Float32 coverage = computeAlphaCoverage(mip, cutoff, scale);
-        const Float32 error = std::abs(coverage - targetCoverage);
+        const Float32 error = gp::math::abs(coverage - targetCoverage);
         if (error < bestError)
         {
             bestError = error;
@@ -161,7 +161,7 @@ void preserveAlphaCoverage(LinearMip& mip, const Float32 cutoff, const Float32 t
 
     for (USize i = 3u; i < mip.texels.size(); i += 4u)
     {
-        mip.texels[i] = std::min(1.0f, mip.texels[i] * bestScale);
+        mip.texels[i] = gp::math::min(1.0f, mip.texels[i] * bestScale);
     }
 }
 
@@ -223,7 +223,7 @@ bool cookTexture(
     // 1-2. Linear mip chain.
     const UInt32 fullMipCount =
         rendercore::computeFullMipCount(rendercore::TextureDimension::Texture2D, image.width, image.height, 1u);
-    const UInt32 mipCount = settings.shouldGenerateMips ? std::min(fullMipCount, 255u) : 1u;
+    const UInt32 mipCount = settings.shouldGenerateMips ? gp::math::min(fullMipCount, 255u) : 1u;
     gp::Vector<LinearMip> mips{};
     mips.resize(mipCount);
     toLinear(image, mips[0]);

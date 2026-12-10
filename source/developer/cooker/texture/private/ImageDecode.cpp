@@ -3,8 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "ImageDescription.hpp"
+#include "memory/Memory.hpp"
 #include <climits>
-#include <cstring>
 
 GP_THIRD_PARTY_INCLUDES_START
 // The cooker's own stb_image copy: STB_IMAGE_STATIC keeps its symbols out of the module's exports.
@@ -51,7 +51,7 @@ bool decodeImage(
     outImage.colorSpace = isHdr ? ImageColorSpace::Linear : colorSpace;
     const USize byteCount = static_cast<USize>(width) * static_cast<USize>(height) * outImage.getTexelBytes();
     outImage.pixels.resize(byteCount);
-    std::memcpy(outImage.pixels.data(), pixels, byteCount);
+    gp::memory::copyMemory(outImage.pixels.data(), pixels, byteCount);
     stbi_image_free(pixels);
     return true;
 }
