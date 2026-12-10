@@ -3,8 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "maths/packing/NormalizedPacking.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::math::tests
 {
@@ -27,8 +27,8 @@ TEST(NormalizedPackingTest, UNormClampsOutOfRangeAndNaN)
 {
     EXPECT_EQ(toUNorm<UInt8>(-3.0f), 0u);
     EXPECT_EQ(toUNorm<UInt8>(7.0f), 255u);
-    EXPECT_EQ(toUNorm<UInt16>(std::numeric_limits<Float32>::quiet_NaN()), 0u);
-    EXPECT_EQ(toUNorm<UInt16>(std::numeric_limits<Float32>::infinity()), 65535u);
+    EXPECT_EQ(toUNorm<UInt16>(gp::NumericLimits<Float32>::quietNaN()), 0u);
+    EXPECT_EQ(toUNorm<UInt16>(gp::NumericLimits<Float32>::infinity()), 65535u);
 }
 
 TEST(NormalizedPackingTest, UNorm16RoundTripErrorIsHalfStep)
@@ -63,8 +63,8 @@ TEST(NormalizedPackingTest, SNormClampsOutOfRangeAndNaN)
 {
     EXPECT_EQ(toSNorm<Int16>(-5.0f), -32767);
     EXPECT_EQ(toSNorm<Int16>(5.0f), 32767);
-    EXPECT_EQ(toSNorm<Int16>(-std::numeric_limits<Float32>::infinity()), -32767);
-    EXPECT_EQ(toSNorm<Int16>(std::numeric_limits<Float32>::quiet_NaN()), 0);
+    EXPECT_EQ(toSNorm<Int16>(-gp::NumericLimits<Float32>::infinity()), -32767);
+    EXPECT_EQ(toSNorm<Int16>(gp::NumericLimits<Float32>::quietNaN()), 0);
 }
 
 TEST(NormalizedPackingTest, SNormMostNegativeCodeDecodesToMinusOne)

@@ -9,7 +9,7 @@
 #include "console/IConsoleVariable.hpp"
 #include "containers/strings/CharTraits.hpp"
 #include "imgui.h"
-#include <cstring>
+#include "memory/Memory.hpp"
 
 namespace gp::imgui
 {
@@ -551,7 +551,7 @@ void ImGuiConsole::writeInputBuffer(const gp::StringView text) noexcept
     const gp::USize length = (text.size() < kInputCapacity - 1u) ? text.size() : (kInputCapacity - 1u);
     if (length > 0u && text.data() != m_input)
     {
-        std::memmove(m_input, text.data(), length);
+        gp::memory::moveMemory(m_input, text.data(), length);
     }
     m_input[length] = '\0';
     m_hasPendingBufferSync = true;
@@ -741,7 +741,7 @@ void ImGuiConsole::drawSuggestionRow(const gp::Int32 index) noexcept
     char label[128]{};
     const gp::USize labelLength =
         (suggestion.name.size() < sizeof(label) - 1u) ? suggestion.name.size() : (sizeof(label) - 1u);
-    std::memcpy(label, suggestion.name.data(), labelLength);
+    gp::memory::copyMemory(label, suggestion.name.data(), labelLength);
     label[labelLength] = '\0';
 
     const bool isCommand = suggestion.kind == ImGuiConsoleSuggestionKind::Command;
@@ -821,7 +821,7 @@ int ImGuiConsole::inputTextCallback(ImGuiInputTextCallbackData* const data) noex
         const gp::USize length = (static_cast<gp::USize>(data->BufTextLen) < kInputCapacity - 1u)
                                      ? static_cast<gp::USize>(data->BufTextLen)
                                      : (kInputCapacity - 1u);
-        std::memmove(self->m_input, data->Buf, length);
+        gp::memory::moveMemory(self->m_input, data->Buf, length);
         self->m_input[length] = '\0';
         self->m_historyCursor = kNoSelection;
         self->refreshSuggestions();
@@ -853,7 +853,7 @@ int ImGuiConsole::inputTextCallback(ImGuiInputTextCallbackData* const data) noex
     {
         char snapshot[kInputCapacity];
         const gp::USize length = Traits::length(self->m_input);
-        std::memcpy(snapshot, self->m_input, length + 1u);
+        gp::memory::copyMemory(snapshot, self->m_input, length + 1u);
 
         data->DeleteChars(0, data->BufTextLen);
         data->InsertChars(0, snapshot, snapshot + length);

@@ -5,11 +5,11 @@
 #include "resources/VulkanPendingBufferLocks.hpp"
 #include "core/ResourceEnums.hpp"
 #include "CoreMinimal.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "resources/VulkanBufferTypes.hpp"
 #include "VulkanForward.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::rhi::vulkan::tests
 {
@@ -100,12 +100,13 @@ TEST(VulkanPendingBufferLockRegistryTest, ConcurrentAddAndTakeKeepEveryRecord)
     constexpr gp::UInt32 kBuffersPerThread = 256u;
 
     VulkanPendingBufferLockRegistry registry{};
-    std::vector<std::thread> workers{};
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers{};
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 threadIndex = 0u; threadIndex < kThreadCount; ++threadIndex)
     {
-        workers.emplace_back([&registry, threadIndex]()
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>([&registry, threadIndex]()
         {
             for (gp::UInt32 index = 0u; index < kBuffersPerThread; ++index)
             {
@@ -114,11 +115,12 @@ TEST(VulkanPendingBufferLockRegistryTest, ConcurrentAddAndTakeKeepEveryRecord)
                 pendingLock.offset = static_cast<gp::UInt32>(id);
                 registry.add(fakeBuffer(id), pendingLock);
             }
-        });
+        })
+        );
     }
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     ASSERT_EQ(registry.size(), static_cast<gp::USize>(kThreadCount) * kBuffersPerThread);

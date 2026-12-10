@@ -3,8 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "templates/Expected.hpp"
+#include "containers/strings/String.hpp"
 #include <gtest/gtest.h>
-#include <string>
 #include <type_traits>
 
 namespace gp::tests
@@ -145,10 +145,10 @@ TEST(UnexpectedTest, Equality)
 
 TEST(UnexpectedTest, Accessors)
 {
-    Unexpected<std::string> unexp("error");
+    Unexpected<gp::String> unexp("error");
     EXPECT_EQ(unexp.error(), "error");
 
-    const Unexpected<std::string> cunexp("const error");
+    const Unexpected<gp::String> cunexp("const error");
     EXPECT_EQ(cunexp.error(), "const error");
 
     EXPECT_EQ(std::move(unexp).error(), "error");
@@ -163,7 +163,7 @@ TEST(UnexpectedTest, CTAD)
 
 TEST(UnexpectedTest, Factory)
 {
-    auto unexp = makeUnexpected(std::string("failed"));
+    auto unexp = makeUnexpected(gp::String("failed"));
     EXPECT_EQ(unexp.error(), "failed");
 }
 
@@ -181,7 +181,7 @@ TEST(ExpectedTest, ValueConstruction)
     EXPECT_TRUE(ex.hasValue());
     EXPECT_EQ(ex.value(), 42);
 
-    Expected<std::string, int> exStr("aaaaa");
+    Expected<gp::String, int> exStr("aaaaa");
     EXPECT_TRUE(exStr.hasValue());
     EXPECT_EQ(exStr.value(), "aaaaa");
 }
@@ -215,7 +215,7 @@ TEST(ExpectedTest, ErrorConstruction)
     EXPECT_FALSE(ex.hasValue());
     EXPECT_EQ(ex.error(), 404);
 
-    Expected<int, std::string> exStr(Unexpected<std::string>("fail"));
+    Expected<int, gp::String> exStr(Unexpected<gp::String>("fail"));
     EXPECT_FALSE(exStr.hasValue());
     EXPECT_EQ(exStr.error(), "fail");
 }
@@ -305,18 +305,18 @@ TEST(ExpectedTest, Equality)
 
 TEST(ExpectedTest, Accessors)
 {
-    Expected<std::string, int> ex("hello");
+    Expected<gp::String, int> ex("hello");
     EXPECT_EQ(*ex, "hello");
     EXPECT_EQ(ex->length(), 5);
 
-    const Expected<std::string, int> cex("world");
+    const Expected<gp::String, int> cex("world");
     EXPECT_EQ(*cex, "world");
     EXPECT_EQ(cex->length(), 5);
 
-    Expected<int, std::string> err(makeUnexpected(std::string("fail")));
+    Expected<int, gp::String> err(makeUnexpected(gp::String("fail")));
     EXPECT_EQ(err.error(), "fail");
 
-    const Expected<int, std::string> cerr(makeUnexpected(std::string("error")));
+    const Expected<int, gp::String> cerr(makeUnexpected(gp::String("error")));
     EXPECT_EQ(cerr.error(), "error");
 }
 
@@ -400,11 +400,11 @@ TEST(ExpectedTest, Swap)
 
 TEST(ExpectedMonadicTest, AndThen)
 {
-    auto f = [](int x) -> Expected<std::string, int>
+    auto f = [](int x) -> Expected<gp::String, int>
     {
         if (x > 0)
         {
-            return std::string("positive");
+            return gp::String("positive");
         }
         return makeUnexpected(-1);
     };
@@ -451,13 +451,13 @@ TEST(ExpectedMonadicTest, AndThen)
 
 TEST(ExpectedMonadicTest, OrElse)
 {
-    auto f = [](int e) -> Expected<int, std::string>
+    auto f = [](int e) -> Expected<int, gp::String>
     {
         if (e == 404)
         {
             return 0;   // Recover
         }
-        return makeUnexpected(std::string("unrecoverable"));
+        return makeUnexpected(gp::String("unrecoverable"));
     };
 
     Expected<int, int> ex(42);
@@ -475,7 +475,7 @@ TEST(ExpectedMonadicTest, OrElse)
     Expected<int, LifecycleTracker> errLT(makeUnexpected(LifecycleTracker{ 404 }));
     LifecycleTracker::reset();
     auto res = std::move(errLT).orElse(
-        [](LifecycleTracker lt) -> Expected<int, std::string>
+        [](LifecycleTracker lt) -> Expected<int, gp::String>
     {
         return lt.value;
     }
@@ -502,7 +502,7 @@ TEST(ExpectedMonadicTest, Transform)
 {
     auto f = [](int x)
     {
-        return std::to_string(x);
+        return gp::String::fromInt(x);
     };
 
     Expected<int, int> ex(42);
@@ -540,7 +540,7 @@ TEST(ExpectedMonadicTest, TransformError)
 {
     auto f = [](int e)
     {
-        return std::to_string(e);
+        return gp::String::fromInt(e);
     };
 
     Expected<int, int> ex(42);
@@ -577,7 +577,7 @@ TEST(ExpectedMonadicTest, TransformError)
 
 TEST(ExpectedTest, MakeExpected)
 {
-    auto ex = makeExpected<std::string, int>(5, 'x');
+    auto ex = makeExpected<gp::String, int>(5, 'x');
     EXPECT_TRUE(ex.hasValue());
     EXPECT_EQ(ex.value(), "xxxxx");
 }

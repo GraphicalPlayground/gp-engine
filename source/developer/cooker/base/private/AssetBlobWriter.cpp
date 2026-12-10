@@ -4,7 +4,7 @@
 
 #include "AssetBlobWriter.hpp"
 #include "format/AssetBlobChunk.hpp"
-#include <cstring>
+#include "memory/Memory.hpp"
 
 namespace gp::cooker
 {
@@ -46,7 +46,7 @@ void AssetBlobWriter::addChunk(const asset::ChunkType type, const gp::ConstVecto
     m_payload.resize(static_cast<gp::USize>(payloadOffset + bytes.size()), 0u);
     if (!bytes.isEmpty())
     {
-        std::memcpy(m_payload.data() + payloadOffset, bytes.data(), bytes.size());
+        gp::memory::copyMemory(m_payload.data() + payloadOffset, bytes.data(), bytes.size());
     }
     m_chunks.pushBack(PendingChunk{ type, payloadOffset, bytes.size() });
 }
@@ -67,11 +67,11 @@ gp::Vector<UInt8> AssetBlobWriter::finish() const noexcept
     header.chunkCount = static_cast<UInt32>(m_chunks.size());
     header.chunkTableOffset = static_cast<UInt32>(chunkTableOffset);
     header.totalSize = totalSize;
-    std::memcpy(blob.data(), &header, sizeof(header));
+    gp::memory::copyMemory(blob.data(), &header, sizeof(header));
 
     if (!m_dependencies.isEmpty())
     {
-        std::memcpy(
+        gp::memory::copyMemory(
             blob.data() + dependencyOffset, m_dependencies.data(), m_dependencies.size() * sizeof(asset::AssetId)
         );
     }
@@ -84,12 +84,12 @@ gp::Vector<UInt8> AssetBlobWriter::finish() const noexcept
         entry.offset = payloadBase + m_chunks[i].payloadOffset;
         entry.storedSize = m_chunks[i].size;
         entry.rawSize = m_chunks[i].size;
-        std::memcpy(blob.data() + chunkTableOffset + i * sizeof(entry), &entry, sizeof(entry));
+        gp::memory::copyMemory(blob.data() + chunkTableOffset + i * sizeof(entry), &entry, sizeof(entry));
     }
 
     if (!m_payload.isEmpty())
     {
-        std::memcpy(blob.data() + payloadBase, m_payload.data(), m_payload.size());
+        gp::memory::copyMemory(blob.data() + payloadBase, m_payload.data(), m_payload.size());
     }
     return blob;
 }

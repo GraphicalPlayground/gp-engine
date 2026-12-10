@@ -5,15 +5,16 @@
 #include "assets/RenderAssetBridge.hpp"
 #include "format/MaterialBlob.hpp"
 #include "geometry/ClusterDag.hpp"
+#include "geometry/ClusterPageDependencies.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "logging/LogMacros.hpp"
+#include "memory/Memory.hpp"
 #include "resources/GpuResourceManager.hpp"
 #include "resources/MaterialDesc.hpp"
 #include "resources/MeshUploadDesc.hpp"
 #include "resources/TextureUploadDesc.hpp"
 #include "texture/TextureLayout.hpp"
 #include "vfs/VirtualFileSystem.hpp"
-#include <cstring>
 #include <utility>
 
 namespace gp::engine
@@ -70,7 +71,7 @@ template <typename T>
     };
 
     USize cursor = 0u;
-    std::memcpy(&outDesc.dagHeader, dagBytes.data(), sizeof(rendercore::ClusterDagHeader));
+    gp::memory::copyMemory(&outDesc.dagHeader, dagBytes.data(), sizeof(rendercore::ClusterDagHeader));
     cursor += sizeof(rendercore::ClusterDagHeader);
 
     const USize nodeBytes = static_cast<USize>(outDesc.dagHeader.nodeCount) * sizeof(rendercore::ClusterHierarchyNode);
@@ -114,7 +115,7 @@ template <typename T>
         return false;
     }
     ClusterDagPoolCounts poolCounts{};
-    std::memcpy(&poolCounts, dagBytes.data() + cursor, sizeof(ClusterDagPoolCounts));
+    gp::memory::copyMemory(&poolCounts, dagBytes.data() + cursor, sizeof(ClusterDagPoolCounts));
     cursor += sizeof(ClusterDagPoolCounts);
 
     const USize vertexBytes = static_cast<USize>(poolCounts.clusterVertexCount) * sizeof(UInt32);
@@ -140,12 +141,14 @@ struct ParsedClusterPagesView
     rendercore::ClusterPagesChunkHeader header{};
     gp::ConstVectorView<rendercore::ClusterPageDirectoryEntry> directory{};
     gp::ConstVectorView<rendercore::ClusterPageFixupEntry> fixups{};
+    gp::ConstVectorView<rendercore::ClusterPageDependencyRange> dependencyRanges{};
+    gp::ConstVectorView<UInt32> dependencyPages{};
     gp::ConstVectorView<UInt8> rootPageBytes{};
 };
 
 /// @brief Parses an optional `ChunkType::ClusterPages` chunk into zero-copy views for root-page pinning and streaming.
 /// @param[in] pageChunkBytes Raw bytes of `ChunkType::ClusterPages`.
-/// @param[out] outView Receives the header, directory, fixups, and Root Page 0 bytes.
+/// @param[out] outView Receives the header, directory, fixups, dependency tables, and Root Page 0 bytes.
 /// @return True if parsed and structurally valid, false if empty or malformed.
 [[nodiscard]] bool
     parseClusterPagesChunk(const gp::ConstVectorView<UInt8> pageChunkBytes, ParsedClusterPagesView& outView) noexcept
@@ -155,17 +158,28 @@ struct ParsedClusterPagesView
     {
         return false;
     }
-    std::memcpy(&outView.header, pageChunkBytes.data(), sizeof(outView.header));
+    gp::memory::copyMemory(&outView.header, pageChunkBytes.data(), sizeof(outView.header));
     if (outView.header.pageCount == 0u || outView.header.rootPageCount == 0u ||
         outView.header.rootPageCount > outView.header.pageCount || outView.header.clusterCount == 0u ||
-        outView.header.maxPageBytes > rendercore::kClusterPageMaxBytes)
+        outView.header.maxPageBytes > rendercore::kClusterPageMaxBytes ||
+        outView.header.directoryByteOffset < sizeof(rendercore::ClusterPagesChunkHeader))
     {
+        // A directory inside the header means a chunk cooked before the dependency tables: re-cook the asset.
         return false;
     }
     if (!viewElements(
             pageChunkBytes, outView.header.directoryByteOffset, outView.header.pageCount, outView.directory
         ) ||
-        !viewElements(pageChunkBytes, outView.header.fixupByteOffset, outView.header.clusterCount, outView.fixups))
+        !viewElements(pageChunkBytes, outView.header.fixupByteOffset, outView.header.clusterCount, outView.fixups) ||
+        !viewElements(
+            pageChunkBytes, outView.header.dependencyRangeByteOffset, outView.header.pageCount, outView.dependencyRanges
+        ) ||
+        !viewElements(
+            pageChunkBytes,
+            outView.header.dependencyPageByteOffset,
+            outView.header.dependencyPageCount,
+            outView.dependencyPages
+        ))
     {
         return false;
     }
@@ -194,7 +208,7 @@ struct ParsedClusterPagesView
     {
         return false;
     }
-    std::memcpy(&outDesc.layout, layout.data(), sizeof(rendercore::MeshLayoutHeader));
+    gp::memory::copyMemory(&outDesc.layout, layout.data(), sizeof(rendercore::MeshLayoutHeader));
     const USize lodsOffset = sizeof(rendercore::MeshLayoutHeader);
     const USize sectionsOffset = lodsOffset + outDesc.layout.lodCount * sizeof(rendercore::MeshLod);
     if (!viewElements(layout, lodsOffset, outDesc.layout.lodCount, outDesc.lods) ||
@@ -254,7 +268,7 @@ struct ParsedClusterPagesView
     {
         return false;
     }
-    std::memcpy(&outDesc.layout, layout.data(), sizeof(rendercore::TextureLayoutHeader));
+    gp::memory::copyMemory(&outDesc.layout, layout.data(), sizeof(rendercore::TextureLayoutHeader));
     gp::ConstVectorView<rendercore::MipEntry> entries{};
     if (!viewElements(layout, sizeof(rendercore::TextureLayoutHeader), outDesc.layout.mipCount, entries))
     {
@@ -581,7 +595,11 @@ bool RenderAssetBridge::onMeshLoaded(
     {
         renderer::VirtualPageRange pageRange{};
         const UInt32 streamingMeshId = self->m_nextPagedMeshId++;
-        if (self->m_pageStreamer->registerMesh(streamingMeshId, parsedPages.header.pageCount, pageRange))
+        renderer::PageDependencyDesc dependencies{};
+        dependencies.ranges = parsedPages.dependencyRanges;
+        dependencies.pages = parsedPages.dependencyPages;
+        dependencies.fixups = parsedPages.fixups;
+        if (self->m_pageStreamer->registerMesh(streamingMeshId, parsedPages.header.pageCount, pageRange, dependencies))
         {
             if (self->m_pageStreamer->installRootPage(pageRange.baseVirtualPageId, parsedPages.rootPageBytes))
             {
@@ -749,14 +767,17 @@ void RenderAssetBridge::onPageFetchRequested(
     const UInt32 virtualPageId, const renderer::PageKey key, const UInt32 priority, void* const userData
 ) noexcept
 {
+    // Every early return must report `onFetchFailed`, or the page stays "in flight" and is never requested again.
     RenderAssetBridge* const self = static_cast<RenderAssetBridge*>(userData);
-    if (self == nullptr || !self->m_ioThread.isRunning())
+    if (self == nullptr || self->m_pageStreamer == nullptr)
     {
         return;
     }
     const PagedMeshRecord* const record = self->m_pagedMeshes.findPtr(key.meshId);
-    if (record == nullptr || record->blobUri.isEmpty() || key.localPageIndex >= record->directory.size())
+    if (!self->m_ioThread.isRunning() || record == nullptr || record->blobUri.isEmpty() ||
+        key.localPageIndex >= record->directory.size())
     {
+        self->m_pageStreamer->onFetchFailed(virtualPageId);
         return;
     }
 
@@ -797,6 +818,7 @@ void RenderAssetBridge::onPageFetchRequested(
     if (self->m_ioThread.submit(std::move(req)) == asset::kInvalidAssetIORequestHandle)
     {
         delete ctx;
+        self->m_pageStreamer->onFetchFailed(virtualPageId);
     }
 }
 
@@ -814,9 +836,13 @@ void RenderAssetBridge::onPageReadComplete(asset::AssetIOResult&& result, void* 
     const bool sliceFromChunk = ctx->sliceFromChunk;
     delete ctx;
 
-    if (bridge == nullptr || bridge->m_pageStreamer == nullptr || result.status != asset::AssetIOStatus::Ok ||
-        result.data.isEmpty())
+    if (bridge == nullptr || bridge->m_pageStreamer == nullptr)
     {
+        return;
+    }
+    if (result.status != asset::AssetIOStatus::Ok || result.data.isEmpty())
+    {
+        bridge->m_pageStreamer->onFetchFailed(virtualPageId);
         return;
     }
 
@@ -826,12 +852,14 @@ void RenderAssetBridge::onPageReadComplete(asset::AssetIOResult&& result, void* 
         return;
     }
 
-    if (static_cast<USize>(sliceOffset) + sliceSize <= result.data.size())
+    if (static_cast<USize>(sliceOffset) + sliceSize > result.data.size())
     {
-        gp::Vector<UInt8> pageBytes{};
-        pageBytes.assign(result.data.data() + sliceOffset, sliceSize);
-        bridge->m_pageStreamer->submitDecodedPage(virtualPageId, std::move(pageBytes));
+        bridge->m_pageStreamer->onFetchFailed(virtualPageId);
+        return;
     }
+    gp::Vector<UInt8> pageBytes{};
+    pageBytes.assign(result.data.data() + sliceOffset, sliceSize);
+    bridge->m_pageStreamer->submitDecodedPage(virtualPageId, std::move(pageBytes));
 }
 
 void RenderAssetBridge::refreshStats(const UInt64 lastFrameUploadBytes) noexcept

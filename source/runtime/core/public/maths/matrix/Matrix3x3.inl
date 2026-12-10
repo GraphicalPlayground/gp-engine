@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "maths/base/FloatingPoint.hpp"
 #include "maths/matrix/Matrix3x3.hpp"
 
 namespace gp::math
@@ -479,7 +480,7 @@ bool Matrix3x3<T>::isFinite() const noexcept
     const T* const p = data();
     for (gp::USize i = 0; i < 9; ++i)
     {
-        if (!std::isfinite(p[i]))
+        if (!gp::math::isFinite(p[i]))
         {
             return false;
         }

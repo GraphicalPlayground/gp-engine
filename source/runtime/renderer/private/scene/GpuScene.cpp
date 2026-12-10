@@ -5,11 +5,12 @@
 #include "scene/GpuScene.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "memory/Memory.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/GpuResourceManager.hpp"
 #include "scene/RenderScene.hpp"
 #include <cmath>
-#include <cstring>
 
 namespace gp::renderer
 {
@@ -119,7 +120,7 @@ void packInstanceSection(
                 (tanBase != rendercore::kInvalidStreamOffset) ? (tanBase + lod.firstVertex) : tanBase;
             instanceData.vertexOffsets[2] =
                 (uv0Base != rendercore::kInvalidStreamOffset) ? (uv0Base + lod.firstVertex) : uv0Base;
-            std::memcpy(instanceData.uv0ScaleBias, &section.uv0ScaleBias, sizeof(instanceData.uv0ScaleBias));
+            gp::memory::copyMemory(instanceData.uv0ScaleBias, &section.uv0ScaleBias, sizeof(instanceData.uv0ScaleBias));
             if (section.meshletCount > 0u && streams.meshletOffset != rendercore::kInvalidStreamOffset)
             {
                 instanceData.meshletRange[0] = streams.meshletOffset + section.firstMeshlet;
@@ -358,7 +359,7 @@ void GpuScene::rebuildDagInstances(const RenderScene& scene, const GpuResourceMa
     const bool changed =
         (dagCount != static_cast<UInt32>(m_dagInstances.size())) ||
         (dagCount > 0u &&
-         std::memcmp(
+         gp::memory::compareMemory(
              m_dagInstancesScratch.data(), m_dagInstances.data(), dagCount * sizeof(ClusterDagInstanceRecord)
          ) != 0);
     if (changed)
@@ -515,7 +516,7 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
                     const UInt32 drawSlot = firstDraw + s;
                     packInstanceSection(scene, inst, s, resources, m_materialCapacity, packed, currentLod);
                     if (drawSlot >= previousDrawCount ||
-                        std::memcmp(&packed, &m_instances[drawSlot], sizeof(GpuSceneInstance)) != 0)
+                        gp::memory::compareMemory(&packed, &m_instances[drawSlot], sizeof(GpuSceneInstance)) != 0)
                     {
                         m_instances[drawSlot] = packed;
                         m_dirtyInstances.set(drawSlot);
@@ -562,7 +563,7 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
                 const UInt32 drawSlot = drawRange.firstDraw + s;
                 packInstanceSection(scene, inst, s, resources, m_materialCapacity, packed);
                 if (grewCapacity || drawSlot >= previousDrawCount ||
-                    std::memcmp(&packed, &m_instances[drawSlot], sizeof(GpuSceneInstance)) != 0)
+                    gp::memory::compareMemory(&packed, &m_instances[drawSlot], sizeof(GpuSceneInstance)) != 0)
                 {
                     m_instances[drawSlot] = packed;
                     m_dirtyInstances.set(drawSlot);
@@ -664,7 +665,7 @@ void GpuScene::updateLodSelection(
             const Float32 dx = center.x - cameraPosition[0];
             const Float32 dy = center.y - cameraPosition[1];
             const Float32 dz = center.z - cameraPosition[2];
-            const Float32 dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const Float32 dist = gp::math::sqrt(dx * dx + dy * dy + dz * dz);
             const Float32 effDist = (dist - worldRadius > 0.05f) ? (dist - worldRadius) : 0.05f;
 
             for (UInt32 l = 1u; l < static_cast<UInt32>(mesh.lods.size()); ++l)
@@ -812,7 +813,9 @@ void GpuScene::writeDagInstances(ClusterDagInstanceRecord* const outRecords) noe
 {
     if (outRecords != nullptr && !m_dagInstances.isEmpty())
     {
-        std::memcpy(outRecords, m_dagInstances.data(), m_dagInstances.size() * sizeof(ClusterDagInstanceRecord));
+        gp::memory::copyMemory(
+            outRecords, m_dagInstances.data(), m_dagInstances.size() * sizeof(ClusterDagInstanceRecord)
+        );
     }
     m_hasDirtyDagInstances = false;
 }
@@ -841,7 +844,7 @@ void GpuScene::writeMaterialTable(GpuMaterial* const outMaterials) noexcept
 {
     if (outMaterials != nullptr && !m_materials.isEmpty())
     {
-        std::memcpy(outMaterials, m_materials.data(), m_materials.size() * sizeof(GpuMaterial));
+        gp::memory::copyMemory(outMaterials, m_materials.data(), m_materials.size() * sizeof(GpuMaterial));
     }
     m_hasDirtyMaterials = false;
 }

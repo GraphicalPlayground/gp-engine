@@ -6,11 +6,15 @@
 #include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
+#include "containers/arrays/Vector.hpp"
 #include "core/ClearValueBinding.hpp"
 #include "core/ResourceEnums.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
 #include "geometry/Meshlet.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "maths/base/FloatingPoint.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/BlendStateDesc.hpp"
 #include "pipeline/ComputePipelineState.hpp"    // IWYU pragma: keep
 #include "pipeline/DepthStencilStateDesc.hpp"
@@ -36,9 +40,7 @@
 #include "virtualgeometry/ClusterCulling.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
 #include <cmath>
-#include <cstring>
 #include <gtest/gtest.h>
-#include <vector>
 
 namespace gp::renderer::tests
 {
@@ -80,11 +82,11 @@ static_assert(sizeof(VisBdaResolveGlobals) == 176u, "VisBdaResolveGlobals must m
     {
         if (data != nullptr)
         {
-            std::memcpy(mapped, data, byteSize);
+            gp::memory::copyMemory(mapped, data, byteSize);
         }
         else
         {
-            std::memset(mapped, 0, byteSize);
+            gp::memory::setMemory(mapped, 0, byteSize);
         }
         cmdList.unlockBuffer(buffer.get());
     }
@@ -98,7 +100,7 @@ void makeDerivViewProj(gp::Float32 (&outVP)[16]) noexcept
 {
     constexpr gp::Float32 kNear = 0.1f;
     constexpr gp::Float32 kFar = 100.0f;
-    std::memset(outVP, 0, sizeof(outVP));
+    gp::memory::setMemory(outVP, 0, sizeof(outVP));
     outVP[0] = 1.0f;
     outVP[5] = 1.0f;
     outVP[10] = kNear / (kFar - kNear);
@@ -107,11 +109,11 @@ void makeDerivViewProj(gp::Float32 (&outVP)[16]) noexcept
 }
 
 /// @brief Reads back a 2D `R32_Float` texture into a tight `Float32` vector.
-[[nodiscard]] std::vector<gp::Float32> readbackR32Float(rhi::resource::Texture* const tex, const gp::UInt32 extent)
+[[nodiscard]] gp::Vector<gp::Float32> readbackR32Float(rhi::resource::Texture* const tex, const gp::UInt32 extent)
 {
     rhi::DynamicRHI* const rhi = rhi::getDynamicRHI();
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
-    std::vector<gp::Float32> pixels(static_cast<gp::USize>(extent) * extent, -1.0f);
+    gp::Vector<gp::Float32> pixels(static_cast<gp::USize>(extent) * extent, -1.0f);
     rhi::resource::TextureLockArgs lockArgs{};
     lockArgs.texture = tex;
     lockArgs.mipIndex = 0u;
@@ -122,7 +124,7 @@ void makeDerivViewProj(gp::Float32 (&outVP)[16]) noexcept
         const gp::UInt32 rowBytes = extent * static_cast<gp::UInt32>(sizeof(gp::Float32));
         for (gp::UInt32 y = 0u; y < extent; ++y)
         {
-            std::memcpy(
+            gp::memory::copyMemory(
                 reinterpret_cast<gp::UInt8*>(pixels.data()) + static_cast<gp::USize>(y) * rowBytes,
                 static_cast<const gp::UInt8*>(locked.data) + static_cast<gp::USize>(y) * locked.stride,
                 rowBytes
@@ -208,7 +210,7 @@ TEST(VisBufferDerivativesTest, AnalyticBarycentricsAndJacobianMatchFiniteDiffere
     const VisBufferBarycentrics degBary = computeVisBufferBarycentrics(deg0, deg1, deg2, 0.25f, 0.25f, kInvW, kInvH);
     for (gp::UInt32 i = 0u; i < 3u; ++i)
     {
-        EXPECT_FALSE(std::isnan(degBary.lambda[i]));
+        EXPECT_FALSE(gp::math::isNaN(degBary.lambda[i]));
         EXPECT_FLOAT_EQ(degBary.ddx[i], 0.0f);
         EXPECT_FLOAT_EQ(degBary.ddy[i], 0.0f);
     }
@@ -340,11 +342,11 @@ TEST(VisBufferDerivativesTest, BdaResolveMipSelectionMatchesHardwareSampleOnVulk
         lockArgs.lockMode = rhi::resource::ResourceLockMode::WriteOnly;
         const rhi::resource::TextureLockResult locked = rhi->lockTexture(cmdList, lockArgs);
         ASSERT_NE(locked.data, nullptr);
-        std::vector<gp::UInt16> row(static_cast<gp::USize>(mipExtent) * 4u, kHalfMipValues[mip]);
+        gp::Vector<gp::UInt16> row(static_cast<gp::USize>(mipExtent) * 4u, kHalfMipValues[mip]);
         const gp::UInt32 rowBytes = mipExtent * 8u;
         for (gp::UInt32 y = 0u; y < mipExtent; ++y)
         {
-            std::memcpy(
+            gp::memory::copyMemory(
                 static_cast<gp::UInt8*>(locked.data) + static_cast<gp::USize>(y) * locked.stride, row.data(), rowBytes
             );
         }
@@ -623,7 +625,7 @@ TEST(VisBufferDerivativesTest, BdaResolveMipSelectionMatchesHardwareSampleOnVulk
     // Pass 3: BDA Compute Resolve (`VisBufferResolve.hlsli` + `SampleGrad()`).
     {
         VisBdaResolveGlobals globals{};
-        std::memcpy(globals.viewProj, viewProj, sizeof(globals.viewProj));
+        gp::memory::copyMemory(globals.viewProj, viewProj, sizeof(globals.viewProj));
         globals.geometryPool.arenas[static_cast<gp::UInt32>(GeometryArena::Position)] = posBuf->getDeviceAddress();
         globals.geometryPool.arenas[static_cast<gp::UInt32>(GeometryArena::TangentFrame)] = tanBuf->getDeviceAddress();
         globals.geometryPool.arenas[static_cast<gp::UInt32>(GeometryArena::UV0)] = uvBuf->getDeviceAddress();
@@ -660,8 +662,8 @@ TEST(VisBufferDerivativesTest, BdaResolveMipSelectionMatchesHardwareSampleOnVulk
     cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(toCopySrc, 2u));
     cmdList.blockUntilGPUIdle(true);
 
-    const std::vector<gp::Float32> hwMips = readbackR32Float(hwMipTarget.get(), kExtent);
-    const std::vector<gp::Float32> visMips = readbackR32Float(visMipTarget.get(), kExtent);
+    const gp::Vector<gp::Float32> hwMips = readbackR32Float(hwMipTarget.get(), kExtent);
+    const gp::Vector<gp::Float32> visMips = readbackR32Float(visMipTarget.get(), kExtent);
 
     gp::UInt32 interiorCount = 0u;
     gp::Float32 minMip = 100.0f;
@@ -691,7 +693,7 @@ TEST(VisBufferDerivativesTest, BdaResolveMipSelectionMatchesHardwareSampleOnVulk
             {
                 maxMip = hwMips[idx];
             }
-            const gp::Float32 err = std::fabs(visMips[idx] - hwMips[idx]);
+            const gp::Float32 err = gp::math::abs(visMips[idx] - hwMips[idx]);
             if (err > maxAbsError)
             {
                 maxAbsError = err;

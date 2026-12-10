@@ -4,8 +4,7 @@
 
 #include "world/World.hpp"
 #include "diagnostics/AssertionMacros.hpp"
-#include <algorithm>
-#include <cstring>
+#include "memory/Memory.hpp"
 
 namespace gp::ecs
 {
@@ -74,9 +73,7 @@ void World::playback(EntityCommandBuffer& buffer) noexcept
             ordered.pushBack(CommandRef{ &command, stream.payload.data() });
         }
     }
-    std::stable_sort(
-        ordered.begin(),
-        ordered.end(),
+    ordered.stableSort(
         [](const CommandRef& lhs, const CommandRef& rhs) -> bool
     {
         return lhs.command->sortKey < rhs.command->sortKey;
@@ -110,7 +107,7 @@ void World::playback(EntityCommandBuffer& buffer) noexcept
             void* const slot = addComponent(resolve(command.entity), m_components.registerComponent(command.component));
             if (slot != nullptr)
             {
-                std::memcpy(slot, ref.payload + command.payloadOffset, command.component.size);
+                gp::memory::copyMemory(slot, ref.payload + command.payloadOffset, command.component.size);
             }
             break;
         }
@@ -304,7 +301,7 @@ bool World::moveEntity(const Entity entity, Archetype& target) noexcept
         UInt8* const to = static_cast<UInt8*>(target.getColumnData(*destination.chunk, targetColumn));
         const UInt8* const from =
             static_cast<const UInt8*>(sourceArchetype.getColumnData(*source.chunkRow.chunk, sourceColumn));
-        std::memcpy(
+        gp::memory::copyMemory(
             to + static_cast<USize>(destination.row) * column.size,
             from + static_cast<USize>(source.chunkRow.row) * column.size,
             column.size

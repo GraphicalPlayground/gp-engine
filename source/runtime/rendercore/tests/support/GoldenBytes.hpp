@@ -4,12 +4,12 @@
 
 #pragma once
 
+#include "containers/arrays/Vector.hpp"
 #include "CoreMinimal.hpp"
+#include "memory/Memory.hpp"
 #include <bit>
-#include <cstring>
 #include <gtest/gtest.h>
 #include <type_traits>
-#include <vector>
 
 namespace gp::rendercore::tests
 {
@@ -27,7 +27,7 @@ public:
     /// @return This builder, for chaining.
     GoldenBytes& u8(const UInt8 value)
     {
-        m_bytes.push_back(value);
+        m_bytes.pushBack(value);
         return *this;
     }
 
@@ -81,7 +81,7 @@ public:
         ASSERT_EQ(m_bytes.size(), sizeof(InType));
 
         UInt8 actual[sizeof(InType)];
-        std::memcpy(actual, &value, sizeof(InType));
+        gp::memory::copyMemory(actual, &value, sizeof(InType));
         for (USize i = 0u; i < sizeof(InType); ++i)
         {
             EXPECT_EQ(actual[i], m_bytes[i]) << "byte " << i;
@@ -89,7 +89,7 @@ public:
     }
 
 private:
-    std::vector<UInt8> m_bytes;
+    gp::Vector<UInt8> m_bytes;
 };
 
 }   // namespace gp::rendercore::tests

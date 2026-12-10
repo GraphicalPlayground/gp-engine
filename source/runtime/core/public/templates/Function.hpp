@@ -7,10 +7,11 @@
 #include "CoreMinimal.hpp"
 #include "diagnostics/AssertionMacros.hpp"
 #include "memory/allocators/HeapAllocator.hpp"
+#include "memory/Memory.hpp"
 #include "templates/Delegate.hpp"
 #include "templates/Optional.hpp"
 #include <cstddef>
-#include <cstring>
+#include <cstring>   // IWYU pragma: keep
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -486,7 +487,7 @@ protected:
         }
         else
         {
-            std::memcpy(m_storage, other.m_storage, kInlineStorageSize);
+            gp::memory::copyMemory(m_storage, other.m_storage, kInlineStorageSize);
             m_callablePtr = static_cast<void*>(m_storage);
         }
     }
@@ -512,7 +513,7 @@ protected:
         }
         else
         {
-            std::memcpy(m_storage, other.m_storage, kInlineStorageSize);
+            gp::memory::copyMemory(m_storage, other.m_storage, kInlineStorageSize);
             m_callablePtr = static_cast<void*>(m_storage);
         }
 

@@ -5,9 +5,9 @@
 #include "storage/Archetype.hpp"
 #include "component/ComponentRegistry.hpp"
 #include "diagnostics/AssertionMacros.hpp"
+#include "memory/Memory.hpp"
 #include "memory/MemoryBase.hpp"
 #include "storage/ChunkAllocator.hpp"
-#include <cstring>
 #include <new>   // IWYU pragma: keep
 
 namespace gp::ecs
@@ -119,7 +119,7 @@ Entity Archetype::removeRow(const ChunkRow location, const ChangeVersion version
             const UInt32 size = m_columns[column].size;
             UInt8* const destination = static_cast<UInt8*>(getColumnData(*location.chunk, column));
             const UInt8* const source = static_cast<const UInt8*>(getColumnData(*lastChunk, column));
-            std::memcpy(destination + location.row * size, source + lastRow * size, size);
+            gp::memory::copyMemory(destination + location.row * size, source + lastRow * size, size);
             location.chunk->markColumnWritten(column, version);
         }
     }

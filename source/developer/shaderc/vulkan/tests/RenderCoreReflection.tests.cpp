@@ -7,20 +7,21 @@
 // raw SPIR-V, and checks every struct's stride and every member's offset and size against `sizeof` / `offsetof`.
 // Constants that have no reflection (strides, enum values, limits) are checked by `#error` in the probe itself.
 
+#include "containers/arrays/Vector.hpp"
+#include "containers/strings/String.hpp"
 #include "DxcCompiler.hpp"
 #include "FileSystemIncludeResolver.hpp"
 #include "geometry/ClusterDag.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "geometry/Meshlet.hpp"
 #include "geometry/VertexStreams.hpp"
+#include "platforms/base/system/FileSystem.hpp"
+#include "platforms/base/system/Paths.hpp"
 #include "scene/PackedTransform.hpp"
 #include "ShaderCompileDesc.hpp"
 #include "SpirvThirdParty.hpp"   // IWYU pragma: keep
 #include <cstddef>
-#include <filesystem>
 #include <gtest/gtest.h>
-#include <string>
-#include <vector>
 
 namespace gp::shaderc::vulkan::tests
 {
@@ -41,7 +42,7 @@ struct ExpectedLayout
 {
     const char* bufferName;
     UInt32 stride;
-    std::vector<ExpectedMember> members;
+    gp::Vector<ExpectedMember> members;
 };
 
 /// @brief A `#define` of the mirror and the C++ value it must equal.
@@ -55,7 +56,7 @@ struct ExpectedConstant
     ExpectedMember { #InMember, static_cast<UInt32>(offsetof(InType, InMember)), static_cast<UInt32>(sizeof(InType::InMember)) }
 
 /// @brief Every mirrored struct. Members the HLSL side merges into one `uint` are spelled out by hand.
-std::vector<ExpectedLayout> getExpectedLayouts()
+gp::Vector<ExpectedLayout> getExpectedLayouts()
 {
     using rendercore::ClusterGroup;
     using rendercore::ClusterHierarchyNode;
@@ -162,7 +163,7 @@ std::vector<ExpectedLayout> getExpectedLayouts()
 #undef GP_MEMBER
 
 /// @brief Every constant of the mirror with no reflection of its own.
-std::vector<ExpectedConstant> getExpectedConstants()
+gp::Vector<ExpectedConstant> getExpectedConstants()
 {
     using rendercore::getVertexStreamStride;
     using rendercore::IndexFormat;
@@ -207,13 +208,13 @@ std::vector<ExpectedConstant> getExpectedConstants()
 }
 
 /// @brief Builds the compute probe: constant checks, then one `StructuredBuffer` per mirrored struct, all read.
-std::string buildProbeSource()
+gp::String buildProbeSource()
 {
-    std::string source = "#include \"/Engine/RenderCore/RenderCoreLayouts.hlsli\"\n";
+    gp::String source = "#include \"/Engine/RenderCore/RenderCoreLayouts.hlsli\"\n";
     for (const ExpectedConstant& constant: getExpectedConstants())
     {
-        const std::string value = std::to_string(constant.value);
-        source += "#if " + std::string(constant.macro) + " != " + value + "\n#error \"" + constant.macro +
+        const gp::String value = gp::String::fromInt(constant.value);
+        source += "#if " + gp::String(constant.macro) + " != " + value + "\n#error \"" + constant.macro +
                   " != C++ value " + value + "\"\n#endif\n";
     }
     source += "StructuredBuffer<Meshlet> gMeshlets;\n"
@@ -247,22 +248,30 @@ std::string buildProbeSource()
 /// @brief Finds `source/runtime/rendercore/shaders` by walking up from the working directory (`binaries/bin`).
 /// @param[out] outDirectory Receives the directory with forward slashes.
 /// @return True if found within 5 parent directories.
-bool findRenderCoreShaderDirectory(std::string& outDirectory)
+bool findRenderCoreShaderDirectory(gp::String& outDirectory)
 {
-    std::filesystem::path probe = std::filesystem::current_path();
+    gp::String probe(gp::platform::Paths::executableDir());
+    while (probe.size() > 1u && (probe[probe.size() - 1u] == '/' || probe[probe.size() - 1u] == '\\'))
+    {
+        probe.popBack();
+    }
     for (UInt32 depth = 0u; depth <= 5u; ++depth)
     {
-        const std::filesystem::path candidate = probe / "source" / "runtime" / "rendercore" / "shaders";
-        if (std::filesystem::is_regular_file(candidate / "RenderCoreLayouts.hlsli"))
+        gp::String candidate = probe;
+        candidate.append("/source/runtime/rendercore/shaders");
+        gp::String layoutFile = candidate;
+        layoutFile.append("/RenderCoreLayouts.hlsli");
+        if (gp::platform::FileSystem::isFile(layoutFile))
         {
-            outDirectory = candidate.generic_string();
+            outDirectory = std::move(candidate);
             return true;
         }
-        if (!probe.has_parent_path() || probe.parent_path() == probe)
+        const gp::USize lastSlash = probe.findLastOf("/\\");
+        if (lastSlash == gp::String::npos || lastSlash == 0u)
         {
             break;
         }
-        probe = probe.parent_path();
+        probe.resize(lastSlash);
     }
     return false;
 }
@@ -271,17 +280,18 @@ bool findRenderCoreShaderDirectory(std::string& outDirectory)
 /// @param[in] source HLSL source string.
 /// @param[out] outOutput Receives the raw SPIR-V and diagnostics.
 /// @return True on a successful compile.
-bool compileSource(const std::string& source, dxc::DxcCompileOutput& outOutput)
+bool compileSource(const gp::String& source, dxc::DxcCompileOutput& outOutput)
 {
-    std::string shaderDirectory{};
+    gp::String shaderDirectory{};
     if (!findRenderCoreShaderDirectory(shaderDirectory))
     {
-        ADD_FAILURE() << "source/runtime/rendercore/shaders not found above " << std::filesystem::current_path();
+        ADD_FAILURE() << "source/runtime/rendercore/shaders not found above "
+                      << gp::String(gp::platform::Paths::executableDir()).cString();
         return false;
     }
 
     FileSystemIncludeResolver resolver{};
-    if (!resolver.mountDirectory("/Engine/RenderCore", gp::StringView(shaderDirectory.c_str())))
+    if (!resolver.mountDirectory("/Engine/RenderCore", gp::StringView(shaderDirectory.cString())))
     {
         ADD_FAILURE() << "failed to mount " << shaderDirectory;
         return false;
@@ -289,7 +299,7 @@ bool compileSource(const std::string& source, dxc::DxcCompileOutput& outOutput)
 
     ShaderCompileRequest request{};
     request.virtualPath = gp::String("/Engine/Tests/RenderCoreReflection.hlsl");
-    request.sourceOverride = gp::String(source.c_str());
+    request.sourceOverride = gp::String(source.cString());
     request.entryPoint = gp::String("mainCS");
     request.debugName = gp::String("RenderCoreReflection");
     request.frequency = rhi::shader::ShaderFrequency::Compute;
@@ -317,7 +327,7 @@ const SpvReflectDescriptorBinding* findBinding(const SpvReflectShaderModule& mod
     for (UInt32 i = 0u; i < module.descriptor_binding_count; ++i)
     {
         const SpvReflectDescriptorBinding& binding = module.descriptor_bindings[i];
-        if (binding.name != nullptr && std::string(binding.name) == name)
+        if (binding.name != nullptr && gp::String(binding.name) == name)
         {
             return &binding;
         }
@@ -330,7 +340,7 @@ const SpvReflectBlockVariable* findMember(const SpvReflectBlockVariable& block, 
 {
     for (UInt32 i = 0u; i < block.member_count; ++i)
     {
-        if (block.members[i].name != nullptr && std::string(block.members[i].name) == name)
+        if (block.members[i].name != nullptr && gp::String(block.members[i].name) == name)
         {
             return &block.members[i];
         }
@@ -387,7 +397,7 @@ TEST(RenderCoreReflectionTest, StructStridesAndMemberOffsetsMatchCpp)
 
 TEST(RenderCoreReflectionTest, BdaHelpersCompileToSpirv14PlusWithPhysicalStorageBuffer)
 {
-    const std::string source =
+    const gp::String source =
         "#include \"/Engine/RenderCore/RenderCoreLayouts.hlsli\"\n"
         "cbuffer BdaParams\n"
         "{\n"
@@ -447,18 +457,22 @@ TEST(RenderCoreReflectionTest, BdaHelpersCompileToSpirv14PlusWithPhysicalStorage
 
 TEST(RenderCoreReflectionTest, NanitePhase3And4ShadersCompileToValidSpirv)
 {
-    std::string renderCoreDir{};
+    gp::String renderCoreDir{};
     ASSERT_TRUE(findRenderCoreShaderDirectory(renderCoreDir));
-    const std::filesystem::path repoRoot =
-        std::filesystem::path(renderCoreDir).parent_path().parent_path().parent_path().parent_path();
-    const std::filesystem::path engineShaderDir = repoRoot / "source" / "shaders";
-    const std::filesystem::path privateShaderDir = engineShaderDir / "private";
-    ASSERT_TRUE(std::filesystem::is_regular_file(privateShaderDir / "virtualgeometry" / "ClusterDagTraverse.hlsl"));
+    // renderCoreDir is `<repo>/source/runtime/rendercore/shaders`: strip the last four components.
+    gp::String engineShaderDir = renderCoreDir;
+    for (UInt32 i = 0u; i < 4u; ++i)
+    {
+        engineShaderDir.resize(engineShaderDir.findLastOf("/\\"));
+    }
+    engineShaderDir.append("/source/shaders");
+    gp::String privateShaderDir = engineShaderDir;
+    privateShaderDir.append("/private");
+    ASSERT_TRUE(gp::platform::FileSystem::isFile(privateShaderDir + "/virtualgeometry/ClusterDagTraverse.hlsl"));
 
     FileSystemIncludeResolver resolver{};
-    ASSERT_TRUE(resolver.mountDirectory("/Engine/RenderCore", gp::StringView(renderCoreDir.c_str())));
-    const std::string engineDirStr = engineShaderDir.generic_string();
-    ASSERT_TRUE(resolver.mountDirectory("/Engine/Shaders", gp::StringView(engineDirStr.c_str())));
+    ASSERT_TRUE(resolver.mountDirectory("/Engine/RenderCore", gp::StringView(renderCoreDir.cString())));
+    ASSERT_TRUE(resolver.mountDirectory("/Engine/Shaders", gp::StringView(engineShaderDir.cString())));
 
     const auto compileEngineShader = [&resolver, &privateShaderDir](
                                          const char* const filename,
@@ -468,10 +482,10 @@ TEST(RenderCoreReflectionTest, NanitePhase3And4ShadersCompileToValidSpirv)
                                          const char* const defineName
                                      ) -> bool
     {
-        const std::filesystem::path fullPath = privateShaderDir / filename;
-        std::string vPath = std::string("/Engine/Shaders/private/") + filename;
+        const gp::String fullPath = privateShaderDir + "/" + filename;
+        gp::String vPath = gp::String("/Engine/Shaders/private/") + filename;
         ShaderCompileRequest req{};
-        req.virtualPath = gp::String(vPath.c_str());
+        req.virtualPath = gp::String(vPath.cString());
         req.entryPoint = gp::String(entryPoint);
         req.debugName = gp::String(filename);
         req.frequency = freq;
@@ -492,7 +506,7 @@ TEST(RenderCoreReflectionTest, NanitePhase3And4ShadersCompileToValidSpirv)
         const bool ok = dxc::DxcCompiler::compile(req, opts, &resolver, out) && out.isValid();
         if (!ok)
         {
-            ADD_FAILURE() << filename << ":" << entryPoint << " (" << fullPath.generic_string() << ") failed:\n"
+            ADD_FAILURE() << filename << ":" << entryPoint << " (" << fullPath.cString() << ") failed:\n"
                           << out.diagnostics.formatAll().cString();
         }
         return ok;

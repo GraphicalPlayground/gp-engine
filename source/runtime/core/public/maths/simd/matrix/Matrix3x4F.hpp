@@ -12,7 +12,7 @@
 #include "maths/simd/SimdConfig.hpp"
 #include "maths/simd/SimdTypes.hpp"
 #include "maths/simd/vector/Vector4F.hpp"
-#include <limits>
+#include "templates/NumericLimits.hpp"
 
 namespace gp::simd
 {
@@ -233,7 +233,7 @@ namespace gp::simd
 /// @param[in] threshold Minimum absolute determinant or comparison tolerance.
 /// @return Resulting SIMD matrix.
 [[nodiscard]] inline Matrix3x4F GP_SIMD_CALL matrixInverse(
-    Matrix3x4FArg input, Matrix3x4FArg fallback, const gp::Float32 threshold = (std::numeric_limits<gp::Float32>::min)()
+    Matrix3x4FArg input, Matrix3x4FArg fallback, const gp::Float32 threshold = (gp::NumericLimits<gp::Float32>::min)()
 ) noexcept
 {
     const Matrix3x3F lin{ input.xAxis, input.yAxis, input.zAxis };
@@ -265,7 +265,7 @@ namespace gp::simd
 /// @param[in] threshold Minimum absolute determinant or comparison tolerance.
 /// @return Resulting SIMD matrix.
 [[nodiscard]] GP_FORCEINLINE Matrix3x4F GP_SIMD_CALL matrixInverseAffine(
-    Matrix3x4FArg input, Matrix3x4FArg fallback, const gp::Float32 threshold = (std::numeric_limits<gp::Float32>::min)()
+    Matrix3x4FArg input, Matrix3x4FArg fallback, const gp::Float32 threshold = (gp::NumericLimits<gp::Float32>::min)()
 ) noexcept
 {
     return matrixInverse(input, fallback, threshold);

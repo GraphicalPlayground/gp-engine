@@ -706,6 +706,18 @@ public:
         return npos;
     }
 
+    /// @brief Sorts the viewed elements in place according to comparator `comp` (not stable).
+    /// @tparam InCompare Strict weak ordering comparator `(const InT&, const InT&) -> bool`.
+    /// @param[in] comp Comparator functor.
+    template <typename InCompare>
+    constexpr void sort(InCompare comp) const noexcept requires(!concepts::IsConst<InT>)
+    {
+        if (m_size > 1u)
+        {
+            std::ranges::sort(m_data, m_data + m_size, comp);
+        }
+    }
+
     /// @brief Fills all elements in a mutable view with `value`.
     /// @param[in] value Value to assign to each element.
     constexpr void fill(const ValueType& value) const noexcept requires(!concepts::IsConst<InT>)

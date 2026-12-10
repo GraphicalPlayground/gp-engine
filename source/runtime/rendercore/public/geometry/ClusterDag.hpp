@@ -7,9 +7,9 @@
 #include "CoreMinimal.hpp"
 #include "maths/vector/Vector3.hpp"
 #include "templates/Enums.hpp"
+#include "templates/NumericLimits.hpp"
 #include <cmath>
 #include <cstddef>
-#include <limits>
 #include <type_traits>
 
 namespace gp::rendercore
@@ -23,7 +23,7 @@ inline constexpr UInt32 kMaxClustersPerGroup = 32u;
 inline constexpr UInt32 kClusterHierarchyBranchingFactor = 4u;
 
 /// @brief Sentinel geometric error assigned to root cluster groups so `projectedParentError > threshold` always holds.
-inline constexpr Float32 kClusterDagInfiniteError = std::numeric_limits<Float32>::max();
+inline constexpr Float32 kClusterDagInfiniteError = gp::NumericLimits<Float32>::max();
 
 /// @brief Bit widths and masks for 32-bit cluster-local quantized positions (`11-11-10` bits: X[0..10], Y[11..21],
 /// Z[22..31]).

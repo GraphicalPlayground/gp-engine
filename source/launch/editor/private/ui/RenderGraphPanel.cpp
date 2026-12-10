@@ -5,7 +5,7 @@
 #include "ui/RenderGraphPanel.hpp"
 #include "debug/RDGGraphSnapshot.hpp"
 #include "imgui.h"
-#include <cstdio>
+#include "logging/LogFormatter.hpp"
 
 namespace gp::editor
 {
@@ -144,22 +144,29 @@ void formatAccess(const gp::rhi::sync::ResourceAccess access, char* const outTex
         "ShadingRateSource",
     };
     const gp::UInt32 bits = static_cast<gp::UInt32>(access);
+    const gp::USize limit = capacity - 1u;   // Keep one byte for the null terminator.
     gp::USize length = 0u;
-    outText[0] = '\0';
+    const auto appendText = [outText, limit, &length](const char* text) noexcept -> void
+    {
+        for (; *text != '\0' && length < limit; ++text)
+        {
+            outText[length++] = *text;
+        }
+    };
     for (gp::UInt32 bit = 0u; bit < sizeof(kBitNames) / sizeof(kBitNames[0]); ++bit)
     {
-        if ((bits & (1u << bit)) == 0u || length >= capacity)
+        if ((bits & (1u << bit)) == 0u)
         {
             continue;
         }
-        const int written =
-            std::snprintf(outText + length, capacity - length, length == 0u ? "%s" : "|%s", kBitNames[bit]);
-        length += (written > 0) ? static_cast<gp::USize>(written) : 0u;
+        appendText(length == 0u ? "" : "|");
+        appendText(kBitNames[bit]);
     }
     if (bits == 0u)
     {
-        (void)std::snprintf(outText, capacity, "Unknown");
+        appendText("Unknown");
     }
+    outText[length] = '\0';
 }
 
 }   // namespace
@@ -621,7 +628,7 @@ void RenderGraphPanel::drawTimelineTab(
                     IM_COL32(255, 255, 255, 26)
                 );
                 char tickLabel[24]{};
-                (void)std::snprintf(tickLabel, sizeof(tickLabel), "%.2f ms", static_cast<gp::Float64>(axisMaxMs * t));
+                (void)gp::log::formatTo(tickLabel, "{:.2f} ms", static_cast<gp::Float64>(axisMaxMs * t));
                 const ImVec2 textSize = ImGui::CalcTextSize(tickLabel);
                 gp::Float32 labelX = x - textSize.x * 0.5f;
                 if (tick == 0u)
@@ -826,8 +833,8 @@ void RenderGraphPanel::drawTimelineTab(
                     ImGui::PushStyleColor(ImGuiCol_Text, kInspectColor);
                 }
                 char btnLabel[80]{};
-                (void)std::snprintf(
-                    btnLabel, sizeof(btnLabel), "%s %s", access.isWrite ? "W:" : "R:", access.resourceName.baseCString()
+                (void)gp::log::formatTo(
+                    btnLabel, "{} {}", access.isWrite ? "W:" : "R:", access.resourceName.baseCString()
                 );
                 if (ImGui::SmallButton(btnLabel))
                 {
@@ -899,10 +906,9 @@ void RenderGraphPanel::drawPassesTab(
 
             ImGui::TableNextColumn();
             char label[96]{};
-            (void)std::snprintf(
+            (void)gp::log::formatTo(
                 label,
-                sizeof(label),
-                "%s%s%s",
+                "{}{}{}",
                 pass.isMergedWithPrevious ? "  + " : "",
                 pass.name.baseCString(),
                 isLive ? "" : " (culled)"
@@ -944,9 +950,7 @@ void RenderGraphPanel::drawPassesTab(
             if (isLive && pass.gpuMilliseconds >= 0.0f)
             {
                 char timeLabel[16]{};
-                (void)std::snprintf(
-                    timeLabel, sizeof(timeLabel), "%.3f", static_cast<gp::Float64>(pass.gpuMilliseconds)
-                );
+                (void)gp::log::formatTo(timeLabel, "{:.3f}", static_cast<gp::Float64>(pass.gpuMilliseconds));
                 ImGui::ProgressBar(
                     slowestMilliseconds > 0.0f ? pass.gpuMilliseconds / slowestMilliseconds : 0.0f,
                     ImVec2(-FLT_MIN, 0.0f),

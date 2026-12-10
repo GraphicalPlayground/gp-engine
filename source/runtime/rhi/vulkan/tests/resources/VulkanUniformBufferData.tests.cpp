@@ -7,6 +7,7 @@
 #include "core/ResourceDeletionQueue.hpp"
 #include "core/ResourceForward.hpp"
 #include "CoreMinimal.hpp"                     // IWYU pragma: keep
+#include "memory/Memory.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "pipeline/PipelineForward.hpp"
 #include "pipeline/SamplerState.hpp"
@@ -14,7 +15,6 @@
 #include "resources/UniformBufferLayoutDesc.hpp"
 #include "shaders/ShaderEnums.hpp"
 #include "views/DescriptorHandle.hpp"
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::rhi::vulkan::tests
@@ -100,7 +100,7 @@ TEST(VulkanUniformBufferDataTest, ConstantsAreCopiedVerbatim)
         {
             TestUniformBufferContents destination{};
             updateVulkanUniformBufferConstants(&destination, &source, *layout, allowBindless);
-            EXPECT_EQ(std::memcmp(&destination, &source, sizeof(source)), 0);
+            EXPECT_EQ(gp::memory::compareMemory(&destination, &source, sizeof(source)), 0);
         }
     }
     resource::ResourceDeletionQueue::flushPendingDeletes(true);

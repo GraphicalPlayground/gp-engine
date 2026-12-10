@@ -4,7 +4,6 @@
 
 #include "ShaderMacroDefinition.hpp"
 #include "hashing/Sha256.hpp"
-#include <algorithm>
 #include <charconv>
 #include <system_error>
 #include <utility>
@@ -168,9 +167,7 @@ void ShaderMacroSet::sortAndDeduplicate() noexcept
         return;
     }
 
-    std::stable_sort(
-        m_macros.begin(),
-        m_macros.end(),
+    m_macros.stableSort(
         [](const ShaderMacroDefinition& lhs, const ShaderMacroDefinition& rhs) noexcept -> bool
     {
         return lhs.name.view() < rhs.name.view();

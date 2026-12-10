@@ -7,6 +7,7 @@
 #include "commands/CommandListImmediate.hpp"
 #include "compiler/RDGCompiler.hpp"
 #include "console/AutoConsoleVariable.hpp"
+#include "containers/strings/CharTraits.hpp"
 #include "diagnostics/AssertionMacros.hpp"
 #include "diagnostics/Breadcrumbs.hpp"
 #include "execution/RDGWorkerCommandPool.hpp"
@@ -15,7 +16,6 @@
 #include "threading/jobs/JobSystem.hpp"
 #include "threading/roles/ScopedThreadRole.hpp"
 #include "threading/roles/ThreadRoleEnums.hpp"
-#include <cstring>
 
 namespace gp::rdg
 {
@@ -177,8 +177,8 @@ void recordPassRange(
             {
                 // CPU zone for the recording cost; the breadcrumb marks the GPU work (crash dumps and GPUProfiler).
                 GP_PROFILE_SCOPE_N("RDG::Pass");
-                GP_PROFILE_ZONE_TEXT(pass.name.baseCString(), std::strlen(pass.name.baseCString()));
-                GP_RHI_BREADCRUMB_EVENT_F(cmdList, "RDGPass", "%s", pass.name);
+                GP_PROFILE_ZONE_TEXT(pass.name.baseCString(), gp::CharTraits<char>::length(pass.name.baseCString()));
+                GP_RHI_BREADCRUMB_EVENT_F(cmdList, "RDGPass", "{}", pass.name);
                 if (timestamps != nullptr)
                 {
                     cmdList.endRenderQuery(timestamps[2u * orderIndex]);

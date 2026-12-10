@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "format/AssetBlobValidation.hpp"
-#include <cstring>
+#include "memory/Memory.hpp"
 
 namespace gp::asset
 {
@@ -125,7 +125,7 @@ AssetBlobError validateAssetBlob(
     }
 
     AssetBlobHeader header{};
-    std::memcpy(&header, bytes.data(), sizeof(header));
+    gp::memory::copyMemory(&header, bytes.data(), sizeof(header));
 
     if (header.magic != static_cast<UInt32>(expectedType))
     {

@@ -13,6 +13,7 @@
 #include "geometry/VertexStreams.hpp"
 #include "lighting/LightTree.hpp"
 #include "maths/matrix/Matrix3x4.hpp"
+#include "memory/Memory.hpp"
 #include "pathtracing/PathTracer.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
@@ -25,7 +26,6 @@
 #include "scene/RayTracingSceneManager.hpp"
 #include "scene/RenderScene.hpp"
 #include <cmath>
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests
@@ -261,7 +261,7 @@ TEST(RestirTest, ReStirDiReducesVarianceOver1SppUnderComplexManyLightSceneOnVulk
         void* p = cmdList.lockBuffer(
             dst, 0u, data.size() * sizeof(RestirSurface), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(p, data.data(), data.size() * sizeof(RestirSurface));
+        gp::memory::copyMemory(p, data.data(), data.size() * sizeof(RestirSurface));
         cmdList.unlockBuffer(dst);
     };
     uploadSurfaces(currSurfBuf.get(), currSurfaces);
@@ -273,12 +273,12 @@ TEST(RestirTest, ReStirDiReducesVarianceOver1SppUnderComplexManyLightSceneOnVulk
         void* pA = cmdList.lockBuffer(
             resBufA.get(), 0u, kPixelCount * sizeof(DiReservoir), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(pA, empty.data(), kPixelCount * sizeof(DiReservoir));
+        gp::memory::copyMemory(pA, empty.data(), kPixelCount * sizeof(DiReservoir));
         cmdList.unlockBuffer(resBufA.get());
         void* pB = cmdList.lockBuffer(
             resBufB.get(), 0u, kPixelCount * sizeof(DiReservoir), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(pB, empty.data(), kPixelCount * sizeof(DiReservoir));
+        gp::memory::copyMemory(pB, empty.data(), kPixelCount * sizeof(DiReservoir));
         cmdList.unlockBuffer(resBufB.get());
     }
 
@@ -445,7 +445,7 @@ TEST(RestirTest, ReStirDiReducesVarianceOver1SppUnderComplexManyLightSceneOnVulk
         void* ptr =
             cmdList.lockBuffer(outRadBuf.get(), 0u, kPixelCount * 16u, rhi::resource::ResourceLockMode::ReadOnly);
         ASSERT_NE(ptr, nullptr);
-        std::memcpy(outRgba, ptr, kPixelCount * 16u);
+        gp::memory::copyMemory(outRgba, ptr, kPixelCount * 16u);
         cmdList.unlockBuffer(outRadBuf.get());
 
         cmdList.transition(
@@ -462,7 +462,7 @@ TEST(RestirTest, ReStirDiReducesVarianceOver1SppUnderComplexManyLightSceneOnVulk
         {
             for (UInt32 x = 0u; x < 8u; ++x)
             {
-                std::memcpy(patch[y * 8u + x], full[y * kW + x], 16u);
+                gp::memory::copyMemory(patch[y * 8u + x], full[y * kW + x], 16u);
             }
         }
     };
@@ -642,7 +642,7 @@ TEST(RestirTest, ReStirGiConvergesIndirectColorBleedingWithLowerVarianceThan1Spp
         void* p0 = cmdList.lockBuffer(
             instBuf.get(), 0u, instCount * sizeof(GpuSceneInstanceData), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(p0, instMirror.data(), instCount * sizeof(GpuSceneInstanceData));
+        gp::memory::copyMemory(p0, instMirror.data(), instCount * sizeof(GpuSceneInstanceData));
         cmdList.unlockBuffer(instBuf.get());
         void* p1 = cmdList.lockBuffer(
             worldBuf.get(),
@@ -650,7 +650,7 @@ TEST(RestirTest, ReStirGiConvergesIndirectColorBleedingWithLowerVarianceThan1Spp
             instCount * sizeof(rendercore::PackedTransform3x4),
             rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(p1, xformMirror.data(), instCount * sizeof(rendercore::PackedTransform3x4));
+        gp::memory::copyMemory(p1, xformMirror.data(), instCount * sizeof(rendercore::PackedTransform3x4));
         cmdList.unlockBuffer(worldBuf.get());
 
         gp::Vector<GpuMaterial> matMirror(matCount);
@@ -658,7 +658,7 @@ TEST(RestirTest, ReStirGiConvergesIndirectColorBleedingWithLowerVarianceThan1Spp
         void* p2 = cmdList.lockBuffer(
             matBuf.get(), 0u, matCount * sizeof(GpuMaterial), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(p2, matMirror.data(), matCount * sizeof(GpuMaterial));
+        gp::memory::copyMemory(p2, matMirror.data(), matCount * sizeof(GpuMaterial));
         cmdList.unlockBuffer(matBuf.get());
     }
 
@@ -701,19 +701,19 @@ TEST(RestirTest, ReStirGiConvergesIndirectColorBleedingWithLowerVarianceThan1Spp
         void* ps = cmdList.lockBuffer(
             surfBuf.get(), 0u, kPixelCount * sizeof(RestirSurface), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(ps, surfaces.data(), kPixelCount * sizeof(RestirSurface));
+        gp::memory::copyMemory(ps, surfaces.data(), kPixelCount * sizeof(RestirSurface));
         cmdList.unlockBuffer(surfBuf.get());
 
         gp::Vector<GiReservoir> empty(kPixelCount);
         void* pA = cmdList.lockBuffer(
             giResA.get(), 0u, kPixelCount * sizeof(GiReservoir), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(pA, empty.data(), kPixelCount * sizeof(GiReservoir));
+        gp::memory::copyMemory(pA, empty.data(), kPixelCount * sizeof(GiReservoir));
         cmdList.unlockBuffer(giResA.get());
         void* pB = cmdList.lockBuffer(
             giResB.get(), 0u, kPixelCount * sizeof(GiReservoir), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(pB, empty.data(), kPixelCount * sizeof(GiReservoir));
+        gp::memory::copyMemory(pB, empty.data(), kPixelCount * sizeof(GiReservoir));
         cmdList.unlockBuffer(giResB.get());
     }
 
@@ -883,7 +883,7 @@ TEST(RestirTest, ReStirGiConvergesIndirectColorBleedingWithLowerVarianceThan1Spp
         void* ptr =
             cmdList.lockBuffer(outRadBuf.get(), 0u, kPixelCount * 16u, rhi::resource::ResourceLockMode::ReadOnly);
         ASSERT_NE(ptr, nullptr);
-        std::memcpy(outRgba, ptr, kPixelCount * 16u);
+        gp::memory::copyMemory(outRgba, ptr, kPixelCount * 16u);
         cmdList.unlockBuffer(outRadBuf.get());
 
         cmdList.transition(

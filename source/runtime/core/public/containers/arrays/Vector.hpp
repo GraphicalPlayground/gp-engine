@@ -2376,6 +2376,54 @@ public:
         }
     }
 
+    /// @brief Sorts the elements according to `comp`, keeping equal elements in their original order.
+    /// @details Bottom-up merge sort: insertion-sorts runs of `kStableSortRun` elements in place, then merges runs of
+    ///          doubling width through one scratch buffer. The scratch is allocated from this vector's allocator, so
+    ///          the only allocation is explicit and visible to the engine's memory tracking (the standard
+    ///          `std::stable_sort` allocates its buffer through the global heap).
+    /// @tparam InCompare Strict weak ordering comparator `(const InT&, const InT&) -> bool`.
+    /// @param[in] comp Comparator functor.
+    /// @note O(n log n) comparisons, O(n) scratch memory. `InT` must be move-constructible and move-assignable.
+    template <typename InCompare>
+    constexpr void stableSort(InCompare comp) noexcept
+    {
+        constexpr SizeType kStableSortRun = 16u;
+        if (m_size < 2u)
+        {
+            return;
+        }
+
+        for (SizeType runStart = 0u; runStart < m_size; runStart += kStableSortRun)
+        {
+            const SizeType runEnd = (runStart + kStableSortRun < m_size) ? runStart + kStableSortRun : m_size;
+            for (SizeType i = runStart + 1u; i < runEnd; ++i)
+            {
+                InT value = std::move(m_data[i]);
+                SizeType j = i;
+                for (; j > runStart && comp(value, m_data[j - 1u]); --j)
+                {
+                    m_data[j] = std::move(m_data[j - 1u]);
+                }
+                m_data[j] = std::move(value);
+            }
+        }
+
+        if (m_size <= kStableSortRun)
+        {
+            return;
+        }
+        if constexpr (std::is_copy_constructible_v<InAllocator>)
+        {
+            Vector scratch(getAllocator());
+            stableMergeRuns(scratch, kStableSortRun, comp);
+        }
+        else
+        {
+            Vector scratch{};
+            stableMergeRuns(scratch, kStableSortRun, comp);
+        }
+    }
+
     /// @brief Returns the index of the first element `>= value` in a sorted vector, or `size()` if all are smaller.
     /// @param[in] value Value to search for.
     /// @return Lower-bound insertion index in `[0, size()]`.
@@ -2702,6 +2750,46 @@ public:
     }
 
 private:
+    /// @brief Merge phase of `stableSort`: merges sorted runs of `firstWidth` elements, doubling the width each pass.
+    /// @tparam InCompare Strict weak ordering comparator.
+    /// @param[in,out] scratch Empty buffer that receives a moved copy of the elements on every pass.
+    /// @param[in] firstWidth Length of the runs sorted by the insertion phase.
+    /// @param[in] comp Comparator functor.
+    template <typename InCompare>
+    constexpr void stableMergeRuns(Vector& scratch, const SizeType firstWidth, InCompare& comp) noexcept
+    {
+        scratch.reserve(m_size);
+        for (SizeType width = firstWidth; width < m_size; width *= 2u)
+        {
+            scratch.clear();
+            for (SizeType i = 0u; i < m_size; ++i)
+            {
+                scratch.emplaceBack(std::move(m_data[i]));
+            }
+            for (SizeType left = 0u; left < m_size; left += 2u * width)
+            {
+                const SizeType mid = (left + width < m_size) ? left + width : m_size;
+                const SizeType right = (left + 2u * width < m_size) ? left + 2u * width : m_size;
+                SizeType a = left;
+                SizeType b = mid;
+                SizeType out = left;
+                while (a < mid && b < right)
+                {
+                    // Take from the right run only when strictly smaller: ties keep the left (earlier) element first.
+                    m_data[out++] = comp(scratch[b], scratch[a]) ? std::move(scratch[b++]) : std::move(scratch[a++]);
+                }
+                while (a < mid)
+                {
+                    m_data[out++] = std::move(scratch[a++]);
+                }
+                while (b < right)
+                {
+                    m_data[out++] = std::move(scratch[b++]);
+                }
+            }
+        }
+    }
+
     /// @brief Checks whether the address of `arg` lies inside the raw byte range `[m_data, m_data + m_capacity)`.
     /// @tparam InArg Argument type.
     /// @param[in] arg Reference to the argument to inspect.

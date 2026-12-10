@@ -106,7 +106,10 @@ public:
     };   ///< Parent group's logical page index (`kClusterPageInvalidIndex` for root).
 };
 
-/// @brief Header at byte offset 0 of a serialized `asset::ChunkType::ClusterPages` chunk in `GPMS` (32 bytes).
+/// @brief Header at byte offset 0 of a serialized `asset::ChunkType::ClusterPages` chunk in `GPMS` (48 bytes).
+/// @details Chunk layout: header, directory, fixups, dependency ranges, dependency page list, then the 16-byte aligned
+///          page payloads. A reader rejects any `directoryByteOffset` smaller than `sizeof(ClusterPagesChunkHeader)`:
+///          that is a chunk cooked before the dependency tables existed (32-byte header).
 struct ClusterPagesChunkHeader
 {
 public:
@@ -118,6 +121,10 @@ public:
     UInt32 directoryByteOffset{ 0u };   ///< Byte offset from chunk start to `ClusterPageDirectoryEntry[pageCount]`.
     UInt32 fixupByteOffset{ 0u };       ///< Byte offset from chunk start to `ClusterPageFixupEntry[clusterCount]`.
     UInt32 pagesByteOffset{ 0u };       ///< Byte offset from chunk start to contiguous `ClusterPage` payloads.
+    UInt32 dependencyRangeByteOffset{ 0u };   ///< Byte offset to `ClusterPageDependencyRange[pageCount]`.
+    UInt32 dependencyPageByteOffset{ 0u };    ///< Byte offset to `UInt32[dependencyPageCount]` logical page indices.
+    UInt32 dependencyPageCount{ 0u };         ///< Total entries in the flat dependency page list.
+    UInt32 reserved{ 0u };                    ///< Reserved padding (0).
 };
 
 /// @brief Aligns a byte offset up to `alignment` (power of two).
@@ -215,10 +222,12 @@ static_assert(sizeof(ClusterPageFixupEntry) == 16u);
 static_assert(std::is_trivially_copyable_v<ClusterPageFixupEntry>);
 static_assert(offsetof(ClusterPageFixupEntry, parentPageIndex) == 12u);
 
-static_assert(sizeof(ClusterPagesChunkHeader) == 32u);
+static_assert(sizeof(ClusterPagesChunkHeader) == 48u);
 static_assert(std::is_trivially_copyable_v<ClusterPagesChunkHeader>);
 static_assert(offsetof(ClusterPagesChunkHeader, maxPageBytes) == 16u);
 static_assert(offsetof(ClusterPagesChunkHeader, pagesByteOffset) == 28u);
+static_assert(offsetof(ClusterPagesChunkHeader, dependencyRangeByteOffset) == 32u);
+static_assert(offsetof(ClusterPagesChunkHeader, dependencyPageCount) == 40u);
 
 }   // namespace gp::rendercore
 

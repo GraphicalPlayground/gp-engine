@@ -4,6 +4,7 @@
 
 #include "instance/VulkanInstance.hpp"
 #include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
+#include "containers/strings/CharTraits.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "extensions/VulkanExtensionTypes.hpp"
@@ -13,7 +14,6 @@
 #include "memory/Memory.hpp"
 #include "VulkanConfiguration.hpp"
 #include "VulkanThirdParty.hpp"   // IWYU pragma: keep
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::rhi::vulkan::tests
@@ -26,7 +26,7 @@ VkExtensionProperties makeInstExtProps(const char* const name) noexcept
 {
     VkExtensionProperties props{};
     gp::memory::zeroMemory(&props, sizeof(props));
-    const gp::USize length = std::strlen(name);
+    const gp::USize length = gp::CharTraits<char>::length(name);
     const gp::USize copyLen =
         (length < VK_MAX_EXTENSION_NAME_SIZE - 1u) ? length : static_cast<gp::USize>(VK_MAX_EXTENSION_NAME_SIZE - 1u);
     gp::memory::copyMemory(props.extensionName, name, copyLen);

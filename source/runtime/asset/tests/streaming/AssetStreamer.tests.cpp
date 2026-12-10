@@ -9,12 +9,12 @@
 #include "format/AssetBlobHeader.hpp"
 #include "io/AssetIOThread.hpp"
 #include "manifest/AssetManifest.hpp"
+#include "memory/Memory.hpp"
 #include "platforms/base/system/Futex.hpp"
 #include "platforms/base/system/Thread.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include "threading/sync/Mutex.hpp"
 #include "threading/sync/UniqueLock.hpp"
-#include <cstring>
 #include <gtest/gtest.h>
 #include <utility>
 
@@ -58,11 +58,11 @@ namespace
     header.chunkCount = 1u;
     header.chunkTableOffset = static_cast<UInt32>(chunkTableOffset);
     header.totalSize = totalSize;
-    std::memcpy(bytes.data(), &header, sizeof(header));
+    gp::memory::copyMemory(bytes.data(), &header, sizeof(header));
 
     if (!dependencies.isEmpty())
     {
-        std::memcpy(bytes.data() + depOffset, dependencies.data(), static_cast<USize>(depBytes));
+        gp::memory::copyMemory(bytes.data() + depOffset, dependencies.data(), static_cast<USize>(depBytes));
     }
 
     AssetBlobChunk chunk{};
@@ -71,7 +71,7 @@ namespace
     chunk.offset = payloadOffset;
     chunk.storedSize = payloadSize;
     chunk.rawSize = payloadSize;
-    std::memcpy(bytes.data() + chunkTableOffset, &chunk, sizeof(chunk));
+    gp::memory::copyMemory(bytes.data() + chunkTableOffset, &chunk, sizeof(chunk));
 
     return bytes;
 }
@@ -101,7 +101,7 @@ struct ManifestRowSpec
         stringPool.resizeUninitialized(oldSize + rows[i].uri.size());
         if (!rows[i].uri.isEmpty())
         {
-            std::memcpy(stringPool.data() + oldSize, rows[i].uri.data(), rows[i].uri.size());
+            gp::memory::copyMemory(stringPool.data() + oldSize, rows[i].uri.data(), rows[i].uri.size());
         }
     }
 
@@ -126,7 +126,7 @@ struct ManifestRowSpec
     header.chunkCount = 2u;
     header.chunkTableOffset = static_cast<UInt32>(chunkTableOffset);
     header.totalSize = totalSize;
-    std::memcpy(blob.data(), &header, sizeof(header));
+    gp::memory::copyMemory(blob.data(), &header, sizeof(header));
 
     AssetBlobChunk chunks[2]{};
     chunks[0].type = ChunkType::ManifestEntries;
@@ -141,14 +141,14 @@ struct ManifestRowSpec
     chunks[1].storedSize = stringsBytes;
     chunks[1].rawSize = stringsBytes;
 
-    std::memcpy(blob.data() + chunkTableOffset, chunks, sizeof(chunks));
+    gp::memory::copyMemory(blob.data() + chunkTableOffset, chunks, sizeof(chunks));
     if (entriesBytes > 0u)
     {
-        std::memcpy(blob.data() + entriesOffset, entries.data(), static_cast<USize>(entriesBytes));
+        gp::memory::copyMemory(blob.data() + entriesOffset, entries.data(), static_cast<USize>(entriesBytes));
     }
     if (stringsBytes > 0u)
     {
-        std::memcpy(blob.data() + stringsOffset, stringPool.data(), static_cast<USize>(stringsBytes));
+        gp::memory::copyMemory(blob.data() + stringsOffset, stringPool.data(), static_cast<USize>(stringsBytes));
     }
 
     return outManifest.load(std::move(blob));
@@ -240,7 +240,7 @@ public:
                 const USize toCopy = (bytesToRead < available) ? bytesToRead : available;
                 if (toCopy > 0u && outBuffer != nullptr)
                 {
-                    std::memcpy(outBuffer, m_files[i].bytes.data() + static_cast<USize>(offset), toCopy);
+                    gp::memory::copyMemory(outBuffer, m_files[i].bytes.data() + static_cast<USize>(offset), toCopy);
                 }
                 outBytesRead = toCopy;
                 return AssetFileReadStatus::Ok;

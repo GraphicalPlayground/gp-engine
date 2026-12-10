@@ -9,9 +9,9 @@
 #include "geometry/ClusterDag.hpp"
 #include "geometry/ClusterPage.hpp"
 #include "geometry/Meshlet.hpp"
+#include "memory/Memory.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "sync/SyncEnums.hpp"
-#include <cstring>
 
 namespace gp::renderer
 {
@@ -281,7 +281,7 @@ bool GeometryPool::write(
     {
         return false;
     }
-    std::memcpy(mapped, bytes.data(), bytes.size());
+    gp::memory::copyMemory(mapped, bytes.data(), bytes.size());
     cmdList.unlockBuffer(buffer);
     return true;
 }

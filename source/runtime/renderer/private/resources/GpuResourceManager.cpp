@@ -6,12 +6,12 @@
 #include "commands/CommandEnums.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
+#include "memory/Memory.hpp"
 #include "RDGBase.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "resources/TextureInitializer.hpp"
 #include "sync/SyncEnums.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
-#include <cstring>
 #include <utility>
 
 namespace gp::renderer
@@ -948,7 +948,7 @@ UInt64 GpuResourceManager::getMaterialTableRevision() const noexcept
 GpuMaterial GpuResourceManager::packMaterial(const MaterialDesc& desc) const noexcept
 {
     GpuMaterial gpu{};
-    std::memcpy(gpu.baseColorFactor, desc.baseColorFactor, sizeof(gpu.baseColorFactor));
+    gp::memory::copyMemory(gpu.baseColorFactor, desc.baseColorFactor, sizeof(gpu.baseColorFactor));
     gpu.emissiveOcclusion[0] = desc.emissiveFactor[0];
     gpu.emissiveOcclusion[1] = desc.emissiveFactor[1];
     gpu.emissiveOcclusion[2] = desc.emissiveFactor[2];

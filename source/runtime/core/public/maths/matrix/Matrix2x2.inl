@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "maths/base/FloatingPoint.hpp"
 #include "maths/matrix/Matrix2x2.hpp"
 
 namespace gp::math
@@ -316,7 +317,7 @@ bool Matrix2x2<T>::isFinite() const noexcept
     {
         return simd::matrix2x2IsFinite(toSimd());
     }
-    return std::isfinite(m00) && std::isfinite(m01) && std::isfinite(m10) && std::isfinite(m11);
+    return gp::math::isFinite(m00) && gp::math::isFinite(m01) && gp::math::isFinite(m10) && gp::math::isFinite(m11);
 }
 
 template <concepts::IsFloatingPoint T>

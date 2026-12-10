@@ -14,6 +14,7 @@
 #include "geometry/VertexStreams.hpp"
 #include "lighting/LightTree.hpp"
 #include "maths/matrix/Matrix3x4.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/BufferCreateDesc.hpp"
@@ -32,7 +33,6 @@
 #include "views/UnorderedAccessView.hpp"       // IWYU pragma: keep
 #include "views/ViewDesc.hpp"
 #include <cmath>                               // IWYU pragma: keep
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests
@@ -248,7 +248,7 @@ TEST(PathTracerTest, MultiBounceCornellBoxRendersColorBleedingReflectionsAndShad
         void* p0 = cmdList.lockBuffer(
             instBuf.get(), 0u, instCount * sizeof(GpuSceneInstanceData), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(p0, instMirror.data(), instCount * sizeof(GpuSceneInstanceData));
+        gp::memory::copyMemory(p0, instMirror.data(), instCount * sizeof(GpuSceneInstanceData));
         cmdList.unlockBuffer(instBuf.get());
 
         void* p1 = cmdList.lockBuffer(
@@ -257,7 +257,7 @@ TEST(PathTracerTest, MultiBounceCornellBoxRendersColorBleedingReflectionsAndShad
             instCount * sizeof(rendercore::PackedTransform3x4),
             rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(p1, xformMirror.data(), instCount * sizeof(rendercore::PackedTransform3x4));
+        gp::memory::copyMemory(p1, xformMirror.data(), instCount * sizeof(rendercore::PackedTransform3x4));
         cmdList.unlockBuffer(worldBuf.get());
 
         gp::Vector<GpuMaterial> matMirror(matCount);
@@ -265,7 +265,7 @@ TEST(PathTracerTest, MultiBounceCornellBoxRendersColorBleedingReflectionsAndShad
         void* p2 = cmdList.lockBuffer(
             matBuf.get(), 0u, matCount * sizeof(GpuMaterial), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(p2, matMirror.data(), matCount * sizeof(GpuMaterial));
+        gp::memory::copyMemory(p2, matMirror.data(), matCount * sizeof(GpuMaterial));
         cmdList.unlockBuffer(matBuf.get());
     }
 
@@ -317,7 +317,7 @@ TEST(PathTracerTest, MultiBounceCornellBoxRendersColorBleedingReflectionsAndShad
     const rhi::resource::BufferRef hitBuf = cmdList.createBuffer(hitDesc);
     {
         void* p = cmdList.lockBuffer(hitBuf.get(), 0u, sizeof(hits), rhi::resource::ResourceLockMode::WriteOnly);
-        std::memcpy(p, hits, sizeof(hits));
+        gp::memory::copyMemory(p, hits, sizeof(hits));
         cmdList.unlockBuffer(hitBuf.get());
     }
 
@@ -445,7 +445,7 @@ TEST(PathTracerTest, MultiBounceCornellBoxRendersColorBleedingReflectionsAndShad
 
         void* ptr = cmdList.lockBuffer(outBuf.get(), 0u, kPixelCount * 16u, rhi::resource::ResourceLockMode::ReadOnly);
         ASSERT_NE(ptr, nullptr);
-        std::memcpy(outRgba, ptr, kPixelCount * 16u);
+        gp::memory::copyMemory(outRgba, ptr, kPixelCount * 16u);
         cmdList.unlockBuffer(outBuf.get());
 
         cmdList.transition(

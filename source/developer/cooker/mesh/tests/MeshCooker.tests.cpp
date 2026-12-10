@@ -9,8 +9,9 @@
 #include "geometry/MeshLayout.hpp"
 #include "geometry/Meshlet.hpp"
 #include "geometry/VertexPacking.hpp"
-#include <cmath>
-#include <cstring>
+#include "maths/base/Arithmetic.hpp"
+#include "memory/Memory.hpp"
+#include <cmath>   // IWYU pragma: keep
 #include <gtest/gtest.h>
 
 namespace gp::cooker::tests
@@ -59,7 +60,7 @@ MeshDescription makeCube(const bool splitSections)
 /// @brief Unit icosphere (icosahedron subdivided `levels` times), smooth normals, no UVs.
 MeshDescription makeIcosphere(const UInt32 levels)
 {
-    const Float32 t = (1.0f + std::sqrt(5.0f)) * 0.5f;
+    const Float32 t = (1.0f + gp::math::sqrt(5.0f)) * 0.5f;
     MeshDescription mesh{};
     const Vec3 seeds[12]{ Vec3(-1, t, 0), Vec3(1, t, 0), Vec3(-1, -t, 0), Vec3(1, -t, 0),
                           Vec3(0, -1, t), Vec3(0, 1, t), Vec3(0, -1, -t), Vec3(0, 1, -t),
@@ -126,7 +127,7 @@ void cookAndValidate(const MeshDescription& mesh, const MeshCookSettings& settin
 
     const gp::ConstVectorView<UInt8> layout = view.getRawChunkBytes(asset::ChunkType::MeshLayout);
     ASSERT_GE(layout.size(), sizeof(rendercore::MeshLayoutHeader));
-    std::memcpy(&out.header, layout.data(), sizeof(out.header));
+    gp::memory::copyMemory(&out.header, layout.data(), sizeof(out.header));
     const rendercore::MeshLayoutHeader& header = out.header;
     ASSERT_EQ(
         layout.size(),
@@ -289,7 +290,7 @@ TEST(MeshCookerTest, CubeWeldsCornersAndGeneratesFlatFrames)
         // Axis-aligned flat normal, tangent orthogonal to it.
         const Vec3 normal = rendercore::unpackNormal(frames[v]);
         const Vec3 tangent = rendercore::unpackTangent(frames[v]);
-        EXPECT_NEAR(std::abs(normal.x) + std::abs(normal.y) + std::abs(normal.z), 1.0f, 1e-3f);
+        EXPECT_NEAR(gp::math::abs(normal.x) + gp::math::abs(normal.y) + gp::math::abs(normal.z), 1.0f, 1e-3f);
         EXPECT_NEAR(normal.dot(tangent), 0.0f, 1e-3f);
     }
     expectMeshletsValid(cooked);
@@ -401,7 +402,7 @@ TEST(MeshCookerTest, MalformedDescriptionsAreRejected)
 
 TEST(MeshCookerTest, CookMeshEmitsValidClusterDagChunkWithMonotonicErrors)
 {
-    EXPECT_EQ(kMeshCookerVersion, 4u);
+    EXPECT_EQ(kMeshCookerVersion, 5u);
 
     const MeshDescription meshes[2]{ makeCube(true), makeIcosphere(3u) };
     for (const MeshDescription& source: meshes)

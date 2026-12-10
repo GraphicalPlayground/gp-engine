@@ -8,7 +8,7 @@
 #include "memory/allocators/PagePool.hpp"
 #include "memory/Memory.hpp"
 #include "profiling/Profiler.hpp"
-#include <limits>
+#include "templates/NumericLimits.hpp"
 #include <utility>
 
 namespace gp::memory
@@ -512,7 +512,7 @@ void* PagedLinearAllocator::allocateOversizedBlock(
         math::max<gp::UInt32>(effectiveAlignment, static_cast<gp::UInt32>(alignof(PageHeader)));
     const gp::USize headerReservation =
         math::max(static_cast<gp::USize>(sizeof(PageHeader)), static_cast<gp::USize>(blockAlignment));
-    if (sizeInBytes > (std::numeric_limits<gp::USize>::max() - headerReservation)) [[unlikely]]
+    if (sizeInBytes > (gp::NumericLimits<gp::USize>::max() - headerReservation)) [[unlikely]]
     {
         return nullptr;
     }

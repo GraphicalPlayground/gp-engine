@@ -13,10 +13,10 @@
 #include "geometry/MeshLayout.hpp"
 #include "manifest/AssetManifest.hpp"
 #include "ManifestWriter.hpp"
+#include "memory/Memory.hpp"
 #include "texture/TextureLayout.hpp"
 #include "vfs/MemoryMountBackend.hpp"
 #include "vfs/VirtualFileSystem.hpp"
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::cooker::tests
@@ -184,7 +184,7 @@ TEST_F(GltfImporterTest, SceneKeepsHierarchyTransformsAndSectionMaterials)
     rendercore::MeshLayoutHeader layout{};
     const gp::ConstVectorView<UInt8> layoutBytes = meshBlob.getRawChunkBytes(asset::ChunkType::MeshLayout);
     ASSERT_GE(layoutBytes.size(), sizeof(layout));
-    std::memcpy(&layout, layoutBytes.data(), sizeof(layout));
+    gp::memory::copyMemory(&layout, layoutBytes.data(), sizeof(layout));
     EXPECT_EQ(layout.sectionCount, 2u);
 
     // Every cooked asset is listed in the manifest.
@@ -258,7 +258,7 @@ TEST_F(GltfImporterTest, TextureUsageComesFromTheMaterialSlot)
         readBlob(id, asset::AssetType::Texture, outBytes, textureBlob);
         const gp::ConstVectorView<UInt8> layout = textureBlob.getRawChunkBytes(asset::ChunkType::TextureLayout);
         ASSERT_GE(layout.size(), sizeof(outHeader));
-        std::memcpy(&outHeader, layout.data(), sizeof(outHeader));
+        gp::memory::copyMemory(&outHeader, layout.data(), sizeof(outHeader));
     };
     gp::Vector<UInt8> colorBytes{};
     rendercore::TextureLayoutHeader color{};

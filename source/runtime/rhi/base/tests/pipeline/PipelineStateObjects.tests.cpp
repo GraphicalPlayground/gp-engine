@@ -13,6 +13,7 @@
 #include "pipeline/ComputePipelineState.hpp"
 #include "pipeline/GraphicsPipelineState.hpp"
 #include "pipeline/VertexDeclaration.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "shaders/AmplificationShader.hpp"
 #include "shaders/ComputeShader.hpp"
 #include "shaders/GeometryShader.hpp"
@@ -25,7 +26,6 @@
 #include "shaders/WorkGraphRootShader.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
-#include <thread>
 #include <type_traits>
 
 namespace gp::rhi::pipeline::tests
@@ -300,12 +300,13 @@ TEST_F(PipelineStateObjectsTestFixture, PipelineStateStatsTracksMinMaxFramesAndC
     PipelineStateStats concurrentStats{};
     constexpr gp::UInt64 kThreadCount = 4u;
     constexpr gp::UInt64 kBindsPerThread = 1000u;
-    std::thread workers[kThreadCount];
+    gp::platform::ScopedThread workers[kThreadCount];
 
     for (gp::UInt64 t = 0u; t < kThreadCount; ++t)
     {
-        workers[t] = std::thread(
-            [&concurrentStats, t]() -> void
+        EXPECT_TRUE(
+            workers[t].start(
+                [&concurrentStats, t]() -> void
         {
             const gp::UInt64 baseFrame = 10u + t * kBindsPerThread;
             for (gp::UInt64 i = 0u; i < kBindsPerThread; ++i)
@@ -313,6 +314,7 @@ TEST_F(PipelineStateObjectsTestFixture, PipelineStateStatsTracksMinMaxFramesAndC
                 concurrentStats.updateStats(baseFrame + i);
             }
         }
+            )
         );
     }
 

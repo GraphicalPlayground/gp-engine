@@ -3,12 +3,12 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "threading/roles/ThreadRole.hpp"
+#include "containers/views/StringView.hpp"   // IWYU pragma: keep
 #include "memory/MemoryOrder.hpp"
 #include "platforms/base/system/Thread.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include "threading/roles/ThreadRoleEnums.hpp"
 #include "threading/roles/ThreadRoleTypes.hpp"
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::thread::tests
@@ -214,11 +214,11 @@ gp::UInt32 attachRaceEntry(void* rawContext)
 
 TEST(ThreadRoleTypesTest, GetNamedThreadNameReturnsStableNames)
 {
-    EXPECT_EQ(std::strcmp(getNamedThreadName(NamedThread::Game), "Game"), 0);
-    EXPECT_EQ(std::strcmp(getNamedThreadName(NamedThread::Render), "Render"), 0);
-    EXPECT_EQ(std::strcmp(getNamedThreadName(NamedThread::RHI), "RHI"), 0);
-    EXPECT_EQ(std::strcmp(getNamedThreadName(kSentinelNamedThread), "Invalid"), 0);
-    EXPECT_EQ(std::strcmp(getNamedThreadName(kGarbageNamedThread), "Invalid"), 0);
+    EXPECT_EQ(gp::StringView(getNamedThreadName(NamedThread::Game)).compare(gp::StringView("Game")), 0);
+    EXPECT_EQ(gp::StringView(getNamedThreadName(NamedThread::Render)).compare(gp::StringView("Render")), 0);
+    EXPECT_EQ(gp::StringView(getNamedThreadName(NamedThread::RHI)).compare(gp::StringView("RHI")), 0);
+    EXPECT_EQ(gp::StringView(getNamedThreadName(kSentinelNamedThread)).compare(gp::StringView("Invalid")), 0);
+    EXPECT_EQ(gp::StringView(getNamedThreadName(kGarbageNamedThread)).compare(gp::StringView("Invalid")), 0);
 }
 
 TEST(ThreadRoleTypesTest, NamedThreadTaskIsValidRequiresEntry)

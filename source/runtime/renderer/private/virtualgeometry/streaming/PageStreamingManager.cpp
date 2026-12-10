@@ -5,13 +5,14 @@
 #include "virtualgeometry/streaming/PageStreamingManager.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
+#include "containers/arrays/Vector.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "memory/Memory.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "sync/SyncEnums.hpp"
+#include "threading/sync/UniqueLock.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
-#include <algorithm>
 #include <cmath>
-#include <cstring>
-#include <vector>
 
 namespace gp::renderer
 {
@@ -23,6 +24,7 @@ PageStreamingManager::PageStreamingManager(const PageStreamingManagerDesc& desc)
     , m_maxConcurrentFetches((desc.maxConcurrentFetches > 0u) ? desc.maxConcurrentFetches : 1u)
     , m_fetchCallback(desc.fetchCallback)
     , m_fetchUserData(desc.fetchUserData)
+    , m_dependencies((desc.pagePool != nullptr) ? desc.pagePool->getStats().maxVirtualPages : 0u)
 {
     if (m_pagePool == nullptr || !m_pagePool->isValid() || m_uploader == nullptr)
     {
@@ -75,11 +77,16 @@ bool PageStreamingManager::isValid() const noexcept
 }
 
 bool PageStreamingManager::registerMesh(
-    const UInt32 meshId, const UInt32 pageCount, VirtualPageRange& outRange
+    const UInt32 meshId, const UInt32 pageCount, VirtualPageRange& outRange, const PageDependencyDesc& dependencies
 ) noexcept
 {
     if (!isValid() || !m_pagePool->registerMeshPages(pageCount, outRange))
     {
+        return false;
+    }
+    if (!m_dependencies.registerMesh(outRange, dependencies))
+    {
+        m_pagePool->unregisterMeshPages(outRange);
         return false;
     }
     for (UInt32 i = 0u; i < pageCount; ++i)
@@ -95,12 +102,26 @@ void PageStreamingManager::unregisterMesh(VirtualPageRange& range) noexcept
     {
         return;
     }
-    for (UInt32 i = 0u; i < range.pageCount; ++i)
+    const UInt32 firstVpId = range.baseVirtualPageId;
+    const UInt32 endVpId = range.baseVirtualPageId + range.pageCount;
+    for (UInt32 vpId = firstVpId; vpId < endVpId; ++vpId)
     {
-        const UInt32 vpId = range.baseVirtualPageId + i;
         static_cast<void>(m_virtualPageKeys.remove(vpId));
         static_cast<void>(m_inFlightFetches.remove(vpId));
+        static_cast<void>(m_fetchRetries.remove(vpId));
     }
+    gp::Vector<DecodedPageItem> keptPages{};
+    for (USize i = 0u; i < m_waitingPages.size(); ++i)
+    {
+        if (m_waitingPages[i].virtualPageId < firstVpId || m_waitingPages[i].virtualPageId >= endVpId)
+        {
+            keptPages.pushBack(std::move(m_waitingPages[i]));
+        }
+    }
+    m_waitingPages = std::move(keptPages);
+
+    // Freeing the slots also resets their dependent counts, so no per-page unpinning is needed.
+    m_dependencies.unregisterMesh(range);
     m_pagePool->unregisterMeshPages(range);
 }
 
@@ -124,6 +145,7 @@ bool PageStreamingManager::installRootPage(
     {
         return false;
     }
+    m_dependencies.onPageResident(rootVirtualPageId);
     return m_pagePool->syncResidencyTableToGpu();
 }
 
@@ -180,10 +202,10 @@ bool PageStreamingManager::submitFeedbackEntries(const gp::ConstVectorView<PageF
     {
         return false;
     }
-    std::memcpy(mapped, &hdr, sizeof(hdr));
+    gp::memory::copyMemory(mapped, &hdr, sizeof(hdr));
     if (count > 0u)
     {
-        std::memcpy(
+        gp::memory::copyMemory(
             static_cast<UInt8*>(mapped) + sizeof(PageFeedbackHeader), entries.data(), count * sizeof(PageFeedbackEntry)
         );
     }
@@ -200,11 +222,25 @@ bool PageStreamingManager::submitFeedbackEntries(const gp::ConstVectorView<PageF
 
 void PageStreamingManager::submitDecodedPage(const UInt32 virtualPageId, gp::Vector<UInt8> decodedBytes) noexcept
 {
-    std::lock_guard<std::mutex> lock(m_decodedMutex);
+    gp::thread::UniqueLock<gp::thread::Mutex> lock(m_decodedMutex);
     DecodedPageItem item{};
     item.virtualPageId = virtualPageId;
     item.bytes = std::move(decodedBytes);
     m_decodedQueue.pushBack(std::move(item));
+}
+
+void PageStreamingManager::onFetchFailed(const UInt32 virtualPageId) noexcept
+{
+    gp::thread::UniqueLock<gp::thread::Mutex> lock(m_decodedMutex);
+    DecodedPageItem item{};
+    item.virtualPageId = virtualPageId;
+    item.failed = true;
+    m_decodedQueue.pushBack(std::move(item));
+}
+
+bool PageStreamingManager::isGroupLoaded(const UInt32 baseVirtualPageId, const UInt32 groupIndex) const noexcept
+{
+    return m_dependencies.isGroupLoaded(baseVirtualPageId, groupIndex);
 }
 
 void PageStreamingManager::update(const bool readbackImmediate, const bool flushUploader) noexcept
@@ -214,13 +250,15 @@ void PageStreamingManager::update(const bool readbackImmediate, const bool flush
         return;
     }
 
-    // 1. Read back completed GPU feedback ring slot (deferred by `kMaxFramesInFlight` frames for zero GPU stall).
+    // 1. Read back the completed GPU feedback ring slot (deferred by `kMaxFramesInFlight` frames for zero GPU stall)
+    //    and dispatch fetches: new requests plus retries that came due.
+    gp::Vector<PageFeedbackEntry> requests{};
     if (readbackImmediate)
     {
         const UInt32 activeSlot = getActiveFeedbackSlot();
         if (m_feedbackRing[activeSlot].hasPendingData)
         {
-            processFeedbackSlot(activeSlot);
+            readFeedbackSlot(activeSlot, requests);
         }
     }
     else if (m_frameIndex >= rdg::kMaxFramesInFlight)
@@ -229,59 +267,14 @@ void PageStreamingManager::update(const bool readbackImmediate, const bool flush
             static_cast<UInt32>((m_frameIndex - rdg::kMaxFramesInFlight) % rdg::kMaxFramesInFlight);
         if (m_feedbackRing[completedSlot].hasPendingData)
         {
-            processFeedbackSlot(completedSlot);
+            readFeedbackSlot(completedSlot, requests);
         }
     }
+    dispatchFetches(gp::ConstVectorView<PageFeedbackEntry>(requests.data(), requests.size()));
 
-    // 2. Drain decoded pages submitted asynchronously by worker threads and enqueue them into `GpuUploader`.
-    gp::Vector<DecodedPageItem> readyItems{};
-    {
-        std::lock_guard<std::mutex> lock(m_decodedMutex);
-        readyItems = std::move(m_decodedQueue);
-        m_decodedQueue.clear();
-    }
-
-    for (USize i = 0u; i < readyItems.size(); ++i)
-    {
-        const DecodedPageItem& item = readyItems[i];
-        static_cast<void>(m_inFlightFetches.remove(item.virtualPageId));
-
-        const auto keyIt = m_virtualPageKeys.find(item.virtualPageId);
-        if (keyIt == m_virtualPageKeys.end() || item.bytes.isEmpty() ||
-            item.bytes.size() > m_pagePool->getStats().pageSlotBytes)
-        {
-            continue;
-        }
-
-        UInt32 physicalSlot = kInvalidPhysicalPageSlot;
-        if (!m_pagePool->allocatePage(item.virtualPageId, keyIt->second, false, m_frameIndex, physicalSlot))
-        {
-            continue;
-        }
-        // Keep the physical slot reserved while `GpuUploader` transfers bytes; GPU continues using resident parent LOD.
-        m_pagePool->markPagePendingUpload(item.virtualPageId);
-
-        const UInt64 dstOffset = static_cast<UInt64>(physicalSlot) * m_pagePool->getStats().pageSlotBytes;
-        const UploadTicket ticket = m_uploader->enqueueBuffer(
-            m_pagePool->getPageBuffer(),
-            dstOffset,
-            gp::ConstVectorView<UInt8>(item.bytes.data(), item.bytes.size()),
-            rhi::sync::ResourceAccess::SRVCompute | rhi::sync::ResourceAccess::SRVGraphicsNonPixel,
-            rhi::sync::ResourceAccess::SRVCompute | rhi::sync::ResourceAccess::SRVGraphicsNonPixel,
-            &PageStreamingManager::onUploadTicketComplete,
-            this
-        );
-        if (ticket == kInvalidUploadTicket)
-        {
-            m_pagePool->freePage(item.virtualPageId);
-            continue;
-        }
-
-        InFlightPageUpload uploadRecord{};
-        uploadRecord.virtualPageId = item.virtualPageId;
-        uploadRecord.byteSize = static_cast<UInt32>(item.bytes.size());
-        m_inFlightUploads.insert(ticket, uploadRecord);
-    }
+    // 2. Collect worker results, then install every decoded page whose parent pages are resident.
+    drainCompletedFetches();
+    installWaitingPages();
 
     // 3. Flush budgeted transfers (unless caller drives `GpuUploader`), retire completed transfers, and sync GPU
     // residency table.
@@ -318,7 +311,7 @@ void PageStreamingManager::evaluateResidentLodCut(
     const UInt32 clusterCount = static_cast<UInt32>(fixups.size());
 
     // Build `group -> parentCluster` lookup so any non-resident cluster can walk up to its nearest resident ancestor.
-    std::vector<UInt32> groupParentCluster(groupCount, kInvalidVirtualPageId);
+    gp::Vector<UInt32> groupParentCluster(groupCount, kInvalidVirtualPageId);
     for (UInt32 pc = 0u; pc < clusterCount; ++pc)
     {
         const UInt32 childGroup = clusterSourceGroups[pc];
@@ -328,8 +321,8 @@ void PageStreamingManager::evaluateResidentLodCut(
         }
     }
 
-    std::vector<bool> emittedCluster(clusterCount, false);
-    std::vector<bool> requestedLocalPage(m_pagePool->getStats().maxVirtualPages, false);
+    gp::Vector<bool> emittedCluster(clusterCount, false);
+    gp::Vector<bool> requestedLocalPage(m_pagePool->getStats().maxVirtualPages, false);
 
     const auto evalGroupError = [&cameraPosition, projScale](
                                     const math::Vector3<Float32>& center, const Float32 radius, const Float32 err
@@ -338,7 +331,7 @@ void PageStreamingManager::evaluateResidentLodCut(
         const Float32 dx = cameraPosition.x - center.x;
         const Float32 dy = cameraPosition.y - center.y;
         const Float32 dz = cameraPosition.z - center.z;
-        const Float32 dist = std::sqrt(dx * dx + dy * dy + dz * dz) - radius;
+        const Float32 dist = gp::math::sqrt(dx * dx + dy * dy + dz * dz) - radius;
         return rendercore::computeProjectedClusterError(err, dist, projScale);
     };
 
@@ -393,7 +386,7 @@ void PageStreamingManager::evaluateResidentLodCut(
                 fb.virtualPageId = desiredVpId;
                 // Prioritize coarser LODs slightly higher so parent pages stream in before leaves.
                 fb.priority = (static_cast<UInt32>(grp.lodLevel) + 1u) * 1000u +
-                              static_cast<UInt32>(std::min(projParentErr, 999.0f));
+                              static_cast<UInt32>(gp::math::min(projParentErr, 999.0f));
                 outMissingPages.pushBack(fb);
             }
 
@@ -431,6 +424,12 @@ PageStreamingStats PageStreamingManager::getStats() const noexcept
     stats.frameIndex = m_frameIndex;
     stats.pendingFetchCount = static_cast<UInt32>(m_inFlightFetches.size());
     stats.pendingUploadCount = static_cast<UInt32>(m_inFlightUploads.size());
+    stats.waitingInstallCount = static_cast<UInt32>(m_waitingPages.size());
+    for (auto it = m_fetchRetries.begin(); it != m_fetchRetries.end(); ++it)
+    {
+        stats.abandonedPageCount += it->second.hasGivenUp ? 1u : 0u;
+    }
+    stats.totalFetchFailures = m_totalFetchFailures;
     stats.totalFeedbackRequests = m_totalFeedbackRequests;
     stats.totalPagesStreamed = m_totalPagesStreamed;
     stats.totalFallbackSubstitutions = m_totalFallbackSubstitutions;
@@ -453,27 +452,25 @@ void PageStreamingManager::onUploadTicketComplete(const UploadTicket ticket, voi
     static_cast<void>(self->m_inFlightUploads.remove(ticket));
 
     self->m_pagePool->markPageUploadComplete(copy.virtualPageId, copy.byteSize);
+    if (self->m_pagePool->isPageResident(copy.virtualPageId))
+    {
+        self->m_dependencies.onPageResident(copy.virtualPageId);
+    }
     ++self->m_totalPagesStreamed;
 }
 
-void PageStreamingManager::processFeedbackSlot(const UInt32 slotIdx) noexcept
+void PageStreamingManager::readFeedbackSlot(const UInt32 slotIdx, gp::Vector<PageFeedbackEntry>& outRequests) noexcept
 {
+    outRequests.clear();
     rhi::resource::Buffer* const buf = m_feedbackRing[slotIdx].buffer.get();
     if (buf == nullptr)
     {
         return;
     }
 
-    std::vector<PageFeedbackEntry> requests;
-    UInt32 count = 0u;
     if (m_feedbackRing[slotIdx].hasCpuMirror)
     {
-        count = static_cast<UInt32>(m_feedbackRing[slotIdx].cpuMirror.size());
-        requests.resize(count);
-        if (count > 0u)
-        {
-            std::memcpy(requests.data(), m_feedbackRing[slotIdx].cpuMirror.data(), count * sizeof(PageFeedbackEntry));
-        }
+        outRequests = std::move(m_feedbackRing[slotIdx].cpuMirror);
         m_feedbackRing[slotIdx].cpuMirror.clear();
         m_feedbackRing[slotIdx].hasCpuMirror = false;
     }
@@ -489,14 +486,13 @@ void PageStreamingManager::processFeedbackSlot(const UInt32 slotIdx) noexcept
         }
 
         PageFeedbackHeader hdr{};
-        std::memcpy(&hdr, mapped, sizeof(hdr));
-        count = (hdr.requestCount <= m_maxRequestsPerFrame) ? hdr.requestCount : m_maxRequestsPerFrame;
-
-        requests.resize(count);
+        gp::memory::copyMemory(&hdr, mapped, sizeof(hdr));
+        const UInt32 count = (hdr.requestCount <= m_maxRequestsPerFrame) ? hdr.requestCount : m_maxRequestsPerFrame;
+        outRequests.resize(count);
         if (count > 0u)
         {
-            std::memcpy(
-                requests.data(),
+            gp::memory::copyMemory(
+                outRequests.data(),
                 static_cast<const UInt8*>(mapped) + sizeof(PageFeedbackHeader),
                 count * sizeof(PageFeedbackEntry)
             );
@@ -506,49 +502,257 @@ void PageStreamingManager::processFeedbackSlot(const UInt32 slotIdx) noexcept
 
     m_feedbackRing[slotIdx].hasPendingData = false;
     resetFeedbackSlot(slotIdx);
+    m_totalFeedbackRequests += outRequests.size();
+}
 
-    m_totalFeedbackRequests += count;
+void PageStreamingManager::dispatchFetches(const gp::ConstVectorView<PageFeedbackEntry> requests) noexcept
+{
+    // Every request lifts its parents to `priority + 1` and its sibling parts to `priority`.
+    gp::Map<UInt32, UInt32> priorities{};
+    for (USize i = 0u; i < requests.size(); ++i)
+    {
+        if (m_virtualPageKeys.contains(requests[i].virtualPageId))
+        {
+            m_dependencies.addRequest(requests[i].virtualPageId, requests[i].priority, priorities);
+        }
+    }
+    for (auto it = m_fetchRetries.begin(); it != m_fetchRetries.end(); ++it)
+    {
+        const FetchRetryState& retry = it->second;
+        if (!retry.hasGivenUp && retry.retryFrame <= m_frameIndex)
+        {
+            UInt32& priority = priorities[it->first];
+            priority = gp::math::max(priority, retry.priority);
+        }
+    }
 
-    // Sort by descending priority so coarsest / highest-error missing pages stream first.
-    std::sort(
-        requests.begin(),
-        requests.end(),
+    gp::Vector<PageFeedbackEntry> ordered;
+    ordered.reserve(priorities.size());
+    for (auto it = priorities.begin(); it != priorities.end(); ++it)
+    {
+        ordered.pushBack(PageFeedbackEntry{ it->first, it->second });
+    }
+    ordered.sort(
         [](const PageFeedbackEntry& a, const PageFeedbackEntry& b) noexcept -> bool
     {
-        return a.priority > b.priority;
+        return (a.priority != b.priority) ? (a.priority < b.priority) : (a.virtualPageId < b.virtualPageId);
     }
     );
 
-    for (const PageFeedbackEntry& req: requests)
+    // Touch requested resident pages lowest priority first: the most urgent end most recently used, so eviction takes
+    // the lowest-priority, least-recently-requested page first.
+    for (const PageFeedbackEntry& req: ordered)
+    {
+        m_pagePool->touchPage(req.virtualPageId, m_frameIndex);
+    }
+
+    for (auto it = ordered.rbegin(); it != ordered.rend(); ++it)
     {
         if (static_cast<UInt32>(m_inFlightFetches.size()) >= m_maxConcurrentFetches)
         {
             break;
         }
-        if (m_pagePool->isPageResident(req.virtualPageId))
+        const UInt32 vpId = it->virtualPageId;
+        const PageResidencyEntry res = m_pagePool->getResidencyEntry(vpId);
+        if ((res.flags & (PageResidencyFlags::Resident | PageResidencyFlags::PendingUpload)) !=
+                PageResidencyFlags::None ||
+            m_inFlightFetches.contains(vpId) || isPageWaiting(vpId))
         {
             continue;
         }
-        const PageResidencyEntry res = m_pagePool->getResidencyEntry(req.virtualPageId);
-        if ((res.flags & PageResidencyFlags::PendingUpload) != PageResidencyFlags::None)
+        FetchRetryState* const retry = m_fetchRetries.findPtr(vpId);
+        if (retry != nullptr)
+        {
+            if (retry->hasGivenUp || retry->retryFrame > m_frameIndex)
+            {
+                continue;
+            }
+            retry->priority = it->priority;
+        }
+        const PageKey* const key = m_virtualPageKeys.findPtr(vpId);
+        if (key == nullptr)
         {
             continue;
         }
-        if (m_inFlightFetches.find(req.virtualPageId) != m_inFlightFetches.end())
-        {
-            continue;
-        }
-        const auto keyIt = m_virtualPageKeys.find(req.virtualPageId);
-        if (keyIt == m_virtualPageKeys.end())
-        {
-            continue;
-        }
-        m_inFlightFetches.insert(req.virtualPageId, true);
+        m_inFlightFetches.insert(vpId, true);
         if (m_fetchCallback != nullptr)
         {
-            m_fetchCallback(req.virtualPageId, keyIt->second, req.priority, m_fetchUserData);
+            m_fetchCallback(vpId, *key, it->priority, m_fetchUserData);
         }
     }
+}
+
+void PageStreamingManager::drainCompletedFetches() noexcept
+{
+    gp::Vector<DecodedPageItem> completed{};
+    {
+        gp::thread::UniqueLock<gp::thread::Mutex> lock(m_decodedMutex);
+        completed = std::move(m_decodedQueue);
+        m_decodedQueue.clear();
+    }
+
+    const UInt32 slotBytes = m_pagePool->getStats().pageSlotBytes;
+    for (USize i = 0u; i < completed.size(); ++i)
+    {
+        DecodedPageItem& item = completed[i];
+        static_cast<void>(m_inFlightFetches.remove(item.virtualPageId));
+        if (!m_virtualPageKeys.contains(item.virtualPageId))
+        {
+            continue;   // Mesh unregistered while the fetch was in flight.
+        }
+        if (item.failed || item.bytes.isEmpty() || item.bytes.size() > slotBytes)
+        {
+            handleFetchFailure(item.virtualPageId);
+            continue;
+        }
+        const PageResidencyEntry res = m_pagePool->getResidencyEntry(item.virtualPageId);
+        if ((res.flags & (PageResidencyFlags::Resident | PageResidencyFlags::PendingUpload)) !=
+                PageResidencyFlags::None ||
+            isPageWaiting(item.virtualPageId))
+        {
+            continue;   // Duplicate delivery.
+        }
+        m_waitingPages.pushBack(std::move(item));
+    }
+}
+
+void PageStreamingManager::installWaitingPages() noexcept
+{
+    gp::Vector<DecodedPageItem> stillWaiting{};
+    for (USize i = 0u; i < m_waitingPages.size(); ++i)
+    {
+        DecodedPageItem& item = m_waitingPages[i];
+        const PageKey* const key = m_virtualPageKeys.findPtr(item.virtualPageId);
+        if (key == nullptr)
+        {
+            continue;
+        }
+
+        bool areParentsResident = true;
+        const gp::ConstVectorView<UInt32> parents = m_dependencies.getParentDependencies(item.virtualPageId);
+        for (USize p = 0u; p < parents.size() && areParentsResident; ++p)
+        {
+            areParentsResident = m_pagePool->isPageResident(parents[p]);
+        }
+        if (!areParentsResident || !installPage(item, *key))
+        {
+            stillWaiting.pushBack(std::move(item));
+        }
+    }
+
+    // Bounded memory: drop the newest overflow. GPU feedback requests those pages again once their parents are in.
+    while (stillWaiting.size() > m_maxConcurrentFetches)
+    {
+        stillWaiting.popBack();
+    }
+    m_waitingPages = std::move(stillWaiting);
+}
+
+bool PageStreamingManager::installPage(const DecodedPageItem& item, const PageKey key) noexcept
+{
+    // Pin the parents before allocating, so the eviction inside `allocatePage` cannot take one of them.
+    const gp::ConstVectorView<UInt32> parents = m_dependencies.getParentDependencies(item.virtualPageId);
+    for (USize i = 0u; i < parents.size(); ++i)
+    {
+        m_pagePool->addResidentDependent(parents[i]);
+    }
+
+    UInt32 physicalSlot = kInvalidPhysicalPageSlot;
+    PageEvictionRecord evicted{};
+    if (!m_pagePool->allocatePage(item.virtualPageId, key, false, m_frameIndex, physicalSlot, &evicted))
+    {
+        for (USize i = 0u; i < parents.size(); ++i)
+        {
+            m_pagePool->removeResidentDependent(parents[i]);
+        }
+        return false;
+    }
+    if (evicted.virtualPageId != kInvalidVirtualPageId)
+    {
+        releasePageDependencies(evicted.virtualPageId);
+    }
+
+    // Keep the physical slot reserved while `GpuUploader` transfers bytes; GPU continues using resident parent LOD.
+    m_pagePool->markPagePendingUpload(item.virtualPageId);
+
+    const UInt64 dstOffset = static_cast<UInt64>(physicalSlot) * m_pagePool->getStats().pageSlotBytes;
+    const UploadTicket ticket = m_uploader->enqueueBuffer(
+        m_pagePool->getPageBuffer(),
+        dstOffset,
+        gp::ConstVectorView<UInt8>(item.bytes.data(), item.bytes.size()),
+        rhi::sync::ResourceAccess::SRVCompute | rhi::sync::ResourceAccess::SRVGraphicsNonPixel,
+        rhi::sync::ResourceAccess::SRVCompute | rhi::sync::ResourceAccess::SRVGraphicsNonPixel,
+        &PageStreamingManager::onUploadTicketComplete,
+        this
+    );
+    if (ticket == kInvalidUploadTicket)
+    {
+        releasePageDependencies(item.virtualPageId);
+        m_pagePool->freePage(item.virtualPageId);
+        return false;
+    }
+
+    InFlightPageUpload uploadRecord{};
+    uploadRecord.virtualPageId = item.virtualPageId;
+    uploadRecord.byteSize = static_cast<UInt32>(item.bytes.size());
+    m_inFlightUploads.insert(ticket, uploadRecord);
+    static_cast<void>(m_fetchRetries.remove(item.virtualPageId));
+    return true;
+}
+
+void PageStreamingManager::releasePageDependencies(const UInt32 virtualPageId) noexcept
+{
+    const gp::ConstVectorView<UInt32> parents = m_dependencies.getParentDependencies(virtualPageId);
+    for (USize i = 0u; i < parents.size(); ++i)
+    {
+        m_pagePool->removeResidentDependent(parents[i]);
+    }
+    m_dependencies.onPageReleased(virtualPageId);
+}
+
+void PageStreamingManager::handleFetchFailure(const UInt32 virtualPageId) noexcept
+{
+    ++m_totalFetchFailures;
+    FetchRetryState* retry = m_fetchRetries.findPtr(virtualPageId);
+    if (retry == nullptr)
+    {
+        m_fetchRetries.insert(virtualPageId, FetchRetryState{});
+        retry = m_fetchRetries.findPtr(virtualPageId);
+    }
+    if (retry == nullptr || retry->hasGivenUp)
+    {
+        return;
+    }
+
+    ++retry->attempts;
+    if (retry->attempts >= kPageFetchMaxAttempts)
+    {
+        retry->hasGivenUp = true;
+        const PageKey* const key = m_virtualPageKeys.findPtr(virtualPageId);
+        GP_LOG_WARNING(
+            LogRenderer,
+            "Virtual geometry page {} (mesh {}, page {}) failed to stream {} times; giving up.",
+            virtualPageId,
+            (key != nullptr) ? key->meshId : 0u,
+            (key != nullptr) ? key->localPageIndex : 0u,
+            retry->attempts
+        );
+        return;
+    }
+    const UInt32 delayFrames = gp::math::min(1u << retry->attempts, kPageFetchMaxRetryDelayFrames);
+    retry->retryFrame = m_frameIndex + delayFrames;
+}
+
+bool PageStreamingManager::isPageWaiting(const UInt32 virtualPageId) const noexcept
+{
+    for (USize i = 0u; i < m_waitingPages.size(); ++i)
+    {
+        if (m_waitingPages[i].virtualPageId == virtualPageId)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void PageStreamingManager::resetFeedbackSlot(const UInt32 slotIdx) noexcept
@@ -569,7 +773,7 @@ void PageStreamingManager::resetFeedbackSlot(const UInt32 slotIdx) noexcept
         cmdList.lockBuffer(buf, 0u, static_cast<UInt32>(sizeof(hdr)), rhi::resource::ResourceLockMode::WriteOnly);
     if (mapped != nullptr)
     {
-        std::memcpy(mapped, &hdr, sizeof(hdr));
+        gp::memory::copyMemory(mapped, &hdr, sizeof(hdr));
         cmdList.unlockBuffer(buf);
     }
 }

@@ -6,6 +6,7 @@
 
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "RHIPixelFormat.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"
 #include <cmath>
@@ -188,9 +189,9 @@ struct VisBufferBarycentrics
 ) noexcept
 {
     const Float32 invW[3] = {
-        (std::fabs(clip0[3]) > 1e-7f) ? (1.0f / clip0[3]) : 0.0f,
-        (std::fabs(clip1[3]) > 1e-7f) ? (1.0f / clip1[3]) : 0.0f,
-        (std::fabs(clip2[3]) > 1e-7f) ? (1.0f / clip2[3]) : 0.0f,
+        (gp::math::abs(clip0[3]) > 1e-7f) ? (1.0f / clip0[3]) : 0.0f,
+        (gp::math::abs(clip1[3]) > 1e-7f) ? (1.0f / clip1[3]) : 0.0f,
+        (gp::math::abs(clip2[3]) > 1e-7f) ? (1.0f / clip2[3]) : 0.0f,
     };
 
     const Float32 ndc0[2] = { clip0[0] * invW[0], clip0[1] * invW[0] };
@@ -202,7 +203,7 @@ struct VisBufferBarycentrics
     const Float32 det = e10[0] * e20[1] - e10[1] * e20[0];
 
     VisBufferBarycentrics result{};
-    if (std::fabs(det) < 1e-12f)
+    if (gp::math::abs(det) < 1e-12f)
     {
         result.lambda[0] = 1.0f / 3.0f;
         result.lambda[1] = 1.0f / 3.0f;
@@ -231,7 +232,7 @@ struct VisBufferBarycentrics
     };
 
     const Float32 denom = s[0] * invW[0] + s[1] * invW[1] + s[2] * invW[2];
-    const Float32 invDenom = (std::fabs(denom) > 1e-12f) ? (1.0f / denom) : 0.0f;
+    const Float32 invDenom = (gp::math::abs(denom) > 1e-12f) ? (1.0f / denom) : 0.0f;
     const Float32 dDenomDdx = dsDdx[0] * invW[0] + dsDdx[1] * invW[1] + dsDdx[2] * invW[2];
     const Float32 dDenomDdy = dsDdy[0] * invW[0] + dsDdy[1] * invW[1] + dsDdy[2] * invW[2];
 

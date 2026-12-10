@@ -11,6 +11,7 @@
 #include "CookerMesh.hpp"
 #include "CoreMinimal.hpp"
 #include "geometry/ClusterPage.hpp"
+#include "geometry/ClusterPageDependencies.hpp"
 #include "geometry/VertexStreams.hpp"
 
 namespace gp::cooker
@@ -42,7 +43,9 @@ public:
     rendercore::ClusterPagesChunkHeader header{};                    ///< Chunk summary and section byte offsets.
     gp::Vector<rendercore::ClusterPageDirectoryEntry> directory{};   ///< Per-page byte offset, size, and LOD span.
     gp::Vector<rendercore::ClusterPageFixupEntry> fixups{};   ///< Per-cluster `(pageIndex, localCluster, parentPage)`.
-    gp::Vector<ClusterPageBlob> pages{};                      ///< Self-contained `<= 128 KiB` binary page payloads.
+    gp::Vector<rendercore::ClusterPageDependencyRange> dependencyRanges{};   ///< Per-page slice of `dependencyPages`.
+    gp::Vector<UInt32> dependencyPages{};   ///< Flat parent + part page lists (see `ClusterPageDependencyRange`).
+    gp::Vector<ClusterPageBlob> pages{};    ///< Self-contained `<= 128 KiB` binary page payloads.
 };
 
 /// @brief Optional per-vertex and per-cluster shading attribute streams packed into self-contained `ClusterPage`s.
@@ -68,6 +71,8 @@ public:
 ///             `Meshlet::vertexOffset` and `Meshlet::triangleOffset`, making every page 100% self-contained.
 ///          4. Builds the `ClusterPageDirectoryEntry` table and `ClusterPageFixupEntry` cluster-to-page fixup table
 ///             (including `parentPageIndex` dependencies).
+///          5. Builds the per-page dependency list (`ClusterPageDependencyRange`): parent pages (install gate,
+///             eviction pin) followed by sibling part pages of split groups (group loaded bit).
 /// @param[in] dag Source Cluster DAG produced by `buildClusterDag`.
 /// @param[in] positions Mesh-local vertex positions indexed by `dag.clusterVertices`.
 /// @param[in] settings Page packing settings (`maxPageBytes` in `[1024, 128 KiB]`).
@@ -100,9 +105,16 @@ public:
 /// @param[in] pages Packed `ClusterPagesData` to validate.
 /// @param[in] dag Source `ClusterDagData` that `pages` was built from.
 /// @return True iff every page `<= 128 KiB`, Page 0 is self-contained and holds the root group, and every cluster has
-///         a valid 1-to-1 fixup entry with valid `parentPageIndex`.
+///         a valid 1-to-1 fixup entry with valid `parentPageIndex`, and every page's parent dependencies point at
+///         strictly lower page indices (acyclic install gate).
 [[nodiscard]] GP_COOKER_MESH_API bool
     validateClusterPages(const ClusterPagesData& pages, const ClusterDagData& dag) noexcept;
+
+/// @brief Validates the per-page dependency tables of `pages` on their own (no source DAG needed).
+/// @param[in] pages Packed or deserialized `ClusterPagesData`.
+/// @return True iff there is one `ClusterPageDependencyRange` per page, every range lies inside `dependencyPages`,
+///         every parent page index is strictly lower than its page, and every part page is another valid page.
+[[nodiscard]] GP_COOKER_MESH_API bool validateClusterPageDependencies(const ClusterPagesData& pages) noexcept;
 
 /// @brief Serializes `pages` into the binary payload stored in `asset::ChunkType::ClusterPages`.
 /// @param[in] pages Packed `ClusterPagesData`.

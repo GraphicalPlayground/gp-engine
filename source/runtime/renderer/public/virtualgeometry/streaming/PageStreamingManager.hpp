@@ -16,13 +16,20 @@
 #include "Renderer.hpp"
 #include "resources/Buffer.hpp"   // `BufferRef` needs the complete type.
 #include "resources/GpuUploader.hpp"
+#include "threading/sync/Mutex.hpp"
 #include "virtualgeometry/streaming/GeometryPagePool.hpp"
+#include "virtualgeometry/streaming/PageDependencyTracker.hpp"
 #include <cstddef>   // IWYU pragma: keep
-#include <mutex>
 #include <type_traits>
 
 namespace gp::renderer
 {
+
+/// @brief Fetch attempts per page before `PageStreamingManager` stops retrying it (until the mesh is re-registered).
+inline constexpr UInt32 kPageFetchMaxAttempts = 5u;
+
+/// @brief Upper bound, in frames, of the exponential retry delay after a failed page fetch (`2^attempt`).
+inline constexpr UInt32 kPageFetchMaxRetryDelayFrames = 64u;
 
 /// @brief One missing-page request emitted by GPU DAG traversal into the GPU feedback ring buffer (8 bytes).
 struct PageFeedbackEntry
@@ -69,6 +76,9 @@ public:
     UInt64 frameIndex{ 0u };                   ///< Current streaming frame counter.
     UInt32 pendingFetchCount{ 0u };            ///< Pages currently awaiting async I/O + decode completion.
     UInt32 pendingUploadCount{ 0u };           ///< Pages currently awaiting `GpuUploader` transfer retirement.
+    UInt32 waitingInstallCount{ 0u };          ///< Decoded pages parked until their parent pages are resident.
+    UInt32 abandonedPageCount{ 0u };           ///< Pages that failed `kPageFetchMaxAttempts` times (no more retries).
+    UInt64 totalFetchFailures{ 0u };           ///< Cumulative failed fetches reported through `onFetchFailed`.
     UInt64 totalFeedbackRequests{ 0u };        ///< Cumulative feedback entries read back across all frames.
     UInt64 totalPagesStreamed{ 0u };           ///< Cumulative streaming pages promoted to `Resident`.
     UInt64 totalFallbackSubstitutions{ 0u };   ///< Cumulative non-resident clusters substituted by a resident ancestor.
@@ -88,6 +98,16 @@ public:
 ///             marks the page `Resident` and `syncResidencyTableToGpu()` patches the GPU residency table.
 ///          5. **Graceful Parent Fallback:** While a child page is streaming, `evaluateResidentLodCut` substitutes the
 ///             nearest resident ancestor cluster (guaranteed to terminate at always-resident Root Page 0).
+///
+///          Robustness rules (enforced with `PageDependencyTracker` on the cooked dependency tables):
+///          - **No leaked fetches:** every fetch ends in `submitDecodedPage` or `onFetchFailed`. A failure retries
+///          after
+///            `2^attempt` frames (at most `kPageFetchMaxRetryDelayFrames`) and gives up after `kPageFetchMaxAttempts`.
+///          - **Install gate:** a decoded page is installed only once all its parent pages are resident; until then it
+///            waits in a bounded list (`maxConcurrentFetches` entries) that is re-checked every frame.
+///          - **Parents outlive children:** an allocated page pins its parent pages against LRU eviction
+///            (`GeometryPagePool::addResidentDependent`), and requests give parents `priority + 1`.
+///          - **Whole groups only:** a group split across pages reports loaded only while all its parts are resident.
 class GP_RENDERER_API PageStreamingManager final
 {
 public:
@@ -111,8 +131,11 @@ public:
     /// @param[in] meshId Owning mesh ID.
     /// @param[in] pageCount Total logical pages in the mesh (`>= 1`).
     /// @param[out] outRange Receives the allocated `VirtualPageRange`.
-    /// @return True on success.
-    [[nodiscard]] bool registerMesh(UInt32 meshId, UInt32 pageCount, VirtualPageRange& outRange) noexcept;
+    /// @param[in] dependencies Cooked dependency tables (optional: none means no install gate or eviction pins).
+    /// @return True on success; false if the pool is full or `dependencies` is malformed.
+    [[nodiscard]] bool registerMesh(
+        UInt32 meshId, UInt32 pageCount, VirtualPageRange& outRange, const PageDependencyDesc& dependencies = {}
+    ) noexcept;
 
     /// @brief Unregisters a mesh's virtual pages, reclaiming all physical slots and canceling pending requests.
     /// @param[in,out] range Range returned by `registerMesh`; invalidated on return.
@@ -140,6 +163,19 @@ public:
     /// @param[in] virtualPageId Target virtual page ID.
     /// @param[in] decodedBytes Decoded self-contained `ClusterPage` binary payload.
     void submitDecodedPage(UInt32 virtualPageId, gp::Vector<UInt8> decodedBytes) noexcept;
+
+    /// @brief Thread-safe completion hook for a fetch that could not produce page bytes (I/O error, missing file,
+    ///        rejected request). Queued with decoded pages and handled by the next `update()`.
+    /// @details Every early return of the host `fetchCallback` path must end here, otherwise the page stays
+    ///          "in flight" forever and is never requested again.
+    /// @param[in] virtualPageId Virtual page ID passed to `fetchCallback`.
+    void onFetchFailed(UInt32 virtualPageId) noexcept;
+
+    /// @brief Reports whether every part of a cluster group is resident (group loaded bit).
+    /// @param[in] baseVirtualPageId Mesh's `VirtualPageRange::baseVirtualPageId`.
+    /// @param[in] groupIndex Group index in the mesh's `ClusterDag`.
+    /// @return True iff all pages holding parts of the group are resident; false if unknown.
+    [[nodiscard]] bool isGroupLoaded(UInt32 baseVirtualPageId, UInt32 groupIndex) const noexcept;
 
     /// @brief Marks the active feedback ring slot as having GPU-written feedback entries pending deferred readback.
     void markFeedbackSlotActive() noexcept;
@@ -202,6 +238,16 @@ private:
     {
         UInt32 virtualPageId{ kInvalidVirtualPageId };
         gp::Vector<UInt8> bytes{};
+        bool failed{ false };   ///< Set by `onFetchFailed`: no bytes, schedule a retry.
+    };
+
+    /// @brief Retry bookkeeping of a page whose fetch failed at least once.
+    struct FetchRetryState
+    {
+        UInt64 retryFrame{ 0u };    ///< First frame a new fetch may be dispatched.
+        UInt32 attempts{ 0u };      ///< Failed attempts so far.
+        UInt32 priority{ 0u };      ///< Last requested priority, reused by the retry.
+        bool hasGivenUp{ false };   ///< True after `kPageFetchMaxAttempts` failures.
     };
 
     /// @brief Tracking record for an in-flight `GpuUploader` transfer.
@@ -214,8 +260,38 @@ private:
     /// @brief Static trampoline invoked by `GpuUploader::advanceFrame()` when a page transfer retires.
     static void onUploadTicketComplete(UploadTicket ticket, void* userData) noexcept;
 
-    /// @brief Reads back `slotIdx` from the GPU feedback ring, resets its header, and dispatches missing-page fetches.
-    void processFeedbackSlot(UInt32 slotIdx) noexcept;
+    /// @brief Reads back `slotIdx` from the GPU feedback ring and resets its header.
+    /// @param[in] slotIdx Ring slot to read.
+    /// @param[out] outRequests Receives the feedback entries.
+    void readFeedbackSlot(UInt32 slotIdx, gp::Vector<PageFeedbackEntry>& outRequests) noexcept;
+
+    /// @brief Propagates request priorities to dependencies, refreshes LRU order, and dispatches fetches (new requests
+    ///        and due retries) in descending priority up to `maxConcurrentFetches`.
+    /// @param[in] requests This frame's feedback entries (may be empty: retries still run).
+    void dispatchFetches(gp::ConstVectorView<PageFeedbackEntry> requests) noexcept;
+
+    /// @brief Moves worker results into the waiting list and turns failures into scheduled retries.
+    void drainCompletedFetches() noexcept;
+
+    /// @brief Installs every waiting page whose parent pages are resident; keeps the rest (bounded).
+    void installWaitingPages() noexcept;
+
+    /// @brief Allocates a slot (pinning the parents first), and enqueues the upload of one decoded page.
+    /// @param[in] item Decoded page whose parent pages are resident.
+    /// @param[in] key Logical page key.
+    /// @return False if no slot could be freed or the uploader refused the transfer; the page stays waiting.
+    [[nodiscard]] bool installPage(const DecodedPageItem& item, PageKey key) noexcept;
+
+    /// @brief Undoes the dependency bookkeeping of a page leaving the pool (unpins parents, clears group bits).
+    /// @param[in] virtualPageId Evicted or freed page.
+    void releasePageDependencies(UInt32 virtualPageId) noexcept;
+
+    /// @brief Records a failed fetch and schedules its retry, or gives up after `kPageFetchMaxAttempts`.
+    /// @param[in] virtualPageId Page whose fetch failed.
+    void handleFetchFailure(UInt32 virtualPageId) noexcept;
+
+    /// @brief Reports whether `virtualPageId` is parked in the waiting list.
+    [[nodiscard]] bool isPageWaiting(UInt32 virtualPageId) const noexcept;
 
     /// @brief Resets a feedback ring slot's `PageFeedbackHeader` to `{ 0, capacity, 0, 0 }`.
     void resetFeedbackSlot(UInt32 slotIdx) noexcept;
@@ -232,11 +308,15 @@ private:
 
     gp::Map<UInt32, PageKey> m_virtualPageKeys{};
     gp::Map<UInt32, bool> m_inFlightFetches{};
+    gp::Map<UInt32, FetchRetryState> m_fetchRetries{};
     gp::Map<UploadTicket, InFlightPageUpload> m_inFlightUploads{};
+    PageDependencyTracker m_dependencies;
+    gp::Vector<DecodedPageItem> m_waitingPages{};   ///< Decoded pages waiting for their parents (render thread).
 
-    std::mutex m_decodedMutex{};
-    gp::Vector<DecodedPageItem> m_decodedQueue{};
+    gp::thread::Mutex m_decodedMutex{};
+    gp::Vector<DecodedPageItem> m_decodedQueue{};   ///< Worker results, guarded by `m_decodedMutex`.
 
+    UInt64 m_totalFetchFailures{ 0u };
     UInt64 m_totalFeedbackRequests{ 0u };
     UInt64 m_totalPagesStreamed{ 0u };
     UInt64 m_totalFallbackSubstitutions{ 0u };

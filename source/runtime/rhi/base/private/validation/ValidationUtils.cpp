@@ -4,12 +4,12 @@
 
 #include "validation/ValidationUtils.hpp"
 #include "CoreMinimal.hpp"
+#include "logging/LogFormatter.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "resources/Buffer.hpp"
 #include "resources/Texture.hpp"
 #include "RHIPixelFormat.hpp"
 #include "validation/ValidationTypes.hpp"
-#include <cstdio>
 
 namespace gp::rhi::validation
 {
@@ -34,18 +34,17 @@ void ValidationUtils::validateCopyTexture(
     {
         const gp::String srcName = sourceTexture->getName().toString();
         const gp::String dstName = destTexture->getName().toString();
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "copyTexture from '%s' (samples=%u) to '%s' (samples=%u): multisampled textures cannot be copied via copyTexture.",
+            "copyTexture from '{}' (samples={}) to '{}' (samples={}): multisampled textures cannot be copied via copyTexture.",
             srcName.cString(),
             static_cast<gp::UInt32>(srcDesc.numSamples),
             dstName.cString(),
             static_cast<gp::UInt32>(dstDesc.numSamples)
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
@@ -61,10 +60,9 @@ void ValidationUtils::validateCopyTexture(
     {
         const gp::String srcName = sourceTexture->getName().toString();
         const gp::String dstName = destTexture->getName().toString();
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "copyTexture mip range out of bounds: src='%s' [%u..%u) of %u, dst='%s' [%u..%u) of %u.",
+            "copyTexture mip range out of bounds: src='{}' [{}..{}) of {}, dst='{}' [{}..{}) of {}.",
             srcName.cString(),
             copyInfo.sourceMipIndex,
             copyInfo.sourceMipIndex + copyInfo.numMips,
@@ -74,9 +72,9 @@ void ValidationUtils::validateCopyTexture(
             copyInfo.destMipIndex + copyInfo.numMips,
             static_cast<gp::UInt32>(dstDesc.numMips)
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
@@ -92,10 +90,9 @@ void ValidationUtils::validateCopyTexture(
     {
         const gp::String srcName = sourceTexture->getName().toString();
         const gp::String dstName = destTexture->getName().toString();
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "copyTexture slice range out of bounds: src='%s' [%u..%u) of %u, dst='%s' [%u..%u) of %u.",
+            "copyTexture slice range out of bounds: src='{}' [{}..{}) of {}, dst='{}' [{}..{}) of {}.",
             srcName.cString(),
             copyInfo.sourceSliceIndex,
             copyInfo.sourceSliceIndex + copyInfo.numSlices,
@@ -105,9 +102,9 @@ void ValidationUtils::validateCopyTexture(
             copyInfo.destSliceIndex + copyInfo.numSlices,
             dstSlices
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
@@ -134,10 +131,9 @@ void ValidationUtils::validateCopyTexture(
     {
         const gp::String srcName = sourceTexture->getName().toString();
         const gp::String dstName = destTexture->getName().toString();
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "copyTexture region (%d, %d, %d) exceeds mip extent: src='%s' (%d, %d, %d), dst='%s' (%d, %d, %d).",
+            "copyTexture region ({}, {}, {}) exceeds mip extent: src='{}' ({}, {}, {}), dst='{}' ({}, {}, {}).",
             regionX,
             regionY,
             regionZ,
@@ -150,9 +146,9 @@ void ValidationUtils::validateCopyTexture(
             dstMipSize.y,
             dstMipSize.z
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
     }
 
@@ -192,19 +188,18 @@ void ValidationUtils::validateCopyBufferRegion(
         (srcOffset + numBytes) > static_cast<gp::UInt64>(sourceBuffer->getSize()))
     {
         char msg[256]{};
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "copyBufferRegion range out of bounds: src [offset=%llu, numBytes=%llu, size=%u], dst [offset=%llu, size=%u].",
+            "copyBufferRegion range out of bounds: src [offset={}, numBytes={}, size={}], dst [offset={}, size={}].",
             static_cast<unsigned long long>(srcOffset),
             static_cast<unsigned long long>(numBytes),
             destBuffer != nullptr ? sourceBuffer->getSize() : 0u,
             static_cast<unsigned long long>(dstOffset),
             destBuffer->getSize()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
     }
 }

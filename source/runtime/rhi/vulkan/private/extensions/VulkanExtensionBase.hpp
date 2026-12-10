@@ -5,6 +5,7 @@
 #pragma once
 
 #include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
+#include "containers/views/StringView.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "extensions/VulkanExtensionTypes.hpp"
@@ -12,7 +13,6 @@
 #include "memory/pointers/UniquePtr.hpp"
 #include "RHIVulkan.hpp"
 #include "VulkanThirdParty.hpp"   // IWYU pragma: keep
-#include <cstring>
 
 namespace gp::rhi::vulkan
 {
@@ -140,7 +140,7 @@ public:
         for (gp::USize index = 0u; index < extensions.size(); ++index)
         {
             if (extensions[index] != nullptr && extensions[index]->getExtensionName() != nullptr &&
-                std::strcmp(extensions[index]->getExtensionName(), extensionName) == 0)
+                gp::StringView(extensions[index]->getExtensionName()).compare(gp::StringView(extensionName)) == 0)
             {
                 return static_cast<gp::Int32>(index);
             }

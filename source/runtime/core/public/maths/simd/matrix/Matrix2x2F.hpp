@@ -10,7 +10,7 @@
 #include "maths/simd/SimdConfig.hpp"
 #include "maths/simd/SimdTypes.hpp"
 #include "maths/simd/vector/Vector4F.hpp"
-#include <limits>
+#include "templates/NumericLimits.hpp"
 
 namespace gp::simd
 {
@@ -152,7 +152,7 @@ GP_FORCEINLINE void GP_SIMD_CALL matrix2x2Store(Matrix2x2FArg input, Float4F* co
 /// @param[in] threshold Minimum absolute determinant or comparison tolerance.
 /// @return Resulting SIMD matrix.
 [[nodiscard]] GP_FORCEINLINE Matrix2x2F GP_SIMD_CALL matrix2x2Inverse(
-    Matrix2x2FArg input, Matrix2x2FArg fallback, const gp::Float32 threshold = (std::numeric_limits<gp::Float32>::min)()
+    Matrix2x2FArg input, Matrix2x2FArg fallback, const gp::Float32 threshold = (gp::NumericLimits<gp::Float32>::min)()
 ) noexcept
 {
     const ScalarF det = matrix2x2Determinant(input);

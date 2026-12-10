@@ -3,14 +3,14 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "TextureEncode.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "maths/color/ColorTransfer.hpp"
 #include "maths/simd/packing/PackVector4F.hpp"
+#include "memory/Memory.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include "threading/jobs/JobSystem.hpp"
 #include "threading/jobs/ParallelFor.hpp"
-#include <algorithm>
 #include <cmath>
-#include <cstring>
 
 GP_THIRD_PARTY_INCLUDES_START
 #include <astcenc.h>
@@ -34,7 +34,7 @@ constexpr UInt32 kMaxAstcThreads = 32u;
 /// @return Rounded byte.
 [[nodiscard]] UInt8 toUNorm8(const Float32 value) noexcept
 {
-    return static_cast<UInt8>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
+    return static_cast<UInt8>(std::lround(gp::math::clamp(value, 0.0f, 1.0f) * 255.0f));
 }
 
 /// @brief Converts linear texels to 8-bit RGBA, sRGB-encoding RGB when asked.
@@ -51,7 +51,7 @@ void toRGBA8(
     {
         const bool isColor = isSRGB && (i % 4u) != 3u;
         outBytes[i] =
-            toUNorm8(isColor ? math::ColorTransfer::encodeSRGB(std::clamp(texels[i], 0.0f, 1.0f)) : texels[i]);
+            toUNorm8(isColor ? math::ColorTransfer::encodeSRGB(gp::math::clamp(texels[i], 0.0f, 1.0f)) : texels[i]);
     }
 }
 
@@ -67,7 +67,7 @@ void toRGBA16F(
     outHalves.resize(texelCount * 4u);
     for (USize i = 0u; i < texelCount * 4u; ++i)
     {
-        outHalves[i] = simd::detail::halfFromFloat(shouldClampNegative ? std::max(texels[i], 0.0f) : texels[i]);
+        outHalves[i] = simd::detail::halfFromFloat(shouldClampNegative ? gp::math::max(texels[i], 0.0f) : texels[i]);
     }
 }
 
@@ -91,9 +91,11 @@ void extractBlock4x4(
 {
     for (UInt32 i = 0u; i < 16u; ++i)
     {
-        const UInt32 x = std::min(blockX * 4u + (i % 4u), width - 1u);
-        const UInt32 y = std::min(blockY * 4u + (i / 4u), height - 1u);
-        std::memcpy(&outBlock[i * 4u], &texels[(static_cast<USize>(y) * width + x) * 4u], sizeof(InValue) * 4u);
+        const UInt32 x = gp::math::min(blockX * 4u + (i % 4u), width - 1u);
+        const UInt32 y = gp::math::min(blockY * 4u + (i / 4u), height - 1u);
+        gp::memory::copyMemory(
+            &outBlock[i * 4u], &texels[(static_cast<USize>(y) * width + x) * 4u], sizeof(InValue) * 4u
+        );
     }
 }
 
@@ -236,7 +238,7 @@ template <typename InValue, typename InEncode>
     const UInt32 blocksX = (width + 3u) / 4u;
     const UInt32 blocksY = (height + 3u) / 4u;
     const UInt32 totalBlocks = blocksX * blocksY;
-    const Float32 clampedQuality = std::clamp(quality, 0.0f, 1.0f);
+    const Float32 clampedQuality = gp::math::clamp(quality, 0.0f, 1.0f);
     outBytes.resize(static_cast<USize>(totalBlocks) * 16u);
 
     const UInt8* const srcRgba = rgba8.data();
@@ -304,7 +306,7 @@ template <typename InValue, typename InEncode>
     const UInt64 totalBlocks = info.getBlockCountForWidth(width) * info.getBlockCountForHeight(height);
     const bool useParallel = jobSystem != nullptr && jobSystem->isInitialized() && totalBlocks >= kMinParallelBlocks &&
                              jobSystem->getTotalWorkerSlotCount() > 1u;
-    const UInt32 threadCount = useParallel ? std::min(jobSystem->getTotalWorkerSlotCount(), kMaxAstcThreads) : 1u;
+    const UInt32 threadCount = useParallel ? gp::math::min(jobSystem->getTotalWorkerSlotCount(), kMaxAstcThreads) : 1u;
 
     astcenc_context* context = nullptr;
     if (astcenc_context_alloc(&config, threadCount, &context) != ASTCENC_SUCCESS)
@@ -319,7 +321,7 @@ template <typename InValue, typename InEncode>
     if (isHDR)
     {
         floats.resize(static_cast<USize>(width) * height * 4u);
-        std::memcpy(floats.data(), texels, floats.size() * sizeof(Float32));
+        gp::memory::copyMemory(floats.data(), texels, floats.size() * sizeof(Float32));
         slice = floats.data();
     }
     else
@@ -414,7 +416,9 @@ bool encodeTexels(
     case math::PixelFormat::R16G16B16A16_Float:
         toRGBA16F(texels, texelCount, false, rgba16f);
         outBytes.resize(texelCount * 8u);
-        std::memcpy(outBytes.data(), rgba16f.data(), outBytes.size());   // Little-endian hosts only, like the runtime.
+        gp::memory::copyMemory(
+            outBytes.data(), rgba16f.data(), outBytes.size()
+        );   // Little-endian hosts only, like the runtime.
         return true;
     case math::PixelFormat::BC7_UNorm:
         return encodeBC7(texels, width, height, isSRGB, quality, jobSystem, outBytes);
@@ -475,7 +479,7 @@ bool encodeTexels(
             UInt16 rgb[16u * 3u]{};
             for (UInt32 i = 0u; i < 16u; ++i)
             {
-                std::memcpy(&rgb[i * 3u], &block[i * 4u], sizeof(UInt16) * 3u);
+                gp::memory::copyMemory(&rgb[i * 3u], &block[i * 4u], sizeof(UInt16) * 3u);
             }
             return CompressBlockBC6(rgb, 12u, outBlock, nullptr) == 0;
         }

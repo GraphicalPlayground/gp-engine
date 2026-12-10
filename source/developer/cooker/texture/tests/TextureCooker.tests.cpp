@@ -4,9 +4,10 @@
 
 #include "TextureCooker.hpp"
 #include "format/AssetBlobValidation.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "maths/color/ColorTransfer.hpp"
+#include "memory/Memory.hpp"
 #include <cmath>
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::cooker::tests
@@ -56,10 +57,10 @@ void cookAndRead(
     ASSERT_EQ(asset::validateAssetBlob(out.blob, asset::AssetType::Texture, view), asset::AssetBlobError::None);
     const gp::ConstVectorView<UInt8> layout = view.getRawChunkBytes(asset::ChunkType::TextureLayout);
     ASSERT_GE(layout.size(), sizeof(out.header));
-    std::memcpy(&out.header, layout.data(), sizeof(out.header));
+    gp::memory::copyMemory(&out.header, layout.data(), sizeof(out.header));
     ASSERT_EQ(layout.size(), sizeof(out.header) + out.header.mipCount * sizeof(rendercore::MipEntry));
     out.entries.resize(out.header.mipCount);
-    std::memcpy(
+    gp::memory::copyMemory(
         out.entries.data(), layout.data() + sizeof(out.header), out.entries.size() * sizeof(rendercore::MipEntry)
     );
     EXPECT_EQ(out.header.firstTailMip, rendercore::computeFirstTailMip(out.header));
@@ -95,7 +96,7 @@ TEST(TextureCookerTest, MipChainHalvesOddDimensionsDownToOneTexel)
         ImageColorSpace::Linear,
         [](const UInt32, const UInt32, UInt8* const texel) -> void
     {
-        std::memset(texel, 100, 4u);
+        gp::memory::setMemory(texel, 100, 4u);
     }
     );
     TextureCookSettings settings{};
@@ -220,7 +221,7 @@ TEST(TextureCookerTest, NormalMipsAreRenormalized)
     const Float32 x = decode(cooked.mips[1][0]);
     const Float32 y = decode(cooked.mips[1][1]);
     const Float32 z = decode(cooked.mips[1][2]);
-    EXPECT_NEAR(std::sqrt(x * x + y * y + z * z), 1.0f, 0.02f);
+    EXPECT_NEAR(gp::math::sqrt(x * x + y * y + z * z), 1.0f, 0.02f);
     EXPECT_GT(z, 0.98f);
 }
 
@@ -279,7 +280,7 @@ TEST(TextureCookerTest, HdrIsStoredAsHalfFloat)
     const Float32 value = 8.0f;   // Above 1: must not be clamped.
     for (USize i = 0u; i < image.pixels.size(); i += 4u)
     {
-        std::memcpy(&image.pixels[i], &value, sizeof(value));
+        gp::memory::copyMemory(&image.pixels[i], &value, sizeof(value));
     }
     TextureCookSettings settings{};
     settings.usage = rendercore::TextureUsage::HDR;
@@ -292,7 +293,7 @@ TEST(TextureCookerTest, HdrIsStoredAsHalfFloat)
 
     EXPECT_EQ(cooked.header.format, math::PixelFormat::R16G16B16A16_Float);
     UInt16 half = 0u;
-    std::memcpy(&half, cooked.mips[2].data(), sizeof(half));
+    gp::memory::copyMemory(&half, cooked.mips[2].data(), sizeof(half));
     EXPECT_EQ(half, 0x4800u);   // 8.0 in binary16.
 }
 
@@ -322,7 +323,7 @@ TEST(TextureCookerTest, OrmPackingTakesOcclusionFromItsOwnMap)
         ImageColorSpace::Linear,
         [](const UInt32, const UInt32, UInt8* const texel) -> void
     {
-        std::memset(texel, 50, 4u);
+        gp::memory::setMemory(texel, 50, 4u);
     }
     );
     const ImageDescription roughnessMetallic = makeImage(

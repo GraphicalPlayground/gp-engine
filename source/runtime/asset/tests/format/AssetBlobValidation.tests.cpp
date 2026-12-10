@@ -6,7 +6,7 @@
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "format/MaterialBlob.hpp"
 #include "format/SceneBlob.hpp"
-#include <cstring>
+#include "memory/Memory.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::asset::tests
@@ -40,17 +40,17 @@ struct TestBlob
         header.chunkCount = 1u;
         header.chunkTableOffset = kChunkTableOffset;
         header.totalSize = kBlobSize;
-        std::memcpy(bytes.data(), &header, sizeof(header));
+        gp::memory::copyMemory(bytes.data(), &header, sizeof(header));
 
         const AssetId dependency = 0xABCDull;
-        std::memcpy(bytes.data() + kDependencyOffset, &dependency, sizeof(dependency));
+        gp::memory::copyMemory(bytes.data() + kDependencyOffset, &dependency, sizeof(dependency));
 
         AssetBlobChunk chunk{};
         chunk.type = ChunkType::MipTail;
         chunk.offset = kPayloadOffset;
         chunk.storedSize = kPayloadSize;
         chunk.rawSize = kPayloadSize;
-        std::memcpy(bytes.data() + kChunkTableOffset, &chunk, sizeof(chunk));
+        gp::memory::copyMemory(bytes.data() + kChunkTableOffset, &chunk, sizeof(chunk));
 
         for (UInt64 i = 0u; i < kPayloadSize; ++i)
         {
@@ -213,7 +213,7 @@ TEST(AssetBlobTest, MisalignedBufferIsRejected)
     const TestBlob blob{};
     gp::Vector<UInt8> shifted{};
     shifted.resize(blob.bytes.size() + 1u, 0u);
-    std::memcpy(shifted.data() + 1u, blob.bytes.data(), blob.bytes.size());
+    gp::memory::copyMemory(shifted.data() + 1u, blob.bytes.data(), blob.bytes.size());
 
     AssetBlobView view{};
     const gp::ConstVectorView<UInt8> misaligned(shifted.data() + 1u, blob.bytes.size());
@@ -263,11 +263,11 @@ TEST(AssetBlobTest, SceneChunkValidatesEveryCrossReference)
     child.cameraIndex = 0;
 
     UInt8* cursor = bytes;
-    std::memcpy(cursor, &header, sizeof(header));
+    gp::memory::copyMemory(cursor, &header, sizeof(header));
     cursor += sizeof(header);
-    std::memcpy(cursor, &root, sizeof(root));
+    gp::memory::copyMemory(cursor, &root, sizeof(root));
     SceneEntity* const childSlot = reinterpret_cast<SceneEntity*>(cursor + sizeof(root));
-    std::memcpy(childSlot, &child, sizeof(child));
+    gp::memory::copyMemory(childSlot, &child, sizeof(child));
 
     const gp::ConstVectorView<UInt8> chunk(bytes, storage.size() * 8u);
     SceneBlobView view{};

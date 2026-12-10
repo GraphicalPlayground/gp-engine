@@ -8,8 +8,8 @@
 #include "hashing/HashOf.hpp"
 #include "maths/color/ColorEnums.hpp"
 #include "maths/color/LinearColor.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::math::tests
 {
@@ -143,9 +143,9 @@ TEST(ColorTest, SaturatingAdditionAndEquality)
 
 TEST(ColorTest, UNormQuantizationAndDequantizationExactness)
 {
-    const gp::Float32 nanVal = std::numeric_limits<gp::Float32>::quiet_NaN();
-    const gp::Float32 posInf = std::numeric_limits<gp::Float32>::infinity();
-    const gp::Float32 negInf = -std::numeric_limits<gp::Float32>::infinity();
+    const gp::Float32 nanVal = gp::NumericLimits<gp::Float32>::quietNaN();
+    const gp::Float32 posInf = gp::NumericLimits<gp::Float32>::infinity();
+    const gp::Float32 negInf = -gp::NumericLimits<gp::Float32>::infinity();
 
     EXPECT_FLOAT_EQ(Color::clamp01NansTo0(nanVal), 0.0f);
     EXPECT_FLOAT_EQ(Color::clamp01NansTo0(-5.0f), 0.0f);

@@ -17,6 +17,7 @@
 #include "memory/pointers/RefCountedPtr.hpp"
 #include "memory/pointers/SharedPtr.hpp"
 #include "pipeline/ComputePipelineState.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "resources/UniformBufferEnums.hpp"
 #include "RHIBase.hpp"
 #include "shaders/AmplificationShader.hpp"
@@ -39,7 +40,6 @@
 #include "shaders/WorkGraphShader.hpp"   // IWYU pragma: keep
 #include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
-#include <thread>
 #include <type_traits>
 #include <utility>
 
@@ -321,11 +321,12 @@ TEST_F(ShaderTestFixture, ShaderMetadataFlagsSpecializationAndPSOCompilationTrac
     // Exercise concurrent PSO compilation ref-count tracking.
     constexpr gp::Int32 kThreadCount = 4;
     constexpr gp::Int32 kIterations = 250;
-    std::thread workers[kThreadCount];
+    gp::platform::ScopedThread workers[kThreadCount];
     for (gp::Int32 i = 0; i < kThreadCount; ++i)
     {
-        workers[i] = std::thread(
-            [shaderPtr = vs.get()]() -> void
+        EXPECT_TRUE(
+            workers[i].start(
+                [shaderPtr = vs.get()]() -> void
         {
             for (gp::Int32 iter = 0; iter < kIterations; ++iter)
             {
@@ -333,6 +334,7 @@ TEST_F(ShaderTestFixture, ShaderMetadataFlagsSpecializationAndPSOCompilationTrac
                 shaderPtr->setInUseByPSOCompilation(false);
             }
         }
+            )
         );
     }
     for (gp::Int32 i = 0; i < kThreadCount; ++i)

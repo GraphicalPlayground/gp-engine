@@ -4,11 +4,12 @@
 
 #include "lighting/LightTree.hpp"
 #include "commands/CommandListImmediate.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "memory/Memory.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "scene/RenderScene.hpp"
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 
 namespace gp::renderer
 {
@@ -70,11 +71,11 @@ template <typename InType>
     {
         if (!data.isEmpty())
         {
-            std::memcpy(dst, data.data(), data.size() * sizeof(InType));
+            gp::memory::copyMemory(dst, data.data(), data.size() * sizeof(InType));
         }
         else
         {
-            std::memset(dst, 0, byteSize);
+            gp::memory::setMemory(dst, 0, byteSize);
         }
         cmdList.unlockBuffer(ioBuf.get());
     }
@@ -127,10 +128,10 @@ EmissiveTriangle makeEmissiveTriangle(
 ) noexcept
 {
     EmissiveTriangle tri{};
-    std::memcpy(tri.v0, v0, sizeof(tri.v0));
-    std::memcpy(tri.v1, v1, sizeof(tri.v1));
-    std::memcpy(tri.v2, v2, sizeof(tri.v2));
-    std::memcpy(tri.radiance, radiance, sizeof(tri.radiance));
+    gp::memory::copyMemory(tri.v0, v0, sizeof(tri.v0));
+    gp::memory::copyMemory(tri.v1, v1, sizeof(tri.v1));
+    gp::memory::copyMemory(tri.v2, v2, sizeof(tri.v2));
+    gp::memory::copyMemory(tri.radiance, radiance, sizeof(tri.radiance));
     tri.instanceId = instanceId;
     tri.primitiveId = primitiveId;
 
@@ -139,7 +140,7 @@ EmissiveTriangle makeEmissiveTriangle(
     const Float32 cx = e1[1] * e2[2] - e1[2] * e2[1];
     const Float32 cy = e1[2] * e2[0] - e1[0] * e2[2];
     const Float32 cz = e1[0] * e2[1] - e1[1] * e2[0];
-    tri.area = 0.5f * std::sqrt(cx * cx + cy * cy + cz * cz);
+    tri.area = 0.5f * gp::math::sqrt(cx * cx + cy * cy + cz * cz);
     tri.power = kPi * tri.area * computeLightLuminance(radiance);
     return tri;
 }

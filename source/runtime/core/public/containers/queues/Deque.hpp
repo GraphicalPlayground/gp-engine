@@ -9,15 +9,15 @@
 #include "CoreMinimal.hpp"
 #include "maths/base/Scalar.hpp"
 #include "memory/allocators/AllocatorConcepts.hpp"
-#include "memory/allocators/HeapAllocator.hpp"
+#include "memory/allocators/HeapAllocator.hpp"   // IWYU pragma: keep
 #include "memory/Memory.hpp"
 #include "memory/MemoryBase.hpp"
 #include "memory/utils/MemoryOps.hpp"
+#include "templates/NumericLimits.hpp"
 #include <compare>
 #include <initializer_list>
 #include <iterator>
-#include <limits>
-#include <new>
+#include <new>   // IWYU pragma: keep
 #include <type_traits>
 #include <utility>
 
@@ -1049,7 +1049,7 @@ public:
     /// @return Largest power-of-two element count fitting in `SizeType` bytes.
     [[nodiscard]] constexpr SizeType maxSize() const noexcept
     {
-        return std::numeric_limits<SizeType>::max() / sizeof(InT);
+        return gp::NumericLimits<SizeType>::max() / sizeof(InT);
     }
 
     /// @brief Checks whether the deque contains zero elements.

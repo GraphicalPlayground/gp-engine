@@ -3,9 +3,9 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "diagnostics/IntelBreadcrumbs.hpp"
+#include "containers/strings/CharTraits.hpp"
 #include "CoreMinimal.hpp"
 #include "RHIDefinitions.hpp"
-#include <cstring>
 
 namespace gp::rhi::diagnostics::intel
 {
@@ -37,7 +37,7 @@ Marker::Marker(const BreadcrumbNode* const node) noexcept
         if (str != nullptr && str[0] != '\0')
         {
             m_resolvedText = str;
-            m_sizeInBytes = static_cast<gp::UInt32>(std::strlen(str) + 1u);
+            m_sizeInBytes = static_cast<gp::UInt32>(gp::CharTraits<char>::length(str) + 1u);
             m_nodeId = node->id;
             m_isNodeMarker = true;
             return;

@@ -23,6 +23,7 @@
 #include "instance/VulkanPhysicalDevice.hpp"
 #include "loader/VulkanLoader.hpp"
 #include "logging/LogMacros.hpp"
+#include "memory/Memory.hpp"
 #include "memory/VulkanDeferredDeletionQueue.hpp"
 #include "memory/VulkanDeviceMemory.hpp"
 #include "memory/VulkanMemoryManager.hpp"
@@ -1257,13 +1258,13 @@ pipeline::ShaderBindingTableRef
         return {};
     }
     auto* const dst = static_cast<gp::UInt8*>(mapped);
-    std::memset(dst, 0, static_cast<std::size_t>(totalBytes));
+    gp::memory::setMemory(dst, 0, static_cast<std::size_t>(totalBytes));
 
     gp::UInt32 groupIdx = 0u;
-    std::memcpy(dst, handles.data() + static_cast<gp::USize>(groupIdx++) * handleSize, handleSize);
+    gp::memory::copyMemory(dst, handles.data() + static_cast<gp::USize>(groupIdx++) * handleSize, handleSize);
     for (gp::UInt32 i = 0u; i < vkPipe->getMissGroupCount(); ++i)
     {
-        std::memcpy(
+        gp::memory::copyMemory(
             dst + missOffset + static_cast<gp::USize>(i) * handleStride,
             handles.data() + static_cast<gp::USize>(groupIdx++) * handleSize,
             handleSize
@@ -1271,7 +1272,7 @@ pipeline::ShaderBindingTableRef
     }
     for (gp::UInt32 i = 0u; i < vkPipe->getHitGroupCount(); ++i)
     {
-        std::memcpy(
+        gp::memory::copyMemory(
             dst + hitOffset + static_cast<gp::USize>(i) * handleStride,
             handles.data() + static_cast<gp::USize>(groupIdx++) * handleSize,
             handleSize
@@ -1279,7 +1280,7 @@ pipeline::ShaderBindingTableRef
     }
     for (gp::UInt32 i = 0u; i < vkPipe->getCallableGroupCount(); ++i)
     {
-        std::memcpy(
+        gp::memory::copyMemory(
             dst + callableOffset + static_cast<gp::USize>(i) * handleStride,
             handles.data() + static_cast<gp::USize>(groupIdx++) * handleSize,
             handleSize

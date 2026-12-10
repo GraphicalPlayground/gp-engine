@@ -3,11 +3,10 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "memory/allocators/OffsetAllocator.hpp"
+#include "containers/arrays/Vector.hpp"
 #include <gtest/gtest.h>
-#include <iterator>
-#include <map>
+#include <iterator>   // IWYU pragma: keep
 #include <random>
-#include <vector>
 
 namespace gp::memory::tests
 {
@@ -20,14 +19,33 @@ constexpr UInt32 kRangeSize = 1024u;
 constexpr UInt32 kMaxAllocations = 256u;
 
 /// @brief Returns the largest gap between live allocations of a reference model.
-UInt32 largestGap(const std::map<UInt32, UInt32>& liveRanges, const UInt32 rangeSize)
+/// @brief One live allocation of the randomized test, kept sorted by offset.
+struct LiveRange
+{
+    UInt32 offset{ 0u };
+    UInt32 size{ 0u };
+};
+
+/// @brief Orders live ranges by offset (for `gp::Vector::lowerBound`).
+[[nodiscard]] bool isOffsetLess(const LiveRange& lhs, const LiveRange& rhs) noexcept
+{
+    return lhs.offset < rhs.offset;
+}
+
+/// @brief Returns the index of the first live range at or after `offset`.
+[[nodiscard]] USize findRange(const gp::Vector<LiveRange>& liveRanges, const UInt32 offset) noexcept
+{
+    return liveRanges.lowerBound(LiveRange{ offset, 0u }, &isOffsetLess);
+}
+
+UInt32 largestGap(const gp::Vector<LiveRange>& liveRanges, const UInt32 rangeSize)
 {
     UInt32 largest = 0u;
     UInt32 cursor = 0u;
-    for (const std::pair<const UInt32, UInt32>& range: liveRanges)
+    for (const LiveRange& range: liveRanges)
     {
-        largest = range.first - cursor > largest ? range.first - cursor : largest;
-        cursor = range.first + range.second;
+        largest = range.offset - cursor > largest ? range.offset - cursor : largest;
+        cursor = range.offset + range.size;
     }
     return rangeSize - cursor > largest ? rangeSize - cursor : largest;
 }
@@ -94,10 +112,10 @@ TEST(OffsetAllocatorTest, ExhaustionByNodeBudget)
     OffsetAllocator allocator(kRangeSize, kNodeBudget);
 
     // Each split keeps one node for the free tail, so `budget - 1` allocations fit.
-    std::vector<OffsetAllocation> allocations;
+    gp::Vector<OffsetAllocation> allocations;
     for (UInt32 index = 0u; index < kNodeBudget - 1u; ++index)
     {
-        allocations.push_back(allocator.allocate(1u));
+        allocations.pushBack(allocator.allocate(1u));
         ASSERT_TRUE(allocations.back().isValid());
     }
     EXPECT_FALSE(allocator.allocate(1u).isValid());
@@ -114,10 +132,10 @@ TEST(OffsetAllocatorTest, FragmentationLimitsLargestRegion)
     constexpr UInt32 kBlockCount = kRangeSize / kBlockSize;
     OffsetAllocator allocator(kRangeSize, kMaxAllocations);
 
-    std::vector<OffsetAllocation> blocks;
+    gp::Vector<OffsetAllocation> blocks;
     for (UInt32 index = 0u; index < kBlockCount; ++index)
     {
-        blocks.push_back(allocator.allocate(kBlockSize));
+        blocks.pushBack(allocator.allocate(kBlockSize));
         ASSERT_TRUE(blocks.back().isValid());
     }
     for (UInt32 index = 0u; index < kBlockCount; index += 2u)
@@ -183,14 +201,14 @@ TEST(OffsetAllocatorTest, RandomOperationsMatchReferenceModel)
 
     OffsetAllocator allocator(kRandomRangeSize, 4096u);
     std::mt19937 random(0x6A09E667u);
-    std::map<UInt32, UInt32> liveRanges;   // offset -> size
-    std::vector<OffsetAllocation> liveAllocations;
+    gp::Vector<LiveRange> liveRanges;   // Sorted by offset.
+    gp::Vector<OffsetAllocation> liveAllocations;
     UInt32 liveSize = 0u;
     UInt32 failedAllocations = 0u;
 
     for (UInt32 operation = 0u; operation < kOperationCount; ++operation)
     {
-        const bool shouldAllocate = liveAllocations.empty() || (random() % 100u) < 55u;
+        const bool shouldAllocate = liveAllocations.isEmpty() || (random() % 100u) < 55u;
         if (shouldAllocate)
         {
             const UInt32 size = 1u + random() % kMaxRequestSize;
@@ -204,19 +222,19 @@ TEST(OffsetAllocatorTest, RandomOperationsMatchReferenceModel)
             }
 
             ASSERT_LE(allocation.offset + size, kRandomRangeSize);
-            const std::map<UInt32, UInt32>::const_iterator next = liveRanges.lower_bound(allocation.offset);
-            if (next != liveRanges.end())
+            const USize next = findRange(liveRanges, allocation.offset);
+            if (next < liveRanges.size())
             {
-                ASSERT_GE(next->first, allocation.offset + size) << "overlaps next range";
+                ASSERT_GE(liveRanges[next].offset, allocation.offset + size) << "overlaps next range";
             }
-            if (next != liveRanges.begin())
+            if (next > 0u)
             {
-                const std::map<UInt32, UInt32>::const_iterator prev = std::prev(next);
-                ASSERT_LE(prev->first + prev->second, allocation.offset) << "overlaps previous range";
+                const LiveRange& prev = liveRanges[next - 1u];
+                ASSERT_LE(prev.offset + prev.size, allocation.offset) << "overlaps previous range";
             }
 
-            liveRanges.emplace(allocation.offset, size);
-            liveAllocations.push_back(allocation);
+            liveRanges.insertAt(next, LiveRange{ allocation.offset, size });
+            liveAllocations.pushBack(allocation);
             liveSize += size;
         }
         else
@@ -224,10 +242,12 @@ TEST(OffsetAllocatorTest, RandomOperationsMatchReferenceModel)
             const UInt32 victim = random() % static_cast<UInt32>(liveAllocations.size());
             const OffsetAllocation allocation = liveAllocations[victim];
             liveAllocations[victim] = liveAllocations.back();
-            liveAllocations.pop_back();
+            liveAllocations.popBack();
 
-            liveSize -= liveRanges.at(allocation.offset);
-            liveRanges.erase(allocation.offset);
+            const USize index = findRange(liveRanges, allocation.offset);
+            ASSERT_LT(index, liveRanges.size());
+            liveSize -= liveRanges[index].size;
+            liveRanges.removeAt(index);
             allocator.free(allocation);
         }
 

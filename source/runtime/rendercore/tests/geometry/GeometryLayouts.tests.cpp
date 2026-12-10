@@ -5,6 +5,7 @@
 #include "../support/GoldenBytes.hpp"
 #include "geometry/ClusterDag.hpp"
 #include "geometry/ClusterPage.hpp"
+#include "geometry/ClusterPageDependencies.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "geometry/Meshlet.hpp"
 #include "geometry/VertexStreams.hpp"
@@ -439,9 +440,12 @@ TEST(LayoutsClusterPageTest, ClusterPageStructsGoldenBytesAndValidation)
     chunkHdr.clusterCount = 32u;
     chunkHdr.groupCount = 8u;
     chunkHdr.maxPageBytes = kClusterPageMaxBytes;
-    chunkHdr.directoryByteOffset = 32u;
-    chunkHdr.fixupByteOffset = 160u;
-    chunkHdr.pagesByteOffset = 672u;
+    chunkHdr.directoryByteOffset = 48u;
+    chunkHdr.fixupByteOffset = 176u;
+    chunkHdr.pagesByteOffset = 736u;
+    chunkHdr.dependencyRangeByteOffset = 688u;
+    chunkHdr.dependencyPageByteOffset = 720u;
+    chunkHdr.dependencyPageCount = 3u;
 
     GoldenBytes()
         .u32(4u)
@@ -449,10 +453,21 @@ TEST(LayoutsClusterPageTest, ClusterPageStructsGoldenBytesAndValidation)
         .u32(32u)
         .u32(8u)
         .u32(kClusterPageMaxBytes)
-        .u32(32u)
-        .u32(160u)
-        .u32(672u)
+        .u32(48u)
+        .u32(176u)
+        .u32(736u)
+        .u32(688u)
+        .u32(720u)
+        .u32(3u)
+        .u32(0u)
         .expectMatches(chunkHdr);
+
+    ClusterPageDependencyRange depRange{};
+    depRange.firstDependency = 9u;
+    depRange.parentCount = 2u;
+    depRange.partCount = 1u;
+
+    GoldenBytes().u32(9u).u16(2u).u16(1u).expectMatches(depRange);
 }
 
 }   // namespace gp::rendercore::tests

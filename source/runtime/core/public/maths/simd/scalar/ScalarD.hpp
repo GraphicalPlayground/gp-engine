@@ -6,14 +6,16 @@
 
 #include "concepts/Concepts.hpp"
 #include "CoreMinimal.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "maths/base/FloatingPoint.hpp"
 #include "maths/simd/scalar/ScalarCommon.hpp"
 #include "maths/simd/SimdArg.hpp"
 #include "maths/simd/SimdConfig.hpp"
 #include "maths/simd/SimdConstants.hpp"
 #include "maths/simd/SimdTypes.hpp"
+#include "templates/NumericLimits.hpp"
 #include <algorithm>   // IWYU pragma: keep
 #include <cmath>
-#include <limits>
 
 namespace gp::simd
 {
@@ -99,7 +101,7 @@ GP_FORCEINLINE void GP_SIMD_CALL scalarStore(const gp::Float64 input, gp::Float6
 #if GP_SSE2_INTRINSICS
     return scalarCast(scalarFloor(scalarSet(input)));
 #else
-    return std::floor(input);
+    return gp::math::floor(input);
 #endif
 }
 
@@ -170,7 +172,7 @@ GP_FORCEINLINE void GP_SIMD_CALL scalarStore(const gp::Float64 input, gp::Float6
 #if GP_SSE2_INTRINSICS
     return _mm_cvtsd_f64(_mm_min_sd(_mm_set1_pd(maxVal), _mm_max_sd(_mm_set1_pd(minVal), _mm_set1_pd(input))));
 #else
-    return (std::min)((std::max)(input, minVal), maxVal);
+    return gp::math::min(gp::math::max(input, minVal), maxVal);
 #endif
 }
 
@@ -208,7 +210,7 @@ GP_FORCEINLINE void GP_SIMD_CALL scalarStore(const gp::Float64 input, gp::Float6
 /// @return Non-negative `Float64`.
 [[nodiscard]] GP_FORCEINLINE gp::Float64 GP_SIMD_CALL scalarAbs(const gp::Float64 input) noexcept
 {
-    return std::fabs(input);
+    return gp::math::abs(input);
 }
 
 #if GP_SSE2_INTRINSICS
@@ -230,7 +232,7 @@ GP_FORCEINLINE void GP_SIMD_CALL scalarStore(const gp::Float64 input, gp::Float6
     const __m128d inputV = _mm_set1_pd(input);
     return _mm_cvtsd_f64(_mm_sqrt_sd(inputV, inputV));
 #else
-    return std::sqrt(input);
+    return gp::math::sqrt(input);
 #endif
 }
 
@@ -482,7 +484,7 @@ GP_FORCEINLINE void GP_SIMD_CALL scalarStore(const gp::Float64 input, gp::Float6
 #if GP_SSE2_INTRINSICS
     return _mm_cvtsd_f64(_mm_min_sd(_mm_set1_pd(rhs), _mm_set1_pd(lhs)));
 #else
-    return (std::min)(lhs, rhs);
+    return gp::math::min(lhs, rhs);
 #endif
 }
 
@@ -500,7 +502,7 @@ GP_FORCEINLINE void GP_SIMD_CALL scalarStore(const gp::Float64 input, gp::Float6
 #if GP_SSE2_INTRINSICS
     return _mm_cvtsd_f64(_mm_max_sd(_mm_set1_pd(rhs), _mm_set1_pd(lhs)));
 #else
-    return (std::max)(lhs, rhs);
+    return gp::math::max(lhs, rhs);
 #endif
 }
 
@@ -620,7 +622,7 @@ GP_FORCEINLINE void GP_SIMD_CALL scalarStore(const gp::Float64 input, gp::Float6
 {
     const __m128d absMask = _mm_castsi128_pd(_mm_set1_epi64x(static_cast<gp::Int64>(constants::kAbsMaskD)));
     const __m128d absInput = _mm_and_pd(input.value, absMask);
-    const __m128d infinity = _mm_set1_pd(std::numeric_limits<gp::Float64>::infinity());
+    const __m128d infinity = _mm_set1_pd(gp::NumericLimits<gp::Float64>::infinity());
     const __m128d isInf = _mm_cmpeq_sd(absInput, infinity);
     const __m128d isNaN = _mm_cmpneq_sd(input.value, input.value);
     const __m128d isNotFinite = _mm_or_pd(isInf, isNaN);
@@ -631,7 +633,7 @@ GP_FORCEINLINE void GP_SIMD_CALL scalarStore(const gp::Float64 input, gp::Float6
 /// @brief Returns true if `input` is neither NaN nor infinite.
 [[nodiscard]] GP_FORCEINLINE bool GP_SIMD_CALL scalarIsFinite(const gp::Float64 input) noexcept
 {
-    return std::isfinite(input);
+    return gp::math::isFinite(input);
 }
 
 #if GP_SSE2_INTRINSICS

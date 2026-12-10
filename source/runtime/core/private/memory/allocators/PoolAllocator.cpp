@@ -7,7 +7,7 @@
 #include "memory/allocators/HeapAllocator.hpp"
 #include "memory/Memory.hpp"   // IWYU pragma: keep
 #include "profiling/Profiler.hpp"
-#include <limits>
+#include "templates/NumericLimits.hpp"
 #include <utility>
 
 namespace gp::memory
@@ -104,7 +104,7 @@ bool PoolAllocator::initialize(
     const gp::USize stride = static_cast<gp::USize>(
         memory::align(static_cast<gp::UInt64>(minBlockSize), static_cast<gp::UInt64>(effectiveAlignment))
     );
-    if (stride < minBlockSize || blockCount > (std::numeric_limits<gp::USize>::max() / stride)) [[unlikely]]
+    if (stride < minBlockSize || blockCount > (gp::NumericLimits<gp::USize>::max() / stride)) [[unlikely]]
     {
         return false;
     }

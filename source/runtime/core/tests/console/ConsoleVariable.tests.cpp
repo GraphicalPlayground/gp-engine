@@ -17,8 +17,8 @@
 #include "CoreMinimal.hpp"
 #include "memory/HardwareConstants.hpp"
 #include "templates/Delegate.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::console::tests
 {
@@ -191,7 +191,7 @@ TEST_F(ConsoleVariableTest, TypedCoercionsAndSetValidation)
 
     // Large UInt32 clamps cleanly to INT32_MAX when read as Int32; negative float writes reject with InvalidArguments.
     EXPECT_EQ(uVar.set(3000000000u), ConsoleResult::Success);
-    EXPECT_EQ(uVar->getInt(), std::numeric_limits<gp::Int32>::max());
+    EXPECT_EQ(uVar->getInt(), gp::NumericLimits<gp::Int32>::max());
     EXPECT_EQ(uVar->set(-3.0), ConsoleResult::InvalidArguments);
     EXPECT_EQ(uVar.getValueOnGameThread(), 3000000000u);
     EXPECT_EQ(uVar->set(0.0), ConsoleResult::Success);
@@ -603,10 +603,10 @@ TEST_F(ConsoleVariableTest, EdgeCasesNonFiniteFloatResetLatchAndDanglingRefSafet
     AutoConsoleVariable<gp::Float64> dVar(m_manager, "e.Double", 2.0, "f64");
 
     // Non-finite floats must be rejected cleanly across Float32 and Float64 variables.
-    EXPECT_EQ(fVar.set(std::numeric_limits<gp::Float32>::quiet_NaN()), ConsoleResult::InvalidArguments);
-    EXPECT_EQ(fVar.set(std::numeric_limits<gp::Float32>::infinity()), ConsoleResult::InvalidArguments);
-    EXPECT_EQ(dVar.set(std::numeric_limits<gp::Float64>::quiet_NaN()), ConsoleResult::InvalidArguments);
-    EXPECT_EQ(dVar.set(-std::numeric_limits<gp::Float64>::infinity()), ConsoleResult::InvalidArguments);
+    EXPECT_EQ(fVar.set(gp::NumericLimits<gp::Float32>::quietNaN()), ConsoleResult::InvalidArguments);
+    EXPECT_EQ(fVar.set(gp::NumericLimits<gp::Float32>::infinity()), ConsoleResult::InvalidArguments);
+    EXPECT_EQ(dVar.set(gp::NumericLimits<gp::Float64>::quietNaN()), ConsoleResult::InvalidArguments);
+    EXPECT_EQ(dVar.set(-gp::NumericLimits<gp::Float64>::infinity()), ConsoleResult::InvalidArguments);
     EXPECT_FLOAT_EQ(fVar.getValueOnGameThread(), 1.0f);
     EXPECT_DOUBLE_EQ(dVar.getValueOnGameThread(), 2.0);
 

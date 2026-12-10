@@ -11,7 +11,6 @@
 #include "SpirvThirdParty.hpp"   // IWYU pragma: keep
 #include "VulkanShaderC.hpp"
 #include "VulkanShaderFormat.hpp"
-#include <algorithm>
 #include <utility>
 
 namespace gp::shaderc::vulkan
@@ -389,9 +388,7 @@ bool SpirvReflector::reflect(
             // Tier 0: `$Globals` packed globals UB (binding 0)
             // Tier 1: All other Uniform Buffers (`[0 .. numBoundUniformBuffers - 1]`)
             // Tier 2: All non-UB descriptors (`[numBoundUniformBuffers .. N - 1]`)
-            std::stable_sort(
-                rawBindings.begin(),
-                rawBindings.end(),
+            rawBindings.stableSort(
                 [](const SpvReflectDescriptorBinding* const lhs,
                    const SpvReflectDescriptorBinding* const rhs) noexcept -> bool
             {

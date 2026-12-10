@@ -4,10 +4,11 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "miscellaneous/CommandLine.hpp"
+#include "containers/strings/CharTraits.hpp"
+#include "memory/Memory.hpp"
+#include "templates/NumericLimits.hpp"
 #include <algorithm>
 #include <charconv>
-#include <cstring>
-#include <limits>
 #include <ranges>   // IWYU pragma: keep
 #include <system_error>
 
@@ -190,7 +191,7 @@ bool pushTokenToArena(const StringView tokenView) noexcept
     char* const dest = s_arena + s_arenaOffset;
     if (!cleanToken.isEmpty())
     {
-        std::memcpy(dest, cleanToken.data(), cleanToken.size());
+        gp::memory::copyMemory(dest, cleanToken.data(), cleanToken.size());
     }
     dest[cleanToken.size()] = '\0';
 
@@ -225,7 +226,7 @@ void rebuildReconstructedCommandLine() noexcept
 
         if (!tok.isEmpty())
         {
-            std::memcpy(s_reconstructedBuffer + s_reconstructedLength, tok.data(), tok.size());
+            gp::memory::copyMemory(s_reconstructedBuffer + s_reconstructedLength, tok.data(), tok.size());
             s_reconstructedLength += tok.size();
         }
     }
@@ -361,7 +362,7 @@ void CommandLine::initialize(const Int32 argc, const char* const* const argv) no
     {
         if (argv[i] != nullptr)
         {
-            const USize len = std::strlen(argv[i]);
+            const USize len = gp::CharTraits<char>::length(argv[i]);
             if (!detail::pushTokenToArena(StringView(argv[i], len)))
             {
                 break;
@@ -736,19 +737,19 @@ Optional<Int64> CommandLine::tryGetInt64(const StringView key, const bool caseSe
 
         if (isNegative)
         {
-            constexpr UInt64 kMaxAbsNeg = static_cast<UInt64>(std::numeric_limits<Int64>::max()) + 1ULL;
+            constexpr UInt64 kMaxAbsNeg = static_cast<UInt64>(gp::NumericLimits<Int64>::max()) + 1ULL;
             if (unsignedVal > kMaxAbsNeg)
             {
                 return Optional<Int64>{};
             }
             if (unsignedVal == kMaxAbsNeg)
             {
-                return Optional<Int64>(std::numeric_limits<Int64>::min());
+                return Optional<Int64>(gp::NumericLimits<Int64>::min());
             }
             return Optional<Int64>(-static_cast<Int64>(unsignedVal));
         }
 
-        if (unsignedVal > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+        if (unsignedVal > static_cast<UInt64>(gp::NumericLimits<Int64>::max()))
         {
             return Optional<Int64>{};
         }
@@ -776,8 +777,8 @@ Optional<Int32> CommandLine::tryGetInt32(const StringView key, const bool caseSe
         return Optional<Int32>{};
     }
 
-    if (*val64 < static_cast<Int64>(std::numeric_limits<Int32>::min()) ||
-        *val64 > static_cast<Int64>(std::numeric_limits<Int32>::max()))
+    if (*val64 < static_cast<Int64>(gp::NumericLimits<Int32>::min()) ||
+        *val64 > static_cast<Int64>(gp::NumericLimits<Int32>::max()))
     {
         return Optional<Int32>{};
     }
@@ -842,7 +843,7 @@ Optional<UInt32> CommandLine::tryGetUInt32(const StringView key, const bool case
         return Optional<UInt32>{};
     }
 
-    if (*val64 > static_cast<UInt64>(std::numeric_limits<UInt32>::max()))
+    if (*val64 > static_cast<UInt64>(gp::NumericLimits<UInt32>::max()))
     {
         return Optional<UInt32>{};
     }

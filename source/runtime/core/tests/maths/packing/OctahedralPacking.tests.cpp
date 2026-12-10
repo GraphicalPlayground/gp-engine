@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "maths/packing/OctahedralPacking.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "maths/base/Constants.hpp"
 #include <cmath>
 #include <gtest/gtest.h>
@@ -19,9 +20,9 @@ constexpr Float32 kMaxAngularErrorDegrees = 0.01f;   // ADR-0066 bound for the T
 /// @brief Returns the `index`-th point of an evenly distributed Fibonacci lattice on the unit sphere.
 Vector3<Float32> fibonacciSpherePoint(const UInt32 index, const UInt32 count)
 {
-    const Float64 goldenAngle = Constants<Float64>::pi * (3.0 - std::sqrt(5.0));
+    const Float64 goldenAngle = Constants<Float64>::pi * (3.0 - gp::math::sqrt(5.0));
     const Float64 z = 1.0 - (2.0 * static_cast<Float64>(index) + 1.0) / static_cast<Float64>(count);
-    const Float64 radius = std::sqrt(1.0 - z * z);
+    const Float64 radius = gp::math::sqrt(1.0 - z * z);
     const Float64 phi = goldenAngle * static_cast<Float64>(index);
     return Vector3<Float32>{ static_cast<Float32>(radius * std::cos(phi)),
                              static_cast<Float32>(radius * std::sin(phi)),

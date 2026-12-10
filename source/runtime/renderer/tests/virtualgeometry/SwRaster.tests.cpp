@@ -6,11 +6,14 @@
 #include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
+#include "containers/arrays/Vector.hpp"
 #include "core/ClearValueBinding.hpp"
 #include "core/ResourceEnums.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
 #include "geometry/Meshlet.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/BlendStateDesc.hpp"
 #include "pipeline/ComputePipelineState.hpp"    // IWYU pragma: keep
 #include "pipeline/DepthStencilStateDesc.hpp"
@@ -18,6 +21,7 @@
 #include "pipeline/GraphicsPipelineStateDesc.hpp"
 #include "pipeline/RasterizerStateDesc.hpp"
 #include "pipeline/SamplerStateDesc.hpp"
+#include "platforms/base/system/Time.hpp"
 #include "resources/Buffer.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/MaterialDesc.hpp"
@@ -36,12 +40,8 @@
 #include "virtualgeometry/ClusterCulling.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
 #include <bit>
-#include <chrono>
 #include <cmath>   // IWYU pragma: keep
-#include <cstring>
 #include <gtest/gtest.h>
-#include <iostream>
-#include <vector>
 
 namespace gp::renderer::tests
 {
@@ -70,11 +70,11 @@ namespace
         {
             if (data != nullptr)
             {
-                std::memcpy(mapped, data, byteSize);
+                gp::memory::copyMemory(mapped, data, byteSize);
             }
             else
             {
-                std::memset(mapped, 0, byteSize);
+                gp::memory::setMemory(mapped, 0, byteSize);
             }
             cmdList.unlockBuffer(buf.get());
         }
@@ -88,7 +88,7 @@ void makeSwTestViewProj(gp::Float32 (&outVP)[16]) noexcept
 {
     constexpr gp::Float32 kNear = 0.1f;
     constexpr gp::Float32 kFar = 100.0f;
-    std::memset(outVP, 0, sizeof(outVP));
+    gp::memory::setMemory(outVP, 0, sizeof(outVP));
     outVP[0] = 1.0f;
     outVP[5] = 1.0f;
     outVP[10] = kNear / (kFar - kNear);
@@ -103,10 +103,10 @@ void appendMicroGridCluster(
     const gp::Float32 baseZ,
     const gp::Float32 tiltX,
     const gp::Float32 tiltY,
-    std::vector<gp::Float32>& positions,
-    std::vector<gp::UInt32>& uv0,
-    std::vector<gp::UInt32>& meshletVertices,
-    std::vector<gp::UInt8>& meshletTriangles,
+    gp::Vector<gp::Float32>& positions,
+    gp::Vector<gp::UInt32>& uv0,
+    gp::Vector<gp::UInt32>& meshletVertices,
+    gp::Vector<gp::UInt8>& meshletTriangles,
     rendercore::Meshlet& outMeshlet
 )
 {
@@ -127,11 +127,11 @@ void appendMicroGridCluster(
             const gp::Float32 px = (u * 2.0f - 1.0f) * halfExtent;
             const gp::Float32 py = (v * 2.0f - 1.0f) * halfExtent;
             const gp::Float32 pz = baseZ + tiltX * px + tiltY * py;
-            positions.push_back(px);
-            positions.push_back(py);
-            positions.push_back(pz);
-            uv0.push_back(0u);
-            meshletVertices.push_back(firstVertex + y * (gridN + 1u) + x);
+            positions.pushBack(px);
+            positions.pushBack(py);
+            positions.pushBack(pz);
+            uv0.pushBack(0u);
+            meshletVertices.pushBack(firstVertex + y * (gridN + 1u) + x);
         }
     }
 
@@ -143,17 +143,17 @@ void appendMicroGridCluster(
             const gp::UInt8 i10 = static_cast<gp::UInt8>(y * (gridN + 1u) + x + 1u);
             const gp::UInt8 i11 = static_cast<gp::UInt8>((y + 1u) * (gridN + 1u) + x + 1u);
             const gp::UInt8 i01 = static_cast<gp::UInt8>((y + 1u) * (gridN + 1u) + x);
-            meshletTriangles.push_back(i00);
-            meshletTriangles.push_back(i10);
-            meshletTriangles.push_back(i11);
-            meshletTriangles.push_back(i00);
-            meshletTriangles.push_back(i11);
-            meshletTriangles.push_back(i01);
+            meshletTriangles.pushBack(i00);
+            meshletTriangles.pushBack(i10);
+            meshletTriangles.pushBack(i11);
+            meshletTriangles.pushBack(i00);
+            meshletTriangles.pushBack(i11);
+            meshletTriangles.pushBack(i01);
         }
     }
     while ((meshletTriangles.size() % rendercore::kMeshletTriangleAlignment) != 0u)
     {
-        meshletTriangles.push_back(0u);
+        meshletTriangles.pushBack(0u);
     }
 }
 
@@ -167,11 +167,11 @@ void appendRectMicroGridCluster(
     const gp::Float32 baseZ,
     const gp::Float32 tiltX,
     const gp::Float32 tiltY,
-    std::vector<gp::Float32>& positions,
-    std::vector<gp::UInt32>& uv0,
-    std::vector<gp::UInt32>& meshletVertices,
-    std::vector<gp::UInt8>& meshletTriangles,
-    std::vector<rendercore::Meshlet>& outMeshlets
+    gp::Vector<gp::Float32>& positions,
+    gp::Vector<gp::UInt32>& uv0,
+    gp::Vector<gp::UInt32>& meshletVertices,
+    gp::Vector<gp::UInt8>& meshletTriangles,
+    gp::Vector<rendercore::Meshlet>& outMeshlets
 )
 {
     const gp::UInt32 basePosVertex = static_cast<gp::UInt32>(positions.size() / 3u);
@@ -185,7 +185,7 @@ void appendRectMicroGridCluster(
     m.triangleCount = static_cast<gp::UInt8>(triCount);
     m.flags = rendercore::MeshletFlags::LeafCluster;
     m.materialSlot = 0u;
-    outMeshlets.push_back(m);
+    outMeshlets.pushBack(m);
 
     for (gp::UInt32 y = 0u; y <= gridY; ++y)
     {
@@ -196,11 +196,11 @@ void appendRectMicroGridCluster(
             const gp::Float32 u = static_cast<gp::Float32>(x) / static_cast<gp::Float32>(gridX);
             const gp::Float32 px = minX + (maxX - minX) * u;
             const gp::Float32 pz = baseZ + tiltX * px + tiltY * py;
-            positions.push_back(px);
-            positions.push_back(py);
-            positions.push_back(pz);
-            uv0.push_back(0u);
-            meshletVertices.push_back(basePosVertex + y * (gridX + 1u) + x);
+            positions.pushBack(px);
+            positions.pushBack(py);
+            positions.pushBack(pz);
+            uv0.pushBack(0u);
+            meshletVertices.pushBack(basePosVertex + y * (gridX + 1u) + x);
         }
     }
 
@@ -212,17 +212,17 @@ void appendRectMicroGridCluster(
             const gp::UInt8 i10 = static_cast<gp::UInt8>(y * (gridX + 1u) + x + 1u);
             const gp::UInt8 i11 = static_cast<gp::UInt8>((y + 1u) * (gridX + 1u) + x + 1u);
             const gp::UInt8 i01 = static_cast<gp::UInt8>((y + 1u) * (gridX + 1u) + x);
-            meshletTriangles.push_back(i00);
-            meshletTriangles.push_back(i10);
-            meshletTriangles.push_back(i11);
-            meshletTriangles.push_back(i00);
-            meshletTriangles.push_back(i11);
-            meshletTriangles.push_back(i01);
+            meshletTriangles.pushBack(i00);
+            meshletTriangles.pushBack(i10);
+            meshletTriangles.pushBack(i11);
+            meshletTriangles.pushBack(i00);
+            meshletTriangles.pushBack(i11);
+            meshletTriangles.pushBack(i01);
         }
     }
     while ((meshletTriangles.size() % rendercore::kMeshletTriangleAlignment) != 0u)
     {
-        meshletTriangles.push_back(0u);
+        meshletTriangles.pushBack(0u);
     }
 }
 
@@ -316,10 +316,10 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
     // Build two overlapping tilted micro-triangle clusters:
     //   Cluster 0 (back): 7x7 grid = 98 micro-triangles at z ~= -4.0
     //   Cluster 1 (front): 5x5 grid = 50 micro-triangles at z ~= -2.5
-    std::vector<gp::Float32> positions{};
-    std::vector<gp::UInt32> uv0{};
-    std::vector<gp::UInt32> meshletVertices{};
-    std::vector<gp::UInt8> meshletTriangles{};
+    gp::Vector<gp::Float32> positions{};
+    gp::Vector<gp::UInt32> uv0{};
+    gp::Vector<gp::UInt32> meshletVertices{};
+    gp::Vector<gp::UInt8> meshletTriangles{};
     rendercore::Meshlet meshlets[2]{};
     appendMicroGridCluster(
         7u, 1.5f, -4.0f, 0.15f, 0.05f, positions, uv0, meshletVertices, meshletTriangles, meshlets[0]
@@ -560,7 +560,7 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
         cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(&uavBarrier, 1u));
 
         SwRasterParams swParams{};
-        std::memcpy(swParams.viewProj, viewProj, sizeof(swParams.viewProj));
+        gp::memory::copyMemory(swParams.viewProj, viewProj, sizeof(swParams.viewProj));
         swParams.rasterParams[0] = kExtent;
         swParams.rasterParams[1] = kExtent;
         swParams.rasterParams[2] = 0u;   // Match HW RasterizerCullMode::None
@@ -591,7 +591,7 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
     cmdList.blockUntilGPUIdle(true);
 
     // Read back HW `R32_UInt` Visibility Buffer and SW `uint64_t` buffer.
-    std::vector<gp::UInt32> hwVis(static_cast<gp::USize>(kExtent) * kExtent, 0u);
+    gp::Vector<gp::UInt32> hwVis(static_cast<gp::USize>(kExtent) * kExtent, 0u);
     {
         rhi::resource::TextureLockArgs la{};
         la.texture = hwVisTex.get();
@@ -601,7 +601,7 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
         const gp::UInt32 rowBytes = kExtent * static_cast<gp::UInt32>(sizeof(gp::UInt32));
         for (gp::UInt32 y = 0u; y < kExtent; ++y)
         {
-            std::memcpy(
+            gp::memory::copyMemory(
                 reinterpret_cast<gp::UInt8*>(hwVis.data()) + static_cast<gp::USize>(y) * rowBytes,
                 static_cast<const gp::UInt8*>(lr.data) + static_cast<gp::USize>(y) * lr.stride,
                 rowBytes
@@ -610,7 +610,7 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
         rhi->unlockTexture(cmdList, la);
     }
 
-    std::vector<gp::UInt64> swVis64(static_cast<gp::USize>(kExtent) * kExtent, 0ull);
+    gp::Vector<gp::UInt64> swVis64(static_cast<gp::USize>(kExtent) * kExtent, 0ull);
     {
         void* const p = cmdList.lockBuffer(
             swVis64Buf.get(),
@@ -619,7 +619,7 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
             rhi::resource::ResourceLockMode::ReadOnly
         );
         ASSERT_NE(p, nullptr);
-        std::memcpy(swVis64.data(), p, swVis64.size() * sizeof(gp::UInt64));
+        gp::memory::copyMemory(swVis64.data(), p, swVis64.size() * sizeof(gp::UInt64));
         cmdList.unlockBuffer(swVis64Buf.get());
     }
 
@@ -651,12 +651,12 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
             if (slot == 0u)
             {
                 ++cluster0Hits;
-                maxCluster0Depth = std::max(maxCluster0Depth, swDepth);
+                maxCluster0Depth = gp::math::max(maxCluster0Depth, swDepth);
             }
             else if (slot == 1u)
             {
                 ++cluster1Hits;
-                minCluster1Depth = std::min(minCluster1Depth, swDepth);
+                minCluster1Depth = gp::math::min(minCluster1Depth, swDepth);
             }
         }
         if (hwId != swId)
@@ -705,11 +705,11 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
     //   Cluster 1 (SW): right half of the SAME grid (`x in [0.0, +1.2]`, 72 tris, sharing exact `x == 0` seam!).
     //   Cluster 2 (HW): background quad (`z = -5.0`) behind both halves -> SW Cluster 1 must beat it.
     //   Cluster 3 (HW): foreground quad (`z = -2.0`) overlapping upper-right of Cluster 1 -> HW must beat SW Cluster 1.
-    std::vector<gp::Float32> positions;
-    std::vector<gp::UInt32> uv0;
-    std::vector<gp::UInt32> meshletVerts;
-    std::vector<gp::UInt8> meshletTris;
-    std::vector<rendercore::Meshlet> meshlets;
+    gp::Vector<gp::Float32> positions;
+    gp::Vector<gp::UInt32> uv0;
+    gp::Vector<gp::UInt32> meshletVerts;
+    gp::Vector<gp::UInt8> meshletTris;
+    gp::Vector<rendercore::Meshlet> meshlets;
 
     appendRectMicroGridCluster(
         6u, 6u, -1.2f, 0.0f, -0.7f, 0.7f, -3.5f, 0.15f, -0.10f, positions, uv0, meshletVerts, meshletTris, meshlets
@@ -729,22 +729,22 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
     idXform.rows[0][0] = 1.0f;
     idXform.rows[1][1] = 1.0f;
     idXform.rows[2][2] = 1.0f;
-    const std::vector<rendercore::PackedTransform3x4> xforms = { idXform };
+    const gp::Vector<rendercore::PackedTransform3x4> xforms = { idXform };
     GpuSceneInstanceData inst{};
     inst.meshletRange[0] = 0u;
     inst.meshletRange[1] = 4u;
     inst.meshletRange[2] = 0u;
     inst.meshletRange[3] = 0u;
-    const std::vector<GpuSceneInstanceData> instances = { inst };
+    const gp::Vector<GpuSceneInstanceData> instances = { inst };
 
     GpuMaterial opaqueMat{};
     opaqueMat.baseColorFactor[0] = 1.0f;
     opaqueMat.baseColorFactor[1] = 1.0f;
     opaqueMat.baseColorFactor[2] = 1.0f;
     opaqueMat.baseColorFactor[3] = 1.0f;
-    const std::vector<GpuMaterial> materials = { opaqueMat };
+    const gp::Vector<GpuMaterial> materials = { opaqueMat };
 
-    std::vector<VisibleCluster> visClusters(4u);
+    gp::Vector<VisibleCluster> visClusters(4u);
     for (gp::UInt32 c = 0u; c < 4u; ++c)
     {
         visClusters[c].instanceIndex = 0u;
@@ -754,7 +754,7 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
     }
 
     // Reference HW args: all 4 clusters (0, 1, 2, 3).
-    std::vector<rhi::command::DrawIndirectParameters> refHwArgs(4u);
+    gp::Vector<rhi::command::DrawIndirectParameters> refHwArgs(4u);
     for (gp::UInt32 c = 0u; c < 4u; ++c)
     {
         refHwArgs[c].vertexCountPerInstance = static_cast<gp::UInt32>(meshlets[c].triangleCount) * 3u;
@@ -762,10 +762,10 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
         refHwArgs[c].startVertexLocation = 0u;
         refHwArgs[c].startInstanceLocation = c;
     }
-    const std::vector<gp::UInt32> refHwCounts = { 4u };
+    const gp::Vector<gp::UInt32> refHwCounts = { 4u };
 
     // Hybrid HW args: only HW clusters (0, 2, 3); SW cluster (1) routed exclusively to `MicropolyRaster.hlsl`.
-    std::vector<rhi::command::DrawIndirectParameters> hybHwArgs(3u);
+    gp::Vector<rhi::command::DrawIndirectParameters> hybHwArgs(3u);
     const gp::UInt32 hybHwSlots[3u] = { 0u, 2u, 3u };
     for (gp::UInt32 i = 0u; i < 3u; ++i)
     {
@@ -775,9 +775,9 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
         hybHwArgs[i].startVertexLocation = 0u;
         hybHwArgs[i].startInstanceLocation = c;
     }
-    const std::vector<gp::UInt32> hybHwCounts = { 3u };
-    const std::vector<gp::UInt32> swIndices = { 1u };
-    const std::vector<gp::UInt32> swDispatchArgs = { 1u, 1u, 1u };
+    const gp::Vector<gp::UInt32> hybHwCounts = { 3u };
+    const gp::Vector<gp::UInt32> swIndices = { 1u };
+    const gp::Vector<gp::UInt32> swDispatchArgs = { 1u, 1u, 1u };
 
     const auto makeBuf = [&](const char* name,
                              const rhi::resource::BufferUsageFlags usage,
@@ -1117,7 +1117,7 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
         cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(&uavBarrier, 1u));
 
         SwRasterParams swParams{};
-        std::memcpy(swParams.viewProj, viewProj, sizeof(swParams.viewProj));
+        gp::memory::copyMemory(swParams.viewProj, viewProj, sizeof(swParams.viewProj));
         swParams.rasterParams[0] = kExtent;
         swParams.rasterParams[1] = kExtent;
         swParams.rasterParams[2] = 0u;
@@ -1173,7 +1173,7 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
     cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(toRead, 2u));
     cmdList.blockUntilGPUIdle(true);
 
-    const auto readbackTex = [&](rhi::resource::Texture* tex, std::vector<gp::UInt32>& out)
+    const auto readbackTex = [&](rhi::resource::Texture* tex, gp::Vector<gp::UInt32>& out)
     {
         out.assign(kPixelCount, 0u);
         rhi::resource::TextureLockArgs la{};
@@ -1184,7 +1184,7 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
         const gp::UInt32 rowBytes = kExtent * static_cast<gp::UInt32>(sizeof(gp::UInt32));
         for (gp::UInt32 y = 0u; y < kExtent; ++y)
         {
-            std::memcpy(
+            gp::memory::copyMemory(
                 reinterpret_cast<gp::UInt8*>(out.data()) + static_cast<gp::USize>(y) * rowBytes,
                 static_cast<const gp::UInt8*>(lr.data) + static_cast<gp::USize>(y) * lr.stride,
                 rowBytes
@@ -1193,8 +1193,8 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
         rhi->unlockTexture(cmdList, la);
     };
 
-    std::vector<gp::UInt32> refVis;
-    std::vector<gp::UInt32> hybVis;
+    gp::Vector<gp::UInt32> refVis;
+    gp::Vector<gp::UInt32> hybVis;
     readbackTex(refVisTex.get(), refVis);
     readbackTex(hybVisTex.get(), hybVis);
 
@@ -1259,11 +1259,11 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
     constexpr gp::UInt32 kGridTiles = 8u;
     constexpr gp::UInt32 kClusterCount = kGridTiles * kGridTiles;   // 64 clusters x 98 tris = 6,272 micro-triangles.
 
-    std::vector<gp::Float32> positions;
-    std::vector<gp::UInt32> uv0;
-    std::vector<gp::UInt32> meshletVerts;
-    std::vector<gp::UInt8> meshletTris;
-    std::vector<rendercore::Meshlet> meshlets;
+    gp::Vector<gp::Float32> positions;
+    gp::Vector<gp::UInt32> uv0;
+    gp::Vector<gp::UInt32> meshletVerts;
+    gp::Vector<gp::UInt8> meshletTris;
+    gp::Vector<rendercore::Meshlet> meshlets;
 
     for (gp::UInt32 ty = 0u; ty < kGridTiles; ++ty)
     {
@@ -1287,18 +1287,18 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
     idXform.rows[0][0] = 1.0f;
     idXform.rows[1][1] = 1.0f;
     idXform.rows[2][2] = 1.0f;
-    const std::vector<rendercore::PackedTransform3x4> xforms = { idXform };
+    const gp::Vector<rendercore::PackedTransform3x4> xforms = { idXform };
     GpuSceneInstanceData inst{};
     inst.meshletRange[0] = 0u;
     inst.meshletRange[1] = kClusterCount;
-    const std::vector<GpuSceneInstanceData> instances = { inst };
+    const gp::Vector<GpuSceneInstanceData> instances = { inst };
     GpuMaterial opaqueMat{};
     opaqueMat.baseColorFactor[3] = 1.0f;
-    const std::vector<GpuMaterial> materials = { opaqueMat };
+    const gp::Vector<GpuMaterial> materials = { opaqueMat };
 
-    std::vector<VisibleCluster> visClusters(kClusterCount);
-    std::vector<rhi::command::DrawIndirectParameters> hwArgs(kClusterCount);
-    std::vector<gp::UInt32> swIndices(kClusterCount);
+    gp::Vector<VisibleCluster> visClusters(kClusterCount);
+    gp::Vector<rhi::command::DrawIndirectParameters> hwArgs(kClusterCount);
+    gp::Vector<gp::UInt32> swIndices(kClusterCount);
     for (gp::UInt32 c = 0u; c < kClusterCount; ++c)
     {
         visClusters[c].instanceIndex = 0u;
@@ -1310,8 +1310,8 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
         hwArgs[c].startInstanceLocation = c;
         swIndices[c] = c;
     }
-    const std::vector<gp::UInt32> hwCounts = { kClusterCount };
-    const std::vector<gp::UInt32> swDispatchArgs = { kClusterCount, 1u, 1u };
+    const gp::Vector<gp::UInt32> hwCounts = { kClusterCount };
+    const gp::Vector<gp::UInt32> swDispatchArgs = { kClusterCount, 1u, 1u };
 
     const auto makeBuf = [&](const char* name,
                              const rhi::resource::BufferUsageFlags usage,
@@ -1593,7 +1593,7 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
     const auto runSwMergeIter = [&]()
     {
         SwRasterParams swParams{};
-        std::memcpy(swParams.viewProj, viewProj, sizeof(swParams.viewProj));
+        gp::memory::copyMemory(swParams.viewProj, viewProj, sizeof(swParams.viewProj));
         swParams.rasterParams[0] = kWidth;
         swParams.rasterParams[1] = kHeight;
         swParams.rasterParams[2] = 0u;
@@ -1665,31 +1665,32 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
         runHwIter();
     }
     cmdList.blockUntilGPUIdle(true);
-    const auto t0 = std::chrono::steady_clock::now();
+    const gp::UInt64 t0 = gp::platform::Time::nowNanoseconds();
     for (gp::UInt32 i = 0u; i < kIters; ++i)
     {
         runHwIter();
     }
     cmdList.blockUntilGPUIdle(true);
-    const auto t1 = std::chrono::steady_clock::now();
-    const gp::Float64 hwMs = std::chrono::duration<gp::Float64, std::milli>(t1 - t0).count() / kIters;
+    const gp::UInt64 t1 = gp::platform::Time::nowNanoseconds();
+    const gp::Float64 hwMs = static_cast<gp::Float64>(t1 - t0) / 1.0e6 / kIters;
 
     for (gp::UInt32 i = 0u; i < kWarmup; ++i)
     {
         runSwMergeIter();
     }
     cmdList.blockUntilGPUIdle(true);
-    const auto t2 = std::chrono::steady_clock::now();
+    const gp::UInt64 t2 = gp::platform::Time::nowNanoseconds();
     for (gp::UInt32 i = 0u; i < kIters; ++i)
     {
         runSwMergeIter();
     }
     cmdList.blockUntilGPUIdle(true);
-    const auto t3 = std::chrono::steady_clock::now();
-    const gp::Float64 swMergeMs = std::chrono::duration<gp::Float64, std::milli>(t3 - t2).count() / kIters;
+    const gp::UInt64 t3 = gp::platform::Time::nowNanoseconds();
+    const gp::Float64 swMergeMs = static_cast<gp::Float64>(t3 - t2) / 1.0e6 / kIters;
 
-    std::cout << "[SwRasterBenchmark] 1280x720, 64 clusters (6272 micro-tris): HW=" << hwMs
-              << " ms/frame, SW+Merge=" << swMergeMs << " ms/frame\n";
+    // 1280x720, 64 clusters (6272 micro-tris); timings land in the gtest XML report (`--gtest_output=xml`).
+    RecordProperty("HwMsPerFrame", hwMs);
+    RecordProperty("SwMergeMsPerFrame", swMergeMs);
 
     EXPECT_GT(hwMs, 0.0);
     EXPECT_GT(swMergeMs, 0.0);

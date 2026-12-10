@@ -3,11 +3,13 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "memory/pointers/RefCountedPtr.hpp"
+#include "containers/arrays/Vector.hpp"
 #include "memory/allocators/PoolAllocator.hpp"
+#include "memory/pointers/UniquePtr.hpp"
 #include "memory/utils/MemoryOps.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
+#include "platforms/base/system/Thread.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::memory::tests
 {
@@ -179,7 +181,7 @@ struct TreeNode : public IntrusiveRefCounted<TreeNode, RefCountThreadSafety::Thr
 struct MockRHIResource : public IntrusiveRefCounted<MockRHIResource, RefCountThreadSafety::ThreadSafe>
 {
     static inline gp::Int32 s_activeHardwareResources{ 0 };
-    static inline std::vector<MockRHIResource*> s_deferredDeletionQueue{};
+    static inline gp::Vector<MockRHIResource*> s_deferredDeletionQueue{};
 
     gp::Int32 resourceId{ 0 };
 
@@ -191,7 +193,7 @@ struct MockRHIResource : public IntrusiveRefCounted<MockRHIResource, RefCountThr
 
     static void flushDeferredDeletionQueue() noexcept
     {
-        std::vector<MockRHIResource*> batch;
+        gp::Vector<MockRHIResource*> batch;
         batch.swap(s_deferredDeletionQueue);
 
         for (MockRHIResource* resource: batch)
@@ -218,7 +220,7 @@ struct MockRHIResource : public IntrusiveRefCounted<MockRHIResource, RefCountThr
     {
         if (tryMarkForDelete())
         {
-            s_deferredDeletionQueue.push_back(this);
+            s_deferredDeletionQueue.pushBack(this);
         }
     }
 };
@@ -840,17 +842,18 @@ TEST_F(RefCountedPtrTest, MultiThreadedContendedCopyAndReleaseStress)
     RefCountedPtr<RefLifetimeTracker> sharedResource = makeRefCounted<RefLifetimeTracker>(2026);
     gp::thread::Atomic<bool> startGate(false);
 
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
     {
-        workers.emplace_back(
-            [&sharedResource, &startGate]() -> void
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>(
+                [&sharedResource, &startGate]() -> void
         {
             while (!startGate.load(gp::memory::MemoryOrder::Acquire))
             {
-                std::this_thread::yield();
+                gp::platform::Thread::yieldExecution();
             }
 
             for (gp::UInt32 i = 0u; i < kIterationsPerThread; ++i)
@@ -860,14 +863,15 @@ TEST_F(RefCountedPtrTest, MultiThreadedContendedCopyAndReleaseStress)
                 EXPECT_EQ(movedCopy->value, 2026);
             }
         }
+            )
         );
     }
 
     startGate.store(true, gp::memory::MemoryOrder::Release);
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     EXPECT_EQ(sharedResource.getRefCount(), 1u);
@@ -887,17 +891,18 @@ TEST_F(RefCountedPtrTest, MultiThreadedTryMarkForDeleteExclusivity)
     gp::thread::Atomic<bool> startGate(false);
     gp::thread::Atomic<gp::UInt32> winnerCount(0u);
 
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
     {
-        workers.emplace_back(
-            [&counter, &startGate, &winnerCount]() -> void
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>(
+                [&counter, &startGate, &winnerCount]() -> void
         {
             while (!startGate.load(gp::memory::MemoryOrder::Acquire))
             {
-                std::this_thread::yield();
+                gp::platform::Thread::yieldExecution();
             }
 
             if (counter.tryMarkForDelete())
@@ -905,14 +910,15 @@ TEST_F(RefCountedPtrTest, MultiThreadedTryMarkForDeleteExclusivity)
                 winnerCount.fetchAdd(1u, gp::memory::MemoryOrder::Relaxed);
             }
         }
+            )
         );
     }
 
     startGate.store(true, gp::memory::MemoryOrder::Release);
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     // Exactly one thread must claim the deferred deletion transition

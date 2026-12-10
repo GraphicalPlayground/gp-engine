@@ -8,8 +8,8 @@
 #include "format/AssetBlobValidation.hpp"
 #include "io/AssetIOThread.hpp"
 #include "manifest/AssetManifest.hpp"
+#include "memory/Memory.hpp"
 #include "threading/sync/UniqueLock.hpp"
-#include <cstring>
 #include <utility>
 
 namespace gp::asset
@@ -478,7 +478,7 @@ void AssetStreamer::handleHeaderRead(AssetRecord& record, AssetIOResult&& ioResu
     }
 
     AssetBlobHeader header{};
-    std::memcpy(&header, ioResult.data.data(), sizeof(AssetBlobHeader));
+    gp::memory::copyMemory(&header, ioResult.data.data(), sizeof(AssetBlobHeader));
 
     if (header.magic != static_cast<UInt32>(record.type) || header.formatVersion != kAssetBlobFormatVersion ||
         header.headerSize != sizeof(AssetBlobHeader) || header.totalSize < sizeof(AssetBlobHeader))
@@ -513,10 +513,10 @@ void AssetStreamer::handleBodyRead(AssetRecord& record, AssetIOResult&& ioResult
     const USize totalSize = static_cast<USize>(record.expectedTotalSize);
     gp::Vector<UInt8> fullBlob{};
     fullBlob.resizeUninitialized(totalSize);
-    std::memcpy(fullBlob.data(), record.blobBytes.data(), sizeof(AssetBlobHeader));
+    gp::memory::copyMemory(fullBlob.data(), record.blobBytes.data(), sizeof(AssetBlobHeader));
     if (expectedBodySize > 0u)
     {
-        std::memcpy(fullBlob.data() + sizeof(AssetBlobHeader), ioResult.data.data(), expectedBodySize);
+        gp::memory::copyMemory(fullBlob.data() + sizeof(AssetBlobHeader), ioResult.data.data(), expectedBodySize);
     }
 
     record.blobBytes = std::move(fullBlob);

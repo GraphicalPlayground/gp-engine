@@ -4,8 +4,8 @@
 
 #include "maths/simd/quat/QuatD.hpp"
 #include "maths/simd/quat/QuatF.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 #include <type_traits>   // IWYU pragma: keep
 
 namespace gp::simd::tests
@@ -276,8 +276,8 @@ TYPED_TEST(QuatTypedTest, PredicatesAndSelect)
     const Quat finiteQ = quatSet(Scalar(1.0), Scalar(2.0), Scalar(3.0), Scalar(4.0));
     EXPECT_TRUE(quatIsFinite(finiteQ));
 
-    const Quat infQ = quatSetW(finiteQ, std::numeric_limits<Scalar>::infinity());
-    const Quat nanQ = quatSetX(finiteQ, std::numeric_limits<Scalar>::quiet_NaN());
+    const Quat infQ = quatSetW(finiteQ, gp::NumericLimits<Scalar>::infinity());
+    const Quat nanQ = quatSetX(finiteQ, gp::NumericLimits<Scalar>::quietNaN());
     EXPECT_FALSE(quatIsFinite(infQ));
     EXPECT_FALSE(quatIsFinite(nanQ));
 

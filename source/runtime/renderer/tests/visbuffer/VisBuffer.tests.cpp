@@ -9,6 +9,7 @@
 #include "commands/CommandTypes.hpp"
 #include "console/IConsoleManager.hpp"
 #include "console/IConsoleVariable.hpp"
+#include "containers/arrays/Vector.hpp"
 #include "core/ClearValueBinding.hpp"
 #include "core/ResourceEnums.hpp"
 #include "deferred/DeferredRenderer.hpp"
@@ -16,6 +17,7 @@
 #include "device/RHIGlobals.hpp"
 #include "execution/RDGHost.hpp"
 #include "geometry/Meshlet.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/BlendStateDesc.hpp"
 #include "pipeline/ComputePipelineState.hpp"    // IWYU pragma: keep
 #include "pipeline/DepthStencilStateDesc.hpp"
@@ -42,9 +44,7 @@
 #include "virtualgeometry/ClusterCulling.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
 #include <cmath>   // IWYU pragma: keep
-#include <cstring>
 #include <gtest/gtest.h>
-#include <vector>
 
 namespace gp::renderer::tests
 {
@@ -106,11 +106,11 @@ void destroyDeferredModule(gp::modules::IModule* const module) noexcept
     {
         if (data != nullptr)
         {
-            std::memcpy(mapped, data, byteSize);
+            gp::memory::copyMemory(mapped, data, byteSize);
         }
         else
         {
-            std::memset(mapped, 0, byteSize);
+            gp::memory::setMemory(mapped, 0, byteSize);
         }
         cmdList.unlockBuffer(buffer.get());
     }
@@ -124,7 +124,7 @@ void makeVisTestViewProj(gp::Float32 (&outVP)[16]) noexcept
 {
     constexpr gp::Float32 kNear = 0.1f;
     constexpr gp::Float32 kFar = 100.0f;
-    std::memset(outVP, 0, sizeof(outVP));
+    gp::memory::setMemory(outVP, 0, sizeof(outVP));
     outVP[0] = 1.0f;
     outVP[5] = 1.0f;
     outVP[10] = kNear / (kFar - kNear);
@@ -133,11 +133,11 @@ void makeVisTestViewProj(gp::Float32 (&outVP)[16]) noexcept
 }
 
 /// @brief Reads back a 2D `R32_UInt` texture into a tight `UInt32` vector.
-[[nodiscard]] std::vector<gp::UInt32> readbackR32UInt(rhi::resource::Texture* const tex, const gp::UInt32 extent)
+[[nodiscard]] gp::Vector<gp::UInt32> readbackR32UInt(rhi::resource::Texture* const tex, const gp::UInt32 extent)
 {
     rhi::DynamicRHI* const rhi = rhi::getDynamicRHI();
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
-    std::vector<gp::UInt32> pixels(static_cast<gp::USize>(extent) * extent, 0u);
+    gp::Vector<gp::UInt32> pixels(static_cast<gp::USize>(extent) * extent, 0u);
     rhi::resource::TextureLockArgs lockArgs{};
     lockArgs.texture = tex;
     lockArgs.mipIndex = 0u;
@@ -148,7 +148,7 @@ void makeVisTestViewProj(gp::Float32 (&outVP)[16]) noexcept
         const gp::UInt32 rowBytes = extent * static_cast<gp::UInt32>(sizeof(gp::UInt32));
         for (gp::UInt32 y = 0u; y < extent; ++y)
         {
-            std::memcpy(
+            gp::memory::copyMemory(
                 reinterpret_cast<gp::UInt8*>(pixels.data()) + static_cast<gp::USize>(y) * rowBytes,
                 static_cast<const gp::UInt8*>(locked.data) + static_cast<gp::USize>(y) * locked.stride,
                 rowBytes
@@ -438,7 +438,7 @@ TEST(VisBufferTest, RasterizesPackedIdsWithOpaqueAndAlphaMaskedClustersOnVulkan)
         const rhi::resource::TextureLockResult locked = rhi->lockTexture(cmdList, lockArgs);
         ASSERT_NE(locked.data, nullptr);
         const gp::UInt8 texels[8] = { 255u, 255u, 255u, 0u, 255u, 255u, 255u, 255u };
-        std::memcpy(locked.data, texels, sizeof(texels));
+        gp::memory::copyMemory(locked.data, texels, sizeof(texels));
         rhi->unlockTexture(cmdList, lockArgs);
         const rhi::sync::TransitionInfo tr(
             alphaMaskTex.get(), rhi::sync::ResourceAccess::CopyDest, rhi::sync::ResourceAccess::SRVGraphicsPixel
@@ -750,7 +750,7 @@ TEST(VisBufferTest, RasterizesPackedIdsWithOpaqueAndAlphaMaskedClustersOnVulkan)
     cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(toCopySrc, testMeshShader ? 2u : 1u));
     cmdList.blockUntilGPUIdle(true);
 
-    const std::vector<gp::UInt32> visVs = readbackR32UInt(visTexVs.get(), kExtent);
+    const gp::Vector<gp::UInt32> visVs = readbackR32UInt(visTexVs.get(), kExtent);
     const gp::ConstVectorView<VisibleCluster> clusterView(visibleClusters, 2u);
 
     // Sky corner (0, 0) must remain `kVisBufferEmptyId`.
@@ -797,7 +797,7 @@ TEST(VisBufferTest, RasterizesPackedIdsWithOpaqueAndAlphaMaskedClustersOnVulkan)
     // Verify pixel-exact parity between vertex-pulling and `VK_EXT_mesh_shader` Visibility Buffer passes.
     if (testMeshShader)
     {
-        const std::vector<gp::UInt32> visMs = readbackR32UInt(visTexMs.get(), kExtent);
+        const gp::Vector<gp::UInt32> visMs = readbackR32UInt(visTexMs.get(), kExtent);
         gp::UInt32 mismatchedPixels = 0u;
         for (gp::UInt32 i = 0u; i < kExtent * kExtent; ++i)
         {
@@ -922,7 +922,7 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
         la.texture = tex.get();
         la.lockMode = rhi::resource::ResourceLockMode::WriteOnly;
         const rhi::resource::TextureLockResult lr = rhi->lockTexture(cmdList, la);
-        std::memcpy(lr.data, rgba, 4u);
+        gp::memory::copyMemory(lr.data, rgba, 4u);
         rhi->unlockTexture(cmdList, la);
         const rhi::sync::TransitionInfo tr(
             tex.get(),
@@ -1338,9 +1338,9 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     static_assert(sizeof(VisShadeTestGlobals) == 1728u);
 
     VisShadeTestGlobals globals{};
-    std::memcpy(globals.viewProjection, viewProj, sizeof(globals.viewProjection));
-    std::memcpy(globals.currUnjitteredViewProj, viewProj, sizeof(globals.currUnjitteredViewProj));
-    std::memcpy(globals.prevUnjitteredViewProj, viewProj, sizeof(globals.prevUnjitteredViewProj));
+    gp::memory::copyMemory(globals.viewProjection, viewProj, sizeof(globals.viewProjection));
+    gp::memory::copyMemory(globals.currUnjitteredViewProj, viewProj, sizeof(globals.currUnjitteredViewProj));
+    gp::memory::copyMemory(globals.prevUnjitteredViewProj, viewProj, sizeof(globals.prevUnjitteredViewProj));
     // Identity-like inverse for sky view direction (only needs non-zero far point).
     globals.inverseViewProjection[0] = 1.0f;
     globals.inverseViewProjection[5] = 1.0f;
@@ -1428,7 +1428,7 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
             tileIndirectBuf.get(), 0u, sizeof(indirectCounts), rhi::resource::ResourceLockMode::ReadOnly
         );
         ASSERT_NE(mapped, nullptr);
-        std::memcpy(indirectCounts, mapped, sizeof(indirectCounts));
+        gp::memory::copyMemory(indirectCounts, mapped, sizeof(indirectCounts));
         cmdList.unlockBuffer(tileIndirectBuf.get());
     }
     EXPECT_GT(indirectCounts[0u], 0u);   // Sky tiles
@@ -1458,11 +1458,11 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
             f = sign | ((exp + 112u) << 23u) | (mant << 13u);
         }
         gp::Float32 out = 0.0f;
-        std::memcpy(&out, &f, sizeof(out));
+        gp::memory::copyMemory(&out, &f, sizeof(out));
         return out;
     };
 
-    std::vector<gp::UInt16> hdrHalf(static_cast<gp::USize>(kExtent) * kExtent * 4u, 0u);
+    gp::Vector<gp::UInt16> hdrHalf(static_cast<gp::USize>(kExtent) * kExtent * 4u, 0u);
     {
         rhi::resource::TextureLockArgs la{};
         la.texture = hdrOut.get();
@@ -1472,7 +1472,7 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
         const gp::UInt32 rowBytes = kExtent * 8u;
         for (gp::UInt32 y = 0u; y < kExtent; ++y)
         {
-            std::memcpy(
+            gp::memory::copyMemory(
                 reinterpret_cast<gp::UInt8*>(hdrHalf.data()) + static_cast<gp::USize>(y) * rowBytes,
                 static_cast<const gp::UInt8*>(lr.data) + static_cast<gp::USize>(y) * lr.stride,
                 rowBytes
@@ -1506,9 +1506,9 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     // Read back and verify all 5 demodulated AOVs (`baseColor`, `worldNormal`, `roughnessMetallic`, `linearDepth`,
     // `motionVectors`) for sky (0, 0), static quad (20, 32), and moving quad (44, 32) (RND-904).
     const auto readbackTexBytes =
-        [rhi, &cmdList](rhi::resource::Texture* const tex, const gp::UInt32 bytesPerPixel) -> std::vector<gp::UInt8>
+        [rhi, &cmdList](rhi::resource::Texture* const tex, const gp::UInt32 bytesPerPixel) -> gp::Vector<gp::UInt8>
     {
-        std::vector<gp::UInt8> out(static_cast<gp::USize>(kExtent) * kExtent * bytesPerPixel, 0u);
+        gp::Vector<gp::UInt8> out(static_cast<gp::USize>(kExtent) * kExtent * bytesPerPixel, 0u);
         rhi::resource::TextureLockArgs la{};
         la.texture = tex;
         la.lockMode = rhi::resource::ResourceLockMode::ReadOnly;
@@ -1518,7 +1518,7 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
             const gp::UInt32 rowBytes = kExtent * bytesPerPixel;
             for (gp::UInt32 y = 0u; y < kExtent; ++y)
             {
-                std::memcpy(
+                gp::memory::copyMemory(
                     out.data() + static_cast<gp::USize>(y) * rowBytes,
                     static_cast<const gp::UInt8*>(lr.data) + static_cast<gp::USize>(y) * lr.stride,
                     rowBytes
@@ -1529,11 +1529,11 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
         return out;
     };
 
-    const std::vector<gp::UInt8> baseColorBytes = readbackTexBytes(aovBaseColorTex.get(), 4u);
-    const std::vector<gp::UInt8> worldNormalBytes = readbackTexBytes(aovWorldNormalTex.get(), 8u);
-    const std::vector<gp::UInt8> roughMetalBytes = readbackTexBytes(aovRoughMetalTex.get(), 4u);
-    const std::vector<gp::UInt8> linearDepthBytes = readbackTexBytes(aovLinearDepthTex.get(), 4u);
-    const std::vector<gp::UInt8> motionBytes = readbackTexBytes(aovMotionTex.get(), 4u);
+    const gp::Vector<gp::UInt8> baseColorBytes = readbackTexBytes(aovBaseColorTex.get(), 4u);
+    const gp::Vector<gp::UInt8> worldNormalBytes = readbackTexBytes(aovWorldNormalTex.get(), 8u);
+    const gp::Vector<gp::UInt8> roughMetalBytes = readbackTexBytes(aovRoughMetalTex.get(), 4u);
+    const gp::Vector<gp::UInt8> linearDepthBytes = readbackTexBytes(aovLinearDepthTex.get(), 4u);
+    const gp::Vector<gp::UInt8> motionBytes = readbackTexBytes(aovMotionTex.get(), 4u);
 
     const gp::USize skyIdx = 0u;
     const gp::USize staticIdx = static_cast<gp::USize>(32u) * kExtent + 20u;
@@ -1547,11 +1547,11 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
 
     // 2. WorldNormal (`R16G16B16A16_Float`, N * 0.5 + 0.5): sky = (0.5, 0.5, 0.5), quad = (0.5, 0.5, 1.0).
     gp::UInt16 normalHalf[4]{};
-    std::memcpy(normalHalf, worldNormalBytes.data() + skyIdx * 8u, sizeof(normalHalf));
+    gp::memory::copyMemory(normalHalf, worldNormalBytes.data() + skyIdx * 8u, sizeof(normalHalf));
     EXPECT_NEAR(halfToFloat(normalHalf[0]), 0.5f, 0.02f);
     EXPECT_NEAR(halfToFloat(normalHalf[1]), 0.5f, 0.02f);
     EXPECT_NEAR(halfToFloat(normalHalf[2]), 0.5f, 0.02f);
-    std::memcpy(normalHalf, worldNormalBytes.data() + staticIdx * 8u, sizeof(normalHalf));
+    gp::memory::copyMemory(normalHalf, worldNormalBytes.data() + staticIdx * 8u, sizeof(normalHalf));
     EXPECT_NEAR(halfToFloat(normalHalf[0]), 0.5f, 0.02f);
     EXPECT_NEAR(halfToFloat(normalHalf[1]), 0.5f, 0.02f);
     EXPECT_NEAR(halfToFloat(normalHalf[2]), 1.0f, 0.02f);
@@ -1565,8 +1565,8 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     // 4. LinearDepth (`R32_Float`, camera distance in meters): sky = 0.0, quad at z = -3.0 is ~3.2 m.
     gp::Float32 skyDepth = -1.0f;
     gp::Float32 staticDepth = -1.0f;
-    std::memcpy(&skyDepth, linearDepthBytes.data() + skyIdx * 4u, sizeof(skyDepth));
-    std::memcpy(&staticDepth, linearDepthBytes.data() + staticIdx * 4u, sizeof(staticDepth));
+    gp::memory::copyMemory(&skyDepth, linearDepthBytes.data() + skyIdx * 4u, sizeof(skyDepth));
+    gp::memory::copyMemory(&staticDepth, linearDepthBytes.data() + staticIdx * 4u, sizeof(staticDepth));
     EXPECT_FLOAT_EQ(skyDepth, 0.0f);
     EXPECT_GT(staticDepth, 2.5f);
     EXPECT_LT(staticDepth, 4.5f);
@@ -1574,13 +1574,13 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     // 5. MotionVectors (`R16G16_Float`, unjittered UV delta): sky = (0,0), static quad = (0,0), moving quad = (+0.05,
     // 0).
     gp::UInt16 mvHalf[2]{};
-    std::memcpy(mvHalf, motionBytes.data() + skyIdx * 4u, sizeof(mvHalf));
+    gp::memory::copyMemory(mvHalf, motionBytes.data() + skyIdx * 4u, sizeof(mvHalf));
     EXPECT_NEAR(halfToFloat(mvHalf[0]), 0.0f, 1e-3f);
     EXPECT_NEAR(halfToFloat(mvHalf[1]), 0.0f, 1e-3f);
-    std::memcpy(mvHalf, motionBytes.data() + staticIdx * 4u, sizeof(mvHalf));
+    gp::memory::copyMemory(mvHalf, motionBytes.data() + staticIdx * 4u, sizeof(mvHalf));
     EXPECT_NEAR(halfToFloat(mvHalf[0]), 0.0f, 1e-3f);
     EXPECT_NEAR(halfToFloat(mvHalf[1]), 0.0f, 1e-3f);
-    std::memcpy(mvHalf, motionBytes.data() + movingIdx * 4u, sizeof(mvHalf));
+    gp::memory::copyMemory(mvHalf, motionBytes.data() + movingIdx * 4u, sizeof(mvHalf));
     EXPECT_GT(halfToFloat(mvHalf[0]), 0.02f);
     EXPECT_LT(halfToFloat(mvHalf[0]), 0.08f);
     EXPECT_NEAR(halfToFloat(mvHalf[1]), 0.0f, 1e-3f);

@@ -3,12 +3,14 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "memory/pointers/SharedPtr.hpp"
+#include "containers/arrays/Vector.hpp"
 #include "hashing/HashOf.hpp"
 #include "memory/allocators/PoolAllocator.hpp"   // IWYU pragma: keep
+#include "memory/pointers/UniquePtr.hpp"
 #include "memory/pointers/WeakPtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
+#include "platforms/base/system/Thread.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::memory::tests
 {
@@ -786,18 +788,19 @@ TEST_F(SharedPtrTest, MultiThreadedContendedCopyPinAndReleaseStress)
     gp::thread::Atomic<bool> startFlag{ false };
     gp::thread::Atomic<gp::UInt32> successfulPins{ 0u };
 
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kWorkerThreads);
 
     for (gp::UInt32 t = 0u; t < kWorkerThreads; ++t)
     {
-        workers.emplace_back(
-            [&sharedRoot, &weakRoot, &readyCount, &startFlag, &successfulPins]() noexcept -> void
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>(
+                [&sharedRoot, &weakRoot, &readyCount, &startFlag, &successfulPins]() noexcept -> void
         {
             readyCount.fetchAdd(1u, gp::memory::MemoryOrder::AcqRel);
             while (!startFlag.load(gp::memory::MemoryOrder::Acquire))
             {
-                std::this_thread::yield();
+                gp::platform::Thread::yieldExecution();
             }
 
             for (gp::UInt32 i = 0u; i < kIterationsPerThread; ++i)
@@ -815,18 +818,19 @@ TEST_F(SharedPtrTest, MultiThreadedContendedCopyPinAndReleaseStress)
                 }
             }
         }
+            )
         );
     }
 
     while (readyCount.load(gp::memory::MemoryOrder::Acquire) < kWorkerThreads)
     {
-        std::this_thread::yield();
+        gp::platform::Thread::yieldExecution();
     }
     startFlag.store(true, gp::memory::MemoryOrder::Release);
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     EXPECT_EQ(successfulPins.load(gp::memory::MemoryOrder::Acquire), kWorkerThreads * kIterationsPerThread);
@@ -851,18 +855,19 @@ TEST_F(SharedPtrTest, MultiThreadedConcurrentWeakPinDuringDestructionRace)
         gp::thread::Atomic<gp::UInt32> ready{ 0u };
         gp::thread::Atomic<bool> go{ false };
 
-        std::vector<std::thread> pinners;
+        gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> pinners;
         pinners.reserve(kPinThreads);
 
         for (gp::UInt32 t = 0u; t < kPinThreads; ++t)
         {
-            pinners.emplace_back(
-                [&weak, &ready, &go, round]() noexcept -> void
+            pinners.pushBack(
+                gp::makeUnique<gp::platform::ScopedThread>(
+                    [&weak, &ready, &go, round]() noexcept -> void
             {
                 ready.fetchAdd(1u, gp::memory::MemoryOrder::AcqRel);
                 while (!go.load(gp::memory::MemoryOrder::Acquire))
                 {
-                    std::this_thread::yield();
+                    gp::platform::Thread::yieldExecution();
                 }
 
                 for (gp::UInt32 attempt = 0u; attempt < 32u; ++attempt)
@@ -875,21 +880,22 @@ TEST_F(SharedPtrTest, MultiThreadedConcurrentWeakPinDuringDestructionRace)
                     }
                 }
             }
+                )
             );
         }
 
         while (ready.load(gp::memory::MemoryOrder::Acquire) < kPinThreads)
         {
-            std::this_thread::yield();
+            gp::platform::Thread::yieldExecution();
         }
         go.store(true, gp::memory::MemoryOrder::Release);
 
         // Simultaneously reset the owner while pinners race to call `weak.pin()`
         owner.reset();
 
-        for (std::thread& pinner: pinners)
+        for (gp::UniquePtr<gp::platform::ScopedThread>& pinner: pinners)
         {
-            pinner.join();
+            pinner->join();
         }
 
         EXPECT_TRUE(weak.isExpired());

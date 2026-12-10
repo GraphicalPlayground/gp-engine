@@ -123,6 +123,24 @@ TEST(VectorViewTests, ContainerInteropAcrossAllocators)
     EXPECT_EQ(sumElements({ 100, 200, 300 }), 600);
 }
 
+TEST(VectorViewTests, SortReordersBackingStorageInPlace)
+{
+    gp::Int32 data[6] = { 40, 10, 60, 30, 20, 50 };
+    const gp::VectorView<gp::Int32> view(data);
+
+    view.sort(
+        [](const gp::Int32 lhs, const gp::Int32 rhs) noexcept -> bool
+    {
+        return lhs < rhs;
+    }
+    );
+
+    for (gp::USize i = 0u; i < 6u; ++i)
+    {
+        EXPECT_EQ(data[i], static_cast<gp::Int32>((i + 1u) * 10u));
+    }
+}
+
 TEST(VectorViewTests, SearchPrefixSuffixBinarySearchAndBytes)
 {
     gp::Int32 data[6] = { 10, 20, 30, 40, 50, 60 };

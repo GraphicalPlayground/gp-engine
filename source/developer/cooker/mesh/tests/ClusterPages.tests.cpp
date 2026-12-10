@@ -5,12 +5,13 @@
 #include "AssetBlobWriter.hpp"
 #include "ClusterDagCooker.hpp"
 #include "ClusterPageCooker.hpp"
+#include "containers/maps/Map.hpp"
 #include "format/AssetBlobValidation.hpp"
 #include "geometry/VertexPacking.hpp"
-#include <cmath>
-#include <cstring>
+#include "maths/base/Arithmetic.hpp"
+#include "memory/Memory.hpp"
+#include <cmath>   // IWYU pragma: keep
 #include <gtest/gtest.h>
-#include <map>
 
 namespace gp::cooker::tests
 {
@@ -28,7 +29,7 @@ void makeWeldedIcosphere(
     outPositions.clear();
     outIndices.clear();
 
-    const Float32 t = (1.0f + std::sqrt(5.0f)) * 0.5f;
+    const Float32 t = (1.0f + gp::math::sqrt(5.0f)) * 0.5f;
     const Vec3 seeds[12]{ Vec3(-1.0f, t, 0.0f), Vec3(1.0f, t, 0.0f), Vec3(-1.0f, -t, 0.0f), Vec3(1.0f, -t, 0.0f),
                           Vec3(0.0f, -1.0f, t), Vec3(0.0f, 1.0f, t), Vec3(0.0f, -1.0f, -t), Vec3(0.0f, 1.0f, -t),
                           Vec3(t, 0.0f, -1.0f), Vec3(t, 0.0f, 1.0f), Vec3(-t, 0.0f, -1.0f), Vec3(-t, 0.0f, 1.0f) };
@@ -43,7 +44,7 @@ void makeWeldedIcosphere(
 
     for (UInt32 level = 0u; level < levels; ++level)
     {
-        std::map<UInt64, UInt32> midpointCache{};
+        gp::Map<UInt64, UInt32> midpointCache{};
         const auto getMidpoint = [&outPositions, &midpointCache](const UInt32 a, const UInt32 b) -> UInt32
         {
             const UInt32 lo = (a < b) ? a : b;
@@ -186,13 +187,13 @@ TEST(ClusterPagesTest, PacksIcosphereDagWithin128KiBWithSelfContainedRootPageAnd
     EXPECT_EQ(rootFixup.parentPageIndex, rendercore::kClusterPageInvalidIndex);
 
     rendercore::Meshlet rootMeshlet{};
-    std::memcpy(
+    gp::memory::copyMemory(
         &rootMeshlet,
         rootPage.bytes.data() + rootHdr.clusterTableOffset + rootFixup.localClusterIndex * sizeof(rendercore::Meshlet),
         sizeof(rootMeshlet)
     );
     rendercore::ClusterPositionQuantization rootQuant{};
-    std::memcpy(
+    gp::memory::copyMemory(
         &rootQuant,
         rootPage.bytes.data() + rootHdr.quantTableOffset +
             rootFixup.localClusterIndex * sizeof(rendercore::ClusterPositionQuantization),
@@ -206,7 +207,7 @@ TEST(ClusterPagesTest, PacksIcosphereDagWithin128KiBWithSelfContainedRootPageAnd
     for (UInt32 v = 0u; v < rootMeshlet.vertexCount; ++v)
     {
         rendercore::QuantizedClusterPosition qpos{};
-        std::memcpy(
+        gp::memory::copyMemory(
             &qpos,
             rootPage.bytes.data() + rootHdr.positionStreamOffset +
                 (rootMeshlet.vertexOffset + v) * sizeof(rendercore::QuantizedClusterPosition),
@@ -281,8 +282,24 @@ TEST(ClusterPagesTest, SerializesAndRoundTripsThroughGpmsClusterPagesChunk)
     EXPECT_EQ(decoded.header.clusterCount, pages.header.clusterCount);
     EXPECT_EQ(decoded.fixups.size(), pages.fixups.size());
     EXPECT_EQ(
-        std::memcmp(
+        gp::memory::compareMemory(
             decoded.fixups.data(), pages.fixups.data(), pages.fixups.size() * sizeof(rendercore::ClusterPageFixupEntry)
+        ),
+        0
+    );
+    ASSERT_EQ(decoded.dependencyRanges.size(), pages.dependencyRanges.size());
+    ASSERT_EQ(decoded.dependencyPages.size(), pages.dependencyPages.size());
+    EXPECT_EQ(
+        gp::memory::compareMemory(
+            decoded.dependencyRanges.data(),
+            pages.dependencyRanges.data(),
+            pages.dependencyRanges.size() * sizeof(rendercore::ClusterPageDependencyRange)
+        ),
+        0
+    );
+    EXPECT_EQ(
+        gp::memory::compareMemory(
+            decoded.dependencyPages.data(), pages.dependencyPages.data(), pages.dependencyPages.size() * sizeof(UInt32)
         ),
         0
     );
@@ -293,7 +310,90 @@ TEST(ClusterPagesTest, SerializesAndRoundTripsThroughGpmsClusterPagesChunk)
         const rendercore::ClusterPageDirectoryEntry& dir = decoded.directory[p];
         const UInt8* const rangedPtr = chunkView.data() + decoded.header.pagesByteOffset + dir.byteOffset;
         ASSERT_EQ(dir.byteSize, pages.pages[p].bytes.size());
-        EXPECT_EQ(std::memcmp(rangedPtr, pages.pages[p].bytes.data(), dir.byteSize), 0);
+        EXPECT_EQ(gp::memory::compareMemory(rangedPtr, pages.pages[p].bytes.data(), dir.byteSize), 0);
+    }
+}
+
+TEST(ClusterPagesTest, DependencyListsHoldEveryParentPageAndEverySiblingPartPage)
+{
+    gp::Vector<rendercore::VertexPosition> positions;
+    gp::Vector<UInt32> indices;
+    makeWeldedIcosphere(3u, positions, indices);   // 1,280 triangles.
+
+    ClusterDagData dag{};
+    ASSERT_TRUE(buildClusterDag(
+        gp::ConstVectorView<rendercore::VertexPosition>(positions.data(), positions.size()),
+        gp::ConstVectorView<UInt32>(indices.data(), indices.size()),
+        gp::ConstVectorView<UInt32>{},
+        ClusterDagCookSettings{},
+        dag
+    ));
+
+    // A tiny budget splits groups across pages, so both parent and part runs are exercised.
+    ClusterPageCookSettings pageSettings{};
+    pageSettings.maxPageBytes = 2u * 1024u;
+    ClusterPagesData pages{};
+    ASSERT_TRUE(buildClusterPages(
+        dag, gp::ConstVectorView<rendercore::VertexPosition>(positions.data(), positions.size()), pageSettings, pages
+    ));
+    ASSERT_TRUE(validateClusterPageDependencies(pages));
+    ASSERT_EQ(pages.dependencyRanges.size(), pages.header.pageCount);
+    EXPECT_EQ(pages.dependencyRanges[0u].parentCount, 0u);
+
+    const auto contains = [&pages](const UInt32 page, const UInt32 target, const bool parents) -> bool
+    {
+        const rendercore::ClusterPageDependencyRange& range = pages.dependencyRanges[page];
+        const UInt32 first = range.firstDependency + (parents ? 0u : range.parentCount);
+        const UInt32 count = parents ? range.parentCount : range.partCount;
+        for (UInt32 i = 0u; i < count; ++i)
+        {
+            if (pages.dependencyPages[first + i] == target)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // Every (child page -> parent cluster page) edge and every (page <-> page sharing a group) edge is listed.
+    UInt32 partEdges = 0u;
+    for (UInt32 c = 0u; c < pages.header.clusterCount; ++c)
+    {
+        const UInt32 parentPage = pages.fixups[c].pageIndex;
+        const UInt32 childGroup = dag.clusterSourceGroups[c];
+        if (childGroup < dag.groups.size())
+        {
+            const rendercore::ClusterGroup& grp = dag.groups[childGroup];
+            for (UInt32 i = 0u; i < grp.clusterCount; ++i)
+            {
+                const UInt32 childPage = pages.fixups[grp.firstCluster + i].pageIndex;
+                if (childPage != parentPage)
+                {
+                    EXPECT_TRUE(contains(childPage, parentPage, true)) << "child page " << childPage;
+                }
+            }
+        }
+        const rendercore::ClusterGroup& ownGroup = dag.groups[pages.fixups[c].groupIndex];
+        for (UInt32 i = 0u; i < ownGroup.clusterCount; ++i)
+        {
+            const UInt32 siblingPage = pages.fixups[ownGroup.firstCluster + i].pageIndex;
+            if (siblingPage != parentPage)
+            {
+                EXPECT_TRUE(contains(parentPage, siblingPage, false)) << "page " << parentPage;
+                ++partEdges;
+            }
+        }
+    }
+    EXPECT_GT(partEdges, 0u);
+
+    // A corrupt parent edge pointing at a finer page (a cycle risk) is rejected.
+    ClusterPagesData corrupt = pages;
+    const UInt32 lastPage = corrupt.header.pageCount - 1u;
+    rendercore::ClusterPageDependencyRange& lastRange = corrupt.dependencyRanges[lastPage];
+    if (lastRange.parentCount > 0u)
+    {
+        corrupt.dependencyPages[lastRange.firstDependency] = lastPage;
+        EXPECT_FALSE(validateClusterPageDependencies(corrupt));
     }
 }
 
@@ -312,7 +412,7 @@ TEST(ClusterPagesTest, PacksFullAttributesAndRoundTripsTangentFrameAndUV0)
     for (USize i = 0u; i < positions.size(); ++i)
     {
         const Vec3 n = positions[i].getSafeNormal();
-        const Vec3 up = (std::abs(n.y) < 0.9f) ? Vec3(0.0f, 1.0f, 0.0f) : Vec3(1.0f, 0.0f, 0.0f);
+        const Vec3 up = (gp::math::abs(n.y) < 0.9f) ? Vec3(0.0f, 1.0f, 0.0f) : Vec3(1.0f, 0.0f, 0.0f);
         const Vec3 t = up.cross(n).getSafeNormal();
         tangentFrames.pushBack(rendercore::packTangentFrame(n, t, 1.0f));
         const Float32 u = (n.x * 0.5f + 0.5f) * 2.0f;
@@ -369,13 +469,13 @@ TEST(ClusterPagesTest, PacksFullAttributesAndRoundTripsTangentFrameAndUV0)
     const rendercore::ClusterPageHeader& rootHdr = rootPage.header;
 
     rendercore::Meshlet rootMeshlet{};
-    std::memcpy(
+    gp::memory::copyMemory(
         &rootMeshlet,
         rootPage.bytes.data() + rootHdr.clusterTableOffset + rootFixup.localClusterIndex * sizeof(rendercore::Meshlet),
         sizeof(rootMeshlet)
     );
     rendercore::UVScaleBias decodedUvSb{};
-    std::memcpy(
+    gp::memory::copyMemory(
         &decodedUvSb,
         rootPage.bytes.data() + rootHdr.uvScaleBiasTableOffset +
             rootFixup.localClusterIndex * sizeof(rendercore::UVScaleBias),
@@ -390,21 +490,21 @@ TEST(ClusterPagesTest, PacksFullAttributesAndRoundTripsTangentFrameAndUV0)
     {
         const UInt32 srcVert = dag.clusterVertices[dag.clusters[rootClusterIdx].vertexOffset + v];
         rendercore::VertexTangentFrame pageTf{};
-        std::memcpy(
+        gp::memory::copyMemory(
             &pageTf,
             rootPage.bytes.data() + rootHdr.tangentStreamOffset +
                 (rootMeshlet.vertexOffset + v) * sizeof(rendercore::VertexTangentFrame),
             sizeof(pageTf)
         );
         rendercore::VertexUV pageUv{};
-        std::memcpy(
+        gp::memory::copyMemory(
             &pageUv,
             rootPage.bytes.data() + rootHdr.uv0StreamOffset +
                 (rootMeshlet.vertexOffset + v) * sizeof(rendercore::VertexUV),
             sizeof(pageUv)
         );
-        EXPECT_EQ(std::memcmp(&pageTf, &tangentFrames[srcVert], sizeof(pageTf)), 0);
-        EXPECT_EQ(std::memcmp(&pageUv, &uv0[srcVert], sizeof(pageUv)), 0);
+        EXPECT_EQ(gp::memory::compareMemory(&pageTf, &tangentFrames[srcVert], sizeof(pageTf)), 0);
+        EXPECT_EQ(gp::memory::compareMemory(&pageUv, &uv0[srcVert], sizeof(pageUv)), 0);
     }
 }
 

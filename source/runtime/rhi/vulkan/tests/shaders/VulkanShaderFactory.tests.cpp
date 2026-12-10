@@ -6,6 +6,7 @@
 #include "../resources/VulkanResourceTestFakes.hpp"
 #include "containers/arrays/Array.hpp"
 #include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
+#include "containers/strings/CharTraits.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "core/ResourceDeletionQueue.hpp"
 #include "CoreMinimal.hpp"                   // IWYU pragma: keep
@@ -21,7 +22,6 @@
 #include "shaders/VulkanShaderRHI.hpp"
 #include "shaders/VulkanShaderSerialization.hpp"
 #include "VulkanThirdParty.hpp"   // IWYU pragma: keep
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::rhi::vulkan::tests
@@ -231,7 +231,7 @@ TEST_F(VulkanShaderFactoryTest, EntryPointEncodesSpirvSizeAndCrc)
         const gp::USize spirvSize = static_cast<gp::USize>(makeEmptyComputeSpirv().size()) * 4u;
         ASSERT_EQ(spirvSize, 0x8Cu);
         EXPECT_STREQ(created->getEntryPoint(), "main_0000008c_00abcdef");
-        EXPECT_LT(std::strlen(created->getEntryPoint()), VulkanShader::kEntryPointNameCapacity);
+        EXPECT_LT(gp::CharTraits<char>::length(created->getEntryPoint()), VulkanShader::kEntryPointNameCapacity);
     }
     resource::ResourceDeletionQueue::flushPendingDeletes(true);
 }

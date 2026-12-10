@@ -8,7 +8,7 @@
 #include "memory/HardwareConstants.hpp"
 #include "memory/Memory.hpp"
 #include "profiling/Profiler.hpp"
-#include <limits>
+#include "templates/NumericLimits.hpp"
 #include <utility>
 
 namespace gp::memory
@@ -62,7 +62,7 @@ bool StackAllocator::initialize(const gp::USize capacityInBytes, Malloc* backing
     shutdown();
 
     if (capacityInBytes <= sizeof(Header) ||
-        capacityInBytes > static_cast<gp::USize>(std::numeric_limits<gp::UInt32>::max())) [[unlikely]]
+        capacityInBytes > static_cast<gp::USize>(gp::NumericLimits<gp::UInt32>::max())) [[unlikely]]
     {
         return false;
     }
@@ -100,7 +100,7 @@ bool StackAllocator::initialize(void* externalBuffer, const gp::USize capacityIn
     shutdown();
 
     if (externalBuffer == nullptr || capacityInBytes <= sizeof(Header) ||
-        capacityInBytes > static_cast<gp::USize>(std::numeric_limits<gp::UInt32>::max())) [[unlikely]]
+        capacityInBytes > static_cast<gp::USize>(gp::NumericLimits<gp::UInt32>::max())) [[unlikely]]
     {
         return false;
     }

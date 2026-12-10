@@ -7,9 +7,9 @@
 #include "maths/base/Constants.hpp"
 #include "scene/components/TransformComponents.hpp"
 #include "scene/SandboxScene.hpp"
+#include "templates/NumericLimits.hpp"
 #include "world/World.hpp"
 #include <cmath>
-#include <limits>
 
 namespace gp::editor
 {
@@ -134,7 +134,7 @@ struct Ray
     hitPlane(const Ray& ray, const Vec3& center, const Vec3& axis, Vec3& outPoint, gp::Float32& outDistance) noexcept
 {
     const gp::Float32 denominator = Vec3::dot(ray.direction, axis);
-    if (std::fabs(denominator) < 1.0e-4f)
+    if (gp::math::abs(denominator) < 1.0e-4f)
     {
         return false;
     }
@@ -151,7 +151,7 @@ struct Ray
 [[nodiscard]] gp::Int32 pickAxis(const GizmoFrame& frame, const GizmoMode mode, const Ray& ray) noexcept
 {
     gp::Int32 picked = -1;
-    gp::Float32 bestScore = std::numeric_limits<gp::Float32>::max();
+    gp::Float32 bestScore = gp::NumericLimits<gp::Float32>::max();
     for (gp::Int32 axis = 0; axis < 3; ++axis)
     {
         if (mode == GizmoMode::Rotate)
@@ -160,7 +160,7 @@ struct Ray
             Vec3 point{};
             gp::Float32 rayDistance = 0.0f;
             if (hitPlane(ray, frame.center, frame.axes[axis], point, rayDistance) &&
-                std::fabs((point - frame.center).length() - frame.length) < kPickRadius * frame.length &&
+                gp::math::abs((point - frame.center).length() - frame.length) < kPickRadius * frame.length &&
                 rayDistance < bestScore)
             {
                 bestScore = rayDistance;
@@ -379,7 +379,7 @@ gp::UInt32 TransformGizmo::buildDraws(
     {
         // Two unit vectors perpendicular to the axis, for the handles' cross-section.
         const Vec3& a = frame.axes[axis];
-        const Vec3 helper = (std::fabs(a.y) < 0.99f) ? Vec3(0.0f, 1.0f, 0.0f) : Vec3(1.0f, 0.0f, 0.0f);
+        const Vec3 helper = (gp::math::abs(a.y) < 0.99f) ? Vec3(0.0f, 1.0f, 0.0f) : Vec3(1.0f, 0.0f, 0.0f);
         const Vec3 u = Vec3::cross(helper, a).getSafeNormal();
         const Vec3 v = Vec3::cross(a, u);
         const gp::Float32(&color)[4] = (axis == highlighted) ? kHighlightColor : kAxisColors[axis];

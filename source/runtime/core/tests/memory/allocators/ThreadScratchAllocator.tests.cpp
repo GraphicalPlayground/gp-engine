@@ -3,11 +3,13 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "memory/allocators/ThreadScratchAllocator.hpp"
-#include "memory/Memory.hpp"   // IWYU pragma: keep
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
+#include "memory/Memory.hpp"              // IWYU pragma: keep
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
+#include "platforms/base/system/Thread.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::memory::tests
 {
@@ -119,12 +121,13 @@ TEST(ThreadScratchAllocatorTest, MultiThreadedConcurrentScratchIsolationStressTe
     gp::thread::Atomic<bool> startLatch(false);
     gp::thread::Atomic<gp::UInt32> completedWorkers(0u);
 
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 threadIndex = 0u; threadIndex < kThreadCount; ++threadIndex)
     {
-        workers.emplace_back([threadIndex, &readyCount, &startLatch, &completedWorkers]()
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>([threadIndex, &readyCount, &startLatch, &completedWorkers]()
         {
             ASSERT_TRUE(ThreadScratchArena::initializeThreadScratch(128u * 1024u));
             ThreadScratchAllocator workerScratch{};
@@ -132,7 +135,7 @@ TEST(ThreadScratchAllocatorTest, MultiThreadedConcurrentScratchIsolationStressTe
             readyCount.fetchAdd(1u, gp::MemoryOrder::Release);
             while (!startLatch.load(gp::MemoryOrder::Acquire))
             {
-                std::this_thread::yield();
+                gp::platform::Thread::yieldExecution();
             }
 
             for (gp::UInt32 iter = 0u; iter < kIterationsPerThread; ++iter)
@@ -165,18 +168,19 @@ TEST(ThreadScratchAllocatorTest, MultiThreadedConcurrentScratchIsolationStressTe
             EXPECT_EQ(ThreadScratchArena::get().getUsedBytes(), 0u);
             ThreadScratchArena::shutdownThreadScratch();
             completedWorkers.fetchAdd(1u, gp::MemoryOrder::Release);
-        });
+        })
+        );
     }
 
     while (readyCount.load(gp::MemoryOrder::Acquire) < kThreadCount)
     {
-        std::this_thread::yield();
+        gp::platform::Thread::yieldExecution();
     }
     startLatch.store(true, gp::MemoryOrder::Release);
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     EXPECT_EQ(completedWorkers.load(gp::MemoryOrder::Acquire), kThreadCount);

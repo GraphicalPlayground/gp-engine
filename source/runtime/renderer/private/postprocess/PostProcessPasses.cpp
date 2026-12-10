@@ -13,11 +13,11 @@
 #include "deferred/DeferredRendererInternal.hpp"
 #include "execution/RDGHost.hpp"
 #include "maths/vector/Vector4.hpp"
+#include "memory/Memory.hpp"
 #include "resources/RDGResourcePool.hpp"
 #include "resources/RDGResourceResolver.hpp"
 #include "shaders/ComputeShader.hpp"
 #include "shaders/ShaderParameters.hpp"
-#include <cstring>
 
 namespace gp::renderer::deferred
 {
@@ -316,10 +316,12 @@ void DeferredRenderer::addPostProcessPasses(
         passData.historyColor = hasValidTaaHistory ? taaHistoryPrev : sceneColorHDR;
         passData.output = passBuilder.createUAV(sceneColorTAA, makeTexture2DUAVDesc());
         // Use unjittered inverse VP for sky reprojection so a static camera produces exact zero sky velocity.
-        std::memcpy(
+        gp::memory::copyMemory(
             passData.globals.inverseViewProjection, unjitteredInvVP, sizeof(passData.globals.inverseViewProjection)
         );
-        std::memcpy(passData.globals.prevViewProjection, prevUnjitteredVP, sizeof(passData.globals.prevViewProjection));
+        gp::memory::copyMemory(
+            passData.globals.prevViewProjection, prevUnjitteredVP, sizeof(passData.globals.prevViewProjection)
+        );
         passData.globals.params[0] = static_cast<gp::Float32>(width);
         passData.globals.params[1] = static_cast<gp::Float32>(height);
         passData.globals.params[2] = 0.1f;

@@ -496,6 +496,31 @@ constexpr gp::StringView formatTo(
     return outBuffer.view();
 }
 
+/// @brief Formats `args` into a raw, null-terminated `char` array, the `{}`-syntax replacement for `std::snprintf`.
+/// @details Formats into a stack `FixedString` of the same capacity, then copies the characters out. Unlike
+///          `snprintf`, the returned count is the number of characters actually written (never the untruncated
+///          length), so `StringView(outBuffer, count)` is always in bounds.
+/// @tparam N Size of the destination array, null terminator included.
+/// @tparam InArgs Variadic argument types.
+/// @param[out] outBuffer Destination array; always null-terminated on return.
+/// @param[in] fmt Format string view containing `{}` or `{:...}` placeholders.
+/// @param[in] args Arguments to substitute into `fmt`.
+/// @return Number of characters written, excluding the null terminator (`<= N - 1`).
+template <gp::USize N, typename... InArgs>
+requires(N > 1u)
+constexpr gp::USize formatTo(char (&outBuffer)[N], const gp::StringView fmt, const InArgs&... args) noexcept
+{
+    gp::container::BasicFixedString<char, N - 1u> scratch{};
+    const gp::StringView text = formatTo(scratch, fmt, args...);
+    const gp::USize count = text.size();
+    for (gp::USize i = 0u; i < count; ++i)
+    {
+        outBuffer[i] = text[i];
+    }
+    outBuffer[count] = '\0';
+    return count;
+}
+
 /// @brief Formats a complete human-readable log line (`[HH:MM:SS.mmm][T:id][LEVEL][Category] message\n`) into a fixed
 ///        stack buffer for text sinks (`ConsoleSink`, `FileSink`, `DebugOutputSink`).
 /// @tparam N Capacity of the destination `BasicFixedString`.

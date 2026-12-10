@@ -4,6 +4,7 @@
 
 #include "instance/VulkanPhysicalDevice.hpp"
 #include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
+#include "containers/strings/CharTraits.hpp"
 #include "containers/views/StringView.hpp"   // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
@@ -14,7 +15,6 @@
 #include "miscellaneous/CommandLine.hpp"
 #include "VulkanCommon.hpp"
 #include "VulkanThirdParty.hpp"   // IWYU pragma: keep
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::rhi::vulkan::tests
@@ -58,7 +58,7 @@ VulkanPhysicalDeviceInfo makeCandidate(
     info.properties2 = zeroVulkanStruct<VkPhysicalDeviceProperties2>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2);
     info.idProperties = zeroVulkanStruct<VkPhysicalDeviceIDProperties>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES);
 
-    const gp::USize nameLen = std::strlen(name);
+    const gp::USize nameLen = gp::CharTraits<char>::length(name);
     const gp::USize copyLen = (nameLen < VK_MAX_PHYSICAL_DEVICE_NAME_SIZE - 1u)
                                   ? nameLen
                                   : static_cast<gp::USize>(VK_MAX_PHYSICAL_DEVICE_NAME_SIZE - 1u);

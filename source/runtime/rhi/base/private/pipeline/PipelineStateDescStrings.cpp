@@ -7,6 +7,7 @@
 #include "containers/views/StringView.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "maths/base/FloatingPoint.hpp"
 #include "pipeline/BlendStateDesc.hpp"
 #include "pipeline/DepthStencilStateDesc.hpp"
 #include "pipeline/PipelineEnums.hpp"
@@ -146,7 +147,7 @@ void appendBool(gp::String& outStr, const bool value) noexcept
     const char* const end = begin + token.size();
     gp::Float32 parsed = 0.0f;
     const std::from_chars_result res = std::from_chars(begin, end, parsed);
-    if (res.ec != std::errc{} || res.ptr != end || !std::isfinite(parsed))
+    if (res.ec != std::errc{} || res.ptr != end || !gp::math::isFinite(parsed))
     {
         return false;
     }

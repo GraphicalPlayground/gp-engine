@@ -3,12 +3,12 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "concepts/Concepts.hpp"
+#include "containers/arrays/Array.hpp"
+#include "containers/arrays/Vector.hpp"    // IWYU pragma: keep
+#include "containers/strings/String.hpp"   // IWYU pragma: keep
 #include "memory/utils/MemoryOps.hpp"
 #include "templates/TypeCompatibleBytes.hpp"
-#include <array>
 #include <gtest/gtest.h>
-#include <string>
-#include <vector>
 
 namespace gp::concepts::tests
 {
@@ -195,7 +195,7 @@ TEST(ConceptsTest, Fundamental)
     // Array
     EXPECT_TRUE(IsArray<int[10]>);
     EXPECT_TRUE(IsArray<int[]>);
-    EXPECT_FALSE(IsArray<std::vector<int>>);
+    EXPECT_FALSE(IsArray<gp::Vector<int>>);
 }
 
 TEST(ConceptsTest, Memory)
@@ -257,7 +257,7 @@ TEST(ConceptsTest, Memory)
 
     // Raw Pointer
     EXPECT_TRUE(IsRawPointer<int*>);
-    EXPECT_FALSE(IsRawPointer<std::vector<int>>);
+    EXPECT_FALSE(IsRawPointer<gp::Vector<int>>);
 }
 
 TEST(ConceptsTest, CustomRelocatableBypassesMoveAndDestroyInRelocateConstructItems)
@@ -314,7 +314,7 @@ TEST(ConceptsTest, Relationship)
 
     // Convertible To
     EXPECT_TRUE((IsConvertibleTo<int, float>));
-    EXPECT_FALSE((IsConvertibleTo<int, std::string>));
+    EXPECT_FALSE((IsConvertibleTo<int, gp::String>));
 
     // Decayed Same As
     EXPECT_TRUE((IsDecayedSameAs<const int&, int>));
@@ -329,19 +329,19 @@ TEST(ConceptsTest, Relationship)
 TEST(ConceptsTest, Container)
 {
     // Iterable
-    EXPECT_TRUE(IsIterable<std::vector<int>>);
-    EXPECT_TRUE((IsIterable<std::array<int, 5>>));
+    EXPECT_TRUE(IsIterable<gp::Vector<int>>);
+    EXPECT_TRUE((IsIterable<gp::Array<int, 5>>));
     EXPECT_TRUE(IsIterable<int[10]>);
     EXPECT_FALSE(IsIterable<int>);
 
     // Contiguous Range
-    EXPECT_TRUE(IsContiguousRange<std::vector<int>>);
-    EXPECT_TRUE((IsContiguousRange<std::array<int, 5>>));
+    EXPECT_TRUE(IsContiguousRange<gp::Vector<int>>);
+    EXPECT_TRUE((IsContiguousRange<gp::Array<int, 5>>));
     EXPECT_TRUE(IsContiguousRange<int[10]>);
 
     // Sized Range
-    EXPECT_TRUE(IsSizedRange<std::vector<int>>);
-    EXPECT_TRUE((IsSizedRange<std::array<int, 5>>));
+    EXPECT_TRUE(IsSizedRange<gp::Vector<int>>);
+    EXPECT_TRUE((IsSizedRange<gp::Array<int, 5>>));
     EXPECT_TRUE(IsSizedRange<int[10]>);
 }
 
@@ -358,7 +358,7 @@ TEST(ConceptsTest, Functional)
     // Invocable
     EXPECT_TRUE((IsInvocable<decltype(lambda), int>));
     EXPECT_TRUE(IsInvocable<decltype(voidLambda)>);
-    EXPECT_FALSE((IsInvocable<decltype(lambda), std::string>));
+    EXPECT_FALSE((IsInvocable<decltype(lambda), gp::String>));
 
     // Predicate
     EXPECT_TRUE((IsPredicate<decltype(lambda), int>));
@@ -369,15 +369,15 @@ TEST(ConceptsTest, Comparison)
 {
     // Equality Comparable
     EXPECT_TRUE(IsEqualityComparable<int>);
-    EXPECT_TRUE(IsEqualityComparable<std::string>);
+    EXPECT_TRUE(IsEqualityComparable<gp::String>);
 
     // Three Way Comparable
     EXPECT_TRUE(IsThreeWayComparable<int>);
-    EXPECT_TRUE(IsThreeWayComparable<std::string>);
+    EXPECT_TRUE(IsThreeWayComparable<gp::String>);
 
     // Equality Comparable With
     EXPECT_TRUE((IsEqualityComparableWith<int, float>));
-    EXPECT_FALSE((IsEqualityComparableWith<int, std::string>));
+    EXPECT_FALSE((IsEqualityComparableWith<int, gp::String>));
 
     struct NoCompare
     {};
@@ -458,8 +458,8 @@ TEST(ConceptsTest, Construction)
 
     // Constructible With
     EXPECT_TRUE((IsConstructibleWith<int, int>));
-    EXPECT_TRUE((IsConstructibleWith<std::string, const char*>));
-    EXPECT_FALSE((IsConstructibleWith<int, std::string>));
+    EXPECT_TRUE((IsConstructibleWith<gp::String, const char*>));
+    EXPECT_FALSE((IsConstructibleWith<int, gp::String>));
 
     // Destructible
     EXPECT_TRUE(IsDestructible<int>);

@@ -16,7 +16,9 @@
 #include "execution/RDGHost.hpp"
 #include "hotreload/RDGPassRegistry.hpp"
 #include "lighting/LightTree.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
+#include "memory/Memory.hpp"
 #include "pathtracing/PathTracer.hpp"   // IWYU pragma: keep
 #include "pathtracing/PathTracerDenoiser.hpp"
 #include "pipeline/BlendStateDesc.hpp"
@@ -31,7 +33,6 @@
 #include "scene/RenderScene.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
 #include <cmath>
-#include <cstring>
 
 namespace gp::renderer::deferred
 {
@@ -78,7 +79,7 @@ gp::console::AutoConsoleVariable<bool> g_cvarUseSwRaster(
 /// @brief Builds a column-major 2D NDC translation matrix for sub-pixel TAA jitter.
 void makeJitterMatrix(const gp::Float32 ndcOffsetX, const gp::Float32 ndcOffsetY, gp::Float32 (&outMatrix)[16]) noexcept
 {
-    std::memset(outMatrix, 0, sizeof(outMatrix));
+    gp::memory::setMemory(outMatrix, 0, sizeof(outMatrix));
     outMatrix[0] = 1.0f;
     outMatrix[5] = 1.0f;
     outMatrix[10] = 1.0f;
@@ -120,7 +121,7 @@ void resolveShadedView(const RenderFrameInputs& inputs, const GpuScene& gpuScene
     const RenderView& view = inputs.view;
     multiplyColumnMajor(view.clipFromView, view.viewFromWorld, outView.viewProjection);
     invertColumnMajor(outView.viewProjection, outView.inverseViewProjection);
-    std::memcpy(
+    gp::memory::copyMemory(
         outView.prevViewProjection,
         view.hasPrevClipFromWorld ? view.prevClipFromWorld : outView.viewProjection,
         sizeof(outView.prevViewProjection)
@@ -128,11 +129,11 @@ void resolveShadedView(const RenderFrameInputs& inputs, const GpuScene& gpuScene
     outView.hasPrevViewProjection = view.hasPrevClipFromWorld;
     outView.nearPlane = view.nearPlane;
     outView.farPlane = view.farPlane;
-    const gp::Float32 projY = std::fabs(view.clipFromView[5]);
+    const gp::Float32 projY = gp::math::abs(view.clipFromView[5]);
     outView.tanHalfFov = (projY > 1e-4f) ? (1.0f / projY) : 0.57735f;
     outView.deltaTime = view.deltaTime;
     outView.frameIndex = view.frameIndex;
-    std::memcpy(outView.cameraPosition, view.cameraPosition, sizeof(outView.cameraPosition));
+    gp::memory::copyMemory(outView.cameraPosition, view.cameraPosition, sizeof(outView.cameraPosition));
     outView.ambientIntensity = view.ambientIntensity;
     outView.isWireframe = view.isWireframe;
     outView.visualization = view.visualization;
@@ -159,9 +160,9 @@ void resolveShadedView(const RenderFrameInputs& inputs, const GpuScene& gpuScene
         else if (light.type == GpuLightType::Point && outView.lightCount < kMaxSceneLights)
         {
             ShadedPointLight& pointLight = outView.lights[outView.lightCount++];
-            std::memcpy(pointLight.position, light.position, sizeof(pointLight.position));
+            gp::memory::copyMemory(pointLight.position, light.position, sizeof(pointLight.position));
             pointLight.radius = light.range;
-            std::memcpy(pointLight.color, light.color, sizeof(pointLight.color));
+            gp::memory::copyMemory(pointLight.color, light.color, sizeof(pointLight.color));
             pointLight.intensity = 1.0f;   // `GpuLight::color` is already scaled by the intensity.
         }
     }
@@ -203,7 +204,7 @@ void transformPointPerspective(
     const gp::Float32 ry = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
     const gp::Float32 rz = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
     const gp::Float32 rw = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
-    const gp::Float32 invW = (std::fabs(rw) > 1e-6f) ? (1.0f / rw) : 1.0f;
+    const gp::Float32 invW = (gp::math::abs(rw) > 1e-6f) ? (1.0f / rw) : 1.0f;
     outPoint[0] = rx * invW;
     outPoint[1] = ry * invW;
     outPoint[2] = rz * invW;
@@ -326,7 +327,7 @@ void DeferredRenderer::restoreSettings(const gp::ConstVectorView<gp::UInt8> sett
 {
     if (settings.size() == sizeof(m_settings))
     {
-        std::memcpy(&m_settings, settings.data(), sizeof(m_settings));
+        gp::memory::copyMemory(&m_settings, settings.data(), sizeof(m_settings));
     }
 }
 
@@ -404,7 +405,7 @@ bool DeferredRenderer::ensurePipelines() noexcept
         return false;
     }
     if (m_lightingPipeline.isValid() &&
-        std::memcmp(&m_builtShaders, &m_settings.shaders, sizeof(DeferredRendererShaders)) == 0)
+        gp::memory::compareMemory(&m_builtShaders, &m_settings.shaders, sizeof(DeferredRendererShaders)) == 0)
     {
         return true;
     }
@@ -914,8 +915,10 @@ void DeferredRenderer::addFrameSetup(
         {
             if (!renderer.m_hasFrozenCullCamera)
             {
-                std::memcpy(renderer.m_frozenCullViewProj, view->viewProjection, sizeof(renderer.m_frozenCullViewProj));
-                std::memcpy(
+                gp::memory::copyMemory(
+                    renderer.m_frozenCullViewProj, view->viewProjection, sizeof(renderer.m_frozenCullViewProj)
+                );
+                gp::memory::copyMemory(
                     renderer.m_frozenCullCameraPos, view->cameraPosition, sizeof(renderer.m_frozenCullCameraPos)
                 );
                 renderer.m_frozenTanHalfFov = view->tanHalfFov;
@@ -968,7 +971,7 @@ void DeferredRenderer::addFrameSetup(
     gp::Float32(&cascadeSplits)[4] = viewData.cascadeSplits;
     if (shadedView != nullptr)
     {
-        std::memcpy(unjitteredInvVP, shadedView->inverseViewProjection, sizeof(unjitteredInvVP));
+        gp::memory::copyMemory(unjitteredInvVP, shadedView->inverseViewProjection, sizeof(unjitteredInvVP));
         if (useCameraJitter)
         {
             const gp::UInt32 sampleIdx = (shadedView->frameIndex % 16u) + 1u;
@@ -986,17 +989,17 @@ void DeferredRenderer::addFrameSetup(
         }
         else
         {
-            std::memcpy(jitteredVP, shadedView->viewProjection, sizeof(jitteredVP));
-            std::memcpy(invJitteredVP, shadedView->inverseViewProjection, sizeof(invJitteredVP));
+            gp::memory::copyMemory(jitteredVP, shadedView->viewProjection, sizeof(jitteredVP));
+            gp::memory::copyMemory(invJitteredVP, shadedView->inverseViewProjection, sizeof(invJitteredVP));
         }
 
         if (shadedView->hasPrevViewProjection)
         {
-            std::memcpy(prevUnjitteredVP, shadedView->prevViewProjection, sizeof(prevUnjitteredVP));
+            gp::memory::copyMemory(prevUnjitteredVP, shadedView->prevViewProjection, sizeof(prevUnjitteredVP));
         }
         else
         {
-            std::memcpy(prevUnjitteredVP, shadedView->viewProjection, sizeof(prevUnjitteredVP));
+            gp::memory::copyMemory(prevUnjitteredVP, shadedView->viewProjection, sizeof(prevUnjitteredVP));
         }
 
         computeShadowCascades(*shadedView, shadowMapSize, settings.shadowMaxDistance, cascadeVP, cascadeSplits);

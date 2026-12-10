@@ -2,6 +2,7 @@
 // For more information, see https://graphical-playground.com/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "maths/base/FloatingPoint.hpp"
 #include "maths/simd/SimdArg.hpp"
 #include "maths/simd/SimdConcepts.hpp"
 #include "maths/simd/SimdConfig.hpp"
@@ -214,13 +215,13 @@ TEST(SimdFoundationTest, ConstantsMatchIeee754AndTrigIdentities)
     const gp::Float32 qNanF = bitCast<gp::Float32>(constants::kQuietNaNBitsF);
     EXPECT_TRUE(std::isinf(posInfF));
     EXPECT_GT(posInfF, 0.0f);
-    EXPECT_TRUE(std::isnan(qNanF));
+    EXPECT_TRUE(gp::math::isNaN(qNanF));
 
     const gp::Float64 posInfD = bitCast<gp::Float64>(constants::kInfinityBitsD);
     const gp::Float64 qNanD = bitCast<gp::Float64>(constants::kQuietNaNBitsD);
     EXPECT_TRUE(std::isinf(posInfD));
     EXPECT_GT(posInfD, 0.0);
-    EXPECT_TRUE(std::isnan(qNanD));
+    EXPECT_TRUE(gp::math::isNaN(qNanD));
 
     const gp::Float32 negValF = -42.5f;
     const gp::Float32 absValF = bitCast<gp::Float32>(bitCast<gp::UInt32>(negValF) & constants::kAbsMaskF);
