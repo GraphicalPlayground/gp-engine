@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "hardware/GenericHardwareInfo.hpp"
+#include "templates/Optional.hpp"
 
 namespace gp::hal::generic
 {
@@ -27,19 +28,19 @@ namespace gp::hal::generic
     return m_osInfo;
 }
 
-[[nodiscard]] std::optional<MemoryInfo> HardwareInfo::getMemoryStatus() const noexcept
+[[nodiscard]] gp::Optional<MemoryInfo> HardwareInfo::getMemoryStatus() const noexcept
 {
-    return std::nullopt;
+    return gp::nullopt;
 }
 
-[[nodiscard]] std::optional<DiskInfo> HardwareInfo::getDiskStatus(const char* /* path */) const noexcept
+[[nodiscard]] gp::Optional<DiskInfo> HardwareInfo::getDiskStatus(const char* /* path */) const noexcept
 {
-    return std::nullopt;
+    return gp::nullopt;
 }
 
-[[nodiscard]] std::optional<PowerStateInfo> HardwareInfo::getPowerState() const noexcept
+[[nodiscard]] gp::Optional<PowerStateInfo> HardwareInfo::getPowerState() const noexcept
 {
-    return std::nullopt;
+    return gp::nullopt;
 }
 
 }   // namespace gp::hal::generic

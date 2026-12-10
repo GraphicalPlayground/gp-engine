@@ -17,9 +17,9 @@ TEST(GenericHardwareInfoTest, DefaultQueries)
     (void)hwInfo.getGPUInfo();
     (void)hwInfo.getOSInfo();
 
-    EXPECT_FALSE(hwInfo.getMemoryStatus().has_value());
-    EXPECT_FALSE(hwInfo.getDiskStatus("C:/").has_value());
-    EXPECT_FALSE(hwInfo.getPowerState().has_value());
+    EXPECT_FALSE(hwInfo.getMemoryStatus().hasValue());
+    EXPECT_FALSE(hwInfo.getDiskStatus("C:/").hasValue());
+    EXPECT_FALSE(hwInfo.getPowerState().hasValue());
 }
 
 }   // namespace gp::hal::generic::tests
