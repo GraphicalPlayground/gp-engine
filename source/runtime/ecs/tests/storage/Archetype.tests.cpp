@@ -5,10 +5,10 @@
 #include "storage/Archetype.hpp"
 #include "component/ComponentRegistry.hpp"
 #include "component/ComponentSet.hpp"
+#include "containers/arrays/Vector.hpp"
 #include "storage/Chunk.hpp"
 #include "storage/ChunkAllocator.hpp"
 #include <gtest/gtest.h>
-#include <vector>
 
 namespace gp::ecs::tests
 {
@@ -58,7 +58,7 @@ protected:
         m_largeBlob = m_registry.registerComponent<LargeBlob>();
     }
 
-    ComponentSet makeSignature(const std::vector<ComponentId>& ids) const
+    ComponentSet makeSignature(const gp::Vector<ComponentId>& ids) const
     {
         ComponentSet signature;
         for (const ComponentId id: ids)
@@ -129,7 +129,7 @@ TEST_F(ArchetypeTest, CapacityMatchesHandComputedLayout)
 
 TEST_F(ArchetypeTest, CapacityIsMaximalAndAlignedForEverySignature)
 {
-    const std::vector<std::vector<ComponentId>> signatures = {
+    const gp::Vector<gp::Vector<ComponentId>> signatures = {
         {},
         { m_health },
         { m_position, m_health },
@@ -138,7 +138,7 @@ TEST_F(ArchetypeTest, CapacityIsMaximalAndAlignedForEverySignature)
         { m_largeBlob, m_health, m_velocity },
     };
 
-    for (const std::vector<ComponentId>& ids: signatures)
+    for (const gp::Vector<ComponentId>& ids: signatures)
     {
         const Archetype archetype(0u, makeSignature(ids), m_registry, m_allocator);
         expectValidLayout(archetype);
@@ -187,8 +187,8 @@ TEST_F(ArchetypeTest, SwapRemoveKeepsEntityRowMappingConsistent)
     const UInt32 positionColumn = archetype.findColumn(m_position);
 
     // Reference model: where the caller (the future EntityRegistry) believes each entity lives.
-    std::vector<ChunkRow> locations(kEntityCount);
-    std::vector<bool> isAlive(kEntityCount, true);
+    gp::Vector<ChunkRow> locations(kEntityCount);
+    gp::Vector<bool> isAlive(kEntityCount, true);
     for (UInt32 i = 0u; i < kEntityCount; ++i)
     {
         locations[i] = archetype.addRow(makeEntity(i), 1u);

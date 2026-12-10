@@ -3,11 +3,11 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "world/EntityCommandBuffer.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "query/Query.hpp"
 #include "threading/jobs/JobSystem.hpp"
 #include "world/World.hpp"
 #include <gtest/gtest.h>
-#include <vector>
 
 namespace gp::ecs::tests
 {
@@ -34,7 +34,7 @@ constexpr UInt32 kEntityCount = 4096u;
 /// @brief Data shared by every `ParallelFor` batch.
 struct RecordContext
 {
-    const std::vector<Entity>* entities{ nullptr };
+    const gp::Vector<Entity>* entities{ nullptr };
     EntityCommandBuffer* buffer{ nullptr };
 };
 
@@ -64,15 +64,15 @@ void recordBatch(const UInt32 start, const UInt32 count, void* const rawData, co
 
 /// @brief Fills a world, records the commands from jobs, plays them back, and returns the spawned positions in
 ///        storage order.
-std::vector<Float32> runScenario(gp::thread::JobSystem& jobSystem)
+gp::Vector<Float32> runScenario(gp::thread::JobSystem& jobSystem)
 {
     World world;
-    std::vector<Entity> entities;
+    gp::Vector<Entity> entities;
     for (UInt32 i = 0u; i < kEntityCount; ++i)
     {
         const Entity entity = world.create();
         world.add(entity, Velocity{ -1.0f });
-        entities.push_back(entity);
+        entities.pushBack(entity);
     }
 
     EntityCommandBuffer buffer;
@@ -95,14 +95,14 @@ std::vector<Float32> runScenario(gp::thread::JobSystem& jobSystem)
         }
     }
 
-    std::vector<Float32> spawned;
+    gp::Vector<Float32> spawned;
     Query query = world.query<With<Position>>();
     query.forEachChunk(
         [&spawned](ChunkView& chunk) -> void
     {
         for (const Position& position: chunk.read<Position>())
         {
-            spawned.push_back(position.x);
+            spawned.pushBack(position.x);
         }
     }
     );
@@ -120,8 +120,8 @@ TEST(EntityCommandBufferTest, RecordingFromParallelForJobsIsDeterministic)
     desc.largeFiberCount = 8u;
     ASSERT_EQ(jobSystem.initialize(desc), gp::thread::JobSystemResult::Success);
 
-    const std::vector<Float32> first = runScenario(jobSystem);
-    const std::vector<Float32> second = runScenario(jobSystem);
+    const gp::Vector<Float32> first = runScenario(jobSystem);
+    const gp::Vector<Float32> second = runScenario(jobSystem);
 
     // Spawns are applied in sort-key order, whichever worker recorded them.
     ASSERT_EQ(first.size(), kEntityCount / 5u + 1u);

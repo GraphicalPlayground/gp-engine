@@ -2,10 +2,10 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "containers/arrays/Vector.hpp"
 #include "query/Query.hpp"
 #include "world/World.hpp"
 #include <gtest/gtest.h>
-#include <vector>
 
 namespace gp::ecs::tests
 {
@@ -48,13 +48,13 @@ UInt32 syncChangedTransforms(Query& query, ChangeVersion& inOutLastSeen, const W
 TEST(ChangeVersionTest, UntouchedChunksAreSkipped)
 {
     World world;
-    std::vector<Entity> entities;
+    gp::Vector<Entity> entities;
     for (UInt32 i = 0u; i < 3000u; ++i)
     {
         const Entity entity = world.create();
         world.add(entity, Transform{ static_cast<Float32>(i) });
         world.add(entity, Tint{});
-        entities.push_back(entity);
+        entities.pushBack(entity);
     }
 
     Query query = world.query<Changed<Transform>>();
