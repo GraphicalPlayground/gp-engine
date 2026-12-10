@@ -8,6 +8,7 @@
 #include "commands/CommandListImmediate.hpp"
 #include "console/ConsoleEnums.hpp"
 #include "console/IConsoleManager.hpp"
+#include "containers/strings/String.hpp"
 #include "core/ResourceDeletionQueue.hpp"
 #include "debug/RDGGraphSnapshot.hpp"
 #include "device/DynamicRHI.hpp"
@@ -23,7 +24,6 @@
 #include "validation/ValidationRHI.hpp"
 #include "validation/ValidationTypes.hpp"
 #include <gtest/gtest.h>
-#include <string>
 
 namespace gp::rdg::tests
 {
@@ -37,9 +37,9 @@ struct EmptyPassData
 /// @brief Structural JSON check: balanced containers outside strings, valid escapes, no trailing commas.
 /// @param[in] text JSON text.
 /// @return True if the structure is well formed.
-[[nodiscard]] bool isStructurallyValidJson(const std::string& text) noexcept
+[[nodiscard]] bool isStructurallyValidJson(const gp::String& text) noexcept
 {
-    std::string stack{};
+    gp::String stack{};
     bool isInString = false;
     char previous = '\0';
     for (gp::USize index = 0u; index < text.size(); ++index)
@@ -76,25 +76,25 @@ struct EmptyPassData
         }
         else if (ch == '{' || ch == '[')
         {
-            stack.push_back(ch);
+            stack.pushBack(ch);
         }
         else if (ch == '}' || ch == ']')
         {
-            if (stack.empty() || stack.back() != (ch == '}' ? '{' : '[') || previous == ',')
+            if (stack.isEmpty() || stack.back() != (ch == '}' ? '{' : '[') || previous == ',')
             {
                 return false;
             }
-            stack.pop_back();
+            stack.popBack();
         }
         previous = ch;
     }
-    return stack.empty() && !isInString;
+    return stack.isEmpty() && !isInString;
 }
 
-[[nodiscard]] gp::UInt32 countOccurrences(const std::string& text, const std::string& token) noexcept
+[[nodiscard]] gp::UInt32 countOccurrences(const gp::String& text, const gp::String& token) noexcept
 {
     gp::UInt32 count = 0u;
-    for (gp::USize pos = text.find(token); pos != std::string::npos; pos = text.find(token, pos + token.size()))
+    for (gp::USize pos = text.find(token); pos != gp::String::npos; pos = text.find(token, pos + token.size()))
     {
         ++count;
     }
@@ -175,8 +175,8 @@ TEST_F(RDGDebugDumperTest, DumpsStyledDotValidTimelineAndLifetimesAndTagsPassesW
     RDGPooledTextureHandle extracted{};
     m_builder.queueTextureExtraction(history, &extracted);
 
-    std::string sceneBreadcrumb{};
-    std::string* const sceneBreadcrumbOut = &sceneBreadcrumb;
+    gp::String sceneBreadcrumb{};
+    gp::String* const sceneBreadcrumbOut = &sceneBreadcrumb;
     static_cast<void>(m_builder.addPass<EmptyPassData>(
         "Scene",
         RDGPassFlags::Raster,
@@ -230,34 +230,34 @@ TEST_F(RDGDebugDumperTest, DumpsStyledDotValidTimelineAndLifetimesAndTagsPassesW
 
     gp::String dot{};
     RDGDebugDumper::writeGraphViz(m_builder, dot);
-    const std::string dotText(dot.data(), dot.size());
+    const gp::String dotText(dot.data(), dot.size());
     EXPECT_EQ(dotText.rfind("digraph RDG {", 0u), 0u);
     EXPECT_EQ(dotText.back(), '\n');
     EXPECT_EQ(countOccurrences(dotText, "{"), countOccurrences(dotText, "}"));
-    EXPECT_NE(dotText.find("label=\"Scene\\n#"), std::string::npos);
+    EXPECT_NE(dotText.find("label=\"Scene\\n#"), gp::String::npos);
     EXPECT_EQ(countOccurrences(dotText, "class=\"live\""), 1u);
     EXPECT_EQ(countOccurrences(dotText, "class=\"async\""), 1u);
     EXPECT_EQ(countOccurrences(dotText, "class=\"culled\""), 1u);
-    EXPECT_NE(dotText.find("label=\"DeadWork\\n(culled)\""), std::string::npos);
-    EXPECT_NE(dotText.find("label=\"History\", peripheries=2"), std::string::npos) << "Extracted resource style.";
-    EXPECT_NE(dotText.find("p0 -> t"), std::string::npos) << "Write edge pass -> resource.";
+    EXPECT_NE(dotText.find("label=\"DeadWork\\n(culled)\""), gp::String::npos);
+    EXPECT_NE(dotText.find("label=\"History\", peripheries=2"), gp::String::npos) << "Extracted resource style.";
+    EXPECT_NE(dotText.find("p0 -> t"), gp::String::npos) << "Write edge pass -> resource.";
 
     gp::String json{};
     RDGDebugDumper::writeTimelineJson(m_builder, json);
-    const std::string jsonText(json.data(), json.size());
+    const gp::String jsonText(json.data(), json.size());
     EXPECT_TRUE(isStructurallyValidJson(jsonText)) << jsonText;
     EXPECT_EQ(countOccurrences(jsonText, "\"ph\":\"X\""), 2u) << "Culled passes are not on the timeline.";
     EXPECT_NE(
         jsonText.find("\"name\":\"SimulateParticles\",\"cat\":\"RDG\",\"ph\":\"X\",\"pid\":0,\"tid\":1"),
-        std::string::npos
+        gp::String::npos
     );
 
     gp::String table{};
     RDGDebugDumper::writeLifetimeTable(m_builder, table);
-    const std::string tableText(table.data(), table.size());
-    EXPECT_NE(tableText.find("History"), std::string::npos);
-    EXPECT_NE(tableText.find("extracted"), std::string::npos);
-    EXPECT_EQ(tableText.find("Unused"), std::string::npos) << "Resources only touched by culled passes have no span.";
+    const gp::String tableText(table.data(), table.size());
+    EXPECT_NE(tableText.find("History"), gp::String::npos);
+    EXPECT_NE(tableText.find("extracted"), gp::String::npos);
+    EXPECT_EQ(tableText.find("Unused"), gp::String::npos) << "Resources only touched by culled passes have no span.";
 
 #if GP_WITH_RHI_BREADCRUMBS
     EXPECT_EQ(sceneBreadcrumb, "Scene") << "Each pass records inside a breadcrumb named after it.";
