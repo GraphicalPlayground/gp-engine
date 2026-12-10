@@ -999,6 +999,12 @@ void EditorUI::drawScenePanel(
                     "DAG Clusters: %u (HW %u / SW %u)", dag.traverse.clustersSelected, dag.hwClusters, dag.swClusters
                 );
                 ImGui::TextDisabled("DAG Visible Tris: %u", dag.traverse.visibleTriangles);
+                ImGui::TextDisabled(
+                    "DAG Page Requests: %u  dedup %u  overflow %u",
+                    dag.traverse.pageRequests,
+                    dag.traverse.pageDedupHits,
+                    dag.traverse.pageRingOverflows
+                );
                 gp::imgui::popThemeFont();
             }
         }
