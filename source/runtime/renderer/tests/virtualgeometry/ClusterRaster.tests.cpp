@@ -8,11 +8,13 @@
 #include "commands/CommandTypes.hpp"
 #include "console/IConsoleManager.hpp"
 #include "console/IConsoleVariable.hpp"
+#include "containers/arrays/Vector.hpp"
 #include "core/ClearValueBinding.hpp"
 #include "core/ResourceEnums.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
 #include "geometry/Meshlet.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/BlendStateDesc.hpp"
 #include "pipeline/DepthStencilStateDesc.hpp"
 #include "pipeline/GraphicsPipelineState.hpp"   // IWYU pragma: keep
@@ -31,9 +33,7 @@
 #include "views/ShaderResourceView.hpp"   // IWYU pragma: keep
 #include "views/ViewDesc.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"
-#include <cstring>
 #include <gtest/gtest.h>
-#include <vector>
 
 namespace gp::renderer::tests
 {
@@ -65,11 +65,11 @@ namespace
     {
         if (data != nullptr)
         {
-            std::memcpy(mapped, data, byteSize);
+            gp::memory::copyMemory(mapped, data, byteSize);
         }
         else
         {
-            std::memset(mapped, 0, byteSize);
+            gp::memory::setMemory(mapped, 0, byteSize);
         }
         cmdList.unlockBuffer(buffer.get());
     }
@@ -83,7 +83,7 @@ void makeParityViewProj(gp::Float32 (&outVP)[16]) noexcept
 {
     constexpr gp::Float32 kNear = 0.1f;
     constexpr gp::Float32 kFar = 100.0f;
-    std::memset(outVP, 0, sizeof(outVP));
+    gp::memory::setMemory(outVP, 0, sizeof(outVP));
     outVP[0] = 1.0f;
     outVP[5] = 1.0f;
     outVP[10] = kNear / (kFar - kNear);
@@ -92,11 +92,11 @@ void makeParityViewProj(gp::Float32 (&outVP)[16]) noexcept
 }
 
 /// @brief Reads back a 2D `R8G8B8A8_UNorm` texture into a tight RGBA8 vector.
-[[nodiscard]] std::vector<gp::UInt8> readbackRgba8(rhi::resource::Texture* const tex, const gp::UInt32 extent)
+[[nodiscard]] gp::Vector<gp::UInt8> readbackRgba8(rhi::resource::Texture* const tex, const gp::UInt32 extent)
 {
     rhi::DynamicRHI* const rhi = rhi::getDynamicRHI();
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
-    std::vector<gp::UInt8> pixels(static_cast<gp::USize>(extent) * extent * 4u, 0u);
+    gp::Vector<gp::UInt8> pixels(static_cast<gp::USize>(extent) * extent * 4u, 0u);
     rhi::resource::TextureLockArgs lockArgs{};
     lockArgs.texture = tex;
     lockArgs.mipIndex = 0u;
@@ -107,7 +107,7 @@ void makeParityViewProj(gp::Float32 (&outVP)[16]) noexcept
         const gp::UInt32 rowBytes = extent * 4u;
         for (gp::UInt32 y = 0u; y < extent; ++y)
         {
-            std::memcpy(
+            gp::memory::copyMemory(
                 pixels.data() + static_cast<gp::USize>(y) * rowBytes,
                 static_cast<const gp::UInt8*>(locked.data) + static_cast<gp::USize>(y) * locked.stride,
                 rowBytes
@@ -514,8 +514,8 @@ TEST(ClusterRasterTest, VertexPullingAndMeshShaderRenderPixelIdenticallyOnVulkan
     cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(toCopySrc, 2u));
     cmdList.blockUntilGPUIdle(true);
 
-    const std::vector<gp::UInt8> pixelsVs = readbackRgba8(colorVs.get(), kExtent);
-    const std::vector<gp::UInt8> pixelsMs = readbackRgba8(colorMs.get(), kExtent);
+    const gp::Vector<gp::UInt8> pixelsVs = readbackRgba8(colorVs.get(), kExtent);
+    const gp::Vector<gp::UInt8> pixelsMs = readbackRgba8(colorMs.get(), kExtent);
 
     gp::UInt32 litPixels = 0u;
     gp::UInt32 mismatchedPixels = 0u;

@@ -7,12 +7,15 @@
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
+#include "containers/arrays/Vector.hpp"
 #include "core/ResourceEnums.hpp"
 #include "culling/HzbPyramid.hpp"
 #include "deferred/DeferredRenderer.hpp"
 #include "device/DynamicRHI.hpp"
 #include "execution/RDGHost.hpp"
 #include "geometry/Meshlet.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/ComputePipelineState.hpp"
 #include "pipeline/SamplerState.hpp"   // IWYU pragma: keep
 #include "resources/Buffer.hpp"
@@ -28,9 +31,7 @@
 #include "views/ViewDesc.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"
 #include <cmath>
-#include <cstring>
 #include <gtest/gtest.h>
-#include <vector>
 
 namespace gp::renderer::tests
 {
@@ -76,7 +77,7 @@ void makeReverseZViewProj(const gp::Float32 camX, gp::Float32 (&outVP)[16]) noex
 {
     constexpr gp::Float32 kNear = 0.1f;
     constexpr gp::Float32 kFar = 100.0f;
-    std::memset(outVP, 0, sizeof(outVP));
+    gp::memory::setMemory(outVP, 0, sizeof(outVP));
     outVP[0] = 1.0f;
     outVP[5] = 1.0f;
     outVP[10] = kNear / (kFar - kNear);
@@ -105,7 +106,7 @@ void extractReverseZFrustumPlanes(const gp::Float32 (&vp)[16], gp::Float32 (&out
 
     for (gp::UInt32 p = 0u; p < 6u; ++p)
     {
-        const gp::Float32 len = std::sqrt(
+        const gp::Float32 len = gp::math::sqrt(
             outPlanes[p][0] * outPlanes[p][0] + outPlanes[p][1] * outPlanes[p][1] + outPlanes[p][2] * outPlanes[p][2]
         );
         if (len > 1e-6f)
@@ -196,11 +197,11 @@ void extractReverseZFrustumPlanes(const gp::Float32 (&vp)[16], gp::Float32 (&out
     {
         if (initialData != nullptr)
         {
-            std::memcpy(mapped, initialData, byteSize);
+            gp::memory::copyMemory(mapped, initialData, byteSize);
         }
         else
         {
-            std::memset(mapped, 0, byteSize);
+            gp::memory::setMemory(mapped, 0, byteSize);
         }
         cmdList.unlockBuffer(buffer.get());
     }
@@ -225,7 +226,7 @@ void extractReverseZFrustumPlanes(const gp::Float32 (&vp)[16], gp::Float32 (&out
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
     const gp::UInt32 mipCount = computeHzbMipCount(extent, extent);
 
-    std::vector<gp::Float32> depthData(static_cast<gp::USize>(extent) * extent, 0.0f);
+    gp::Vector<gp::Float32> depthData(static_cast<gp::USize>(extent) * extent, 0.0f);
     for (gp::UInt32 y = 0u; y < extent; ++y)
     {
         for (gp::UInt32 x = 0u; x < extent; ++x)
@@ -421,16 +422,16 @@ struct ClusterCullGpuHarness
         gp::UInt32 pass2DisoccludedClusters{ 0u };
         ClusterCullStats pass1Stats{};
         ClusterCullStats finalStats{};
-        std::vector<VisibleCluster> visibleClusters{};
-        std::vector<rhi::command::DrawIndirectParameters> indirectArgs{};
+        gp::Vector<VisibleCluster> visibleClusters{};
+        gp::Vector<rhi::command::DrawIndirectParameters> indirectArgs{};
     };
 
     [[nodiscard]] bool runTwoLevel(
-        const std::vector<gp::Float32>& instanceBoundsXYZW,
-        const std::vector<GpuSceneInstanceData>& instanceData,
-        const std::vector<rendercore::PackedTransform3x4>& transforms,
-        const std::vector<rendercore::Meshlet>& meshlets,
-        const std::vector<rendercore::MeshletBounds>& meshletBounds,
+        const gp::Vector<gp::Float32>& instanceBoundsXYZW,
+        const gp::Vector<GpuSceneInstanceData>& instanceData,
+        const gp::Vector<rendercore::PackedTransform3x4>& transforms,
+        const gp::Vector<rendercore::Meshlet>& meshlets,
+        const gp::Vector<rendercore::MeshletBounds>& meshletBounds,
         const gp::Float32 prevCamX,
         const gp::Float32 currCamX,
         const gp::UInt32 prevOccluderRightCol,
@@ -670,7 +671,7 @@ struct ClusterCullGpuHarness
         // 1. InstanceCull Pass 1.
         {
             TestInstanceCullGlobals g{};
-            std::memcpy(g.hzbViewProj, prevVP, sizeof(prevVP));
+            gp::memory::copyMemory(g.hzbViewProj, prevVP, sizeof(prevVP));
             extractReverseZFrustumPlanes(currVP, g.frustumPlanes);
             g.cullParams[0] = static_cast<gp::Float32>(instanceCount);
             g.cullParams[1] = 1.0f;
@@ -706,8 +707,8 @@ struct ClusterCullGpuHarness
         // 2. ClusterCull Pass 1.
         {
             ClusterCullParams g{};
-            std::memcpy(g.viewProj, currVP, sizeof(currVP));
-            std::memcpy(g.hzbViewProj, prevVP, sizeof(prevVP));
+            gp::memory::copyMemory(g.viewProj, currVP, sizeof(currVP));
+            gp::memory::copyMemory(g.hzbViewProj, prevVP, sizeof(prevVP));
             extractReverseZFrustumPlanes(currVP, g.frustumPlanes);
             g.cameraPosition[0] = currCamX;
             g.viewportSize[0] = static_cast<gp::Float32>(kViewportWidth);
@@ -804,7 +805,7 @@ struct ClusterCullGpuHarness
             // 3. InstanceCull Pass 2 against currHzb.
             {
                 TestInstanceCullGlobals g{};
-                std::memcpy(g.hzbViewProj, currVP, sizeof(currVP));
+                gp::memory::copyMemory(g.hzbViewProj, currVP, sizeof(currVP));
                 extractReverseZFrustumPlanes(currVP, g.frustumPlanes);
                 g.cullParams[0] = static_cast<gp::Float32>(instanceCount);
                 g.cullParams[1] = 1.0f;
@@ -850,8 +851,8 @@ struct ClusterCullGpuHarness
             // 4. ClusterCull Pass 2 against currHzb.
             {
                 ClusterCullParams g{};
-                std::memcpy(g.viewProj, currVP, sizeof(currVP));
-                std::memcpy(g.hzbViewProj, currVP, sizeof(currVP));
+                gp::memory::copyMemory(g.viewProj, currVP, sizeof(currVP));
+                gp::memory::copyMemory(g.hzbViewProj, currVP, sizeof(currVP));
                 extractReverseZFrustumPlanes(currVP, g.frustumPlanes);
                 g.cameraPosition[0] = currCamX;
                 g.viewportSize[0] = static_cast<gp::Float32>(kViewportWidth);
@@ -931,7 +932,7 @@ struct ClusterCullGpuHarness
                 ));
                 ptr != nullptr)
             {
-                std::memcpy(outResult.visibleClusters.data(), ptr, readCount * sizeof(VisibleCluster));
+                gp::memory::copyMemory(outResult.visibleClusters.data(), ptr, readCount * sizeof(VisibleCluster));
                 cmdList.unlockBuffer(visClustersBuf.get());
             }
 
@@ -945,7 +946,7 @@ struct ClusterCullGpuHarness
                     ));
                 ptr != nullptr)
             {
-                std::memcpy(
+                gp::memory::copyMemory(
                     outResult.indirectArgs.data(), ptr, readCount * sizeof(rhi::command::DrawIndirectParameters)
                 );
                 cmdList.unlockBuffer(clusterArgsBuf.get());
@@ -1038,8 +1039,8 @@ TEST(ClusterCullTest, ZeroMissingTrianglesOnMultiMeshAllVisibleScene)
     // Build 3 distinct meshes (4, 6, and 10 meshlets) instantiated twice each (6 instances, 40 clusters total).
     const gp::UInt32 meshletCountsPerMesh[3] = { 4u, 6u, 10u };
     gp::UInt32 meshFirstMeshlet[3]{};
-    std::vector<rendercore::Meshlet> meshlets{};
-    std::vector<rendercore::MeshletBounds> meshletBounds{};
+    gp::Vector<rendercore::Meshlet> meshlets{};
+    gp::Vector<rendercore::MeshletBounds> meshletBounds{};
 
     for (gp::UInt32 meshIdx = 0u; meshIdx < 3u; ++meshIdx)
     {
@@ -1047,17 +1048,17 @@ TEST(ClusterCullTest, ZeroMissingTrianglesOnMultiMeshAllVisibleScene)
         for (gp::UInt32 m = 0u; m < meshletCountsPerMesh[meshIdx]; ++m)
         {
             const gp::UInt8 triCount = static_cast<gp::UInt8>(24u + ((meshIdx * 17u + m * 11u) % 100u));
-            meshlets.push_back(makeMeshlet(triCount, meshIdx));
+            meshlets.pushBack(makeMeshlet(triCount, meshIdx));
             // Local center offset slightly; cone faces +Z (toward camera at z = 0 looking along -Z).
             const gp::Float32 lx = -0.6f + 0.15f * static_cast<gp::Float32>(m);
             const gp::Float32 ly = -0.3f + 0.1f * static_cast<gp::Float32>(meshIdx);
-            meshletBounds.push_back(makeMeshletBounds(lx, ly, 0.0f, 0.45f, 0.0f, 0.0f, 1.0f, 0.25f));
+            meshletBounds.pushBack(makeMeshletBounds(lx, ly, 0.0f, 0.45f, 0.0f, 0.0f, 1.0f, 0.25f));
         }
     }
 
-    std::vector<gp::Float32> instanceBounds{};
-    std::vector<GpuSceneInstanceData> instanceData{};
-    std::vector<rendercore::PackedTransform3x4> transforms{};
+    gp::Vector<gp::Float32> instanceBounds{};
+    gp::Vector<GpuSceneInstanceData> instanceData{};
+    gp::Vector<rendercore::PackedTransform3x4> transforms{};
     gp::UInt32 expectedTotalClusters = 0u;
     gp::UInt32 expectedTotalTriangles = 0u;
 
@@ -1067,18 +1068,18 @@ TEST(ClusterCullTest, ZeroMissingTrianglesOnMultiMeshAllVisibleScene)
         const gp::Float32 tx = -2.5f + 1.0f * static_cast<gp::Float32>(inst);
         const gp::Float32 tz = -12.0f - 2.0f * static_cast<gp::Float32>(inst % 2u);
 
-        instanceBounds.push_back(tx);
-        instanceBounds.push_back(0.0f);
-        instanceBounds.push_back(tz);
-        instanceBounds.push_back(2.5f);
+        instanceBounds.pushBack(tx);
+        instanceBounds.pushBack(0.0f);
+        instanceBounds.pushBack(tz);
+        instanceBounds.pushBack(2.5f);
 
         GpuSceneInstanceData d{};
         d.indexCount = 300u;
         d.materialIndex = 10u + meshIdx;
         d.meshletRange[0] = meshFirstMeshlet[meshIdx];
         d.meshletRange[1] = meshletCountsPerMesh[meshIdx];
-        instanceData.push_back(d);
-        transforms.push_back(makeTranslationTransform(tx, 0.0f, tz));
+        instanceData.pushBack(d);
+        transforms.pushBack(makeTranslationTransform(tx, 0.0f, tz));
 
         expectedTotalClusters += meshletCountsPerMesh[meshIdx];
         for (gp::UInt32 m = 0u; m < meshletCountsPerMesh[meshIdx]; ++m)
@@ -1146,54 +1147,54 @@ TEST(ClusterCullTest, MultiMeshSceneRejectsFrustumBackfaceSubpixelAndPreservesDo
     ClusterCullGpuHarness harness{};
     ASSERT_TRUE(harness.init());
 
-    std::vector<rendercore::Meshlet> meshlets{};
-    std::vector<rendercore::MeshletBounds> meshletBounds{};
+    gp::Vector<rendercore::Meshlet> meshlets{};
+    gp::Vector<rendercore::MeshletBounds> meshletBounds{};
 
     // Mesh 0 (9 clusters, placed at z = -10):
     //   [0, 1] Front-facing visible clusters (50, 60 tris) -> VISIBLE.
-    meshlets.push_back(makeMeshlet(50u, 0u));
-    meshletBounds.push_back(makeMeshletBounds(-1.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 1.0f, 0.2f));
-    meshlets.push_back(makeMeshlet(60u, 0u));
-    meshletBounds.push_back(makeMeshletBounds(1.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 1.0f, 0.2f));
+    meshlets.pushBack(makeMeshlet(50u, 0u));
+    meshletBounds.pushBack(makeMeshletBounds(-1.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 1.0f, 0.2f));
+    meshlets.pushBack(makeMeshlet(60u, 0u));
+    meshletBounds.pushBack(makeMeshletBounds(1.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 1.0f, 0.2f));
 
     //   [2, 3] Outside frustum (x = +/-30 at z = -10, frustum half-width is 10) -> FRUSTUM CULLED.
-    meshlets.push_back(makeMeshlet(40u, 0u));
-    meshletBounds.push_back(makeMeshletBounds(-30.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 1.0f, 0.2f));
-    meshlets.push_back(makeMeshlet(40u, 0u));
-    meshletBounds.push_back(makeMeshletBounds(30.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 1.0f, 0.2f));
+    meshlets.pushBack(makeMeshlet(40u, 0u));
+    meshletBounds.pushBack(makeMeshletBounds(-30.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 1.0f, 0.2f));
+    meshlets.pushBack(makeMeshlet(40u, 0u));
+    meshletBounds.pushBack(makeMeshletBounds(30.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 1.0f, 0.2f));
 
     //   [4, 5] Backfacing normal cones (coneAxis = (0, 0, -1), pointing away from camera at origin) -> CONE CULLED.
-    meshlets.push_back(makeMeshlet(35u, 0u));
-    meshletBounds.push_back(makeMeshletBounds(0.0f, 1.0f, 0.0f, 0.4f, 0.0f, 0.0f, -1.0f, 0.2f));
-    meshlets.push_back(makeMeshlet(35u, 0u));
-    meshletBounds.push_back(makeMeshletBounds(0.0f, -1.0f, 0.0f, 0.4f, 0.0f, 0.0f, -1.0f, 0.2f));
+    meshlets.pushBack(makeMeshlet(35u, 0u));
+    meshletBounds.pushBack(makeMeshletBounds(0.0f, 1.0f, 0.0f, 0.4f, 0.0f, 0.0f, -1.0f, 0.2f));
+    meshlets.pushBack(makeMeshlet(35u, 0u));
+    meshletBounds.pushBack(makeMeshletBounds(0.0f, -1.0f, 0.0f, 0.4f, 0.0f, 0.0f, -1.0f, 0.2f));
 
     //   [6] Backfacing cone BUT marked `DoubleSided` (77 tris) -> MUST SURVIVE!
-    meshlets.push_back(
+    meshlets.pushBack(
         makeMeshlet(77u, 0u, rendercore::MeshletFlags::LeafCluster | rendercore::MeshletFlags::DoubleSided)
     );
-    meshletBounds.push_back(makeMeshletBounds(0.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, -1.0f, 0.2f));
+    meshletBounds.pushBack(makeMeshletBounds(0.0f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, -1.0f, 0.2f));
 
     //   [7, 8] Tiny subpixel clusters placed strictly between pixel centers -> SUBPIXEL CULLED.
     //   At 1280x720, z = -10, ndc = x / 10, uv = ndc * 0.5 + 0.5, px = uv * 1280.
     //   For pixel center at 640.5 -> uv = 640.5 / 1280; between 640.5 and 641.5 -> px = 641.0 -> uv = 641 / 1280
     //   -> ndc = (641 / 640) - 1 = 1/640 -> x = 10 / 640 = 0.015625. Radius 0.0005 gives width ~0.064 px < 0.5 px!
-    meshlets.push_back(makeMeshlet(20u, 0u));
-    meshletBounds.push_back(makeMeshletBounds(0.015625f, 0.0f, 0.0f, 0.0005f, 0.0f, 0.0f, 1.0f, 0.2f));
-    meshlets.push_back(makeMeshlet(20u, 0u));
-    meshletBounds.push_back(makeMeshletBounds(-0.015625f, 0.0f, 0.0f, 0.0005f, 0.0f, 0.0f, 1.0f, 0.2f));
+    meshlets.pushBack(makeMeshlet(20u, 0u));
+    meshletBounds.pushBack(makeMeshletBounds(0.015625f, 0.0f, 0.0f, 0.0005f, 0.0f, 0.0f, 1.0f, 0.2f));
+    meshlets.pushBack(makeMeshlet(20u, 0u));
+    meshletBounds.pushBack(makeMeshletBounds(-0.015625f, 0.0f, 0.0f, 0.0005f, 0.0f, 0.0f, 1.0f, 0.2f));
 
     // Mesh 1 (3 visible clusters, 30 + 40 + 50 = 120 tris).
     for (gp::UInt32 m = 0u; m < 3u; ++m)
     {
-        meshlets.push_back(makeMeshlet(static_cast<gp::UInt8>(30u + m * 10u), 1u));
-        meshletBounds.push_back(
+        meshlets.pushBack(makeMeshlet(static_cast<gp::UInt8>(30u + m * 10u), 1u));
+        meshletBounds.pushBack(
             makeMeshletBounds(-1.0f + static_cast<gp::Float32>(m), 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 1.0f, 0.2f)
         );
     }
 
     // Two instances (large bounding spheres so both survive InstanceCull and reach ClusterCull).
-    const std::vector<gp::Float32> instanceBounds = {
+    const gp::Vector<gp::Float32> instanceBounds = {
         0.0f, 0.0f, -10.0f, 35.0f,   // Instance 0 (Mesh 0)
         0.0f, 2.0f, -14.0f, 4.0f     // Instance 1 (Mesh 1)
     };
@@ -1209,9 +1210,9 @@ TEST(ClusterCullTest, MultiMeshSceneRejectsFrustumBackfaceSubpixelAndPreservesDo
     d1.meshletRange[0] = 9u;
     d1.meshletRange[1] = 3u;
 
-    const std::vector<GpuSceneInstanceData> instanceData = { d0, d1 };
-    const std::vector<rendercore::PackedTransform3x4> transforms = { makeTranslationTransform(0.0f, 0.0f, -10.0f),
-                                                                     makeTranslationTransform(0.0f, 2.0f, -14.0f) };
+    const gp::Vector<GpuSceneInstanceData> instanceData = { d0, d1 };
+    const gp::Vector<rendercore::PackedTransform3x4> transforms = { makeTranslationTransform(0.0f, 0.0f, -10.0f),
+                                                                    makeTranslationTransform(0.0f, 2.0f, -14.0f) };
 
     const ClusterCullFlags flags =
         ClusterCullFlags::Frustum | ClusterCullFlags::NormalCone | ClusterCullFlags::Subpixel;
@@ -1260,10 +1261,10 @@ TEST(ClusterCullTest, TwoPassHiZDisoccludesPass1OccludedClustersOnCameraStrafe)
     //   Cluster 2 (Inst 0): worldX = -8.5 -> NDC -0.85 (occluded in P1 AND still occluded in P2) -> STAYS CULLED (66
     //   tris). Cluster 3 (Inst 1): worldX = -3.0 -> NDC -0.30 (Inst 1 occluded at instance level in P1, disoccluded in
     //                       InstanceCullPass2, expanded in ClusterCullPass2) -> DISOCCLUDED P2 (88 tris).
-    std::vector<rendercore::Meshlet> meshlets = {
+    gp::Vector<rendercore::Meshlet> meshlets = {
         makeMeshlet(44u, 0u), makeMeshlet(55u, 0u), makeMeshlet(66u, 0u), makeMeshlet(88u, 1u)
     };
-    std::vector<rendercore::MeshletBounds> meshletBounds = {
+    gp::Vector<rendercore::MeshletBounds> meshletBounds = {
         makeMeshletBounds(5.0f, 0.0f, 0.0f, 0.4f, 0.0f, 0.0f, 1.0f, 0.2f),
         makeMeshletBounds(-2.0f, 0.0f, 0.0f, 0.4f, 0.0f, 0.0f, 1.0f, 0.2f),
         makeMeshletBounds(-8.5f, 0.0f, 0.0f, 0.4f, 0.0f, 0.0f, 1.0f, 0.2f),
@@ -1273,7 +1274,7 @@ TEST(ClusterCullTest, TwoPassHiZDisoccludesPass1OccludedClustersOnCameraStrafe)
     // Instance 0 spans right side (+5.0) so InstanceCull P1 keeps it visible (minOccludingDepth = 0.0 on right).
     // Instance 1 is tightly bounded at (-3.0, 0, -10) so InstanceCull P1 occludes it and InstanceCullPass2 disoccludes
     // it.
-    const std::vector<gp::Float32> instanceBounds = { 0.0f, 0.0f, -10.0f, 9.0f, -3.0f, 0.0f, -10.0f, 0.4f };
+    const gp::Vector<gp::Float32> instanceBounds = { 0.0f, 0.0f, -10.0f, 9.0f, -3.0f, 0.0f, -10.0f, 0.4f };
 
     GpuSceneInstanceData d0{};
     d0.indexCount = 495u;
@@ -1287,9 +1288,9 @@ TEST(ClusterCullTest, TwoPassHiZDisoccludesPass1OccludedClustersOnCameraStrafe)
     d1.meshletRange[0] = 3u;
     d1.meshletRange[1] = 1u;
 
-    const std::vector<GpuSceneInstanceData> instanceData = { d0, d1 };
-    const std::vector<rendercore::PackedTransform3x4> transforms = { makeTranslationTransform(0.0f, 0.0f, -10.0f),
-                                                                     makeTranslationTransform(-3.0f, 0.0f, -10.0f) };
+    const gp::Vector<GpuSceneInstanceData> instanceData = { d0, d1 };
+    const gp::Vector<rendercore::PackedTransform3x4> transforms = { makeTranslationTransform(0.0f, 0.0f, -10.0f),
+                                                                    makeTranslationTransform(-3.0f, 0.0f, -10.0f) };
 
     ClusterCullGpuHarness::RunResult result{};
     ASSERT_TRUE(harness.runTwoLevel(

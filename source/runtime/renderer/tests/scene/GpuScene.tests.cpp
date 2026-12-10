@@ -7,11 +7,11 @@
 
 #include "scene/GpuScene.hpp"
 #include "../support/RendererTestRHI.hpp"
+#include "containers/arrays/Vector.hpp"
 #include "RDGBase.hpp"   // IWYU pragma: keep
 #include "resources/GpuResourceManager.hpp"
 #include "scene/RenderScene.hpp"
 #include <gtest/gtest.h>
-#include <vector>
 
 namespace gp::renderer::tests
 {
@@ -92,9 +92,9 @@ RenderInstanceDesc makeInstance(
 }
 
 /// @brief Consumes the dirty set and returns the records.
-std::vector<GpuSceneUploadRecord> takeRecords(GpuScene& scene)
+gp::Vector<GpuSceneUploadRecord> takeRecords(GpuScene& scene)
 {
-    std::vector<GpuSceneUploadRecord> records(scene.getDirtyCount());
+    gp::Vector<GpuSceneUploadRecord> records(scene.getDirtyCount());
     scene.writeUploadRecords(records.data());
     return records;
 }
@@ -135,7 +135,7 @@ TEST_F(GpuSceneTest, FirstSyncPacksMeshMaterialAndTransform)
     GpuScene gpuScene{};
     gpuScene.sync(scene, resources);
     EXPECT_EQ(gpuScene.getInstanceCount(), 2u);
-    const std::vector<GpuSceneUploadRecord> records = takeRecords(gpuScene);
+    const gp::Vector<GpuSceneUploadRecord> records = takeRecords(gpuScene);
     ASSERT_EQ(records.size(), 2u);
     EXPECT_EQ(records[1].instanceIndex, 1u);
 
@@ -161,7 +161,7 @@ TEST_F(GpuSceneTest, FirstSyncPacksMeshMaterialAndTransform)
 
     ASSERT_TRUE(gpuScene.hasDirtyMaterials());
     ASSERT_GT(gpuScene.getMaterialCount(), instance.instanceData.materialIndex);
-    std::vector<GpuMaterial> materials(gpuScene.getMaterialCount());
+    gp::Vector<GpuMaterial> materials(gpuScene.getMaterialCount());
     gpuScene.writeMaterialTable(materials.data());
     EXPECT_FALSE(gpuScene.hasDirtyMaterials());
     const GpuMaterial& packed = materials[instance.instanceData.materialIndex];
@@ -195,7 +195,7 @@ TEST_F(GpuSceneTest, OnlyChangedInstancesAreUploaded)
     );
     gpuScene.sync(scene, resources);
     EXPECT_EQ(gpuScene.getLastSyncEvaluatedCount(), 1u);
-    std::vector<GpuSceneUploadRecord> records = takeRecords(gpuScene);
+    gp::Vector<GpuSceneUploadRecord> records = takeRecords(gpuScene);
     ASSERT_EQ(records.size(), 1u);
     EXPECT_EQ(records[0].instanceIndex, 1u);
     EXPECT_FLOAT_EQ(records[0].instance.worldFromLocal.rows[0][3], 20.0f);
@@ -236,7 +236,7 @@ TEST_F(GpuSceneTest, UnsupportedMeshesAndMaterialsFallBack)
 
     GpuScene gpuScene{};
     gpuScene.sync(scene, resources);
-    const std::vector<GpuSceneUploadRecord> records = takeRecords(gpuScene);
+    const gp::Vector<GpuSceneUploadRecord> records = takeRecords(gpuScene);
     ASSERT_EQ(records.size(), 2u);
     ASSERT_GE(gpuScene.getMaterialCount(), 1u);
     const MaterialDesc& defaultMaterial = resources.getMaterial(resources.getDefaultMaterial());
@@ -265,7 +265,7 @@ TEST_F(GpuSceneTest, MaterialTableSyncsOnlyWhenMaterialsOrTexturesChange)
     gpuScene.sync(scene, resources);
     static_cast<void>(takeRecords(gpuScene));
     ASSERT_TRUE(gpuScene.hasDirtyMaterials());
-    std::vector<GpuMaterial> table(gpuScene.getMaterialCount());
+    gp::Vector<GpuMaterial> table(gpuScene.getMaterialCount());
     gpuScene.writeMaterialTable(table.data());
     EXPECT_FALSE(gpuScene.hasDirtyMaterials());
 
@@ -303,11 +303,11 @@ TEST_F(GpuSceneTest, AutoGrowsBeyondInitialCapacityAndSyncsDirtyRangesOnly)
 
         RenderScene scene{};
         constexpr UInt32 kInstanceCount = GpuScene::kInitialCapacity + 128u;
-        std::vector<RenderInstanceHandle> handles{};
+        gp::Vector<RenderInstanceHandle> handles{};
         handles.reserve(kInstanceCount);
         for (UInt32 i = 0u; i < kInstanceCount; ++i)
         {
-            handles.push_back(scene.addInstance(makeInstance(mesh, static_cast<Float32>(i), {})));
+            handles.pushBack(scene.addInstance(makeInstance(mesh, static_cast<Float32>(i), {})));
         }
 
         gpuScene.sync(scene, resources);
@@ -342,7 +342,7 @@ TEST_F(GpuSceneTest, AutoGrowsBeyondInitialCapacityAndSyncsDirtyRangesOnly)
 
         gpuScene.sync(scene, resources);
         EXPECT_EQ(gpuScene.getLastSyncEvaluatedCount(), 2u);
-        const std::vector<GpuSceneUploadRecord> records = takeRecords(gpuScene);
+        const gp::Vector<GpuSceneUploadRecord> records = takeRecords(gpuScene);
         ASSERT_EQ(records.size(), 2u);
         EXPECT_EQ(records[0].instanceIndex, 5u);
         EXPECT_FLOAT_EQ(records[0].instance.worldFromLocal.rows[0][3], 100.0f);
@@ -411,7 +411,7 @@ TEST_F(GpuSceneTest, ExpandsMultiSectionMeshesAndUpdatesDirtyTransformsInPlace)
     GpuScene gpuScene{};
     gpuScene.sync(scene, resources);
     ASSERT_EQ(gpuScene.getInstanceCount(), 3u);
-    std::vector<GpuSceneUploadRecord> records = takeRecords(gpuScene);
+    gp::Vector<GpuSceneUploadRecord> records = takeRecords(gpuScene);
     ASSERT_EQ(records.size(), 3u);
     for (UInt32 s = 0u; s < 3u; ++s)
     {

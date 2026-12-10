@@ -10,8 +10,10 @@
 #include "builder/RDGBuilder.hpp"
 #include "core/ClearValueBinding.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "maths/base/FloatingPoint.hpp"
+#include "memory/Memory.hpp"
 #include <cmath>
-#include <cstring>
 
 namespace gp::renderer::deferred
 {
@@ -70,7 +72,7 @@ void computeShadowCascades(
     gp::Float32 sx = view.sunDirection[0];
     gp::Float32 sy = view.sunDirection[1];
     gp::Float32 sz = view.sunDirection[2];
-    const gp::Float32 sLen = std::sqrt(sx * sx + sy * sy + sz * sz);
+    const gp::Float32 sLen = gp::math::sqrt(sx * sx + sy * sy + sz * sz);
     if (sLen > 1e-5f)
     {
         sx /= sLen;
@@ -87,14 +89,14 @@ void computeShadowCascades(
     const gp::Float32 fy = -sy;
     const gp::Float32 fz = -sz;
 
-    const gp::Float32 upRefX = (std::fabs(fy) < 0.99f) ? 0.0f : 1.0f;
-    const gp::Float32 upRefY = (std::fabs(fy) < 0.99f) ? 1.0f : 0.0f;
+    const gp::Float32 upRefX = (gp::math::abs(fy) < 0.99f) ? 0.0f : 1.0f;
+    const gp::Float32 upRefY = (gp::math::abs(fy) < 0.99f) ? 1.0f : 0.0f;
     const gp::Float32 upRefZ = 0.0f;
 
     gp::Float32 rx = fy * upRefZ - fz * upRefY;
     gp::Float32 ry = fz * upRefX - fx * upRefZ;
     gp::Float32 rz = fx * upRefY - fy * upRefX;
-    const gp::Float32 rLen = std::sqrt(rx * rx + ry * ry + rz * rz);
+    const gp::Float32 rLen = gp::math::sqrt(rx * rx + ry * ry + rz * rz);
     if (rLen > 1e-6f)
     {
         rx /= rLen;
@@ -137,7 +139,7 @@ void computeShadowCascades(
             const gp::Float32 dx = corners[k][0] - center[0];
             const gp::Float32 dy = corners[k][1] - center[1];
             const gp::Float32 dz = corners[k][2] - center[2];
-            const gp::Float32 dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const gp::Float32 dist = gp::math::sqrt(dx * dx + dy * dy + dz * dz);
             if (dist > radius)
             {
                 radius = dist;
@@ -151,8 +153,8 @@ void computeShadowCascades(
         const gp::Float32 projR = center[0] * rx + center[1] * ry + center[2] * rz;
         const gp::Float32 projU = center[0] * ux + center[1] * uy + center[2] * uz;
         const gp::Float32 projF = center[0] * fx + center[1] * fy + center[2] * fz;
-        const gp::Float32 snappedR = std::floor(projR / texelWorldSize) * texelWorldSize;
-        const gp::Float32 snappedU = std::floor(projU / texelWorldSize) * texelWorldSize;
+        const gp::Float32 snappedR = gp::math::floor(projR / texelWorldSize) * texelWorldSize;
+        const gp::Float32 snappedU = gp::math::floor(projU / texelWorldSize) * texelWorldSize;
 
         const gp::Float32 snappedCenter[3] = { rx * snappedR + ux * snappedU + fx * projF,
                                                ry * snappedR + uy * snappedU + fy * projF,
@@ -257,7 +259,7 @@ void DeferredRenderer::addShadowPasses(
         GeometryPassData shadowData{};
         shadowData.resources = passResources;
         shadowData.view = shadedView;
-        std::memcpy(shadowData.viewProjection, cascadeVP[c], sizeof(shadowData.viewProjection));
+        gp::memory::copyMemory(shadowData.viewProjection, cascadeVP[c], sizeof(shadowData.viewProjection));
         shadowData.pipeline = useClusterDagShadows ? renderer.m_clusterShadowPipeline : renderer.m_shadowPipeline;
         shadowData.vertexShader =
             useClusterDagShadows ? settings.shaders.clusterGeometryVS : settings.shaders.depthPrePassVS;

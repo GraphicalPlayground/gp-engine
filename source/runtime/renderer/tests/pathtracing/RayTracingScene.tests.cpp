@@ -12,6 +12,7 @@
 #include "geometry/VertexPacking.hpp"
 #include "geometry/VertexStreams.hpp"
 #include "maths/matrix/Matrix3x4.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/ComputePipelineState.hpp"
 #include "pipeline/SamplerStateDesc.hpp"
 #include "resources/Buffer.hpp"
@@ -33,7 +34,6 @@
 #include "views/UnorderedAccessView.hpp"
 #include "views/ViewDesc.hpp"
 #include <cmath>   // IWYU pragma: keep
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests
@@ -180,7 +180,7 @@ void uploadGpuSceneMirrorsToGpu(
                 instCount * static_cast<UInt32>(sizeof(GpuSceneInstanceData)),
                 rhi::resource::ResourceLockMode::WriteOnly
             );
-            std::memcpy(dst, instMirror.data(), instCount * sizeof(GpuSceneInstanceData));
+            gp::memory::copyMemory(dst, instMirror.data(), instCount * sizeof(GpuSceneInstanceData));
             cmdList.unlockBuffer(instDataBuf);
         }
         {
@@ -190,7 +190,7 @@ void uploadGpuSceneMirrorsToGpu(
                 instCount * static_cast<UInt32>(sizeof(rendercore::PackedTransform3x4)),
                 rhi::resource::ResourceLockMode::WriteOnly
             );
-            std::memcpy(dst, xformMirror.data(), instCount * sizeof(rendercore::PackedTransform3x4));
+            gp::memory::copyMemory(dst, xformMirror.data(), instCount * sizeof(rendercore::PackedTransform3x4));
             cmdList.unlockBuffer(worldBuf);
         }
     }
@@ -203,7 +203,7 @@ void uploadGpuSceneMirrorsToGpu(
         void* const dst = cmdList.lockBuffer(
             matBuf, 0u, matCount * static_cast<UInt32>(sizeof(GpuMaterial)), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(dst, mats.data(), matCount * sizeof(GpuMaterial));
+        gp::memory::copyMemory(dst, mats.data(), matCount * sizeof(GpuMaterial));
         cmdList.unlockBuffer(matBuf);
     }
 }
@@ -239,7 +239,7 @@ void uploadGpuSceneMirrorsToGpu(
     void* const ptr = cmdList.lockBuffer(outBuf, 0u, sizeof(out), rhi::resource::ResourceLockMode::ReadOnly);
     if (ptr != nullptr)
     {
-        std::memcpy(&out, ptr, sizeof(out));
+        gp::memory::copyMemory(&out, ptr, sizeof(out));
         cmdList.unlockBuffer(outBuf);
     }
     cmdList.transition(

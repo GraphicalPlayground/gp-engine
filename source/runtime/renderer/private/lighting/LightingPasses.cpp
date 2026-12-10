@@ -18,6 +18,7 @@
 #include "execution/RDGHost.hpp"
 #include "lighting/LightTree.hpp"
 #include "maths/vector/Vector4.hpp"
+#include "memory/Memory.hpp"
 #include "pathtracing/PathTracer.hpp"
 #include "pathtracing/PathTracerDenoiser.hpp"
 #include "resources/GeometryPool.hpp"
@@ -29,7 +30,6 @@
 #include "shaders/ComputeShader.hpp"
 #include "shaders/ShaderParameters.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
-#include <cstring>
 
 namespace gp::renderer::deferred
 {
@@ -418,7 +418,7 @@ void DeferredRenderer::addLightingPasses(
         }
 
         SkyIBLGlobals globals{};
-        std::memcpy(globals.sunDirection, passData.view->sunDirection, sizeof(passData.view->sunDirection));
+        gp::memory::copyMemory(globals.sunDirection, passData.view->sunDirection, sizeof(passData.view->sunDirection));
         globals.sunDirection[3] = passData.view->sunIntensity;
         globals.skyParams[0] = passData.view->ambientIntensity;
         globals.skyParams[1] = static_cast<gp::Float32>(kIBLQuadrantSize);
@@ -452,7 +452,7 @@ void DeferredRenderer::addLightingPasses(
         static_cast<void>(passBuilder.writeBuffer(lightGrid, ResourceAccess::UAVCompute));
         passData.resources = passResources;
         passData.view = shadedView;
-        std::memcpy(passData.inverseViewProjection, invJitteredVP, sizeof(passData.inverseViewProjection));
+        gp::memory::copyMemory(passData.inverseViewProjection, invJitteredVP, sizeof(passData.inverseViewProjection));
         passData.pipeline = renderer.m_lightCullPipeline;
         passData.computeShader = settings.shaders.lightCullCS;
         passData.sceneDepth = sceneDepth;
@@ -478,7 +478,7 @@ void DeferredRenderer::addLightingPasses(
         }
 
         LightCullGlobals globals{};
-        std::memcpy(
+        gp::memory::copyMemory(
             globals.inverseViewProjection, passData.inverseViewProjection, sizeof(globals.inverseViewProjection)
         );
         globals.grid[0] = packLightSpheres(*passData.view, globals.lightPositionRadius);
@@ -519,8 +519,8 @@ void DeferredRenderer::addLightingPasses(
         passData.computeShader = settings.shaders.ssaoCS;
         passData.sceneDepth = sceneDepth;
         passData.output = passBuilder.createUAV(ssaoRaw, makeTexture2DUAVDesc());
-        std::memcpy(passData.globals.viewProjection, jitteredVP, sizeof(passData.globals.viewProjection));
-        std::memcpy(
+        gp::memory::copyMemory(passData.globals.viewProjection, jitteredVP, sizeof(passData.globals.viewProjection));
+        gp::memory::copyMemory(
             passData.globals.inverseViewProjection, invJitteredVP, sizeof(passData.globals.inverseViewProjection)
         );
         passData.globals.params[0] = static_cast<gp::Float32>(width);
@@ -848,17 +848,21 @@ void DeferredRenderer::addLightingPasses(
 
             passData.resources = passResources;
             passData.view = shadedView;
-            std::memcpy(passData.viewProjection, jitteredVP, sizeof(passData.viewProjection));
-            std::memcpy(passData.inverseViewProjection, invJitteredVP, sizeof(passData.inverseViewProjection));
+            gp::memory::copyMemory(passData.viewProjection, jitteredVP, sizeof(passData.viewProjection));
+            gp::memory::copyMemory(
+                passData.inverseViewProjection, invJitteredVP, sizeof(passData.inverseViewProjection)
+            );
             if (shadedView != nullptr)
             {
-                std::memcpy(
+                gp::memory::copyMemory(
                     passData.currUnjitteredViewProj, shadedView->viewProjection, sizeof(passData.currUnjitteredViewProj)
                 );
             }
-            std::memcpy(passData.prevUnjitteredViewProj, prevUnjitteredVP, sizeof(passData.prevUnjitteredViewProj));
-            std::memcpy(passData.cascadeViewProj, cascadeVP, sizeof(passData.cascadeViewProj));
-            std::memcpy(passData.cascadeSplits, cascadeSplits, sizeof(passData.cascadeSplits));
+            gp::memory::copyMemory(
+                passData.prevUnjitteredViewProj, prevUnjitteredVP, sizeof(passData.prevUnjitteredViewProj)
+            );
+            gp::memory::copyMemory(passData.cascadeViewProj, cascadeVP, sizeof(passData.cascadeViewProj));
+            gp::memory::copyMemory(passData.cascadeSplits, cascadeSplits, sizeof(passData.cascadeSplits));
             passData.shadowTexelSize = settings.enableShadows ? (1.0f / static_cast<gp::Float32>(shadowMapSize)) : 0.0f;
             passData.pipeline = renderer.m_visBufferShadePipeline;
             passData.computeShader = settings.shaders.visBufferShadeCS;
@@ -931,25 +935,27 @@ void DeferredRenderer::addLightingPasses(
 
             const ShadedView& activeView = *passData.view;
             VisShadeGlobals globals{};
-            std::memcpy(globals.viewProjection, passData.viewProjection, sizeof(globals.viewProjection));
-            std::memcpy(
+            gp::memory::copyMemory(globals.viewProjection, passData.viewProjection, sizeof(globals.viewProjection));
+            gp::memory::copyMemory(
                 globals.inverseViewProjection, passData.inverseViewProjection, sizeof(globals.inverseViewProjection)
             );
-            std::memcpy(
+            gp::memory::copyMemory(
                 globals.currUnjitteredViewProj, passData.currUnjitteredViewProj, sizeof(globals.currUnjitteredViewProj)
             );
-            std::memcpy(
+            gp::memory::copyMemory(
                 globals.prevUnjitteredViewProj, passData.prevUnjitteredViewProj, sizeof(globals.prevUnjitteredViewProj)
             );
-            std::memcpy(globals.cascadeViewProj, passData.cascadeViewProj, sizeof(globals.cascadeViewProj));
-            std::memcpy(globals.cascadeSplits, passData.cascadeSplits, sizeof(globals.cascadeSplits));
+            gp::memory::copyMemory(globals.cascadeViewProj, passData.cascadeViewProj, sizeof(globals.cascadeViewProj));
+            gp::memory::copyMemory(globals.cascadeSplits, passData.cascadeSplits, sizeof(globals.cascadeSplits));
             globals.shadowParams[0] = passData.shadowTexelSize;
             globals.shadowParams[1] = 0.015f;
             globals.shadowParams[2] = 0.0005f;
             globals.shadowParams[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
-            std::memcpy(globals.cameraPosition, activeView.cameraPosition, sizeof(activeView.cameraPosition));
+            gp::memory::copyMemory(
+                globals.cameraPosition, activeView.cameraPosition, sizeof(activeView.cameraPosition)
+            );
             globals.cameraPosition[3] = activeView.ambientIntensity;
-            std::memcpy(globals.sunDirection, activeView.sunDirection, sizeof(activeView.sunDirection));
+            gp::memory::copyMemory(globals.sunDirection, activeView.sunDirection, sizeof(activeView.sunDirection));
             globals.sunDirection[3] = activeView.sunIntensity;
             globals.grid[0] = packLightSpheres(activeView, globals.lightPositionRadius);
             globals.grid[1] = getTileCount(passData.width);
@@ -1057,9 +1063,11 @@ void DeferredRenderer::addLightingPasses(
 
             passData.resources = passResources;
             passData.view = shadedView;
-            std::memcpy(passData.inverseViewProjection, invJitteredVP, sizeof(passData.inverseViewProjection));
-            std::memcpy(passData.cascadeViewProj, cascadeVP, sizeof(passData.cascadeViewProj));
-            std::memcpy(passData.cascadeSplits, cascadeSplits, sizeof(passData.cascadeSplits));
+            gp::memory::copyMemory(
+                passData.inverseViewProjection, invJitteredVP, sizeof(passData.inverseViewProjection)
+            );
+            gp::memory::copyMemory(passData.cascadeViewProj, cascadeVP, sizeof(passData.cascadeViewProj));
+            gp::memory::copyMemory(passData.cascadeSplits, cascadeSplits, sizeof(passData.cascadeSplits));
             passData.shadowTexelSize = settings.enableShadows ? (1.0f / static_cast<gp::Float32>(shadowMapSize)) : 0.0f;
             passData.pipeline = renderer.m_lightingPipeline;
             passData.computeShader = settings.shaders.lightingCS;
@@ -1097,18 +1105,20 @@ void DeferredRenderer::addLightingPasses(
 
             const ShadedView& activeView = *passData.view;
             LightingGlobals globals{};
-            std::memcpy(
+            gp::memory::copyMemory(
                 globals.inverseViewProjection, passData.inverseViewProjection, sizeof(globals.inverseViewProjection)
             );
-            std::memcpy(globals.cascadeViewProj, passData.cascadeViewProj, sizeof(globals.cascadeViewProj));
-            std::memcpy(globals.cascadeSplits, passData.cascadeSplits, sizeof(globals.cascadeSplits));
+            gp::memory::copyMemory(globals.cascadeViewProj, passData.cascadeViewProj, sizeof(globals.cascadeViewProj));
+            gp::memory::copyMemory(globals.cascadeSplits, passData.cascadeSplits, sizeof(globals.cascadeSplits));
             globals.shadowParams[0] = passData.shadowTexelSize;
             globals.shadowParams[1] = 0.015f;
             globals.shadowParams[2] = 0.0005f;
             globals.shadowParams[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
-            std::memcpy(globals.cameraPosition, activeView.cameraPosition, sizeof(activeView.cameraPosition));
+            gp::memory::copyMemory(
+                globals.cameraPosition, activeView.cameraPosition, sizeof(activeView.cameraPosition)
+            );
             globals.cameraPosition[3] = activeView.ambientIntensity;
-            std::memcpy(globals.sunDirection, activeView.sunDirection, sizeof(activeView.sunDirection));
+            gp::memory::copyMemory(globals.sunDirection, activeView.sunDirection, sizeof(activeView.sunDirection));
             globals.sunDirection[3] = activeView.sunIntensity;
             globals.grid[0] = packLightSpheres(activeView, globals.lightPositionRadius);
             globals.grid[1] = getTileCount(passData.width);
@@ -1219,10 +1229,13 @@ void DeferredRenderer::addLightingPasses(
 
             // Reset progressive accumulation whenever camera view-projection or scene lights change.
             if (lightsChanged ||
-                std::memcmp(renderer.m_ptLastViewProj, shadedView->viewProjection, sizeof(renderer.m_ptLastViewProj)) !=
-                    0)
+                gp::memory::compareMemory(
+                    renderer.m_ptLastViewProj, shadedView->viewProjection, sizeof(renderer.m_ptLastViewProj)
+                ) != 0)
             {
-                std::memcpy(renderer.m_ptLastViewProj, shadedView->viewProjection, sizeof(renderer.m_ptLastViewProj));
+                gp::memory::copyMemory(
+                    renderer.m_ptLastViewProj, shadedView->viewProjection, sizeof(renderer.m_ptLastViewProj)
+                );
                 renderer.m_ptAccumFrameCount = 0u;
             }
             else
@@ -1352,7 +1365,9 @@ void DeferredRenderer::addLightingPasses(
 
                     passData.resources = viewData.resources;
                     passData.view = shadedView;
-                    std::memcpy(passData.invViewProj, viewData.invJitteredViewProj, sizeof(passData.invViewProj));
+                    gp::memory::copyMemory(
+                        passData.invViewProj, viewData.invJitteredViewProj, sizeof(passData.invViewProj)
+                    );
                     passData.pipeline = renderer.m_pathTraceLivePipeline;
                     passData.computeShader = settings.shaders.pathTraceLiveCS;
                     passData.linearClampSampler = renderer.m_clampLinearSampler.get();
@@ -1428,10 +1443,14 @@ void DeferredRenderer::addLightingPasses(
 
                     const ShadedView& activeView = *passData.view;
                     LivePathTraceGlobals globals{};
-                    std::memcpy(globals.invViewProj, passData.invViewProj, sizeof(globals.invViewProj));
-                    std::memcpy(globals.cameraPosition, activeView.cameraPosition, sizeof(activeView.cameraPosition));
+                    gp::memory::copyMemory(globals.invViewProj, passData.invViewProj, sizeof(globals.invViewProj));
+                    gp::memory::copyMemory(
+                        globals.cameraPosition, activeView.cameraPosition, sizeof(activeView.cameraPosition)
+                    );
                     globals.cameraPosition[3] = activeView.sunIntensity;
-                    std::memcpy(globals.sunDirection, activeView.sunDirection, sizeof(activeView.sunDirection));
+                    gp::memory::copyMemory(
+                        globals.sunDirection, activeView.sunDirection, sizeof(activeView.sunDirection)
+                    );
                     globals.sunDirection[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
                     globals.viewportAndFrame[0] = passData.width;
                     globals.viewportAndFrame[1] = passData.height;

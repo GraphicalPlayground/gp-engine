@@ -13,6 +13,7 @@
 #include "core/ClearValueBinding.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
 #include "device/RHIGlobals.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/PipelineEnums.hpp"   // IWYU pragma: keep
 #include "resources/GpuResourceManager.hpp"
 #include "resources/RDGResourceResolver.hpp"
@@ -22,7 +23,6 @@
 #include "shaders/ShaderParameters.hpp"
 #include "shaders/VertexShader.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
-#include <cstring>
 
 namespace gp::renderer::deferred
 {
@@ -146,7 +146,7 @@ void addSwRasterPass(
     SwRasterPassData initData{};
     initData.resources = passResources;
     initData.view = shadedView;
-    std::memcpy(initData.params.viewProj, viewData.jitteredViewProj, sizeof(initData.params.viewProj));
+    gp::memory::copyMemory(initData.params.viewProj, viewData.jitteredViewProj, sizeof(initData.params.viewProj));
     initData.params.rasterParams[0] = width;
     initData.params.rasterParams[1] = height;
     initData.params.rasterParams[2] = 0u;   // Match `DeferredRenderer` `RasterizerCullMode::None`.
@@ -628,7 +628,7 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
         cmdList.setGraphicsPipelineState(pipeline, 0u, true);
 
         SceneViewGlobals globals{};
-        std::memcpy(globals.viewProj, data.viewProjection, sizeof(globals.viewProj));
+        gp::memory::copyMemory(globals.viewProj, data.viewProjection, sizeof(globals.viewProj));
         gp::rhi::shader::BatchedShaderParameters& meshParams = cmdList.getScratchShaderParameters();
         meshParams.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
         setClusterGeometryParameters(meshParams, ctx, data.geometry, false, true, data.isVisBuffer);
@@ -669,7 +669,7 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
     cmdList.setGraphicsPipelineState(pipeline, 0u, true);
 
     SceneViewGlobals globals{};
-    std::memcpy(globals.viewProj, data.viewProjection, sizeof(globals.viewProj));
+    gp::memory::copyMemory(globals.viewProj, data.viewProjection, sizeof(globals.viewProj));
     gp::rhi::shader::BatchedShaderParameters& vertexParams = cmdList.getScratchShaderParameters();
     vertexParams.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
     if (data.useClusterPath)
@@ -947,7 +947,7 @@ void DeferredRenderer::addGeometryPasses(
     GeometryPassData depthPassData{};
     depthPassData.resources = passResources;
     depthPassData.view = shadedView;
-    std::memcpy(depthPassData.viewProjection, jitteredVP, sizeof(depthPassData.viewProjection));
+    gp::memory::copyMemory(depthPassData.viewProjection, jitteredVP, sizeof(depthPassData.viewProjection));
     if (useVisBuffer)
     {
         depthPassData.pipeline =
@@ -1283,16 +1283,16 @@ void DeferredRenderer::addGeometryPasses(
         velocityData.resources = passResources;
         velocityData.view = shadedView;
         VelocityViewGlobals& velocityGlobals = velocityData.globals;
-        std::memcpy(velocityGlobals.jitteredViewProj, jitteredVP, sizeof(velocityGlobals.jitteredViewProj));
+        gp::memory::copyMemory(velocityGlobals.jitteredViewProj, jitteredVP, sizeof(velocityGlobals.jitteredViewProj));
         if (shadedView != nullptr)
         {
-            std::memcpy(
+            gp::memory::copyMemory(
                 velocityGlobals.currUnjitteredViewProj,
                 shadedView->viewProjection,
                 sizeof(velocityGlobals.currUnjitteredViewProj)
             );
         }
-        std::memcpy(
+        gp::memory::copyMemory(
             velocityGlobals.prevUnjitteredViewProj, prevUnjitteredVP, sizeof(velocityGlobals.prevUnjitteredViewProj)
         );
         velocityData.pipeline = useMeshShader ? renderer.m_meshVelocityPipelines[fill]

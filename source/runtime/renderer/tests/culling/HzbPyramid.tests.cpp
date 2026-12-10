@@ -6,9 +6,13 @@
 #include "../support/RendererTestRHI.hpp"
 #include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
+#include "containers/arrays/Vector.hpp"
 #include "core/ResourceEnums.hpp"
 #include "deferred/DeferredRenderer.hpp"   // IWYU pragma: keep
 #include "device/DynamicRHI.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "maths/base/FloatingPoint.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/ComputePipelineState.hpp"
 #include "resources/Buffer.hpp"
 #include "resources/BufferCreateDesc.hpp"
@@ -21,9 +25,7 @@
 #include "views/ViewDesc.hpp"
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <gtest/gtest.h>
-#include <vector>
 
 namespace gp::renderer::tests
 {
@@ -65,10 +67,10 @@ static_assert(computeHzbDispatchGroups(4096u) == 64u);
 /// @param[in] height Source depth height in pixels.
 /// @param[in] phaseOffset Variation seed so consecutive dispatches produce distinct pyramids.
 /// @return Row-major depth values in `[0.0f, 1.0f]`.
-[[nodiscard]] std::vector<gp::Float32>
+[[nodiscard]] gp::Vector<gp::Float32>
     makeTestReverseZDepth(const gp::UInt32 width, const gp::UInt32 height, const gp::UInt32 phaseOffset)
 {
-    std::vector<gp::Float32> depth(static_cast<gp::USize>(width) * static_cast<gp::USize>(height), 0.9f);
+    gp::Vector<gp::Float32> depth(static_cast<gp::USize>(width) * static_cast<gp::USize>(height), 0.9f);
     for (gp::UInt32 y = 0u; y < height; ++y)
     {
         for (gp::UInt32 x = 0u; x < width; ++x)
@@ -98,8 +100,8 @@ static_assert(computeHzbDispatchGroups(4096u) == 64u);
 /// @param[in] hzbWidth Power-of-two Hi-Z mip-0 width in texels.
 /// @param[in] hzbHeight Power-of-two Hi-Z mip-0 height in texels.
 /// @return Per-mip row-major conservative min-depth buffers (`[0 .. mipCount - 1]`).
-[[nodiscard]] std::vector<std::vector<gp::Float32>> computeReferenceHzbPyramid(
-    const std::vector<gp::Float32>& sourceDepth,
+[[nodiscard]] gp::Vector<gp::Vector<gp::Float32>> computeReferenceHzbPyramid(
+    const gp::Vector<gp::Float32>& sourceDepth,
     const gp::UInt32 srcWidth,
     const gp::UInt32 srcHeight,
     const gp::UInt32 hzbWidth,
@@ -107,7 +109,7 @@ static_assert(computeHzbDispatchGroups(4096u) == 64u);
 )
 {
     const gp::UInt32 mipCount = computeHzbMipCount(hzbWidth, hzbHeight);
-    std::vector<std::vector<gp::Float32>> pyramid(mipCount);
+    gp::Vector<gp::Vector<gp::Float32>> pyramid(mipCount);
 
     // Mip 0: conservative footprint reduction from sourceDepth (matching BuildHZB.hlsl).
     const gp::Float32 scaleX = static_cast<gp::Float32>(srcWidth) / static_cast<gp::Float32>(hzbWidth);
@@ -115,24 +117,26 @@ static_assert(computeHzbDispatchGroups(4096u) == 64u);
     pyramid[0].resize(static_cast<gp::USize>(hzbWidth) * static_cast<gp::USize>(hzbHeight), 1.0f);
     for (gp::UInt32 y = 0u; y < hzbHeight; ++y)
     {
-        const gp::UInt32 pyMin =
-            std::min(static_cast<gp::UInt32>(std::floor(static_cast<gp::Float32>(y) * scaleY)), srcHeight - 1u);
+        const gp::UInt32 pyMin = gp::math::min(
+            static_cast<gp::UInt32>(gp::math::floor(static_cast<gp::Float32>(y) * scaleY)), srcHeight - 1u
+        );
         const gp::UInt32 pyMaxRaw = static_cast<gp::UInt32>(std::ceil(static_cast<gp::Float32>(y + 1u) * scaleY));
-        const gp::UInt32 pyMax = std::min(std::max(pyMaxRaw, pyMin + 1u) - 1u, srcHeight - 1u);
+        const gp::UInt32 pyMax = gp::math::min(gp::math::max(pyMaxRaw, pyMin + 1u) - 1u, srcHeight - 1u);
 
         for (gp::UInt32 x = 0u; x < hzbWidth; ++x)
         {
-            const gp::UInt32 pxMin =
-                std::min(static_cast<gp::UInt32>(std::floor(static_cast<gp::Float32>(x) * scaleX)), srcWidth - 1u);
+            const gp::UInt32 pxMin = gp::math::min(
+                static_cast<gp::UInt32>(gp::math::floor(static_cast<gp::Float32>(x) * scaleX)), srcWidth - 1u
+            );
             const gp::UInt32 pxMaxRaw = static_cast<gp::UInt32>(std::ceil(static_cast<gp::Float32>(x + 1u) * scaleX));
-            const gp::UInt32 pxMax = std::min(std::max(pxMaxRaw, pxMin + 1u) - 1u, srcWidth - 1u);
+            const gp::UInt32 pxMax = gp::math::min(gp::math::max(pxMaxRaw, pxMin + 1u) - 1u, srcWidth - 1u);
 
             gp::Float32 minDepth = 1.0f;
             for (gp::UInt32 py = pyMin; py <= pyMax; ++py)
             {
                 for (gp::UInt32 px = pxMin; px <= pxMax; ++px)
                 {
-                    minDepth = std::min(minDepth, sourceDepth[static_cast<gp::USize>(py) * srcWidth + px]);
+                    minDepth = gp::math::min(minDepth, sourceDepth[static_cast<gp::USize>(py) * srcWidth + px]);
                 }
             }
             pyramid[0][static_cast<gp::USize>(y) * hzbWidth + x] = minDepth;
@@ -146,8 +150,8 @@ static_assert(computeHzbDispatchGroups(4096u) == 64u);
         const gp::UInt32 prevH = computeHzbMipExtent(hzbHeight, mip - 1u);
         const gp::UInt32 curW = computeHzbMipExtent(hzbWidth, mip);
         const gp::UInt32 curH = computeHzbMipExtent(hzbHeight, mip);
-        const std::vector<gp::Float32>& prevMip = pyramid[mip - 1u];
-        std::vector<gp::Float32>& curMip = pyramid[mip];
+        const gp::Vector<gp::Float32>& prevMip = pyramid[mip - 1u];
+        gp::Vector<gp::Float32>& curMip = pyramid[mip];
         curMip.resize(static_cast<gp::USize>(curW) * static_cast<gp::USize>(curH), 1.0f);
 
         for (gp::UInt32 y = 0u; y < curH; ++y)
@@ -169,7 +173,7 @@ static_assert(computeHzbDispatchGroups(4096u) == 64u);
                         {
                             continue;
                         }
-                        minDepth = std::min(minDepth, prevMip[static_cast<gp::USize>(sy) * prevW + sx]);
+                        minDepth = gp::math::min(minDepth, prevMip[static_cast<gp::USize>(sy) * prevW + sx]);
                     }
                 }
                 curMip[static_cast<gp::USize>(y) * curW + x] = minDepth;
@@ -200,8 +204,8 @@ void runLiveVulkanHzbCase(
     const gp::UInt32 hzbHeight = computeHzbExtent(srcHeight);
     const gp::UInt32 mipCount = computeHzbMipCount(hzbWidth, hzbHeight);
 
-    const std::vector<gp::Float32> srcDepth = makeTestReverseZDepth(srcWidth, srcHeight, phaseOffset);
-    const std::vector<std::vector<gp::Float32>> expectedMips =
+    const gp::Vector<gp::Float32> srcDepth = makeTestReverseZDepth(srcWidth, srcHeight, phaseOffset);
+    const gp::Vector<gp::Vector<gp::Float32>> expectedMips =
         computeReferenceHzbPyramid(srcDepth, srcWidth, srcHeight, hzbWidth, hzbHeight);
     ASSERT_EQ(expectedMips.size(), mipCount);
 
@@ -311,7 +315,7 @@ void runLiveVulkanHzbCase(
         const rhi::resource::TextureLockResult locked = rhi->lockTexture(cmdList, lockArgs);
         ASSERT_NE(locked.data, nullptr) << "Failed to lock HZB mip " << mip;
 
-        const std::vector<gp::Float32>& expected = expectedMips[mip];
+        const gp::Vector<gp::Float32>& expected = expectedMips[mip];
         const gp::UInt8* const baseBytes = static_cast<const gp::UInt8*>(locked.data);
         for (gp::UInt32 y = 0u; y < mipH; ++y)
         {
@@ -427,7 +431,7 @@ TEST(HzbPyramidVulkanTest, SinglePassConservativeMinDepthMatchesReferenceAcrossA
             rhi::resource::ResourceLockMode::WriteOnly
         );
         ASSERT_NE(mapped, nullptr);
-        std::memset(mapped, 0, sizeof(gp::UInt32));
+        gp::memory::setMemory(mapped, 0, sizeof(gp::UInt32));
         cmdList.unlockBuffer(spdCounter.get());
     }
     const rhi::sync::TransitionInfo counterToUav(

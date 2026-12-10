@@ -7,13 +7,13 @@
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
 #include "geometry/VertexStreams.hpp"
+#include "memory/Memory.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/GeometryPool.hpp"
 #include "resources/GpuResourceManager.hpp"
 #include "scene/GpuScene.hpp"
 #include "scene/RenderScene.hpp"
 #include "sync/TransitionDesc.hpp"
-#include <cstring>
 
 namespace gp::renderer
 {
@@ -286,7 +286,7 @@ bool RayTracingSceneManager::syncFromScene(
             sizeof(desc.transform) == sizeof(gpuInst.worldFromLocal.rows),
             "PackedTransform3x4 must match VkTransformMatrixKHR (3x4 row-major float) layout."
         );
-        std::memcpy(desc.transform, gpuInst.worldFromLocal.rows, sizeof(desc.transform));
+        gp::memory::copyMemory(desc.transform, gpuInst.worldFromLocal.rows, sizeof(desc.transform));
         desc.setCustomIndexAndMask(firstDrawSlot, 0xFFu);
         desc.setSbtOffsetAndFlags(0u, rhi::resource::RayTracingInstanceFlags::TriangleCullDisable);
         desc.accelerationStructureReference = cachedBlas->deviceAddress;
@@ -301,7 +301,7 @@ bool RayTracingSceneManager::syncFromScene(
     const UInt32 activeCount = static_cast<UInt32>(m_cpuInstances.size());
     // Skip TLAS lock + rebuild completely on static frames (zero CPU-GPU sync and 0.00 ms BVH overhead!).
     if (m_tlasInBvhRead && m_tlas.isValid() && (activeCount == static_cast<UInt32>(m_prevCpuInstances.size())) &&
-        (std::memcmp(
+        (gp::memory::compareMemory(
              m_cpuInstances.data(),
              m_prevCpuInstances.data(),
              static_cast<USize>(activeCount) * sizeof(rhi::resource::RayTracingInstanceDesc)
@@ -326,7 +326,7 @@ bool RayTracingSceneManager::syncFromScene(
     {
         return false;
     }
-    std::memcpy(dst, m_cpuInstances.data(), uploadBytes);
+    gp::memory::copyMemory(dst, m_cpuInstances.data(), uploadBytes);
     cmdList.unlockBuffer(m_instanceBuffer.get());
 
     const bool canRefit = m_tlasInBvhRead && (activeCount == static_cast<UInt32>(m_prevCpuInstances.size()));
@@ -350,7 +350,7 @@ bool RayTracingSceneManager::syncFromScene(
         rhi::sync::TransitionInfo(m_tlas.get(), rhi::sync::ResourceAccess::BVHWrite, rhi::sync::ResourceAccess::BVHRead)
     );
     m_prevCpuInstances.resize(activeCount);
-    std::memcpy(m_prevCpuInstances.data(), m_cpuInstances.data(), uploadBytes);
+    gp::memory::copyMemory(m_prevCpuInstances.data(), m_cpuInstances.data(), uploadBytes);
     m_tlasInBvhRead = true;
     return true;
 }

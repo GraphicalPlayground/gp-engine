@@ -4,6 +4,7 @@
 
 #include "pathtracing/PathTracerDenoiser.hpp"
 #include "console/AutoConsoleVariable.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include <cmath>
 
 namespace gp::renderer
@@ -48,7 +49,7 @@ Float32 computeRadianceRmse(const Float32 (*const a)[4], const Float32 (*const b
         }
     }
 
-    return static_cast<Float32>(std::sqrt(sumSq / static_cast<Float64>(pixelCount * 3u)));
+    return static_cast<Float32>(gp::math::sqrt(sumSq / static_cast<Float64>(pixelCount * 3u)));
 }
 
 }   // namespace gp::renderer

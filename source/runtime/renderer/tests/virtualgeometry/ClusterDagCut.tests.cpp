@@ -6,14 +6,18 @@
 #include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
+#include "containers/arrays/Vector.hpp"
+#include "containers/maps/Map.hpp"
 #include "core/ResourceEnums.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"   // IWYU pragma: keep
 #include "geometry/ClusterDag.hpp"
 #include "geometry/Meshlet.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "maths/geometry/primitives/Frustum.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
 #include "maths/vector/Vector3.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
 #include "pipeline/SamplerStateDesc.hpp"
 #include "resources/Buffer.hpp"
@@ -28,12 +32,8 @@
 #include "views/UnorderedAccessView.hpp"   // IWYU pragma: keep
 #include "views/ViewDesc.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
-#include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <gtest/gtest.h>
-#include <map>
-#include <vector>
 
 namespace gp::renderer::tests
 {
@@ -55,20 +55,20 @@ public:
 struct ProceduralCubeSphereDag
 {
 public:
-    std::vector<Vec3> positions{};
-    std::vector<rendercore::ClusterHierarchyNode> nodes{};
-    std::vector<rendercore::ClusterGroup> groups{};
-    std::vector<rendercore::Meshlet> clusters{};
-    std::vector<rendercore::MeshletBounds> clusterBounds{};
-    std::vector<gp::UInt32> clusterSourceGroups{};
-    std::vector<gp::UInt32> clusterVertices{};
-    std::vector<gp::UInt8> clusterTriangles{};
+    gp::Vector<Vec3> positions{};
+    gp::Vector<rendercore::ClusterHierarchyNode> nodes{};
+    gp::Vector<rendercore::ClusterGroup> groups{};
+    gp::Vector<rendercore::Meshlet> clusters{};
+    gp::Vector<rendercore::MeshletBounds> clusterBounds{};
+    gp::Vector<gp::UInt32> clusterSourceGroups{};
+    gp::Vector<gp::UInt32> clusterVertices{};
+    gp::Vector<gp::UInt8> clusterTriangles{};
 };
 
 [[nodiscard]] LocalSphere mergeSpheres(const LocalSphere& a, const LocalSphere& b) noexcept
 {
     const Vec3 d = b.center - a.center;
-    const gp::Float32 dist = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    const gp::Float32 dist = gp::math::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
     if (a.radius >= dist + b.radius)
     {
         return a;
@@ -82,16 +82,15 @@ public:
     return LocalSphere{ a.center + d * t, newR };
 }
 
-[[nodiscard]] LocalSphere computeSphereFromPoints(
-    const std::vector<Vec3>& allPositions, const std::vector<gp::UInt32>& vertexIndices
-) noexcept
+[[nodiscard]] LocalSphere
+    computeSphereFromPoints(const gp::Vector<Vec3>& allPositions, const gp::Vector<gp::UInt32>& vertexIndices) noexcept
 {
     Vec3 c{ 0.0f };
     for (const gp::UInt32 idx: vertexIndices)
     {
         c = c + allPositions[idx];
     }
-    if (!vertexIndices.empty())
+    if (!vertexIndices.isEmpty())
     {
         c = c * (1.0f / static_cast<gp::Float32>(vertexIndices.size()));
     }
@@ -99,7 +98,7 @@ public:
     for (const gp::UInt32 idx: vertexIndices)
     {
         const Vec3 d = allPositions[idx] - c;
-        const gp::Float32 len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+        const gp::Float32 len = gp::math::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
         if (len > r)
         {
             r = len;
@@ -165,7 +164,7 @@ public:
 {
     constexpr gp::Int32 kN = 16;   // 16x16 quads per face -> 6 * 512 = 3,072 leaf triangles
     ProceduralCubeSphereDag dag{};
-    std::map<gp::UInt64, gp::UInt32> vertexMap{};
+    gp::Map<gp::UInt64, gp::UInt32> vertexMap{};
 
     const auto getVertex = [&dag, &vertexMap](const gp::UInt32 face, const gp::Int32 u, const gp::Int32 v) -> gp::UInt32
     {
@@ -177,18 +176,18 @@ public:
             return it->second;
         }
         const gp::UInt32 idx = static_cast<gp::UInt32>(dag.positions.size());
-        dag.positions.push_back(pos);
+        dag.positions.pushBack(pos);
         vertexMap.emplace(key, idx);
         return idx;
     };
 
     const auto appendCluster =
         [&dag](
-            const std::vector<gp::UInt32>& triIndices, const rendercore::MeshletFlags flags, const gp::UInt32 srcGroup
+            const gp::Vector<gp::UInt32>& triIndices, const rendercore::MeshletFlags flags, const gp::UInt32 srcGroup
         ) -> gp::UInt32
     {
-        std::vector<gp::UInt32> localVerts{};
-        std::vector<gp::UInt8> localTris{};
+        gp::Vector<gp::UInt32> localVerts{};
+        gp::Vector<gp::UInt8> localTris{};
         localTris.reserve(triIndices.size());
         for (const gp::UInt32 gv: triIndices)
         {
@@ -206,9 +205,9 @@ public:
             if (!found)
             {
                 lv = static_cast<gp::UInt8>(localVerts.size());
-                localVerts.push_back(gv);
+                localVerts.pushBack(gv);
             }
-            localTris.push_back(lv);
+            localTris.pushBack(lv);
         }
 
         const LocalSphere s = computeSphereFromPoints(dag.positions, localVerts);
@@ -227,14 +226,14 @@ public:
         b.coneCutoff = 1.0f;
 
         const gp::UInt32 cIdx = static_cast<gp::UInt32>(dag.clusters.size());
-        dag.clusters.push_back(m);
-        dag.clusterBounds.push_back(b);
-        dag.clusterSourceGroups.push_back(srcGroup);
+        dag.clusters.pushBack(m);
+        dag.clusterBounds.pushBack(b);
+        dag.clusterSourceGroups.pushBack(srcGroup);
         dag.clusterVertices.insert(dag.clusterVertices.end(), localVerts.begin(), localVerts.end());
         dag.clusterTriangles.insert(dag.clusterTriangles.end(), localTris.begin(), localTris.end());
         while ((dag.clusterTriangles.size() % rendercore::kMeshletTriangleAlignment) != 0u)
         {
-            dag.clusterTriangles.push_back(0u);
+            dag.clusterTriangles.pushBack(0u);
         }
         return cIdx;
     };
@@ -261,7 +260,7 @@ public:
                     {
                         const gp::Int32 u0 = (gx * 2 + px) * 4;
                         const gp::Int32 v0 = (gy * 2 + py) * 4;
-                        std::vector<gp::UInt32> tris{};
+                        gp::Vector<gp::UInt32> tris{};
                         tris.reserve(4u * 4u * 6u);
                         for (gp::Int32 dv = 0; dv < 4; ++dv)
                         {
@@ -271,12 +270,12 @@ public:
                                 const gp::UInt32 i10 = getVertex(face, u0 + du + 1, v0 + dv);
                                 const gp::UInt32 i11 = getVertex(face, u0 + du + 1, v0 + dv + 1);
                                 const gp::UInt32 i01 = getVertex(face, u0 + du, v0 + dv + 1);
-                                tris.push_back(i00);
-                                tris.push_back(i10);
-                                tris.push_back(i11);
-                                tris.push_back(i00);
-                                tris.push_back(i11);
-                                tris.push_back(i01);
+                                tris.pushBack(i00);
+                                tris.pushBack(i10);
+                                tris.pushBack(i11);
+                                tris.pushBack(i00);
+                                tris.pushBack(i11);
+                                tris.pushBack(i01);
                             }
                         }
                         const gp::UInt32 cIdx =
@@ -298,7 +297,7 @@ public:
                 cg.firstCluster = firstC;
                 cg.clusterCount = 4u;
                 cg.lodLevel = 0u;
-                dag.groups.push_back(cg);
+                dag.groups.pushBack(cg);
             }
         }
     }
@@ -319,32 +318,32 @@ public:
                 const gp::Int32 u0 = gx * 8;
                 const gp::Int32 v0 = gy * 8;
                 const gp::UInt32 centerV = getVertex(face, u0 + 4, v0 + 4);
-                std::vector<gp::UInt32> ring{};
+                gp::Vector<gp::UInt32> ring{};
                 ring.reserve(32u);
                 for (gp::Int32 i = 0; i < 8; ++i)
                 {
-                    ring.push_back(getVertex(face, u0 + i, v0));
+                    ring.pushBack(getVertex(face, u0 + i, v0));
                 }
                 for (gp::Int32 i = 0; i < 8; ++i)
                 {
-                    ring.push_back(getVertex(face, u0 + 8, v0 + i));
+                    ring.pushBack(getVertex(face, u0 + 8, v0 + i));
                 }
                 for (gp::Int32 i = 8; i > 0; --i)
                 {
-                    ring.push_back(getVertex(face, u0 + i, v0 + 8));
+                    ring.pushBack(getVertex(face, u0 + i, v0 + 8));
                 }
                 for (gp::Int32 i = 8; i > 0; --i)
                 {
-                    ring.push_back(getVertex(face, u0, v0 + i));
+                    ring.pushBack(getVertex(face, u0, v0 + i));
                 }
 
-                std::vector<gp::UInt32> tris{};
+                gp::Vector<gp::UInt32> tris{};
                 tris.reserve(32u * 3u);
                 for (gp::USize i = 0u; i < ring.size(); ++i)
                 {
-                    tris.push_back(centerV);
-                    tris.push_back(ring[i]);
-                    tris.push_back(ring[(i + 1u) % ring.size()]);
+                    tris.pushBack(centerV);
+                    tris.pushBack(ring[i]);
+                    tris.pushBack(ring[(i + 1u) % ring.size()]);
                 }
                 const gp::UInt32 srcG = l0GroupIndices[face][gy][gx];
                 const gp::UInt32 cIdx = appendCluster(tris, rendercore::MeshletFlags::None, srcG);
@@ -367,7 +366,7 @@ public:
         cg.firstCluster = firstC;
         cg.clusterCount = 4u;
         cg.lodLevel = 1u;
-        dag.groups.push_back(cg);
+        dag.groups.pushBack(cg);
     }
 
     // Level 2 (6 clusters = 1 per cube face): each replaces a 16x16 face with a border-locked 64-triangle fan
@@ -379,33 +378,33 @@ public:
     bool hasWhole = false;
     for (gp::UInt32 face = 0u; face < 6u; ++face)
     {
-        std::vector<gp::UInt32> ring{};
+        gp::Vector<gp::UInt32> ring{};
         ring.reserve(64u);
         for (gp::Int32 i = 0; i < 16; ++i)
         {
-            ring.push_back(getVertex(face, i, 0));
+            ring.pushBack(getVertex(face, i, 0));
         }
         for (gp::Int32 i = 0; i < 16; ++i)
         {
-            ring.push_back(getVertex(face, 16, i));
+            ring.pushBack(getVertex(face, 16, i));
         }
         for (gp::Int32 i = 16; i > 0; --i)
         {
-            ring.push_back(getVertex(face, i, 16));
+            ring.pushBack(getVertex(face, i, 16));
         }
         for (gp::Int32 i = 16; i > 0; --i)
         {
-            ring.push_back(getVertex(face, 0, i));
+            ring.pushBack(getVertex(face, 0, i));
         }
 
         // Fan from `ring[0]` across the 64-vertex perimeter: 62 triangles, exactly 64 vertices (`<= 64`), 100% locked!
-        std::vector<gp::UInt32> tris{};
+        gp::Vector<gp::UInt32> tris{};
         tris.reserve(62u * 3u);
         for (gp::USize i = 1u; i + 1u < ring.size(); ++i)
         {
-            tris.push_back(ring[0u]);
-            tris.push_back(ring[i]);
-            tris.push_back(ring[i + 1u]);
+            tris.pushBack(ring[0u]);
+            tris.pushBack(ring[i]);
+            tris.pushBack(ring[i + 1u]);
         }
         const gp::UInt32 srcG = l1GroupIndices[face];
         const gp::UInt32 cIdx = appendCluster(tris, rendercore::MeshletFlags::None, srcG);
@@ -426,10 +425,10 @@ public:
     l2Group.firstCluster = l2FirstC;
     l2Group.clusterCount = 6u;
     l2Group.lodLevel = 2u;
-    dag.groups.push_back(l2Group);
+    dag.groups.pushBack(l2Group);
 
     // Level 3 (1 root cluster = 12-triangle closed cube inscribed in unit sphere, `parentError = FLT_MAX`).
-    std::vector<gp::UInt32> rootTris{};
+    gp::Vector<gp::UInt32> rootTris{};
     rootTris.reserve(36u);
     for (gp::UInt32 face = 0u; face < 6u; ++face)
     {
@@ -437,12 +436,12 @@ public:
         const gp::UInt32 c10 = getVertex(face, 16, 0);
         const gp::UInt32 c11 = getVertex(face, 16, 16);
         const gp::UInt32 c01 = getVertex(face, 0, 16);
-        rootTris.push_back(c00);
-        rootTris.push_back(c10);
-        rootTris.push_back(c11);
-        rootTris.push_back(c00);
-        rootTris.push_back(c11);
-        rootTris.push_back(c01);
+        rootTris.pushBack(c00);
+        rootTris.pushBack(c10);
+        rootTris.pushBack(c11);
+        rootTris.pushBack(c00);
+        rootTris.pushBack(c11);
+        rootTris.pushBack(c01);
     }
     const gp::UInt32 rootC = appendCluster(rootTris, rendercore::MeshletFlags::None, l2GroupIdx);
     rendercore::ClusterGroup rootGroup{};
@@ -455,14 +454,15 @@ public:
     rootGroup.firstCluster = rootC;
     rootGroup.clusterCount = 1u;
     rootGroup.lodLevel = 3u;
-    dag.groups.push_back(rootGroup);
+    dag.groups.pushBack(rootGroup);
 
     // Build top-down 4-wide BVH over all 32 `ClusterGroup`s (`nodes[0]` = root).
-    std::vector<std::vector<rendercore::ClusterHierarchyNode>> levels{};
-    std::vector<rendercore::ClusterHierarchyNode> leafLevel{};
+    gp::Vector<gp::Vector<rendercore::ClusterHierarchyNode>> levels{};
+    gp::Vector<rendercore::ClusterHierarchyNode> leafLevel{};
     for (gp::USize g = 0u; g < dag.groups.size(); g += rendercore::kClusterHierarchyBranchingFactor)
     {
-        const gp::USize cnt = std::min<gp::USize>(rendercore::kClusterHierarchyBranchingFactor, dag.groups.size() - g);
+        const gp::USize cnt =
+            gp::math::min<gp::USize>(rendercore::kClusterHierarchyBranchingFactor, dag.groups.size() - g);
         LocalSphere ns{};
         bool hasS = false;
         gp::Float32 maxPE = 0.0f;
@@ -476,8 +476,8 @@ public:
             );
             ns = hasS ? mergeSpheres(ns, gs) : gs;
             hasS = true;
-            maxPE = std::max(maxPE, grp.parentError);
-            minCE = std::min(minCE, grp.clusterError);
+            maxPE = gp::math::max(maxPE, grp.parentError);
+            minCE = gp::math::min(minCE, grp.clusterError);
         }
         rendercore::ClusterHierarchyNode n{};
         n.boundsCenter = ns.center;
@@ -487,17 +487,18 @@ public:
         n.childOffset = static_cast<gp::UInt32>(g);
         n.childCount = static_cast<gp::UInt16>(cnt);
         n.flags = rendercore::ClusterHierarchyNodeFlags::Leaf;
-        leafLevel.push_back(n);
+        leafLevel.pushBack(n);
     }
-    levels.push_back(leafLevel);
+    levels.pushBack(leafLevel);
 
     while (levels.back().size() > 1u)
     {
-        const std::vector<rendercore::ClusterHierarchyNode>& prev = levels.back();
-        std::vector<rendercore::ClusterHierarchyNode> next{};
+        const gp::Vector<rendercore::ClusterHierarchyNode>& prev = levels.back();
+        gp::Vector<rendercore::ClusterHierarchyNode> next{};
         for (gp::USize i = 0u; i < prev.size(); i += rendercore::kClusterHierarchyBranchingFactor)
         {
-            const gp::USize cnt = std::min<gp::USize>(rendercore::kClusterHierarchyBranchingFactor, prev.size() - i);
+            const gp::USize cnt =
+                gp::math::min<gp::USize>(rendercore::kClusterHierarchyBranchingFactor, prev.size() - i);
             LocalSphere ns{};
             bool hasS = false;
             gp::Float32 maxPE = 0.0f;
@@ -507,8 +508,8 @@ public:
                 const LocalSphere cs{ prev[i + k].boundsCenter, prev[i + k].boundsRadius };
                 ns = hasS ? mergeSpheres(ns, cs) : cs;
                 hasS = true;
-                maxPE = std::max(maxPE, prev[i + k].maxParentError);
-                minCE = std::min(minCE, prev[i + k].minClusterError);
+                maxPE = gp::math::max(maxPE, prev[i + k].maxParentError);
+                minCE = gp::math::min(minCE, prev[i + k].minClusterError);
             }
             rendercore::ClusterHierarchyNode n{};
             n.boundsCenter = ns.center;
@@ -518,12 +519,12 @@ public:
             n.childOffset = static_cast<gp::UInt32>(i);
             n.childCount = static_cast<gp::UInt16>(cnt);
             n.flags = rendercore::ClusterHierarchyNodeFlags::None;
-            next.push_back(n);
+            next.pushBack(n);
         }
-        levels.push_back(next);
+        levels.pushBack(next);
     }
 
-    std::vector<gp::UInt32> baseOffsets(levels.size(), 0u);
+    gp::Vector<gp::UInt32> baseOffsets(levels.size(), 0u);
     gp::UInt32 cursor = 0u;
     for (gp::USize rev = levels.size(); rev > 0u; --rev)
     {
@@ -539,7 +540,7 @@ public:
             {
                 n.childOffset += baseOffsets[lvl - 1u];
             }
-            dag.nodes.push_back(n);
+            dag.nodes.pushBack(n);
         }
     }
 
@@ -548,9 +549,9 @@ public:
 
 /// @brief Counts open/unmatched undirected edges (incidence != 2) across GPU-emitted `VisibleCluster`s.
 [[nodiscard]] gp::UInt32
-    countBoundaryCracks(const ProceduralCubeSphereDag& dag, const std::vector<VisibleCluster>& visibleClusters)
+    countBoundaryCracks(const ProceduralCubeSphereDag& dag, const gp::Vector<VisibleCluster>& visibleClusters)
 {
-    std::vector<gp::UInt64> edges{};
+    gp::Vector<gp::UInt64> edges{};
     for (const VisibleCluster& vc: visibleClusters)
     {
         const rendercore::Meshlet& m = dag.clusters[vc.meshletIndex];
@@ -564,18 +565,18 @@ public:
             {
                 const gp::UInt32 lo = (a < b) ? a : b;
                 const gp::UInt32 hi = (a < b) ? b : a;
-                edges.push_back((static_cast<gp::UInt64>(lo) << 32u) | static_cast<gp::UInt64>(hi));
+                edges.pushBack((static_cast<gp::UInt64>(lo) << 32u) | static_cast<gp::UInt64>(hi));
             };
             addEdge(v0, v1);
             addEdge(v1, v2);
             addEdge(v2, v0);
         }
     }
-    if (edges.empty())
+    if (edges.isEmpty())
     {
         return 1u;
     }
-    std::sort(edges.begin(), edges.end());
+    edges.sort();
     gp::UInt32 cracks = 0u;
     gp::USize i = 0u;
     while (i < edges.size())
@@ -601,7 +602,7 @@ void buildReverseZCamera(
 ) noexcept
 {
     const Vec3 forward = (target - eye).getSafeNormal();
-    const Vec3 upRef = (std::fabs(forward.y) > 0.99f) ? Vec3{ 0.0f, 0.0f, 1.0f } : Vec3{ 0.0f, 1.0f, 0.0f };
+    const Vec3 upRef = (gp::math::abs(forward.y) > 0.99f) ? Vec3{ 0.0f, 0.0f, 1.0f } : Vec3{ 0.0f, 1.0f, 0.0f };
     const Vec3 right = forward.cross(upRef).getSafeNormal();
     const Vec3 up = right.cross(forward).getSafeNormal();
 
@@ -652,10 +653,10 @@ void buildReverseZCamera(
     const gp::math::Matrix4x4<gp::Float32> vp = view * proj;
     // `Matrix4x4F` is row-vector (`v * M`); DXC `-Zpc` column-major `mul(M, v)` reads transpose, which is identical
     // memory layout to row-major `vp.m00..m33`!
-    std::memcpy(outVP, &vp.m00, sizeof(outVP));
+    gp::memory::copyMemory(outVP, &vp.m00, sizeof(outVP));
 
     gp::simd::Matrix4x4F vpSimd{};
-    std::memcpy(&vpSimd, outVP, sizeof(outVP));
+    gp::memory::copyMemory(&vpSimd, outVP, sizeof(outVP));
     const gp::math::Frustum frustum = gp::math::Frustum::fromViewProjection(vpSimd);
     for (gp::UInt32 i = 0u; i < 6u; ++i)
     {
@@ -687,11 +688,11 @@ void buildReverseZCamera(
         {
             if (data != nullptr)
             {
-                std::memcpy(mapped, data, byteSize);
+                gp::memory::copyMemory(mapped, data, byteSize);
             }
             else
             {
-                std::memset(mapped, 0, byteSize);
+                gp::memory::setMemory(mapped, 0, byteSize);
             }
             cmdList.unlockBuffer(buf.get());
         }
@@ -1095,7 +1096,7 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
                                const gp::Float32 pixelThreshold,
                                rhi::resource::Texture* const hzbTex,
                                const bool isPass2FromOccluded,
-                               std::vector<VisibleCluster>& outVisible,
+                               gp::Vector<VisibleCluster>& outVisible,
                                ClusterDagTraverseStats& outStats,
                                gp::UInt32& outOccludedNodes,
                                gp::UInt32& outHwCount,
@@ -1104,7 +1105,7 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
     {
         ClusterDagTraverseParams params{};
         buildReverseZCamera(eye, Vec3{ 0.0f, 0.0f, 0.0f }, params.viewProj, params.frustumPlanes);
-        std::memcpy(params.hzbViewProj, params.viewProj, sizeof(params.hzbViewProj));
+        gp::memory::copyMemory(params.hzbViewProj, params.viewProj, sizeof(params.hzbViewProj));
         params.cameraPosition[0] = eye.x;
         params.cameraPosition[1] = eye.y;
         params.cameraPosition[2] = eye.z;
@@ -1241,21 +1242,21 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
         {
             void* const p =
                 cmdList.lockBuffer(visCountsBuf.get(), 0u, sizeof(counts), rhi::resource::ResourceLockMode::ReadOnly);
-            std::memcpy(counts, p, sizeof(counts));
+            gp::memory::copyMemory(counts, p, sizeof(counts));
             cmdList.unlockBuffer(visCountsBuf.get());
         }
         outHwCount = counts[kClusterCullCountSlotVisible];
         {
             void* const p =
                 cmdList.lockBuffer(statsBuf.get(), 0u, sizeof(outStats), rhi::resource::ResourceLockMode::ReadOnly);
-            std::memcpy(&outStats, p, sizeof(outStats));
+            gp::memory::copyMemory(&outStats, p, sizeof(outStats));
             cmdList.unlockBuffer(statsBuf.get());
         }
         gp::UInt32 occArgsRead[kClusterDagQueueArgsUintCount]{};
         {
             void* const p =
                 cmdList.lockBuffer(occArgs.get(), 0u, sizeof(occArgsRead), rhi::resource::ResourceLockMode::ReadOnly);
-            std::memcpy(occArgsRead, p, sizeof(occArgsRead));
+            gp::memory::copyMemory(occArgsRead, p, sizeof(occArgsRead));
             cmdList.unlockBuffer(occArgs.get());
         }
         outOccludedNodes = occArgsRead[3u];
@@ -1264,7 +1265,7 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
         {
             void* const p =
                 cmdList.lockBuffer(swArgsBuf.get(), 0u, sizeof(swArgsRead), rhi::resource::ResourceLockMode::ReadOnly);
-            std::memcpy(swArgsRead, p, sizeof(swArgsRead));
+            gp::memory::copyMemory(swArgsRead, p, sizeof(swArgsRead));
             cmdList.unlockBuffer(swArgsBuf.get());
         }
         outSwCount = swArgsRead[0u];
@@ -1272,7 +1273,7 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
         EXPECT_EQ(swArgsRead[2u], 1u);
 
         outVisible.resize(outStats.clustersSelected);
-        if (!outVisible.empty())
+        if (!outVisible.isEmpty())
         {
             void* const p = cmdList.lockBuffer(
                 visClustersBuf.get(),
@@ -1280,12 +1281,12 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
                 static_cast<gp::UInt32>(outVisible.size() * sizeof(VisibleCluster)),
                 rhi::resource::ResourceLockMode::ReadOnly
             );
-            std::memcpy(outVisible.data(), p, outVisible.size() * sizeof(VisibleCluster));
+            gp::memory::copyMemory(outVisible.data(), p, outVisible.size() * sizeof(VisibleCluster));
             cmdList.unlockBuffer(visClustersBuf.get());
         }
     };
 
-    std::vector<VisibleCluster> vis{};
+    gp::Vector<VisibleCluster> vis{};
     ClusterDagTraverseStats stats{};
     gp::UInt32 occCount = 0u;
     gp::UInt32 hwCount = 0u;

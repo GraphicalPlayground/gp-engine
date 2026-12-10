@@ -5,9 +5,11 @@
 #include "../support/RendererTestRHI.hpp"
 #include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
+#include "containers/arrays/Vector.hpp"
 #include "core/ClearValueBinding.hpp"   // IWYU pragma: keep
 #include "device/DynamicRHI.hpp"
 #include "geometry/Meshlet.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/BufferCreateDesc.hpp"
@@ -21,9 +23,7 @@
 #include "views/UnorderedAccessView.hpp"   // IWYU pragma: keep
 #include "views/ViewDesc.hpp"
 #include <bit>
-#include <cstring>
 #include <gtest/gtest.h>
-#include <vector>
 
 namespace gp::renderer::tests
 {
@@ -52,11 +52,11 @@ namespace
         {
             if (data != nullptr)
             {
-                std::memcpy(mapped, data, byteSize);
+                gp::memory::copyMemory(mapped, data, byteSize);
             }
             else
             {
-                std::memset(mapped, 0, byteSize);
+                gp::memory::setMemory(mapped, 0, byteSize);
             }
             cmdList.unlockBuffer(buf.get());
         }
@@ -106,15 +106,15 @@ TEST(VSMTest, ClipmapSnappingAndStaticCachingYieldZeroRedrawsWhenStill)
     const VsmProjectionData projBefore = buildDirectionalClipmapProjection(sunDir, camPos, 0u, 16.0f, 0u);
     const VsmProjectionData projNudged =
         buildDirectionalClipmapProjection(sunDir, math::Vector3<Float32>{ 1.11f, 2.0f, 1.11f }, 0u, 16.0f, 0u);
-    EXPECT_EQ(std::memcmp(projBefore.viewProj, projNudged.viewProj, sizeof(projBefore.viewProj)), 0);
+    EXPECT_EQ(gp::memory::compareMemory(projBefore.viewProj, projNudged.viewProj, sizeof(projBefore.viewProj)), 0);
 
     // Build 16 visible virtual page requests across clipmap 0.
-    std::vector<VsmPageCoord> visiblePages;
+    gp::Vector<VsmPageCoord> visiblePages;
     for (UInt16 py = 62u; py < 66u; ++py)
     {
         for (UInt16 px = 62u; px < 66u; ++px)
         {
-            visiblePages.push_back(VsmPageCoord{ 0u, px, py });
+            visiblePages.pushBack(VsmPageCoord{ 0u, px, py });
         }
     }
 
@@ -148,12 +148,12 @@ TEST(VSMTest, ClipmapSnappingAndStaticCachingYieldZeroRedrawsWhenStill)
     pool.commitDirtyPagesRendered();
 
     // Frame 5: LRU eviction under VRAM pressure (pool capacity = 32, request 40 distinct pages).
-    std::vector<VsmPageCoord> pressurePages;
+    gp::Vector<VsmPageCoord> pressurePages;
     for (UInt16 py = 0u; py < 5u; ++py)
     {
         for (UInt16 px = 0u; px < 8u; ++px)
         {
-            pressurePages.push_back(VsmPageCoord{ 1u, px, py });
+            pressurePages.pushBack(VsmPageCoord{ 1u, px, py });
         }
     }
     pool.beginFrame(5u);
@@ -305,7 +305,7 @@ TEST(VSMTest, GpuPageMarkingAndDirtyOnlyMicropolygonShadowRasterOnVulkan)
     cmdList.blockUntilGPUIdle(true);
 
     // Read back GPU-marked virtual pages.
-    std::vector<VsmPageCoord> gpuMarkedPages;
+    gp::Vector<VsmPageCoord> gpuMarkedPages;
     {
         void* const ptr = cmdList.lockBuffer(
             pool.getPageTableBuffer(),
@@ -321,7 +321,7 @@ TEST(VSMTest, GpuPageMarkingAndDirtyOnlyMicropolygonShadowRasterOnVulkan)
             {
                 if ((entries[py * kVsmPageTableDim + px] & static_cast<UInt32>(VsmPageFlags::Requested)) != 0u)
                 {
-                    gpuMarkedPages.push_back(VsmPageCoord{ 0u, static_cast<UInt16>(px), static_cast<UInt16>(py) });
+                    gpuMarkedPages.pushBack(VsmPageCoord{ 0u, static_cast<UInt16>(px), static_cast<UInt16>(py) });
                 }
             }
         }
@@ -337,9 +337,9 @@ TEST(VSMTest, GpuPageMarkingAndDirtyOnlyMicropolygonShadowRasterOnVulkan)
     ASSERT_EQ(dirtyFrame1.size(), gpuMarkedPages.size());
 
     // Build a 7x7 micropolygon shadow-caster cluster (98 micro-triangles) hovering at y = +2.0 over [-0.4, +0.4]^2.
-    std::vector<Float32> positions;
-    std::vector<UInt32> mVerts;
-    std::vector<UInt8> mTris;
+    gp::Vector<Float32> positions;
+    gp::Vector<UInt32> mVerts;
+    gp::Vector<UInt8> mTris;
     constexpr UInt32 kGridN = 7u;
     for (UInt32 z = 0u; z <= kGridN; ++z)
     {
@@ -347,10 +347,10 @@ TEST(VSMTest, GpuPageMarkingAndDirtyOnlyMicropolygonShadowRasterOnVulkan)
         {
             const Float32 fx = -0.4f + 0.8f * (static_cast<Float32>(x) / static_cast<Float32>(kGridN));
             const Float32 fz = -0.4f + 0.8f * (static_cast<Float32>(z) / static_cast<Float32>(kGridN));
-            positions.push_back(fx);
-            positions.push_back(2.0f);
-            positions.push_back(fz);
-            mVerts.push_back(z * (kGridN + 1u) + x);
+            positions.pushBack(fx);
+            positions.pushBack(2.0f);
+            positions.pushBack(fz);
+            mVerts.pushBack(z * (kGridN + 1u) + x);
         }
     }
     for (UInt32 z = 0u; z < kGridN; ++z)
@@ -361,17 +361,17 @@ TEST(VSMTest, GpuPageMarkingAndDirtyOnlyMicropolygonShadowRasterOnVulkan)
             const UInt8 i10 = static_cast<UInt8>(z * (kGridN + 1u) + x + 1u);
             const UInt8 i11 = static_cast<UInt8>((z + 1u) * (kGridN + 1u) + x + 1u);
             const UInt8 i01 = static_cast<UInt8>((z + 1u) * (kGridN + 1u) + x);
-            mTris.push_back(i00);
-            mTris.push_back(i10);
-            mTris.push_back(i11);
-            mTris.push_back(i00);
-            mTris.push_back(i11);
-            mTris.push_back(i01);
+            mTris.pushBack(i00);
+            mTris.pushBack(i10);
+            mTris.pushBack(i11);
+            mTris.pushBack(i00);
+            mTris.pushBack(i11);
+            mTris.pushBack(i01);
         }
     }
     while ((mTris.size() % 4u) != 0u)
     {
-        mTris.push_back(0u);
+        mTris.pushBack(0u);
     }
     rendercore::Meshlet casterMeshlet{};
     casterMeshlet.vertexOffset = 0u;
@@ -454,7 +454,7 @@ TEST(VSMTest, GpuPageMarkingAndDirtyOnlyMicropolygonShadowRasterOnVulkan)
             rhi::resource::ResourceLockMode::WriteOnly
         );
         ASSERT_NE(ptr, nullptr);
-        std::memset(ptr, 0, totalPhysicalTexels * sizeof(UInt32));
+        gp::memory::setMemory(ptr, 0, totalPhysicalTexels * sizeof(UInt32));
         cmdList.unlockBuffer(pool.getPhysicalDepthBuffer());
     }
 
@@ -463,7 +463,7 @@ TEST(VSMTest, GpuPageMarkingAndDirtyOnlyMicropolygonShadowRasterOnVulkan)
     for (USize d = 0u; d < dirtyFrame1.size(); ++d)
     {
         VsmRasterShadowParams rp{};
-        std::memcpy(rp.lightViewProj, sunProj.viewProj, sizeof(rp.lightViewProj));
+        gp::memory::copyMemory(rp.lightViewProj, sunProj.viewProj, sizeof(rp.lightViewProj));
         rp.rasterParams[0] = dirtyFrame1[d].physicalPageIndex;
         rp.rasterParams[1] = dirtyFrame1[d].pageX;
         rp.rasterParams[2] = dirtyFrame1[d].pageY;

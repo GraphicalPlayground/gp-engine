@@ -15,6 +15,7 @@
 #include "core/ClearValueBinding.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
 #include "execution/RDGHost.hpp"
+#include "memory/Memory.hpp"
 #include "resources/GeometryPool.hpp"
 #include "resources/RDGResourcePool.hpp"
 #include "resources/RDGResourceResolver.hpp"
@@ -25,7 +26,6 @@
 #include "virtualgeometry/streaming/GeometryPagePool.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
 #include <cmath>
-#include <cstring>
 
 namespace gp::renderer::deferred
 {
@@ -442,14 +442,14 @@ void DeferredRenderer::addOutputPasses(
         visualizationData.pixelShader = settings.shaders.bufferVisualizationPS;
         visualizationData.linearClampSampler = renderer.m_clampLinearSampler.get();
         BufferVisualizationGlobals& globals = visualizationData.globals;
-        std::memcpy(globals.inverseViewProjection, invJitteredVP, sizeof(globals.inverseViewProjection));
-        std::memcpy(globals.cascadeViewProj, cascadeVP, sizeof(globals.cascadeViewProj));
-        std::memcpy(globals.cascadeSplits, cascadeSplits, sizeof(globals.cascadeSplits));
+        gp::memory::copyMemory(globals.inverseViewProjection, invJitteredVP, sizeof(globals.inverseViewProjection));
+        gp::memory::copyMemory(globals.cascadeViewProj, cascadeVP, sizeof(globals.cascadeViewProj));
+        gp::memory::copyMemory(globals.cascadeSplits, cascadeSplits, sizeof(globals.cascadeSplits));
         globals.shadowParams[0] = settings.enableShadows ? (1.0f / static_cast<gp::Float32>(shadowMapSize)) : 0.0f;
         globals.shadowParams[1] = 0.015f;
         globals.shadowParams[2] = 0.0005f;
         globals.shadowParams[3] = 0.0f;
-        std::memcpy(globals.cameraPosition, view->cameraPosition, sizeof(globals.cameraPosition));
+        gp::memory::copyMemory(globals.cameraPosition, view->cameraPosition, sizeof(globals.cameraPosition));
         globals.cameraPosition[3] = view->visualizationDepthRange;
         globals.params[0] = static_cast<gp::Float32>(tonemapData.outputWidth);
         globals.params[1] = static_cast<gp::Float32>(tonemapData.outputHeight);

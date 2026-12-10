@@ -20,6 +20,8 @@
 #include "deferred/DeferredRendererInternal.hpp"
 #include "execution/RDGHost.hpp"
 #include "geometry/ClusterDag.hpp"   // IWYU pragma: keep
+#include "maths/base/Arithmetic.hpp"
+#include "memory/Memory.hpp"
 #include "resources/GpuResourceManager.hpp"
 #include "resources/RDGResourcePool.hpp"
 #include "resources/RDGResourceResolver.hpp"
@@ -29,7 +31,6 @@
 #include "shaders/ShaderParameters.hpp"
 #include "virtualgeometry/streaming/PageStreamingManager.hpp"
 #include <cmath>
-#include <cstring>
 
 namespace gp::renderer::deferred
 {
@@ -273,7 +274,7 @@ void extractFrustumPlanes(const gp::Float32 (&vp)[16], gp::Float32 (&outPlanes)[
 
     for (gp::UInt32 p = 0u; p < 6u; ++p)
     {
-        const gp::Float32 len = std::sqrt(
+        const gp::Float32 len = gp::math::sqrt(
             outPlanes[p][0] * outPlanes[p][0] + outPlanes[p][1] * outPlanes[p][1] + outPlanes[p][2] * outPlanes[p][2]
         );
         if (len > 1e-6f)
@@ -307,8 +308,8 @@ void extractFrustumPlanes(const gp::Float32 (&vp)[16], gp::Float32 (&outPlanes)[
 ) noexcept
 {
     ClusterDagTraverseParams params{};
-    std::memcpy(params.viewProj, cullVP, sizeof(params.viewProj));
-    std::memcpy(params.hzbViewProj, hzbVP, sizeof(params.hzbViewProj));
+    gp::memory::copyMemory(params.viewProj, cullVP, sizeof(params.viewProj));
+    gp::memory::copyMemory(params.hzbViewProj, hzbVP, sizeof(params.hzbViewProj));
     extractFrustumPlanes(cullVP, params.frustumPlanes);
     params.cameraPosition[0] = cameraPos[0];
     params.cameraPosition[1] = cameraPos[1];
@@ -886,7 +887,7 @@ void DeferredRenderer::addCullingPasses(
         if (mapped != nullptr)
         {
             ClusterDagStatsReadbackPayload payload{};
-            std::memcpy(&payload, mapped, sizeof(payload));
+            gp::memory::copyMemory(&payload, mapped, sizeof(payload));
             immCmdList.unlockBuffer(renderer.m_dagStatsReadback[readbackSlot].get());
             renderer.m_clusterDagStats.traverse = payload.traverse;
             renderer.m_clusterDagStats.hwClusters = payload.hwClusters;
@@ -1225,7 +1226,7 @@ void DeferredRenderer::addCullingPasses(
                 );
                 if (mappedCounts != nullptr)
                 {
-                    std::memset(mappedCounts, 0, kCountsBytes);
+                    gp::memory::setMemory(mappedCounts, 0, kCountsBytes);
                     ctx.cmdList.unlockBuffer(countsBuffer);
                 }
             }
@@ -1240,7 +1241,7 @@ void DeferredRenderer::addCullingPasses(
                 );
                 if (mappedOccludedCount != nullptr)
                 {
-                    std::memset(mappedOccludedCount, 0, kCountBytes);
+                    gp::memory::setMemory(mappedOccludedCount, 0, kCountBytes);
                     ctx.cmdList.unlockBuffer(occludedCountBuffer);
                 }
             }
@@ -1254,7 +1255,7 @@ void DeferredRenderer::addCullingPasses(
                 );
                 if (mappedCounter != nullptr)
                 {
-                    std::memset(mappedCounter, 0, kCounterBytes);
+                    gp::memory::setMemory(mappedCounter, 0, kCounterBytes);
                     ctx.cmdList.unlockBuffer(spdCounterBuffer);
                 }
             }
@@ -1271,7 +1272,7 @@ void DeferredRenderer::addCullingPasses(
                 );
                 if (mapped != nullptr)
                 {
-                    std::memcpy(mapped, initialCounts, kClusterCountsBytes);
+                    gp::memory::copyMemory(mapped, initialCounts, kClusterCountsBytes);
                     ctx.cmdList.unlockBuffer(clusterCountsBuffer);
                 }
             }
@@ -1286,7 +1287,7 @@ void DeferredRenderer::addCullingPasses(
                 );
                 if (mapped != nullptr)
                 {
-                    std::memset(mapped, 0, kCountBytes);
+                    gp::memory::setMemory(mapped, 0, kCountBytes);
                     ctx.cmdList.unlockBuffer(occludedClusterCountBuffer);
                 }
             }
@@ -1301,7 +1302,7 @@ void DeferredRenderer::addCullingPasses(
                 );
                 if (mapped != nullptr)
                 {
-                    std::memset(mapped, 0, kStatsBytes);
+                    gp::memory::setMemory(mapped, 0, kStatsBytes);
                     ctx.cmdList.unlockBuffer(statsBuffer);
                 }
             }
@@ -1315,7 +1316,7 @@ void DeferredRenderer::addCullingPasses(
                 );
                 if (mapped != nullptr)
                 {
-                    std::memcpy(mapped, initialSwArgs, sizeof(initialSwArgs));
+                    gp::memory::copyMemory(mapped, initialSwArgs, sizeof(initialSwArgs));
                     ctx.cmdList.unlockBuffer(swArgsBuffer);
                 }
             }
@@ -1493,10 +1494,10 @@ void DeferredRenderer::addCullingPasses(
             const gp::Float32(&cullVP)[16] = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
                                                  ? renderer.m_frozenCullViewProj
                                                  : shadedView->viewProjection;
-            std::memcpy(passData.unjitteredViewProj, cullVP, sizeof(passData.unjitteredViewProj));
+            gp::memory::copyMemory(passData.unjitteredViewProj, cullVP, sizeof(passData.unjitteredViewProj));
         }
-        std::memcpy(passData.hzbViewProj, prevUnjitteredVP, sizeof(passData.hzbViewProj));
-        std::memcpy(passData.cascadeViewProj, cascadeVP, sizeof(passData.cascadeViewProj));
+        gp::memory::copyMemory(passData.hzbViewProj, prevUnjitteredVP, sizeof(passData.hzbViewProj));
+        gp::memory::copyMemory(passData.cascadeViewProj, cascadeVP, sizeof(passData.cascadeViewProj));
         passData.pipeline = renderer.m_instanceCullPipeline;
         passData.computeShader = settings.shaders.instanceCullCS;
         passData.pointClampSampler = renderer.m_clampPointSampler.get();
@@ -1543,8 +1544,8 @@ void DeferredRenderer::addCullingPasses(
 
         const gp::UInt32 drawCount = passData.instanceCount;
         InstanceCullGlobals globals{};
-        std::memcpy(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
-        std::memcpy(globals.cascadeViewProj, passData.cascadeViewProj, sizeof(globals.cascadeViewProj));
+        gp::memory::copyMemory(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
+        gp::memory::copyMemory(globals.cascadeViewProj, passData.cascadeViewProj, sizeof(globals.cascadeViewProj));
         extractFrustumPlanes(passData.unjitteredViewProj, globals.frustumPlanes);
         globals.cullParams[0] = static_cast<gp::Float32>(drawCount);
         globals.cullParams[1] = passData.enableFrustum ? 1.0f : 0.0f;
@@ -2085,10 +2086,10 @@ void DeferredRenderer::addCullingPasses(
             const gp::Float32* const cullCamPos = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
                                                       ? renderer.m_frozenCullCameraPos
                                                       : shadedView->cameraPosition;
-            std::memcpy(passData.unjitteredViewProj, cullVP, sizeof(passData.unjitteredViewProj));
-            std::memcpy(passData.cameraPosition, cullCamPos, sizeof(passData.cameraPosition));
+            gp::memory::copyMemory(passData.unjitteredViewProj, cullVP, sizeof(passData.unjitteredViewProj));
+            gp::memory::copyMemory(passData.cameraPosition, cullCamPos, sizeof(passData.cameraPosition));
         }
-        std::memcpy(passData.hzbViewProj, prevUnjitteredVP, sizeof(passData.hzbViewProj));
+        gp::memory::copyMemory(passData.hzbViewProj, prevUnjitteredVP, sizeof(passData.hzbViewProj));
         passData.pipeline = renderer.m_clusterCullPipeline;
         passData.computeShader = settings.shaders.clusterCullCS;
         passData.pointClampSampler = renderer.m_clampPointSampler.get();
@@ -2186,8 +2187,8 @@ void DeferredRenderer::addCullingPasses(
         }
 
         ClusterCullParams globals{};
-        std::memcpy(globals.viewProj, passData.unjitteredViewProj, sizeof(globals.viewProj));
-        std::memcpy(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
+        gp::memory::copyMemory(globals.viewProj, passData.unjitteredViewProj, sizeof(globals.viewProj));
+        gp::memory::copyMemory(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
         extractFrustumPlanes(passData.unjitteredViewProj, globals.frustumPlanes);
         globals.cameraPosition[0] = passData.cameraPosition[0];
         globals.cameraPosition[1] = passData.cameraPosition[1];
@@ -2420,8 +2421,10 @@ void DeferredRenderer::addInstanceCullPass2(
         passData.view = shadedView;
         if (shadedView != nullptr)
         {
-            std::memcpy(passData.unjitteredViewProj, shadedView->viewProjection, sizeof(passData.unjitteredViewProj));
-            std::memcpy(passData.hzbViewProj, shadedView->viewProjection, sizeof(passData.hzbViewProj));
+            gp::memory::copyMemory(
+                passData.unjitteredViewProj, shadedView->viewProjection, sizeof(passData.unjitteredViewProj)
+            );
+            gp::memory::copyMemory(passData.hzbViewProj, shadedView->viewProjection, sizeof(passData.hzbViewProj));
         }
         passData.pipeline = renderer.m_instanceCullPipeline;
         passData.computeShader = settings.shaders.instanceCullCS;
@@ -2469,7 +2472,7 @@ void DeferredRenderer::addInstanceCullPass2(
 
         const gp::UInt32 drawCount = passData.instanceCount;
         InstanceCullGlobals globals{};
-        std::memcpy(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
+        gp::memory::copyMemory(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
         globals.cullParams[0] = static_cast<gp::Float32>(drawCount);
         globals.cullParams[1] = passData.enableFrustum ? 1.0f : 0.0f;
         globals.cullParams[2] = passData.enableHZB ? 1.0f : 0.0f;
@@ -2742,9 +2745,9 @@ void DeferredRenderer::addClusterCullPass2(
             const gp::Float32* const cullCamPos = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
                                                       ? renderer.m_frozenCullCameraPos
                                                       : shadedView->cameraPosition;
-            std::memcpy(passData.unjitteredViewProj, cullVP, sizeof(passData.unjitteredViewProj));
-            std::memcpy(passData.hzbViewProj, cullVP, sizeof(passData.hzbViewProj));
-            std::memcpy(passData.cameraPosition, cullCamPos, sizeof(passData.cameraPosition));
+            gp::memory::copyMemory(passData.unjitteredViewProj, cullVP, sizeof(passData.unjitteredViewProj));
+            gp::memory::copyMemory(passData.hzbViewProj, cullVP, sizeof(passData.hzbViewProj));
+            gp::memory::copyMemory(passData.cameraPosition, cullCamPos, sizeof(passData.cameraPosition));
         }
         passData.pipeline = renderer.m_clusterCullPipeline;
         passData.computeShader = settings.shaders.clusterCullCS;
@@ -2845,8 +2848,8 @@ void DeferredRenderer::addClusterCullPass2(
         }
 
         ClusterCullParams globals{};
-        std::memcpy(globals.viewProj, passData.unjitteredViewProj, sizeof(globals.viewProj));
-        std::memcpy(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
+        gp::memory::copyMemory(globals.viewProj, passData.unjitteredViewProj, sizeof(globals.viewProj));
+        gp::memory::copyMemory(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
         extractFrustumPlanes(passData.unjitteredViewProj, globals.frustumPlanes);
         globals.cameraPosition[0] = passData.cameraPosition[0];
         globals.cameraPosition[1] = passData.cameraPosition[1];

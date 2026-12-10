@@ -5,11 +5,12 @@
 #include "shadows/VirtualShadowMaps.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "maths/base/FloatingPoint.hpp"
+#include "memory/Memory.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "sync/SyncEnums.hpp"
-#include <algorithm>
 #include <cmath>
-#include <cstring>
 
 namespace gp::renderer
 {
@@ -25,7 +26,7 @@ namespace
     {
         return math::Vector3<Float32>{ 0.0f, 1.0f, 0.0f };
     }
-    const Float32 invLen = 1.0f / std::sqrt(lenSq);
+    const Float32 invLen = 1.0f / gp::math::sqrt(lenSq);
     return math::Vector3<Float32>{ v.x * invLen, v.y * invLen, v.z * invLen };
 }
 
@@ -55,8 +56,9 @@ VsmProjectionData buildDirectionalClipmapProjection(
 ) noexcept
 {
     const math::Vector3<Float32> lightDir = normalizeVec3(sunDirection);
-    const math::Vector3<Float32> worldUp = (std::fabs(lightDir.y) > 0.98f) ? math::Vector3<Float32>{ 0.0f, 0.0f, 1.0f }
-                                                                           : math::Vector3<Float32>{ 0.0f, 1.0f, 0.0f };
+    const math::Vector3<Float32> worldUp = (gp::math::abs(lightDir.y) > 0.98f)
+                                               ? math::Vector3<Float32>{ 0.0f, 0.0f, 1.0f }
+                                               : math::Vector3<Float32>{ 0.0f, 1.0f, 0.0f };
     const math::Vector3<Float32> right = normalizeVec3(crossVec3(worldUp, lightDir));
     const math::Vector3<Float32> up = crossVec3(lightDir, right);
 
@@ -67,9 +69,9 @@ VsmProjectionData buildDirectionalClipmapProjection(
 
     // Snap clipmap center in light space to integer multiples of `pageWorldSize` so cached static pages remain valid
     // across sub-page camera motion.
-    const Float32 camR = std::floor(dotVec3(cameraPosition, right) / pageWorldSize) * pageWorldSize;
-    const Float32 camU = std::floor(dotVec3(cameraPosition, up) / pageWorldSize) * pageWorldSize;
-    const Float32 camF = std::floor(dotVec3(cameraPosition, lightDir) / pageWorldSize) * pageWorldSize;
+    const Float32 camR = gp::math::floor(dotVec3(cameraPosition, right) / pageWorldSize) * pageWorldSize;
+    const Float32 camU = gp::math::floor(dotVec3(cameraPosition, up) / pageWorldSize) * pageWorldSize;
+    const Float32 camF = gp::math::floor(dotVec3(cameraPosition, lightDir) / pageWorldSize) * pageWorldSize;
 
     const math::Vector3<Float32> snappedCenter{
         right.x * camR + up.x * camU + lightDir.x * camF,
@@ -181,7 +183,8 @@ bool VsmPhysicalPagePool::setVirtualMapProjection(const UInt32 vsmId, const VsmP
     }
     const bool changed =
         !m_mapActive[vsmId] ||
-        (std::memcmp(m_projections[vsmId].viewProj, projection.viewProj, sizeof(projection.viewProj)) != 0);
+        (gp::memory::compareMemory(m_projections[vsmId].viewProj, projection.viewProj, sizeof(projection.viewProj)) !=
+         0);
     m_projections[vsmId] = projection;
     m_projections[vsmId].pageTableOffset = vsmId * kVsmPagesPerMap;
     m_mapActive[vsmId] = true;
@@ -372,7 +375,7 @@ bool VsmPhysicalPagePool::syncPageTableToGpu() noexcept
     {
         return false;
     }
-    std::memcpy(mapped, m_pageTableCpu.data(), byteSize);
+    gp::memory::copyMemory(mapped, m_pageTableCpu.data(), byteSize);
     cmdList.unlockBuffer(m_pageTableBuffer.get());
     return true;
 }
@@ -468,22 +471,22 @@ void VsmPhysicalPagePool::invalidateBoundsInternal(
             const Float32 cx = vp[0] * c.x + vp[4] * c.y + vp[8] * c.z + vp[12];
             const Float32 cy = vp[1] * c.x + vp[5] * c.y + vp[9] * c.z + vp[13];
             const Float32 cw = vp[3] * c.x + vp[7] * c.y + vp[11] * c.z + vp[15];
-            const Float32 invW = (std::fabs(cw) > 1e-6f) ? (1.0f / cw) : 1.0f;
+            const Float32 invW = (gp::math::abs(cw) > 1e-6f) ? (1.0f / cw) : 1.0f;
             const Float32 u = (cx * invW) * 0.5f + 0.5f;
             const Float32 v = 0.5f - (cy * invW) * 0.5f;
-            minU = std::min(minU, u);
-            maxU = std::max(maxU, u);
-            minV = std::min(minV, v);
-            maxV = std::max(maxV, v);
+            minU = gp::math::min(minU, u);
+            maxU = gp::math::max(maxU, u);
+            minV = gp::math::min(minV, v);
+            maxV = gp::math::max(maxV, v);
         }
         if (maxU < 0.0f || minU > 1.0f || maxV < 0.0f || minV > 1.0f)
         {
             continue;
         }
-        const UInt32 px0 = static_cast<UInt32>(std::clamp(std::floor(minU * kVsmPageTableDim), 0.0f, 127.0f));
-        const UInt32 px1 = static_cast<UInt32>(std::clamp(std::floor(maxU * kVsmPageTableDim), 0.0f, 127.0f));
-        const UInt32 py0 = static_cast<UInt32>(std::clamp(std::floor(minV * kVsmPageTableDim), 0.0f, 127.0f));
-        const UInt32 py1 = static_cast<UInt32>(std::clamp(std::floor(maxV * kVsmPageTableDim), 0.0f, 127.0f));
+        const UInt32 px0 = static_cast<UInt32>(gp::math::clamp(gp::math::floor(minU * kVsmPageTableDim), 0.0f, 127.0f));
+        const UInt32 px1 = static_cast<UInt32>(gp::math::clamp(gp::math::floor(maxU * kVsmPageTableDim), 0.0f, 127.0f));
+        const UInt32 py0 = static_cast<UInt32>(gp::math::clamp(gp::math::floor(minV * kVsmPageTableDim), 0.0f, 127.0f));
+        const UInt32 py1 = static_cast<UInt32>(gp::math::clamp(gp::math::floor(maxV * kVsmPageTableDim), 0.0f, 127.0f));
         const UInt32 base = vsmId * kVsmPagesPerMap;
         for (UInt32 py = py0; py <= py1; ++py)
         {

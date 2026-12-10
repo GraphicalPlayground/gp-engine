@@ -7,11 +7,11 @@
 #include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "device/DynamicRHI.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/BufferCreateDesc.hpp"
 #include <cmath>                               // IWYU pragma: keep
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests
@@ -135,7 +135,7 @@ TEST(PathTracerDenoiserTest, SvgFReblurConvergesSmoothlyPreservesEdgesAndRejects
         void* p = cmdList.lockBuffer(
             dst, 0u, data.size() * sizeof(RestirSurface), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(p, data.data(), data.size() * sizeof(RestirSurface));
+        gp::memory::copyMemory(p, data.data(), data.size() * sizeof(RestirSurface));
         cmdList.unlockBuffer(dst);
     };
     uploadSurfaces(currSurfBuf.get(), surfaces);
@@ -146,12 +146,12 @@ TEST(PathTracerDenoiserTest, SvgFReblurConvergesSmoothlyPreservesEdgesAndRejects
         void* pA = cmdList.lockBuffer(
             histA.get(), 0u, kPixelCount * sizeof(DenoiserHistory), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(pA, empty.data(), kPixelCount * sizeof(DenoiserHistory));
+        gp::memory::copyMemory(pA, empty.data(), kPixelCount * sizeof(DenoiserHistory));
         cmdList.unlockBuffer(histA.get());
         void* pB = cmdList.lockBuffer(
             histB.get(), 0u, kPixelCount * sizeof(DenoiserHistory), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(pB, empty.data(), kPixelCount * sizeof(DenoiserHistory));
+        gp::memory::copyMemory(pB, empty.data(), kPixelCount * sizeof(DenoiserHistory));
         cmdList.unlockBuffer(histB.get());
     }
 
@@ -228,7 +228,7 @@ TEST(PathTracerDenoiserTest, SvgFReblurConvergesSmoothlyPreservesEdgesAndRejects
     {
         void* pN =
             cmdList.lockBuffer(noisyBuf.get(), 0u, kPixelCount * 16u, rhi::resource::ResourceLockMode::WriteOnly);
-        std::memcpy(pN, noisyIn, kPixelCount * 16u);
+        gp::memory::copyMemory(pN, noisyIn, kPixelCount * 16u);
         cmdList.unlockBuffer(noisyBuf.get());
 
         DenoiserParams params{};
@@ -323,7 +323,7 @@ TEST(PathTracerDenoiserTest, SvgFReblurConvergesSmoothlyPreservesEdgesAndRejects
         void* pOut =
             cmdList.lockBuffer(outHdrBuf.get(), 0u, kPixelCount * 16u, rhi::resource::ResourceLockMode::ReadOnly);
         ASSERT_NE(pOut, nullptr);
-        std::memcpy(denoisedHdr, pOut, kPixelCount * 16u);
+        gp::memory::copyMemory(denoisedHdr, pOut, kPixelCount * 16u);
         cmdList.unlockBuffer(outHdrBuf.get());
 
         cmdList.transition(
@@ -348,7 +348,7 @@ TEST(PathTracerDenoiserTest, SvgFReblurConvergesSmoothlyPreservesEdgesAndRejects
         }
         if (f == 0u)
         {
-            std::memcpy(firstNoisy, noisyFrame, sizeof(noisyFrame));
+            gp::memory::copyMemory(firstNoisy, noisyFrame, sizeof(noisyFrame));
             firstNoisyRmse = computeRadianceRmse(firstNoisy, groundTruth, kPixelCount);
         }
         runDenoiserFrame(f, f > 0u, noisyFrame);
@@ -371,7 +371,7 @@ TEST(PathTracerDenoiserTest, SvgFReblurConvergesSmoothlyPreservesEdgesAndRejects
     // 4. Disocclusion rejection (zero ghosting): sudden depth+normal jump on a 4x4 block at (4..7, 4..7)
     //    with motion vectors pointing to bright pixels and new dark radiance (0.05).
     Float32 disoccNoisy[kPixelCount][4]{};
-    std::memcpy(disoccNoisy, groundTruth, sizeof(disoccNoisy));
+    gp::memory::copyMemory(disoccNoisy, groundTruth, sizeof(disoccNoisy));
     for (UInt32 y = 4u; y < 8u; ++y)
     {
         for (UInt32 x = 4u; x < 8u; ++x)
@@ -464,7 +464,7 @@ TEST(PathTracerDenoiserTest, ReferenceModeProgressiveAccumulationMatchesGroundTr
         void* ps = cmdList.lockBuffer(
             surfBuf.get(), 0u, kPixelCount * sizeof(RestirSurface), rhi::resource::ResourceLockMode::WriteOnly
         );
-        std::memcpy(ps, surfaces.data(), kPixelCount * sizeof(RestirSurface));
+        gp::memory::copyMemory(ps, surfaces.data(), kPixelCount * sizeof(RestirSurface));
         cmdList.unlockBuffer(surfBuf.get());
     }
 
@@ -537,7 +537,7 @@ TEST(PathTracerDenoiserTest, ReferenceModeProgressiveAccumulationMatchesGroundTr
         }
         void* pN =
             cmdList.lockBuffer(noisyBuf.get(), 0u, kPixelCount * 16u, rhi::resource::ResourceLockMode::WriteOnly);
-        std::memcpy(pN, noisyFrame, kPixelCount * 16u);
+        gp::memory::copyMemory(pN, noisyFrame, kPixelCount * 16u);
         cmdList.unlockBuffer(noisyBuf.get());
 
         DenoiserParams params{};
@@ -585,7 +585,7 @@ TEST(PathTracerDenoiserTest, ReferenceModeProgressiveAccumulationMatchesGroundTr
             Float32 outHdr[kPixelCount][4]{};
             void* pOut =
                 cmdList.lockBuffer(outHdrBuf.get(), 0u, kPixelCount * 16u, rhi::resource::ResourceLockMode::ReadOnly);
-            std::memcpy(outHdr, pOut, kPixelCount * 16u);
+            gp::memory::copyMemory(outHdr, pOut, kPixelCount * 16u);
             cmdList.unlockBuffer(outHdrBuf.get());
             cmdList.transition(
                 rhi::sync::TransitionInfo(
@@ -619,7 +619,7 @@ TEST(PathTracerDenoiserTest, ReferenceModeProgressiveAccumulationMatchesGroundTr
     void* pH = cmdList.lockBuffer(
         finalHistBuf, 0u, kPixelCount * sizeof(DenoiserHistory), rhi::resource::ResourceLockMode::ReadOnly
     );
-    std::memcpy(finalHist, pH, kPixelCount * sizeof(DenoiserHistory));
+    gp::memory::copyMemory(finalHist, pH, kPixelCount * sizeof(DenoiserHistory));
     cmdList.unlockBuffer(finalHistBuf);
 
     EXPECT_NEAR(finalHist[0].historyLength, 64.0f, 1e-3f);

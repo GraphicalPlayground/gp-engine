@@ -7,11 +7,11 @@
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "console/AutoConsoleVariable.hpp"
+#include "memory/Memory.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/GpuResourceManager.hpp"
 #include "sync/TransitionDesc.hpp"
 #include "texture/TextureLayout.hpp"
-#include <cstring>
 #include <utility>
 
 namespace gp::renderer
@@ -91,7 +91,7 @@ UploadTicket GpuUploader::enqueueBuffer(
     item.dstStateBefore = dstStateBefore;
     item.dstStateAfter = dstStateAfter;
     item.bytes.resizeUninitialized(bytes.size());
-    std::memcpy(item.bytes.data(), bytes.data(), bytes.size());
+    gp::memory::copyMemory(item.bytes.data(), bytes.data(), bytes.size());
 
     TicketState state{};
     state.remainingSubUploads = 1u;
@@ -146,7 +146,7 @@ UploadTicket GpuUploader::enqueueBufferBatch(
         item.dstStateBefore = slice.dstStateBefore;
         item.dstStateAfter = slice.dstStateAfter;
         item.bytes.resizeUninitialized(slice.bytes.size());
-        std::memcpy(item.bytes.data(), slice.bytes.data(), slice.bytes.size());
+        gp::memory::copyMemory(item.bytes.data(), slice.bytes.data(), slice.bytes.size());
         m_pendingUploads.pushBack(std::move(item));
     }
 
@@ -180,7 +180,7 @@ UploadTicket GpuUploader::enqueueTextureMip(
     item.textureHandle = textureHandle;
     item.mipIndex = mipIndex;
     item.bytes.resizeUninitialized(bytes.size());
-    std::memcpy(item.bytes.data(), bytes.data(), bytes.size());
+    gp::memory::copyMemory(item.bytes.data(), bytes.data(), bytes.size());
 
     TicketState state{};
     state.remainingSubUploads = 1u;
@@ -255,7 +255,7 @@ UploadTicket GpuUploader::enqueueTextureMips(
         item.textureHandle = textureHandle;
         item.mipIndex = mip;
         item.bytes.resizeUninitialized(mipBytes.size());
-        std::memcpy(item.bytes.data(), mipBytes.data(), mipBytes.size());
+        gp::memory::copyMemory(item.bytes.data(), mipBytes.data(), mipBytes.size());
         m_pendingUploads.pushBack(std::move(item));
     }
 
@@ -494,7 +494,7 @@ bool GpuUploader::dispatchBufferUpload(const UInt32 slotIndex, const PendingUplo
         return false;
     }
 
-    std::memcpy(mapped, upload.bytes.data(), upload.bytes.size());
+    gp::memory::copyMemory(mapped, upload.bytes.data(), upload.bytes.size());
     cmd.unlockBuffer(slot.buffer.get());
 
     if (upload.dstStateBefore != rhi::sync::ResourceAccess::CopyDest)

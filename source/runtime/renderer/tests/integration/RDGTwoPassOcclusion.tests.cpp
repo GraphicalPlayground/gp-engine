@@ -7,11 +7,14 @@
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
+#include "containers/arrays/Vector.hpp"
 #include "core/ResourceEnums.hpp"
 #include "culling/HzbPyramid.hpp"
 #include "deferred/DeferredRenderer.hpp"
 #include "device/DynamicRHI.hpp"
 #include "execution/RDGHost.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/ComputePipelineState.hpp"
 #include "pipeline/SamplerState.hpp"   // IWYU pragma: keep
 #include "resources/Buffer.hpp"
@@ -26,9 +29,7 @@
 #include "views/UnorderedAccessView.hpp"
 #include "views/ViewDesc.hpp"
 #include <cmath>
-#include <cstring>
 #include <gtest/gtest.h>
-#include <vector>
 
 namespace gp::renderer::tests
 {
@@ -74,7 +75,7 @@ void makeReverseZViewProj(const gp::Float32 camX, gp::Float32 (&outVP)[16]) noex
 {
     constexpr gp::Float32 kNear = 0.1f;
     constexpr gp::Float32 kFar = 100.0f;
-    std::memset(outVP, 0, sizeof(outVP));
+    gp::memory::setMemory(outVP, 0, sizeof(outVP));
     outVP[0] = 1.0f;
     outVP[5] = 1.0f;
     outVP[10] = kNear / (kFar - kNear);
@@ -103,7 +104,7 @@ void extractReverseZFrustumPlanes(const gp::Float32 (&vp)[16], gp::Float32 (&out
 
     for (gp::UInt32 p = 0u; p < 6u; ++p)
     {
-        const gp::Float32 len = std::sqrt(
+        const gp::Float32 len = gp::math::sqrt(
             outPlanes[p][0] * outPlanes[p][0] + outPlanes[p][1] * outPlanes[p][1] + outPlanes[p][2] * outPlanes[p][2]
         );
         if (len > 1e-6f)
@@ -132,7 +133,7 @@ void extractReverseZFrustumPlanes(const gp::Float32 (&vp)[16], gp::Float32 (&out
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
     const gp::UInt32 mipCount = computeHzbMipCount(extent, extent);
 
-    std::vector<gp::Float32> depthData(static_cast<gp::USize>(extent) * extent, 0.0f);
+    gp::Vector<gp::Float32> depthData(static_cast<gp::USize>(extent) * extent, 0.0f);
     for (gp::UInt32 y = 0u; y < extent; ++y)
     {
         for (gp::UInt32 x = 0u; x < extent; ++x)
@@ -390,7 +391,7 @@ TEST(RDGTwoPassOcclusionVulkanTest, CameraStrafeDisoccludesPass1CulledInstanceWi
             rhi::resource::ResourceLockMode::WriteOnly
         );
         ASSERT_NE(p, nullptr);
-        std::memset(p, 0, sizeof(gp::UInt32));
+        gp::memory::setMemory(p, 0, sizeof(gp::UInt32));
         cmdList.unlockBuffer(spdCounter.get());
     }
     const rhi::sync::TransitionInfo spdCounterInit(
@@ -463,13 +464,13 @@ TEST(RDGTwoPassOcclusionVulkanTest, CameraStrafeDisoccludesPass1CulledInstanceWi
         void* const b =
             cmdList.lockBuffer(boundsBuf.get(), 0u, sizeof(boundsData), rhi::resource::ResourceLockMode::WriteOnly);
         ASSERT_NE(b, nullptr);
-        std::memcpy(b, boundsData, sizeof(boundsData));
+        gp::memory::copyMemory(b, boundsData, sizeof(boundsData));
         cmdList.unlockBuffer(boundsBuf.get());
 
         void* const d =
             cmdList.lockBuffer(instDataBuf.get(), 0u, sizeof(instanceData), rhi::resource::ResourceLockMode::WriteOnly);
         ASSERT_NE(d, nullptr);
-        std::memcpy(d, instanceData, sizeof(instanceData));
+        gp::memory::copyMemory(d, instanceData, sizeof(instanceData));
         cmdList.unlockBuffer(instDataBuf.get());
     }
     const rhi::sync::TransitionInfo staticToSrv[2] = {
@@ -562,7 +563,7 @@ TEST(RDGTwoPassOcclusionVulkanTest, CameraStrafeDisoccludesPass1CulledInstanceWi
                 rhi::resource::ResourceLockMode::WriteOnly
             );
             ASSERT_NE(c, nullptr);
-            std::memset(c, 0, kCountSlotTotal * sizeof(gp::UInt32));
+            gp::memory::setMemory(c, 0, kCountSlotTotal * sizeof(gp::UInt32));
             cmdList.unlockBuffer(indirectCounts.get());
 
             void* const o = cmdList.lockBuffer(
@@ -572,7 +573,7 @@ TEST(RDGTwoPassOcclusionVulkanTest, CameraStrafeDisoccludesPass1CulledInstanceWi
                 rhi::resource::ResourceLockMode::WriteOnly
             );
             ASSERT_NE(o, nullptr);
-            std::memset(o, 0, sizeof(gp::UInt32));
+            gp::memory::setMemory(o, 0, sizeof(gp::UInt32));
             cmdList.unlockBuffer(occCount.get());
         }
         const rhi::sync::TransitionInfo zeroToUav[2] = {
@@ -638,7 +639,7 @@ TEST(RDGTwoPassOcclusionVulkanTest, CameraStrafeDisoccludesPass1CulledInstanceWi
 
         // Pass 1: frustum against currVP, Hi-Z against prevHzb + prevVP.
         TestInstanceCullGlobals pass1Globals{};
-        std::memcpy(pass1Globals.hzbViewProj, prevVP, sizeof(prevVP));
+        gp::memory::copyMemory(pass1Globals.hzbViewProj, prevVP, sizeof(prevVP));
         extractReverseZFrustumPlanes(currVP, pass1Globals.frustumPlanes);
         pass1Globals.cullParams[0] = static_cast<gp::Float32>(kInstanceCount);
         pass1Globals.cullParams[1] = 1.0f;
@@ -717,7 +718,7 @@ TEST(RDGTwoPassOcclusionVulkanTest, CameraStrafeDisoccludesPass1CulledInstanceWi
         cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(pass2Barrier, 4u));
 
         TestInstanceCullGlobals pass2Globals = pass1Globals;
-        std::memcpy(pass2Globals.hzbViewProj, currVP, sizeof(currVP));
+        gp::memory::copyMemory(pass2Globals.hzbViewProj, currVP, sizeof(currVP));
         pass2Globals.hzbSize[3] = 1.0f;
 
         cmdList.setComputePipelineState(cullPipeline.get());
