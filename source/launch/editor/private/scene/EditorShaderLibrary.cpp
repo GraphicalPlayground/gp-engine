@@ -208,13 +208,6 @@ bool EditorShaderLibrary::initialize(
         compileAndRegister("scene/SceneScatterUpload.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.instanceCullCS = compileAndRegister("culling/InstanceCull.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.clusterCullCS = compileAndRegister("virtualgeometry/ClusterCull.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.clusterDagClearQueueCS = compileAndRegister(
-        "virtualgeometry/ClusterDagTraverse.hlsl",
-        "clearQueueCS",
-        ShaderFrequency::Compute,
-        gp::shaderc::ShaderModel::SM_6_0,
-        "GP_DAG_ENTRY_CLEAR"
-    );
     shaders.clusterDagSeedCS = compileAndRegister(
         "virtualgeometry/ClusterDagTraverse.hlsl",
         "seedCS",
@@ -224,13 +217,6 @@ bool EditorShaderLibrary::initialize(
     );
     shaders.clusterDagTraverseCS =
         compileAndRegister("virtualgeometry/ClusterDagTraverse.hlsl", "traverseNodeCS", ShaderFrequency::Compute);
-    shaders.clusterDagPersistentCS = compileAndRegister(
-        "virtualgeometry/ClusterDagTraverse.hlsl",
-        "persistentTraverseCS",
-        ShaderFrequency::Compute,
-        gp::shaderc::ShaderModel::SM_6_0,
-        "GP_DAG_ENTRY_PERSISTENT"
-    );
     shaders.clusterGeometryVS =
         compileAndRegister("virtualgeometry/ClusterGeometry.hlsl", "mainVS", ShaderFrequency::Vertex);
     shaders.clusterVelocityVS =

@@ -1005,6 +1005,27 @@ void EditorUI::drawScenePanel(
                     dag.traverse.pageDedupHits,
                     dag.traverse.pageRingOverflows
                 );
+                // Overflow is never silent: a spilled queue coarsens LOD, a full visible list drops clusters.
+                const ImVec4 overflowColor(0.93f, 0.33f, 0.31f, 1.0f);
+                if (dag.traverse.nodeQueueWriteTotal > dag.traverse.nodeQueueStored)
+                {
+                    ImGui::TextColored(
+                        overflowColor,
+                        "DAG Queue Overflow: written %u  stored %u",
+                        dag.traverse.nodeQueueWriteTotal,
+                        dag.traverse.nodeQueueStored
+                    );
+                }
+                else
+                {
+                    ImGui::TextDisabled("DAG Queue: %u nodes", dag.traverse.nodeQueueStored);
+                }
+                if (dag.traverse.visibleClustersDropped != 0u)
+                {
+                    ImGui::TextColored(
+                        overflowColor, "DAG Visible Clusters Dropped: %u", dag.traverse.visibleClustersDropped
+                    );
+                }
                 gp::imgui::popThemeFont();
             }
         }
