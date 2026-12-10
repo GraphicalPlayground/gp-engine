@@ -4,10 +4,10 @@
 
 #include "ClusterPageCooker.hpp"
 #include "AssetEnums.hpp"
-#include <algorithm>
-#include <cstring>
-#include <limits>
-#include <vector>
+#include "containers/arrays/Vector.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "memory/Memory.hpp"
+#include "templates/NumericLimits.hpp"
 
 namespace gp::cooker
 {
@@ -54,8 +54,8 @@ namespace
 /// @brief Staging representation of one page while assigning clusters.
 struct PendingPage
 {
-    std::vector<UInt32> clusterIndices{};
-    std::vector<UInt32> groupIndices{};
+    gp::Vector<UInt32> clusterIndices{};
+    gp::Vector<UInt32> groupIndices{};
     UInt32 vertexCount{ 0u };
     UInt32 triangleBytes{ 0u };
     UInt16 minLodLevel{ 0xFFFFu };
@@ -74,7 +74,7 @@ void appendPodArray(gp::Vector<UInt8>& outBytes, const T* const data, const USiz
     const USize byteSize = count * sizeof(T);
     const USize oldSize = outBytes.size();
     outBytes.resize(oldSize + byteSize);
-    std::memcpy(outBytes.data() + oldSize, data, byteSize);
+    gp::memory::copyMemory(outBytes.data() + oldSize, data, byteSize);
 }
 
 /// @brief Pads `outBytes` with zeroes up to `targetSize`.
@@ -84,7 +84,7 @@ void padBytesTo(gp::Vector<UInt8>& outBytes, const USize targetSize) noexcept
     {
         const USize oldSize = outBytes.size();
         outBytes.resize(targetSize);
-        std::memset(outBytes.data() + oldSize, 0, targetSize - oldSize);
+        gp::memory::setMemory(outBytes.data() + oldSize, 0, targetSize - oldSize);
     }
 }
 
@@ -100,7 +100,7 @@ template <typename T>
     }
     if (byteSize > 0u)
     {
-        std::memcpy(outData, bytes.data() + cursor, byteSize);
+        gp::memory::copyMemory(outData, bytes.data() + cursor, byteSize);
         cursor += byteSize;
     }
     return true;
@@ -159,7 +159,7 @@ bool buildClusterPages(
     const UInt32 groupCount = static_cast<UInt32>(dag.groups.size());
 
     // Validate every cluster's vertex/triangle ranges and map each cluster to its owning group.
-    std::vector<UInt32> clusterToGroup(clusterCount, rendercore::kClusterPageInvalidIndex);
+    gp::Vector<UInt32> clusterToGroup(clusterCount, rendercore::kClusterPageInvalidIndex);
     for (UInt32 g = 0u; g < groupCount; ++g)
     {
         const rendercore::ClusterGroup& grp = dag.groups[g];
@@ -212,15 +212,13 @@ bool buildClusterPages(
 
     // Order groups: root group FIRST (always lands in Page 0), then descending `lodLevel` so coarse levels stay near
     // the front of the page stream.
-    std::vector<UInt32> orderedGroups(groupCount);
+    gp::Vector<UInt32> orderedGroups(groupCount);
     for (UInt32 g = 0u; g < groupCount; ++g)
     {
         orderedGroups[g] = g;
     }
     const UInt32 rootGroupIndex = dag.header.rootGroupIndex;
-    std::sort(
-        orderedGroups.begin(),
-        orderedGroups.end(),
+    orderedGroups.sort(
         [&dag, rootGroupIndex](const UInt32 a, const UInt32 b) noexcept -> bool
     {
         if (a == rootGroupIndex)
@@ -241,8 +239,8 @@ bool buildClusterPages(
 
     // Pack ordered groups into fixed-size `<= settings.maxPageBytes` pages.
     // Page 0 is the always-resident root page (`RootPage`); pages 1..N-1 are `StreamingPage`s.
-    std::vector<PendingPage> pendingPages;
-    pendingPages.emplace_back();
+    gp::Vector<PendingPage> pendingPages;
+    pendingPages.emplaceBack();
     pendingPages.back().flags = rendercore::ClusterPageFlags::RootPage;
 
     for (const UInt32 g: orderedGroups)
@@ -268,19 +266,19 @@ bool buildClusterPages(
                 cur.triangleBytes + groupTriBytes,
                 hasAttributes
             );
-            if (!cur.clusterIndices.empty() && candidateBytes > settings.maxPageBytes)
+            if (!cur.clusterIndices.isEmpty() && candidateBytes > settings.maxPageBytes)
             {
-                pendingPages.emplace_back();
+                pendingPages.emplaceBack();
                 pendingPages.back().flags = rendercore::ClusterPageFlags::StreamingPage;
             }
             PendingPage& dst = pendingPages.back();
-            dst.groupIndices.push_back(g);
-            dst.minLodLevel = std::min(dst.minLodLevel, grp.lodLevel);
-            dst.maxLodLevel = std::max(dst.maxLodLevel, grp.lodLevel);
+            dst.groupIndices.pushBack(g);
+            dst.minLodLevel = gp::math::min(dst.minLodLevel, grp.lodLevel);
+            dst.maxLodLevel = gp::math::max(dst.maxLodLevel, grp.lodLevel);
             for (UInt32 i = 0u; i < grp.clusterCount; ++i)
             {
                 const UInt32 c = grp.firstCluster + i;
-                dst.clusterIndices.push_back(c);
+                dst.clusterIndices.pushBack(c);
                 dst.vertexCount += dag.clusters[c].vertexCount;
                 dst.triangleBytes += getClusterTriangleBytes(dag.clusters[c]);
             }
@@ -301,19 +299,19 @@ bool buildClusterPages(
                     cur.triangleBytes + triBytes,
                     hasAttributes
                 );
-                if (!cur.clusterIndices.empty() && candidateBytes > settings.maxPageBytes)
+                if (!cur.clusterIndices.isEmpty() && candidateBytes > settings.maxPageBytes)
                 {
-                    pendingPages.emplace_back();
+                    pendingPages.emplaceBack();
                     pendingPages.back().flags = rendercore::ClusterPageFlags::StreamingPage;
                 }
                 PendingPage& dst = pendingPages.back();
-                if (dst.groupIndices.empty() || dst.groupIndices.back() != g)
+                if (dst.groupIndices.isEmpty() || dst.groupIndices.back() != g)
                 {
-                    dst.groupIndices.push_back(g);
+                    dst.groupIndices.pushBack(g);
                 }
-                dst.minLodLevel = std::min(dst.minLodLevel, grp.lodLevel);
-                dst.maxLodLevel = std::max(dst.maxLodLevel, grp.lodLevel);
-                dst.clusterIndices.push_back(c);
+                dst.minLodLevel = gp::math::min(dst.minLodLevel, grp.lodLevel);
+                dst.maxLodLevel = gp::math::max(dst.maxLodLevel, grp.lodLevel);
+                dst.clusterIndices.pushBack(c);
                 dst.vertexCount += m.vertexCount;
                 dst.triangleBytes += triBytes;
             }
@@ -340,7 +338,7 @@ bool buildClusterPages(
     }
 
     // Resolve each group's parent page via `dag.clusterSourceGroups` (parent cluster `pc` has `sourceGroup == g`).
-    std::vector<UInt32> groupParentPage(groupCount, rendercore::kClusterPageInvalidIndex);
+    gp::Vector<UInt32> groupParentPage(groupCount, rendercore::kClusterPageInvalidIndex);
     for (UInt32 pc = 0u; pc < clusterCount; ++pc)
     {
         const UInt32 childGroup = dag.clusterSourceGroups[pc];
@@ -355,6 +353,58 @@ bool buildClusterPages(
         outPages.fixups[c].parentPageIndex = groupParentPage[g];
     }
 
+    // Page dependencies. A group's simplified clusters are re-partitioned into several parent groups, so a group can
+    // have parent clusters in more than one page (`parentPageIndex` above keeps only the first): collect them all.
+    gp::Vector<gp::Vector<UInt32>> groupPartPages(groupCount);
+    gp::Vector<gp::Vector<UInt32>> groupParentPages(groupCount);
+    for (UInt32 c = 0u; c < clusterCount; ++c)
+    {
+        groupPartPages[outPages.fixups[c].groupIndex].pushBack(outPages.fixups[c].pageIndex);
+        const UInt32 childGroup = dag.clusterSourceGroups[c];
+        if (childGroup < groupCount)
+        {
+            groupParentPages[childGroup].pushBack(outPages.fixups[c].pageIndex);
+        }
+    }
+
+    const auto collectPages = [](const gp::Vector<UInt32>& groups,
+                                 const gp::Vector<gp::Vector<UInt32>>& pagesPerGroup,
+                                 const UInt32 selfPage) -> gp::Vector<UInt32>
+    {
+        gp::Vector<UInt32> result;
+        for (const UInt32 g: groups)
+        {
+            for (const UInt32 page: pagesPerGroup[g])
+            {
+                if (page != selfPage)
+                {
+                    result.pushBack(page);
+                }
+            }
+        }
+        static_cast<void>(result.sortAndDeduplicate());
+        return result;
+    };
+
+    outPages.dependencyRanges.resize(pageCount);
+    for (UInt32 p = 0u; p < pageCount; ++p)
+    {
+        const gp::Vector<UInt32> parents = collectPages(pendingPages[p].groupIndices, groupParentPages, p);
+        const gp::Vector<UInt32> parts = collectPages(pendingPages[p].groupIndices, groupPartPages, p);
+        if (parents.size() > gp::NumericLimits<UInt16>::max() || parts.size() > gp::NumericLimits<UInt16>::max())
+        {
+            outPages = ClusterPagesData{};
+            return false;
+        }
+
+        rendercore::ClusterPageDependencyRange& range = outPages.dependencyRanges[p];
+        range.firstDependency = static_cast<UInt32>(outPages.dependencyPages.size());
+        range.parentCount = static_cast<UInt16>(parents.size());
+        range.partCount = static_cast<UInt16>(parts.size());
+        outPages.dependencyPages.append(parents.data(), parents.size());
+        outPages.dependencyPages.append(parts.data(), parts.size());
+    }
+
     // Serialize each self-contained `ClusterPage` binary payload and populate its directory entry.
     UInt32 runningPageOffset = 0u;
     for (UInt32 p = 0u; p < pageCount; ++p)
@@ -362,47 +412,47 @@ bool buildClusterPages(
         const PendingPage& src = pendingPages[p];
         const UInt32 localClusterCount = static_cast<UInt32>(src.clusterIndices.size());
 
-        std::vector<rendercore::Meshlet> pageMeshlets(localClusterCount);
-        std::vector<rendercore::MeshletBounds> pageBounds(localClusterCount);
-        std::vector<rendercore::ClusterPositionQuantization> pageQuants(localClusterCount);
-        std::vector<rendercore::UVScaleBias> pageUvScaleBias;
+        gp::Vector<rendercore::Meshlet> pageMeshlets(localClusterCount);
+        gp::Vector<rendercore::MeshletBounds> pageBounds(localClusterCount);
+        gp::Vector<rendercore::ClusterPositionQuantization> pageQuants(localClusterCount);
+        gp::Vector<rendercore::UVScaleBias> pageUvScaleBias;
         if (hasAttributes)
         {
             pageUvScaleBias.resize(localClusterCount);
         }
-        std::vector<rendercore::QuantizedClusterPosition> pagePositions;
+        gp::Vector<rendercore::QuantizedClusterPosition> pagePositions;
         pagePositions.reserve(src.vertexCount);
-        std::vector<rendercore::VertexTangentFrame> pageTangents;
-        std::vector<rendercore::VertexUV> pageUv0;
+        gp::Vector<rendercore::VertexTangentFrame> pageTangents;
+        gp::Vector<rendercore::VertexUV> pageUv0;
         if (hasAttributes)
         {
             pageTangents.reserve(src.vertexCount);
             pageUv0.reserve(src.vertexCount);
         }
-        std::vector<UInt8> pageTriangles;
+        gp::Vector<UInt8> pageTriangles;
         pageTriangles.reserve(src.triangleBytes);
 
-        UInt32 minClusterIdx = std::numeric_limits<UInt32>::max();
+        UInt32 minClusterIdx = gp::NumericLimits<UInt32>::max();
         for (UInt32 localIdx = 0u; localIdx < localClusterCount; ++localIdx)
         {
             const UInt32 c = src.clusterIndices[localIdx];
-            minClusterIdx = std::min(minClusterIdx, c);
+            minClusterIdx = gp::math::min(minClusterIdx, c);
 
             const rendercore::Meshlet& srcMeshlet = dag.clusters[c];
             const UInt32 triBytes = getClusterTriangleBytes(srcMeshlet);
 
             // Compute tight local AABB for this cluster's vertices and quantize to 32-bit `11-11-10`.
-            math::Vector3<Float32> aabbMin{ std::numeric_limits<Float32>::max() };
-            math::Vector3<Float32> aabbMax{ -std::numeric_limits<Float32>::max() };
+            math::Vector3<Float32> aabbMin{ gp::NumericLimits<Float32>::max() };
+            math::Vector3<Float32> aabbMax{ -gp::NumericLimits<Float32>::max() };
             for (UInt32 v = 0u; v < srcMeshlet.vertexCount; ++v)
             {
                 const rendercore::VertexPosition& vp = positions[dag.clusterVertices[srcMeshlet.vertexOffset + v]];
-                aabbMin.x = std::min(aabbMin.x, vp.x);
-                aabbMin.y = std::min(aabbMin.y, vp.y);
-                aabbMin.z = std::min(aabbMin.z, vp.z);
-                aabbMax.x = std::max(aabbMax.x, vp.x);
-                aabbMax.y = std::max(aabbMax.y, vp.y);
-                aabbMax.z = std::max(aabbMax.z, vp.z);
+                aabbMin.x = gp::math::min(aabbMin.x, vp.x);
+                aabbMin.y = gp::math::min(aabbMin.y, vp.y);
+                aabbMin.z = gp::math::min(aabbMin.z, vp.z);
+                aabbMax.x = gp::math::max(aabbMax.x, vp.x);
+                aabbMax.y = gp::math::max(aabbMax.y, vp.y);
+                aabbMax.z = gp::math::max(aabbMax.z, vp.z);
             }
             const rendercore::ClusterPositionQuantization quant =
                 rendercore::computeClusterPositionQuantization(aabbMin, aabbMax);
@@ -436,11 +486,11 @@ bool buildClusterPages(
                 const UInt32 srcVertIdx = dag.clusterVertices[srcMeshlet.vertexOffset + v];
                 const rendercore::VertexPosition& vp = positions[srcVertIdx];
                 const math::Vector3<Float32> pos{ vp.x, vp.y, vp.z };
-                pagePositions.push_back(rendercore::packClusterPosition(pos, quant));
+                pagePositions.pushBack(rendercore::packClusterPosition(pos, quant));
                 if (hasAttributes)
                 {
-                    pageTangents.push_back(attributes.tangentFrames[srcVertIdx]);
-                    pageUv0.push_back(attributes.uv0[srcVertIdx]);
+                    pageTangents.pushBack(attributes.tangentFrames[srcVertIdx]);
+                    pageUv0.pushBack(attributes.uv0[srcVertIdx]);
                 }
             }
             const UInt8* const srcTriPtr = dag.clusterTriangles.data() + srcMeshlet.triangleOffset;
@@ -537,10 +587,10 @@ bool buildClusterPages(
         }
         padBytesTo(blob.bytes, hdr.payloadBytes);
 
-        UInt32 minGroupIdx = std::numeric_limits<UInt32>::max();
+        UInt32 minGroupIdx = gp::NumericLimits<UInt32>::max();
         for (const UInt32 g: src.groupIndices)
         {
-            minGroupIdx = std::min(minGroupIdx, g);
+            minGroupIdx = gp::math::min(minGroupIdx, g);
         }
 
         rendercore::ClusterPageDirectoryEntry& dir = outPages.directory[p];
@@ -568,6 +618,11 @@ bool buildClusterPages(
     chunkCursor += pageCount * static_cast<UInt32>(sizeof(rendercore::ClusterPageDirectoryEntry));
     outPages.header.fixupByteOffset = chunkCursor;
     chunkCursor += clusterCount * static_cast<UInt32>(sizeof(rendercore::ClusterPageFixupEntry));
+    outPages.header.dependencyRangeByteOffset = chunkCursor;
+    chunkCursor += pageCount * static_cast<UInt32>(sizeof(rendercore::ClusterPageDependencyRange));
+    outPages.header.dependencyPageByteOffset = chunkCursor;
+    outPages.header.dependencyPageCount = static_cast<UInt32>(outPages.dependencyPages.size());
+    chunkCursor += outPages.header.dependencyPageCount * static_cast<UInt32>(sizeof(UInt32));
     outPages.header.pagesByteOffset =
         rendercore::alignClusterPageOffset(chunkCursor, rendercore::kClusterPageSectionAlignment);
 
@@ -615,8 +670,8 @@ bool validateClusterPages(const ClusterPagesData& pages, const ClusterDagData& d
         }
         // Embedded header at byte 0 must match `blob.header`.
         rendercore::ClusterPageHeader embedded{};
-        std::memcpy(&embedded, blob.bytes.data(), sizeof(embedded));
-        if (std::memcmp(&embedded, &blob.header, sizeof(embedded)) != 0)
+        gp::memory::copyMemory(&embedded, blob.bytes.data(), sizeof(embedded));
+        if (gp::memory::compareMemory(&embedded, &blob.header, sizeof(embedded)) != 0)
         {
             return false;
         }
@@ -629,7 +684,7 @@ bool validateClusterPages(const ClusterPagesData& pages, const ClusterDagData& d
     }
 
     // Verify 1-to-1 cluster <-> (pageIndex, localClusterIndex) mapping and root cluster residency in Page 0.
-    std::vector<std::vector<bool>> seenSlots(pages.header.pageCount);
+    gp::Vector<gp::Vector<bool>> seenSlots(pages.header.pageCount);
     for (UInt32 p = 0u; p < pages.header.pageCount; ++p)
     {
         seenSlots[p].assign(pages.pages[p].header.clusterCount, false);
@@ -670,6 +725,41 @@ bool validateClusterPages(const ClusterPagesData& pages, const ClusterDagData& d
         }
     }
 
+    return validateClusterPageDependencies(pages);
+}
+
+bool validateClusterPageDependencies(const ClusterPagesData& pages) noexcept
+{
+    if (pages.dependencyRanges.size() != pages.header.pageCount ||
+        pages.dependencyPages.size() != pages.header.dependencyPageCount)
+    {
+        return false;
+    }
+    for (UInt32 p = 0u; p < pages.header.pageCount; ++p)
+    {
+        const rendercore::ClusterPageDependencyRange& range = pages.dependencyRanges[p];
+        const UInt64 end = static_cast<UInt64>(range.firstDependency) + range.parentCount + range.partCount;
+        if (end > pages.dependencyPages.size())
+        {
+            return false;
+        }
+        for (UInt32 i = 0u; i < range.parentCount; ++i)
+        {
+            // Parents are strictly coarser and packed first: a lower index keeps the install gate acyclic.
+            if (pages.dependencyPages[range.firstDependency + i] >= p)
+            {
+                return false;
+            }
+        }
+        for (UInt32 i = 0u; i < range.partCount; ++i)
+        {
+            const UInt32 part = pages.dependencyPages[range.firstDependency + range.parentCount + i];
+            if (part == p || part >= pages.header.pageCount)
+            {
+                return false;
+            }
+        }
+    }
     return true;
 }
 
@@ -677,7 +767,8 @@ bool serializeClusterPages(const ClusterPagesData& pages, gp::Vector<UInt8>& out
 {
     outBytes.clear();
     if (pages.header.pageCount == 0u || pages.directory.size() != pages.header.pageCount ||
-        pages.pages.size() != pages.header.pageCount || pages.fixups.size() != pages.header.clusterCount)
+        pages.pages.size() != pages.header.pageCount || pages.fixups.size() != pages.header.clusterCount ||
+        !validateClusterPageDependencies(pages))
     {
         return false;
     }
@@ -699,6 +790,10 @@ bool serializeClusterPages(const ClusterPagesData& pages, gp::Vector<UInt8>& out
     appendPodArray(outBytes, pages.directory.data(), pages.directory.size());
     padBytesTo(outBytes, pages.header.fixupByteOffset);
     appendPodArray(outBytes, pages.fixups.data(), pages.fixups.size());
+    padBytesTo(outBytes, pages.header.dependencyRangeByteOffset);
+    appendPodArray(outBytes, pages.dependencyRanges.data(), pages.dependencyRanges.size());
+    padBytesTo(outBytes, pages.header.dependencyPageByteOffset);
+    appendPodArray(outBytes, pages.dependencyPages.data(), pages.dependencyPages.size());
     padBytesTo(outBytes, pages.header.pagesByteOffset);
     for (UInt32 p = 0u; p < pages.header.pageCount; ++p)
     {
@@ -722,8 +817,10 @@ bool deserializeClusterPages(const gp::ConstVectorView<UInt8> bytes, ClusterPage
     }
     if (outPages.header.pageCount == 0u || outPages.header.rootPageCount == 0u ||
         outPages.header.rootPageCount > outPages.header.pageCount || outPages.header.clusterCount == 0u ||
-        outPages.header.maxPageBytes > rendercore::kClusterPageMaxBytes)
+        outPages.header.maxPageBytes > rendercore::kClusterPageMaxBytes ||
+        outPages.header.directoryByteOffset < sizeof(rendercore::ClusterPagesChunkHeader))
     {
+        outPages = ClusterPagesData{};
         return false;
     }
 
@@ -738,6 +835,28 @@ bool deserializeClusterPages(const gp::ConstVectorView<UInt8> bytes, ClusterPage
     outPages.fixups.resize(outPages.header.clusterCount);
     cursor = outPages.header.fixupByteOffset;
     if (!readPodArray(bytes, cursor, outPages.fixups.data(), outPages.fixups.size()))
+    {
+        outPages = ClusterPagesData{};
+        return false;
+    }
+
+    outPages.dependencyRanges.resize(outPages.header.pageCount);
+    cursor = outPages.header.dependencyRangeByteOffset;
+    if (!readPodArray(bytes, cursor, outPages.dependencyRanges.data(), outPages.dependencyRanges.size()))
+    {
+        outPages = ClusterPagesData{};
+        return false;
+    }
+
+    if (outPages.header.dependencyPageCount > bytes.size() / sizeof(UInt32))
+    {
+        outPages = ClusterPagesData{};
+        return false;
+    }
+    outPages.dependencyPages.resize(outPages.header.dependencyPageCount);
+    cursor = outPages.header.dependencyPageByteOffset;
+    if (!readPodArray(bytes, cursor, outPages.dependencyPages.data(), outPages.dependencyPages.size()) ||
+        !validateClusterPageDependencies(outPages))
     {
         outPages = ClusterPagesData{};
         return false;
@@ -759,7 +878,9 @@ bool deserializeClusterPages(const gp::ConstVectorView<UInt8> bytes, ClusterPage
             outPages = ClusterPagesData{};
             return false;
         }
-        std::memcpy(&outPages.pages[p].header, outPages.pages[p].bytes.data(), sizeof(rendercore::ClusterPageHeader));
+        gp::memory::copyMemory(
+            &outPages.pages[p].header, outPages.pages[p].bytes.data(), sizeof(rendercore::ClusterPageHeader)
+        );
         if (!rendercore::validateClusterPageHeader(outPages.pages[p].header, outPages.header.maxPageBytes) ||
             outPages.pages[p].header.payloadBytes != dir.byteSize || outPages.pages[p].header.pageIndex != p)
         {
