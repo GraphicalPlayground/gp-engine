@@ -226,7 +226,7 @@ struct ClusterDagStatsReadbackPassData
     RDGBufferHandle swIndirectArgs{};
 };
 
-/// @brief Packed 40-byte GPU readback layout matching `ClusterDagStatsReadback`.
+/// @brief Packed GPU readback layout matching `ClusterDagStatsReadback` (traverse counters, then HW and SW counts).
 struct ClusterDagStatsReadbackPayload
 {
     ClusterDagTraverseStats traverse{};
@@ -234,7 +234,7 @@ struct ClusterDagStatsReadbackPayload
     gp::UInt32 swClusters{ 0u };
 };
 
-static_assert(sizeof(ClusterDagStatsReadbackPayload) == 40u);
+static_assert(sizeof(ClusterDagStatsReadbackPayload) == sizeof(ClusterDagTraverseStats) + 2u * sizeof(gp::UInt32));
 
 /// @brief Pass data of the single-pass full-chain conservative Hi-Z pyramid builder pass.
 struct BuildHZBPassData
@@ -1048,7 +1048,9 @@ void DeferredRenderer::addCullingPasses(
         "ClusterStats",
         gp::rhi::resource::BufferCreateDesc::create(
             "ClusterStats",
-            kClusterCullStatsCounterCount * static_cast<gp::UInt32>(sizeof(gp::UInt32)),
+            // Shared by flat culling and DAG traversal: size it for the larger counter set.
+            gp::math::max(kClusterCullStatsCounterCount, kClusterDagStatsCounterCount) *
+                static_cast<gp::UInt32>(sizeof(gp::UInt32)),
             static_cast<gp::UInt32>(sizeof(gp::UInt32)),
             gp::rhi::resource::BufferUsageFlags::Static | kStructuredRW
         )
