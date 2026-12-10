@@ -528,13 +528,6 @@ TEST(RenderCoreReflectionTest, NanitePhase3And4ShadersCompileToValidSpirv)
         nullptr
     ));
     EXPECT_TRUE(compileEngineShader(
-        "virtualgeometry/ClusterDagTraverse.hlsl",
-        "persistentTraverseCS",
-        ShaderFrequency::Compute,
-        ShaderModel::SM_6_0,
-        "GP_DAG_ENTRY_PERSISTENT"
-    ));
-    EXPECT_TRUE(compileEngineShader(
         "virtualgeometry/MicropolyRaster.hlsl", "clearCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr
     ));
     EXPECT_TRUE(compileEngineShader(

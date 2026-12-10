@@ -19,7 +19,7 @@ using Vec3 = gp::math::Vector3<gp::Float32>;
 
 }   // namespace
 
-/// @brief Live Vulkan GPU test of `RND-1004`: runs multi-pass indirect BFS (`seedCS` + `clearQueueCS`/`traverseNodeCS`)
+/// @brief Live Vulkan GPU test of `RND-1004`: runs level-batched indirect BFS (`seedCS` + `traverseNodeCS`)
 ///        over a 4-level closed-manifold Cube-Sphere Cluster DAG (3,072 leaf tris -> 12 root tris), verifying:
 ///        1. Zero boundary cracks across uniform distances and mixed-LOD close-up cuts.
 ///        2. Bounded triangle count as the camera zooms in (frustum + `<= 1px` LOD cut).

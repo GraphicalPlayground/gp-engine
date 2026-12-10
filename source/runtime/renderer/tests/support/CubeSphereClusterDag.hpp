@@ -35,6 +35,21 @@ public:
 /// @return The DAG, its 4-wide BVH and the cluster geometry.
 [[nodiscard]] ProceduralCubeSphereDag buildCubeSphereDag();
 
+/// @brief Deepens the BVH by stacking single-child wrapper nodes above the current root.
+/// @details Each wrapper copies the root's bounds and errors, so it never changes the cut; it only adds one BFS level.
+///          The cooked root stays `nodes[0]`, and the groups are untouched.
+/// @param[in,out] dag DAG whose `nodes` receive the wrappers.
+/// @param[in] extraLevels Number of wrapper levels to add.
+/// @return Index of the new root (0 when `extraLevels` is 0).
+gp::UInt32 deepenCubeSphereDagBvh(ProceduralCubeSphereDag& dag, gp::UInt32 extraLevels);
+
+/// @brief Keeps the clusters of one draw slot.
+/// @param[in] visibleClusters GPU-emitted clusters.
+/// @param[in] instanceIndex Draw slot to keep.
+/// @return The clusters whose `instanceIndex` matches.
+[[nodiscard]] gp::Vector<VisibleCluster>
+    filterVisibleClusters(const gp::Vector<VisibleCluster>& visibleClusters, gp::UInt32 instanceIndex);
+
 /// @brief Counts undirected edges whose incidence is not 2 across the emitted clusters.
 /// @details Zero means a closed surface: no hole (incidence 1) and no overlapping parent + child (incidence > 2).
 /// @param[in] dag DAG the clusters index into.

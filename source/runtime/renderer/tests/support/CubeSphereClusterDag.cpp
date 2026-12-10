@@ -510,6 +510,35 @@ public:
     return dag;
 }
 
+gp::UInt32 deepenCubeSphereDagBvh(ProceduralCubeSphereDag& dag, const gp::UInt32 extraLevels)
+{
+    gp::UInt32 rootIndex = 0u;
+    for (gp::UInt32 level = 0u; level < extraLevels; ++level)
+    {
+        rendercore::ClusterHierarchyNode wrapper = dag.nodes[rootIndex];
+        wrapper.childOffset = rootIndex;
+        wrapper.childCount = 1u;
+        wrapper.flags = rendercore::ClusterHierarchyNodeFlags::None;
+        rootIndex = static_cast<gp::UInt32>(dag.nodes.size());
+        dag.nodes.pushBack(wrapper);
+    }
+    return rootIndex;
+}
+
+gp::Vector<VisibleCluster>
+    filterVisibleClusters(const gp::Vector<VisibleCluster>& visibleClusters, const gp::UInt32 instanceIndex)
+{
+    gp::Vector<VisibleCluster> filtered{};
+    for (const VisibleCluster& cluster: visibleClusters)
+    {
+        if (cluster.instanceIndex == instanceIndex)
+        {
+            filtered.pushBack(cluster);
+        }
+    }
+    return filtered;
+}
+
 /// @brief Counts open/unmatched undirected edges (incidence != 2) across GPU-emitted `VisibleCluster`s.
 gp::UInt32 countBoundaryCracks(const ProceduralCubeSphereDag& dag, const gp::Vector<VisibleCluster>& visibleClusters)
 {
