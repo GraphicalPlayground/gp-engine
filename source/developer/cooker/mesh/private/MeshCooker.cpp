@@ -9,12 +9,13 @@
 #include "geometry/Meshlet.hpp"
 #include "geometry/VertexPacking.hpp"
 #include "geometry/VertexStreams.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "maths/geometry/primitives/Aabb.hpp"
+#include "memory/Memory.hpp"
 #include "meshoptimizer.h"
 #include "mikktspace.h"
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 
 namespace gp::cooker
 {
@@ -213,7 +214,7 @@ void mikkSetTSpaceBasic(
 {
     const USize cornerCount = desc.indices.size();
     outCorners.resize(cornerCount);
-    std::memset(static_cast<void*>(outCorners.data()), 0, cornerCount * sizeof(CookVertex));
+    gp::memory::setMemory(static_cast<void*>(outCorners.data()), 0, cornerCount * sizeof(CookVertex));
 
     const bool hasNormals = !desc.normals.isEmpty();
     const bool hasTangents = hasNormals && !desc.tangents.isEmpty();
@@ -284,7 +285,7 @@ void emitLod(
     {
         scratch.resize(runCount);
         meshopt_optimizeVertexCache(scratch.data(), lodIndices.data() + runStart, runCount, weldedCount);
-        std::memcpy(lodIndices.data() + runStart, scratch.data(), runCount * sizeof(UInt32));
+        gp::memory::copyMemory(lodIndices.data() + runStart, scratch.data(), runCount * sizeof(UInt32));
         runStart += runCount;
     }
 
@@ -318,7 +319,7 @@ void emitLod(
         }
     }
     streams.indices.append(lodIndices.data(), lodIndices.size());
-    streams.maxLodVertexCount = std::max(streams.maxLodVertexCount, lod.vertexCount);
+    streams.maxLodVertexCount = gp::math::max(streams.maxLodVertexCount, lod.vertexCount);
 
     const bool isLeafLod = streams.lods.isEmpty();
     const rendercore::MeshletFlags baseClusterFlags =
@@ -472,11 +473,11 @@ void emitLod(
     for (UInt32 i = 0u; i < lod0.vertexCount; ++i)
     {
         const Vec3 offset = positions[lod0.firstVertex + i] - center;
-        radiusSquared = std::max(radiusSquared, offset.dot(offset));
+        radiusSquared = gp::math::max(radiusSquared, offset.dot(offset));
     }
 
     MeshLayoutHeader header{};
-    header.bounds = MeshBounds::fromAabb(box, std::sqrt(radiusSquared));
+    header.bounds = MeshBounds::fromAabb(box, gp::math::sqrt(radiusSquared));
     header.vertexCount = static_cast<UInt32>(vertexCount);
     header.indexCount = static_cast<UInt32>(streams.indices.size());
     header.meshletCount = static_cast<UInt32>(streams.meshlets.size());
@@ -623,10 +624,9 @@ bool cookMesh(const MeshDescription& description, const MeshCookSettings& settin
     {
         slots.pushBack(corner.section);
     }
-    std::sort(slots.begin(), slots.end());
-    slots.resize(static_cast<USize>(std::unique(slots.begin(), slots.end()) - slots.begin()));
+    static_cast<void>(slots.sortAndDeduplicate());
 
-    const UInt32 lodLimit = std::clamp(settings.maxLodCount, 1u, 255u);
+    const UInt32 lodLimit = gp::math::clamp(settings.maxLodCount, 1u, 255u);
     if (slots.size() * lodLimit > 0xFFFFu)
     {
         return false;   // Section table index is 16-bit.
@@ -648,17 +648,17 @@ bool cookMesh(const MeshDescription& description, const MeshCookSettings& settin
         corner.section =
             static_cast<UInt32>(std::lower_bound(slots.begin(), slots.end(), corner.section) - slots.begin());
         SectionRun& run = runs[corner.section];
-        run.minUV0 = Vec2(std::min(run.minUV0.x, corner.uv0.x), std::min(run.minUV0.y, corner.uv0.y));
-        run.maxUV0 = Vec2(std::max(run.maxUV0.x, corner.uv0.x), std::max(run.maxUV0.y, corner.uv0.y));
-        run.minUV1 = Vec2(std::min(run.minUV1.x, corner.uv1.x), std::min(run.minUV1.y, corner.uv1.y));
-        run.maxUV1 = Vec2(std::max(run.maxUV1.x, corner.uv1.x), std::max(run.maxUV1.y, corner.uv1.y));
+        run.minUV0 = Vec2(gp::math::min(run.minUV0.x, corner.uv0.x), gp::math::min(run.minUV0.y, corner.uv0.y));
+        run.maxUV0 = Vec2(gp::math::max(run.maxUV0.x, corner.uv0.x), gp::math::max(run.maxUV0.y, corner.uv0.y));
+        run.minUV1 = Vec2(gp::math::min(run.minUV1.x, corner.uv1.x), gp::math::min(run.minUV1.y, corner.uv1.y));
+        run.maxUV1 = Vec2(gp::math::max(run.maxUV1.x, corner.uv1.x), gp::math::max(run.maxUV1.y, corner.uv1.y));
     }
 
     // 3. Weld on the quantized vertex: corners whose floats differ by an ULP (flat normals of two triangles of one
     //    quad, MikkTSpace output) are indistinguishable on the GPU, so they must merge. The section is in the key.
     gp::Vector<WeldKey> keys{};
     keys.resize(cornerCount);
-    std::memset(static_cast<void*>(keys.data()), 0, cornerCount * sizeof(WeldKey));
+    gp::memory::setMemory(static_cast<void*>(keys.data()), 0, cornerCount * sizeof(WeldKey));
     for (USize i = 0u; i < cornerCount; ++i)
     {
         const CookVertex& corner = corners[i];
@@ -689,9 +689,7 @@ bool cookMesh(const MeshDescription& description, const MeshCookSettings& settin
     {
         triangleOrder[i] = static_cast<UInt32>(i);
     }
-    std::stable_sort(
-        triangleOrder.begin(),
-        triangleOrder.end(),
+    triangleOrder.stableSort(
         [&vertices, &indices](const UInt32 a, const UInt32 b) -> bool
     {
         return vertices[indices[a * 3u]].section < vertices[indices[b * 3u]].section;
@@ -741,8 +739,9 @@ bool cookMesh(const MeshDescription& description, const MeshCookSettings& settin
             const Float32 ratio = std::pow(settings.lodIndexRatio, static_cast<Float32>(lodIndex));
             for (const SectionRun& run: runs)
             {
-                const USize target =
-                    std::max<USize>(3u, static_cast<USize>(static_cast<Float32>(run.indexCount) * ratio) / 3u * 3u);
+                const USize target = gp::math::max<USize>(
+                    3u, static_cast<USize>(static_cast<Float32>(run.indexCount) * ratio) / 3u * 3u
+                );
                 Float32 runError = 0.0f;
                 simplified.resize(run.indexCount);
                 const USize count = meshopt_simplify(
@@ -764,11 +763,11 @@ bool cookMesh(const MeshDescription& description, const MeshCookSettings& settin
                 }
                 lodIndices.append(simplified.data(), count);
                 runIndexCounts.pushBack(static_cast<UInt32>(count));
-                lodError = std::max(lodError, runError * errorScale);
+                lodError = gp::math::max(lodError, runError * errorScale);
             }
             isChainDone = isChainDone || static_cast<Float32>(lodIndices.size()) >
                                              settings.lodMinReduction * static_cast<Float32>(previousIndexCount);
-            lodError = std::max(lodError, previousError);   // Screen-size selection needs a monotonic error.
+            lodError = gp::math::max(lodError, previousError);   // Screen-size selection needs a monotonic error.
         }
 
         if (isChainDone)
