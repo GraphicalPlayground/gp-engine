@@ -11,8 +11,6 @@
 #include "resources/BufferCreateDesc.hpp"
 #include "sync/SyncEnums.hpp"
 #include "threading/sync/UniqueLock.hpp"
-#include "virtualgeometry/ClusterDagTraversal.hpp"
-#include <cmath>
 
 namespace gp::renderer
 {
@@ -31,8 +29,8 @@ PageStreamingManager::PageStreamingManager(const PageStreamingManagerDesc& desc)
         return;
     }
 
-    const UInt32 ringSlotBytes = static_cast<UInt32>(sizeof(PageFeedbackHeader)) +
-                                 m_maxRequestsPerFrame * static_cast<UInt32>(sizeof(PageFeedbackEntry));
+    m_dedupMaskWordCount = getPageFeedbackDedupMaskWordCount(m_pagePool->getStats().maxVirtualPages);
+    const UInt32 ringSlotBytes = getPageFeedbackSlotBytes(m_maxRequestsPerFrame, m_dedupMaskWordCount);
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
 
     for (UInt32 i = 0u; i < rdg::kMaxFramesInFlight; ++i)
@@ -192,7 +190,7 @@ bool PageStreamingManager::submitFeedbackEntries(const gp::ConstVectorView<PageF
     hdr.requestCount = count;
     hdr.capacity = m_maxRequestsPerFrame;
     hdr.droppedCount = dropped;
-    hdr.reserved = 0u;
+    hdr.dedupMaskWordCount = m_dedupMaskWordCount;
 
     const UInt32 totalBytes =
         static_cast<UInt32>(sizeof(PageFeedbackHeader)) + count * static_cast<UInt32>(sizeof(PageFeedbackEntry));
@@ -288,136 +286,6 @@ void PageStreamingManager::update(const bool readbackImmediate, const bool flush
     ++m_frameIndex;
 }
 
-void PageStreamingManager::evaluateResidentLodCut(
-    const gp::ConstVectorView<rendercore::ClusterGroup> groups,
-    const gp::ConstVectorView<UInt32> clusterSourceGroups,
-    const gp::ConstVectorView<rendercore::ClusterPageFixupEntry> fixups,
-    const UInt32 baseVirtualPageId,
-    const math::Vector3<Float32>& cameraPosition,
-    const Float32 projScale,
-    const Float32 pixelErrorThreshold,
-    gp::Vector<UInt32>& outResidentClusters,
-    gp::Vector<PageFeedbackEntry>& outMissingPages
-) noexcept
-{
-    outResidentClusters.clear();
-    outMissingPages.clear();
-    if (!isValid() || groups.isEmpty() || fixups.isEmpty() || clusterSourceGroups.size() != fixups.size())
-    {
-        return;
-    }
-
-    const UInt32 groupCount = static_cast<UInt32>(groups.size());
-    const UInt32 clusterCount = static_cast<UInt32>(fixups.size());
-
-    // Build `group -> parentCluster` lookup so any non-resident cluster can walk up to its nearest resident ancestor.
-    gp::Vector<UInt32> groupParentCluster(groupCount, kInvalidVirtualPageId);
-    for (UInt32 pc = 0u; pc < clusterCount; ++pc)
-    {
-        const UInt32 childGroup = clusterSourceGroups[pc];
-        if (childGroup < groupCount && groupParentCluster[childGroup] == kInvalidVirtualPageId)
-        {
-            groupParentCluster[childGroup] = pc;
-        }
-    }
-
-    gp::Vector<bool> emittedCluster(clusterCount, false);
-    gp::Vector<bool> requestedLocalPage(m_pagePool->getStats().maxVirtualPages, false);
-
-    const auto evalGroupError = [&cameraPosition, projScale](
-                                    const math::Vector3<Float32>& center, const Float32 radius, const Float32 err
-                                ) noexcept -> Float32
-    {
-        const Float32 dx = cameraPosition.x - center.x;
-        const Float32 dy = cameraPosition.y - center.y;
-        const Float32 dz = cameraPosition.z - center.z;
-        const Float32 dist = gp::math::sqrt(dx * dx + dy * dy + dz * dz) - radius;
-        return rendercore::computeProjectedClusterError(err, dist, projScale);
-    };
-
-    for (UInt32 g = 0u; g < groupCount; ++g)
-    {
-        const rendercore::ClusterGroup& grp = groups[g];
-        const Float32 projParentErr = evalGroupError(grp.parentBoundsCenter, grp.parentBoundsRadius, grp.parentError);
-        if (projParentErr <= pixelErrorThreshold)
-        {
-            continue;
-        }
-
-        for (UInt32 i = 0u; i < grp.clusterCount; ++i)
-        {
-            const UInt32 c = grp.firstCluster + i;
-            if (c >= clusterCount)
-            {
-                continue;
-            }
-            const UInt32 srcGroup = clusterSourceGroups[c];
-            Float32 projSelfErr = 0.0f;
-            if (srcGroup != kClusterDagLeafSourceGroup && srcGroup < groupCount)
-            {
-                const rendercore::ClusterGroup& childGrp = groups[srcGroup];
-                projSelfErr =
-                    evalGroupError(childGrp.parentBoundsCenter, childGrp.parentBoundsRadius, childGrp.parentError);
-            }
-            if (projSelfErr > pixelErrorThreshold)
-            {
-                continue;
-            }
-
-            // Cluster `c` is on the desired LOD cut: check residency in `GeometryPagePool`.
-            const UInt32 desiredVpId = baseVirtualPageId + fixups[c].pageIndex;
-            if (m_pagePool->isPageResident(desiredVpId))
-            {
-                m_pagePool->touchPage(desiredVpId, m_frameIndex);
-                if (!emittedCluster[c])
-                {
-                    emittedCluster[c] = true;
-                    outResidentClusters.pushBack(c);
-                }
-                continue;
-            }
-
-            // Desired page is NOT resident yet: emit feedback request and gracefully fall back to nearest resident
-            // ancestor (guaranteed to terminate at pinned Root Page 0).
-            if (desiredVpId < requestedLocalPage.size() && !requestedLocalPage[desiredVpId])
-            {
-                requestedLocalPage[desiredVpId] = true;
-                PageFeedbackEntry fb{};
-                fb.virtualPageId = desiredVpId;
-                // Prioritize coarser LODs slightly higher so parent pages stream in before leaves.
-                fb.priority = (static_cast<UInt32>(grp.lodLevel) + 1u) * 1000u +
-                              static_cast<UInt32>(gp::math::min(projParentErr, 999.0f));
-                outMissingPages.pushBack(fb);
-            }
-
-            ++m_totalFallbackSubstitutions;
-            UInt32 curCluster = c;
-            for (UInt32 depth = 0u; depth < 32u; ++depth)
-            {
-                const UInt32 curGroup = fixups[curCluster].groupIndex;
-                const UInt32 parentCluster =
-                    (curGroup < groupCount) ? groupParentCluster[curGroup] : kInvalidVirtualPageId;
-                if (parentCluster >= clusterCount)
-                {
-                    break;
-                }
-                const UInt32 parentVpId = baseVirtualPageId + fixups[parentCluster].pageIndex;
-                if (m_pagePool->isPageResident(parentVpId))
-                {
-                    m_pagePool->touchPage(parentVpId, m_frameIndex);
-                    if (!emittedCluster[parentCluster])
-                    {
-                        emittedCluster[parentCluster] = true;
-                        outResidentClusters.pushBack(parentCluster);
-                    }
-                    break;
-                }
-                curCluster = parentCluster;
-            }
-        }
-    }
-}
-
 PageStreamingStats PageStreamingManager::getStats() const noexcept
 {
     PageStreamingStats stats{};
@@ -432,7 +300,6 @@ PageStreamingStats PageStreamingManager::getStats() const noexcept
     stats.totalFetchFailures = m_totalFetchFailures;
     stats.totalFeedbackRequests = m_totalFeedbackRequests;
     stats.totalPagesStreamed = m_totalPagesStreamed;
-    stats.totalFallbackSubstitutions = m_totalFallbackSubstitutions;
     return stats;
 }
 
@@ -766,14 +633,18 @@ void PageStreamingManager::resetFeedbackSlot(const UInt32 slotIdx) noexcept
     hdr.requestCount = 0u;
     hdr.capacity = m_maxRequestsPerFrame;
     hdr.droppedCount = 0u;
-    hdr.reserved = 0u;
+    hdr.dedupMaskWordCount = m_dedupMaskWordCount;
 
+    // The slot is recycled only after the GPU frame that wrote it retired (deferred readback), so the CPU can clear
+    // the dedup mask here instead of spending a clear dispatch every frame.
+    const UInt32 maskByteOffset = getPageFeedbackDedupMaskByteOffset(m_maxRequestsPerFrame);
+    const UInt32 slotBytes = getPageFeedbackSlotBytes(m_maxRequestsPerFrame, m_dedupMaskWordCount);
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
-    void* const mapped =
-        cmdList.lockBuffer(buf, 0u, static_cast<UInt32>(sizeof(hdr)), rhi::resource::ResourceLockMode::WriteOnly);
+    void* const mapped = cmdList.lockBuffer(buf, 0u, slotBytes, rhi::resource::ResourceLockMode::WriteOnly);
     if (mapped != nullptr)
     {
         gp::memory::copyMemory(mapped, &hdr, sizeof(hdr));
+        gp::memory::setMemory(static_cast<UInt8*>(mapped) + maskByteOffset, 0, slotBytes - maskByteOffset);
         cmdList.unlockBuffer(buf);
     }
 }
