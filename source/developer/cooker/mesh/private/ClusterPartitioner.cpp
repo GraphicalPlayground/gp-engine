@@ -4,8 +4,7 @@
 
 #include "ClusterPartitioner.hpp"
 #include "meshoptimizer.h"
-#include <algorithm>
-#include <limits>
+#include "templates/NumericLimits.hpp"
 
 namespace gp::cooker
 {
@@ -254,7 +253,7 @@ bool partitionClusters(
     }
 
     UInt32 runningOffset = 0u;
-    UInt32 minSize = std::numeric_limits<UInt32>::max();
+    UInt32 minSize = gp::NumericLimits<UInt32>::max();
     UInt32 maxSize = 0u;
     gp::Vector<UInt32> writeCursors{};
     writeCursors.resize(totalGroups, 0u);
@@ -280,7 +279,7 @@ bool partitionClusters(
         outResult.groupedClusterIndices[dst] = static_cast<UInt32>(i);
     }
 
-    outResult.minGroupSize = (totalGroups > 0u && minSize != std::numeric_limits<UInt32>::max()) ? minSize : 0u;
+    outResult.minGroupSize = (totalGroups > 0u && minSize != gp::NumericLimits<UInt32>::max()) ? minSize : 0u;
     outResult.maxGroupSize = maxSize;
     return true;
 }
@@ -345,9 +344,7 @@ ClusterPartitionBoundaryStats computeClusterPartitionBoundaryStats(
         return stats;
     }
 
-    std::sort(
-        edgeRefs.data(),
-        edgeRefs.data() + edgeRefs.size(),
+    edgeRefs.sort(
         [](const ClusterEdgeRef& lhs, const ClusterEdgeRef& rhs) noexcept -> bool
     {
         if (lhs.edgeKey != rhs.edgeKey)

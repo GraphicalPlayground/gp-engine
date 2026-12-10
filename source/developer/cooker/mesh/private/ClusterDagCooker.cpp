@@ -3,10 +3,10 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "ClusterDagCooker.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "memory/Memory.hpp"
 #include "meshoptimizer.h"
-#include <algorithm>
 #include <cmath>
-#include <cstring>
 
 namespace gp::cooker
 {
@@ -51,7 +51,7 @@ static_assert(sizeof(ClusterDagPoolCounts) == 8u);
 {
     const Vec3 delta = b.center - a.center;
     const Float32 distSq = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
-    const Float32 dist = std::sqrt(distSq);
+    const Float32 dist = gp::math::sqrt(distSq);
 
     if (a.radius >= dist + b.radius)
     {
@@ -104,7 +104,7 @@ static_assert(sizeof(ClusterDagPoolCounts) == 8u);
     for (USize i = 0u; i < spheres.size(); ++i)
     {
         const Vec3 d = spheres[i].center - result.center;
-        const Float32 needed = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) + spheres[i].radius;
+        const Float32 needed = gp::math::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) + spheres[i].radius;
         if (needed > result.radius)
         {
             result.radius = needed;
@@ -238,7 +238,7 @@ void buildHierarchyBvh(ClusterDagData& outDag) noexcept
     gp::Vector<rendercore::ClusterHierarchyNode> leafLevel{};
     for (USize g = 0u; g < groupCount; g += rendercore::kClusterHierarchyBranchingFactor)
     {
-        const USize count = std::min<USize>(rendercore::kClusterHierarchyBranchingFactor, groupCount - g);
+        const USize count = gp::math::min<USize>(rendercore::kClusterHierarchyBranchingFactor, groupCount - g);
         gp::Vector<LocalSphere> childSpheres{};
         childSpheres.reserve(count);
         Float32 maxParentErr = 0.0f;
@@ -280,7 +280,7 @@ void buildHierarchyBvh(ClusterDagData& outDag) noexcept
         gp::Vector<rendercore::ClusterHierarchyNode> next{};
         for (USize i = 0u; i < prev.size(); i += rendercore::kClusterHierarchyBranchingFactor)
         {
-            const USize count = std::min<USize>(rendercore::kClusterHierarchyBranchingFactor, prev.size() - i);
+            const USize count = gp::math::min<USize>(rendercore::kClusterHierarchyBranchingFactor, prev.size() - i);
             gp::Vector<LocalSphere> childSpheres{};
             childSpheres.reserve(count);
             Float32 maxParentErr = 0.0f;
@@ -371,7 +371,7 @@ template <typename InType>
     outItems.resize(count);
     if (byteSize > 0u)
     {
-        std::memcpy(outItems.data(), bytes.data() + cursor, byteSize);
+        gp::memory::copyMemory(outItems.data(), bytes.data() + cursor, byteSize);
     }
     cursor += byteSize;
     return true;
@@ -387,7 +387,7 @@ template <typename InType>
 ) noexcept
 {
     const Vec3 d = sphereCenter - cameraPosition;
-    const Float32 distToCenter = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    const Float32 distToCenter = gp::math::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
     const Float32 distToSurface = (distToCenter > sphereRadius) ? (distToCenter - sphereRadius) : 0.0f;
     return rendercore::computeProjectedClusterError(error, distToSurface, projScale);
 }
@@ -554,7 +554,7 @@ bool buildClusterDag(
                 partResult.clusterGroupIds.resize(currentLevel.size(), 0u);
                 for (USize start = 0u; start < currentLevel.size(); start += activeTargetGroupSize)
                 {
-                    const USize end = std::min<USize>(start + activeTargetGroupSize, currentLevel.size());
+                    const USize end = gp::math::min<USize>(start + activeTargetGroupSize, currentLevel.size());
                     const UInt32 gid = static_cast<UInt32>(partResult.groups.size());
                     ClusterPartitionGroup chunk{};
                     chunk.firstCluster = static_cast<UInt32>(start);
@@ -613,13 +613,13 @@ bool buildClusterDag(
             const USize srcTriCount = groupIndices.size() / 3u;
             const USize targetTriCount =
                 isFinalMerge
-                    ? std::min<USize>(
+                    ? gp::math::min<USize>(
                           static_cast<USize>(rendercore::kMaxMeshletTriangles),
-                          std::max<USize>(
+                          gp::math::max<USize>(
                               1u, static_cast<USize>(static_cast<Float32>(srcTriCount) * settings.simplifyRatio)
                           )
                       )
-                    : std::max<USize>(
+                    : gp::math::max<USize>(
                           1u, static_cast<USize>(static_cast<Float32>(srcTriCount) * settings.simplifyRatio)
                       );
             const USize targetIndexCount = targetTriCount * 3u;
@@ -666,7 +666,7 @@ bool buildClusterDag(
                 if (unlockedCount >= 3u && unlockedCount < outIndexCount)
                 {
                     outIndexCount = unlockedCount;
-                    simpError = std::max(simpError, unlockedError);
+                    simpError = gp::math::max(simpError, unlockedError);
                 }
             }
             if (pg.clusterCount > 1u && outIndexCount > stallThreshold)
@@ -687,17 +687,19 @@ bool buildClusterDag(
                 if (sloppyCount >= 3u && sloppyCount < outIndexCount)
                 {
                     outIndexCount = sloppyCount;
-                    simpError = std::max(simpError, sloppyRelError * simplifyScale);
+                    simpError = gp::math::max(simpError, sloppyRelError * simplifyScale);
                 }
                 else
                 {
                     // Guaranteed convergence fallback for pathological disconnected soups.
-                    const USize cappedCount = std::max<USize>(3u, (targetIndexCount / 3u) * 3u);
+                    const USize cappedCount = gp::math::max<USize>(3u, (targetIndexCount / 3u) * 3u);
                     if (outIndexCount > cappedCount)
                     {
-                        std::memcpy(simplifiedIndices.data(), groupIndices.data(), cappedCount * sizeof(UInt32));
+                        gp::memory::copyMemory(
+                            simplifiedIndices.data(), groupIndices.data(), cappedCount * sizeof(UInt32)
+                        );
                         outIndexCount = cappedCount;
-                        simpError = std::max(simpError, groupBounds.radius);
+                        simpError = gp::math::max(simpError, groupBounds.radius);
                     }
                 }
             }
@@ -711,9 +713,8 @@ bool buildClusterDag(
                 // Count unique vertices referenced by `simplifiedIndices` to see if it already fits in 1 meshlet.
                 gp::Vector<UInt32> uniqueVerts{};
                 uniqueVerts.assign(simplifiedIndices.data(), outIndexCount);
-                std::sort(uniqueVerts.begin(), uniqueVerts.end());
-                const USize uniqueVertCount =
-                    static_cast<USize>(std::unique(uniqueVerts.begin(), uniqueVerts.end()) - uniqueVerts.begin());
+                static_cast<void>(uniqueVerts.sortAndDeduplicate());
+                const USize uniqueVertCount = uniqueVerts.size();
                 if (outIndexCount > static_cast<USize>(rendercore::kMaxMeshletTriangles) * 3u ||
                     uniqueVertCount > rendercore::kMaxMeshletVertices)
                 {
@@ -733,14 +734,14 @@ bool buildClusterDag(
                     if (sloppyCount >= 3u && sloppyCount <= maxSingleRootTris * 3u)
                     {
                         outIndexCount = sloppyCount;
-                        simpError = std::max(simpError, sloppyRelError * simplifyScale);
+                        simpError = gp::math::max(simpError, sloppyRelError * simplifyScale);
                     }
                     else
                     {
                         // Guaranteed fallback: retain first `maxSingleRootTris` triangles with conservative sphere
                         // error.
-                        outIndexCount = std::min<USize>(outIndexCount, maxSingleRootTris * 3u);
-                        simpError = std::max(simpError, groupBounds.radius * 2.0f);
+                        outIndexCount = gp::math::min<USize>(outIndexCount, maxSingleRootTris * 3u);
+                        simpError = gp::math::max(simpError, groupBounds.radius * 2.0f);
                     }
                 }
             }
@@ -831,7 +832,7 @@ bool buildClusterDag(
         // Guarantee convergence even on pathological high-border meshes by growing group size if cluster count stalled.
         if (nextLevel.size() >= currentLevel.size())
         {
-            activeTargetGroupSize = std::min<UInt32>(activeTargetGroupSize * 2u, rendercore::kMaxClustersPerGroup);
+            activeTargetGroupSize = gp::math::min<UInt32>(activeTargetGroupSize * 2u, rendercore::kMaxClustersPerGroup);
         }
         else
         {
@@ -922,7 +923,7 @@ bool deserializeClusterDag(const gp::ConstVectorView<UInt8> bytes, ClusterDagDat
     }
 
     USize cursor = 0u;
-    std::memcpy(&outDag.header, bytes.data(), sizeof(outDag.header));
+    gp::memory::copyMemory(&outDag.header, bytes.data(), sizeof(outDag.header));
     cursor += sizeof(outDag.header);
 
     if (!readPodArray(bytes, cursor, outDag.header.nodeCount, outDag.nodes) ||
@@ -941,7 +942,7 @@ bool deserializeClusterDag(const gp::ConstVectorView<UInt8> bytes, ClusterDagDat
         return false;
     }
     ClusterDagPoolCounts poolCounts{};
-    std::memcpy(&poolCounts, bytes.data() + cursor, sizeof(poolCounts));
+    gp::memory::copyMemory(&poolCounts, bytes.data() + cursor, sizeof(poolCounts));
     cursor += sizeof(poolCounts);
 
     if (!readPodArray(bytes, cursor, poolCounts.clusterVertexCount, outDag.clusterVertices) ||
