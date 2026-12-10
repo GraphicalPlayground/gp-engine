@@ -6,10 +6,10 @@
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "device/RHIGlobals.hpp"
+#include "memory/Memory.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "sync/SyncEnums.hpp"
-#include <cstring>
-#include <limits>
+#include "templates/NumericLimits.hpp"
 
 namespace gp::renderer
 {
@@ -25,8 +25,7 @@ GeometryPagePool::GeometryPagePool(const PagePoolDesc& desc) noexcept
 
     const UInt64 pageBufferBytes = static_cast<UInt64>(desc.maxPhysicalPages) * desc.pageSlotBytes;
     const UInt64 residencyBufferBytes = static_cast<UInt64>(desc.maxVirtualPages) * sizeof(PageResidencyEntry);
-    if (pageBufferBytes > std::numeric_limits<UInt32>::max() ||
-        residencyBufferBytes > std::numeric_limits<UInt32>::max())
+    if (pageBufferBytes > gp::NumericLimits<UInt32>::max() || residencyBufferBytes > gp::NumericLimits<UInt32>::max())
     {
         return;
     }
@@ -176,10 +175,9 @@ bool GeometryPagePool::allocatePage(
             existing.flags |= PageResidencyFlags::Pinned;
             markResidencyDirty(virtualPageId);
         }
-        else if (!slot.pinned)
+        else
         {
-            lruRemove(slotIdx);
-            lruPushFront(slotIdx);
+            lruRelink(slotIdx);
         }
         outPhysicalSlot = slotIdx;
         return true;
@@ -225,6 +223,7 @@ bool GeometryPagePool::allocatePage(
     slot.lastUsedFrame = frameIndex;
     slot.lruPrev = kInvalidPhysicalPageSlot;
     slot.lruNext = kInvalidPhysicalPageSlot;
+    slot.residentDependentCount = 0u;
     slot.inUse = true;
     slot.pinned = pinned;
 
@@ -260,13 +259,8 @@ void GeometryPagePool::touchPage(const UInt32 virtualPageId, const UInt64 frameI
     {
         return;
     }
-    PhysicalSlot& slot = m_slots[entry.physicalSlot];
-    slot.lastUsedFrame = frameIndex;
-    if (!slot.pinned)
-    {
-        lruRemove(entry.physicalSlot);
-        lruPushFront(entry.physicalSlot);
-    }
+    m_slots[entry.physicalSlot].lastUsedFrame = frameIndex;
+    lruRelink(entry.physicalSlot);
 }
 
 void GeometryPagePool::markPagePendingUpload(const UInt32 virtualPageId) noexcept
@@ -297,15 +291,50 @@ void GeometryPagePool::markPageUploadComplete(const UInt32 virtualPageId, const 
     {
         return;
     }
-    PhysicalSlot& slot = m_slots[entry.physicalSlot];
-    if (!slot.pinned)
-    {
-        lruRemove(entry.physicalSlot);
-        lruPushFront(entry.physicalSlot);
-    }
     entry.byteSize = byteSize;
     entry.flags = (entry.flags & ~PageResidencyFlags::PendingUpload) | PageResidencyFlags::Resident;
+    lruRelink(entry.physicalSlot);
     markResidencyDirty(virtualPageId);
+}
+
+void GeometryPagePool::addResidentDependent(const UInt32 virtualPageId) noexcept
+{
+    if (!isValid() || virtualPageId >= m_maxVirtualPages)
+    {
+        return;
+    }
+    const UInt32 slotIdx = m_residencyCpu[virtualPageId].physicalSlot;
+    if (slotIdx >= m_maxPhysicalPages)
+    {
+        return;
+    }
+    ++m_slots[slotIdx].residentDependentCount;
+    lruRelink(slotIdx);
+}
+
+void GeometryPagePool::removeResidentDependent(const UInt32 virtualPageId) noexcept
+{
+    if (!isValid() || virtualPageId >= m_maxVirtualPages)
+    {
+        return;
+    }
+    const UInt32 slotIdx = m_residencyCpu[virtualPageId].physicalSlot;
+    if (slotIdx >= m_maxPhysicalPages || m_slots[slotIdx].residentDependentCount == 0u)
+    {
+        return;
+    }
+    --m_slots[slotIdx].residentDependentCount;
+    lruRelink(slotIdx);
+}
+
+UInt32 GeometryPagePool::getResidentDependentCount(const UInt32 virtualPageId) const noexcept
+{
+    if (virtualPageId >= m_residencyCpu.size())
+    {
+        return 0u;
+    }
+    const UInt32 slotIdx = m_residencyCpu[virtualPageId].physicalSlot;
+    return (slotIdx < m_maxPhysicalPages) ? m_slots[slotIdx].residentDependentCount : 0u;
 }
 
 void GeometryPagePool::freePage(const UInt32 virtualPageId) noexcept
@@ -372,7 +401,7 @@ bool GeometryPagePool::writePageData(const UInt32 physicalSlot, const gp::ConstV
     {
         return false;
     }
-    std::memcpy(mapped, bytes.data(), bytes.size());
+    gp::memory::copyMemory(mapped, bytes.data(), bytes.size());
     cmdList.unlockBuffer(m_pageBuffer.get());
 
     if (slot.virtualPageId < m_maxVirtualPages)
@@ -406,7 +435,7 @@ bool GeometryPagePool::syncResidencyTableToGpu() noexcept
     {
         return false;
     }
-    std::memcpy(mapped, m_residencyCpu.data() + first, byteSize);
+    gp::memory::copyMemory(mapped, m_residencyCpu.data() + first, byteSize);
     cmdList.unlockBuffer(m_residencyBuffer.get());
 
     m_dirtyMinVirtualPage = kInvalidVirtualPageId;
@@ -469,6 +498,21 @@ PagePoolStats GeometryPagePool::getStats() const noexcept
     stats.totalVramBytes = static_cast<UInt64>(m_maxPhysicalPages) * m_pageSlotBytes;
     stats.usedVramBytes = static_cast<UInt64>(m_usedPhysicalPages) * m_pageSlotBytes;
     return stats;
+}
+
+void GeometryPagePool::lruRelink(const UInt32 slotIdx) noexcept
+{
+    lruRemove(slotIdx);
+    const PhysicalSlot& slot = m_slots[slotIdx];
+    if (!slot.inUse || slot.pinned || slot.residentDependentCount > 0u || slot.virtualPageId >= m_maxVirtualPages)
+    {
+        return;
+    }
+    if ((m_residencyCpu[slot.virtualPageId].flags & PageResidencyFlags::PendingUpload) != PageResidencyFlags::None)
+    {
+        return;
+    }
+    lruPushFront(slotIdx);
 }
 
 void GeometryPagePool::lruPushFront(const UInt32 slotIdx) noexcept

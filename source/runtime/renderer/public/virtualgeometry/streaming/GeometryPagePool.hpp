@@ -200,6 +200,21 @@ public:
     /// @param[in] byteSize Valid payload size written into the physical slot.
     void markPageUploadComplete(UInt32 virtualPageId, UInt32 byteSize) noexcept;
 
+    /// @brief Records one more allocated page that depends on `virtualPageId` (a child page whose parent clusters it
+    ///        holds), removing it from the LRU list so it cannot be evicted while the dependent is in the pool.
+    /// @note No-op if `virtualPageId` holds no slot. Counts are cleared when the slot is freed or reassigned.
+    /// @param[in] virtualPageId Dependency page (resident or pending upload).
+    void addResidentDependent(UInt32 virtualPageId) noexcept;
+
+    /// @brief Releases one dependent recorded by `addResidentDependent`; at zero the page re-enters the LRU list.
+    /// @param[in] virtualPageId Dependency page.
+    void removeResidentDependent(UInt32 virtualPageId) noexcept;
+
+    /// @brief Returns how many allocated pages currently depend on `virtualPageId` (0 if it holds no slot).
+    /// @param[in] virtualPageId Page to query.
+    /// @return Number of dependents pinning the page against eviction.
+    [[nodiscard]] UInt32 getResidentDependentCount(UInt32 virtualPageId) const noexcept;
+
     /// @brief Releases the physical slot held by `virtualPageId` (if resident) and marks it non-resident.
     /// @param[in] virtualPageId Virtual page ID to evict/free.
     void freePage(UInt32 virtualPageId) noexcept;
@@ -247,9 +262,15 @@ private:
         UInt64 lastUsedFrame{ 0u };
         UInt32 lruPrev{ kInvalidPhysicalPageSlot };
         UInt32 lruNext{ kInvalidPhysicalPageSlot };
+        UInt32 residentDependentCount{ 0u };
         bool inUse{ false };
         bool pinned{ false };
     };
+
+    /// @brief Moves `slot` to the MRU head if it may be evicted, otherwise unlinks it from the LRU list.
+    /// @details A slot is an eviction candidate only when it is not pinned, has no resident dependents, and is not
+    ///          waiting for its upload (`PendingUpload`). Every LRU mutation goes through here so the rule holds.
+    void lruRelink(UInt32 slot) noexcept;
 
     /// @brief Inserts `slot` at the MRU head of the intrusive LRU list (caller guarantees `!pinned`).
     void lruPushFront(UInt32 slot) noexcept;
