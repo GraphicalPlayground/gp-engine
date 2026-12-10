@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "format/MaterialBlob.hpp"
-#include <cstring>
+#include "memory/Memory.hpp"
 
 namespace gp::asset
 {
@@ -16,7 +16,7 @@ bool readMaterialChunk(const gp::ConstVectorView<UInt8> bytes, MaterialBlobData&
     }
 
     MaterialBlobData material{};
-    std::memcpy(&material, bytes.data(), sizeof(material));
+    gp::memory::copyMemory(&material, bytes.data(), sizeof(material));
     if (material.alphaMode > MaterialAlphaMode::Blend)
     {
         return false;

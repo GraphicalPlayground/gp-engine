@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "format/SceneBlob.hpp"
-#include <cstring>
+#include "memory/Memory.hpp"
 
 namespace gp::asset
 {
@@ -17,7 +17,7 @@ bool readSceneChunk(const gp::ConstVectorView<UInt8> bytes, SceneBlobView& outVi
     }
 
     SceneBlobHeader header{};
-    std::memcpy(&header, bytes.data(), sizeof(header));
+    gp::memory::copyMemory(&header, bytes.data(), sizeof(header));
     if (computeSceneChunkSize(header) != bytes.size())
     {
         return false;

@@ -5,12 +5,12 @@
 #include "containers/arrays/Vector.hpp"
 #include "containers/strings/String.hpp"
 #include "io/AssetIOThread.hpp"
+#include "memory/Memory.hpp"
 #include "platforms/base/system/Futex.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include "threading/jobs/JobSystem.hpp"
 #include "threading/sync/Mutex.hpp"
 #include "threading/sync/UniqueLock.hpp"
-#include <cstring>
 #include <gtest/gtest.h>
 #include <utility>
 #include <zstd.h>
@@ -39,7 +39,7 @@ public:
         entry.bytes.resizeUninitialized(content.size());
         if (!content.isEmpty())
         {
-            std::memcpy(entry.bytes.data(), content.data(), content.size());
+            gp::memory::copyMemory(entry.bytes.data(), content.data(), content.size());
         }
         m_files.pushBack(std::move(entry));
     }
@@ -120,7 +120,7 @@ public:
                 const USize toCopy = (bytesToRead < available) ? bytesToRead : available;
                 if (toCopy > 0u && outBuffer != nullptr)
                 {
-                    std::memcpy(outBuffer, m_files[i].bytes.data() + static_cast<USize>(offset), toCopy);
+                    gp::memory::copyMemory(outBuffer, m_files[i].bytes.data() + static_cast<USize>(offset), toCopy);
                 }
                 outBytesRead = toCopy;
                 return AssetFileReadStatus::Ok;
@@ -458,7 +458,7 @@ TEST(AssetIOTest, ZstdDecodeAndValidationRunOnJobSystemWorker)
 
     gp::Vector<UInt8> fileBytes{};
     fileBytes.resize(static_cast<USize>(kChunkOffset) + compressed.size(), 0x5Au);
-    std::memcpy(fileBytes.data() + static_cast<USize>(kChunkOffset), compressed.data(), compressed.size());
+    gp::memory::copyMemory(fileBytes.data() + static_cast<USize>(kChunkOffset), compressed.data(), compressed.size());
 
     gp::Vector<UInt8> corruptFileBytes{};
     corruptFileBytes.resize(32u, 0xFFu);
@@ -530,7 +530,7 @@ TEST(AssetIOTest, ZstdDecodeAndValidationRunOnJobSystemWorker)
     ASSERT_NE(okResult, nullptr);
     EXPECT_EQ(okResult->status, AssetIOStatus::Ok);
     ASSERT_EQ(okResult->data.size(), kRawSize);
-    EXPECT_EQ(std::memcmp(okResult->data.data(), rawPayload.data(), kRawSize), 0);
+    EXPECT_EQ(gp::memory::compareMemory(okResult->data.data(), rawPayload.data(), kRawSize), 0);
     EXPECT_EQ(ranOnJobWorker.load(gp::MemoryOrder::Acquire), 1u);
 
     const AssetIOResult* const corruptResult = collector.findByHandle(corruptHandle);
