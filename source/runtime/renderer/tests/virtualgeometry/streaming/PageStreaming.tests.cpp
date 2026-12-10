@@ -6,16 +6,16 @@
 #include "device/RHIGlobals.hpp"   // IWYU pragma: keep
 #include "geometry/ClusterDag.hpp"
 #include "geometry/ClusterPage.hpp"
+#include "memory/Memory.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "resources/GpuUploader.hpp"
+#include "threading/atomics/Atomic.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
 #include "virtualgeometry/streaming/GeometryPagePool.hpp"
 #include "virtualgeometry/streaming/PageStreamingManager.hpp"
-#include <atomic>
 #include <chrono>   // IWYU pragma: keep
-#include <cstring>
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::renderer::tests
 {
@@ -124,9 +124,63 @@ struct SyntheticPagedDag
 {
     gp::Vector<UInt8> bytes;
     bytes.resize(byteSize);
-    std::memset(bytes.data(), static_cast<int>(0x10u + (pageIndex & 0x3Fu)), byteSize);
+    gp::memory::setMemory(bytes.data(), static_cast<int>(0x10u + (pageIndex & 0x3Fu)), byteSize);
     return bytes;
 }
+
+/// @brief Cooked dependency tables of a 4-page mesh: page 0 root, page 1 child of 0, page 2 child of 1, page 3 child
+///        of 0.
+struct ChainDependencies
+{
+    rendercore::ClusterPageDependencyRange ranges[4]{
+        rendercore::ClusterPageDependencyRange{ 0u, 0u, 0u },
+        rendercore::ClusterPageDependencyRange{ 0u, 1u, 0u },
+        rendercore::ClusterPageDependencyRange{ 1u, 1u, 0u },
+        rendercore::ClusterPageDependencyRange{ 2u, 1u, 0u },
+    };
+    UInt32 pages[3]{ 0u, 1u, 0u };
+
+    [[nodiscard]] PageDependencyDesc makeDesc() const
+    {
+        PageDependencyDesc desc{};
+        desc.ranges = gp::ConstVectorView<rendercore::ClusterPageDependencyRange>(ranges, 4u);
+        desc.pages = gp::ConstVectorView<UInt32>(pages, 3u);
+        return desc;
+    }
+};
+
+/// @brief Runs `update(true)` until `virtualPageId` is resident or `maxFrames` frames have passed.
+/// @return True if the page became resident.
+[[nodiscard]] bool pumpUntilResident(
+    PageStreamingManager& streaming, const GeometryPagePool& pool, const UInt32 virtualPageId, const UInt32 maxFrames
+)
+{
+    for (UInt32 frame = 0u; frame < maxFrames && !pool.isPageResident(virtualPageId); ++frame)
+    {
+        streaming.update(true);
+    }
+    return pool.isPageResident(virtualPageId);
+}
+
+/// @brief Fetch harness that fails the first `failuresBeforeSuccess` fetches, then delivers bytes synchronously.
+struct FlakyFetchHarness
+{
+    PageStreamingManager* manager{ nullptr };
+    UInt32 failuresBeforeSuccess{ 0u };
+    UInt32 fetchCount{ 0u };
+
+    static void fetch(const UInt32 vpId, const PageKey key, const UInt32 /*priority*/, void* const userData) noexcept
+    {
+        FlakyFetchHarness* const self = static_cast<FlakyFetchHarness*>(userData);
+        ++self->fetchCount;
+        if (self->fetchCount <= self->failuresBeforeSuccess)
+        {
+            self->manager->onFetchFailed(vpId);
+            return;
+        }
+        self->manager->submitDecodedPage(vpId, makeDummyPageBytes(key.localPageIndex, 1024u));
+    }
+};
 
 }   // namespace
 
@@ -152,8 +206,8 @@ TEST(PageStreamingTest, HighPolyMultiPageTinyBudgetStreamsWithParentFallbackAndZ
     struct AsyncFetchHarness
     {
         PageStreamingManager* manager{ nullptr };
-        std::atomic<UInt32> fetchCount{ 0u };
-        std::vector<std::thread> workers{};
+        gp::thread::Atomic<UInt32> fetchCount{ 0u };
+        gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers{};
     };
 
     AsyncFetchHarness harness{};
@@ -161,13 +215,15 @@ TEST(PageStreamingTest, HighPolyMultiPageTinyBudgetStreamsWithParentFallbackAndZ
     const auto fetchFn = [](const UInt32 vpId, const PageKey key, const UInt32 /*priority*/, void* const ud) noexcept
     {
         auto* const h = static_cast<AsyncFetchHarness*>(ud);
-        h->fetchCount.fetch_add(1u, std::memory_order_relaxed);
+        h->fetchCount.fetchAdd(1u, gp::MemoryOrder::Relaxed);
         // Spawn a quick async worker simulating ranged AssetIOThread read + JobSystem zstd decode.
-        h->workers.emplace_back([h, vpId, key]()
+        h->workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>([h, vpId, key]()
         {
             gp::Vector<UInt8> decoded = makeDummyPageBytes(key.localPageIndex, 16u * 1024u);
             h->manager->submitDecodedPage(vpId, std::move(decoded));
-        });
+        })
+        );
     };
 
     PageStreamingManagerDesc streamDesc{};
@@ -225,11 +281,11 @@ TEST(PageStreamingTest, HighPolyMultiPageTinyBudgetStreamsWithParentFallbackAndZ
         streaming.update(true);
 
         // Join any spawned worker threads so decoded pages arrive deterministically on subsequent frames.
-        for (std::thread& t: harness.workers)
+        for (gp::UniquePtr<gp::platform::ScopedThread>& t: harness.workers)
         {
-            if (t.joinable())
+            if (t->isJoinable())
             {
-                t.join();
+                t->join();
             }
         }
         harness.workers.clear();
@@ -333,6 +389,207 @@ TEST(PageStreamingTest, DeferredFeedbackRingAvoidsStallAndDeduplicatesRequests)
     EXPECT_EQ(fetchCalls, 2u);
     EXPECT_EQ(streaming.getStats().pendingFetchCount, 2u);
 
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+TEST(PageStreamingTest, FetchFailureRetriesAndThePageStreams)
+{
+    ValidationRHIScope rhiScope{};
+    ASSERT_TRUE(rhiScope.initialize(rhi::kNullRHIModuleName));
+
+    PagePoolDesc poolDesc{};
+    poolDesc.pageSlotBytes = kMinPagePoolSlotBytes;
+    poolDesc.maxPhysicalPages = 4u;
+    poolDesc.maxVirtualPages = 16u;
+    GeometryPagePool pagePool(poolDesc);
+    ASSERT_TRUE(pagePool.isValid());
+    GpuUploader uploader{};
+
+    FlakyFetchHarness harness{};
+    harness.failuresBeforeSuccess = 1u;
+    PageStreamingManagerDesc desc{};
+    desc.pagePool = &pagePool;
+    desc.uploader = &uploader;
+    desc.maxRequestsPerFrame = 8u;
+    desc.fetchCallback = &FlakyFetchHarness::fetch;
+    desc.fetchUserData = &harness;
+    PageStreamingManager streaming(desc);
+    ASSERT_TRUE(streaming.isValid());
+    harness.manager = &streaming;
+
+    VirtualPageRange range{};
+    ASSERT_TRUE(streaming.registerMesh(1u, 2u, range));
+    const UInt32 target = range.baseVirtualPageId + 1u;
+
+    // The GPU keeps asking for the page every frame; the retry must wait for its backoff, then succeed.
+    const PageFeedbackEntry request{ target, 10u };
+    bool isResident = false;
+    for (UInt32 frame = 0u; frame < 32u && !isResident; ++frame)
+    {
+        ASSERT_TRUE(streaming.submitFeedbackEntries(gp::ConstVectorView<PageFeedbackEntry>(&request, 1u)));
+        streaming.update(true);
+        isResident = pagePool.isPageResident(target);
+    }
+
+    EXPECT_TRUE(isResident);
+    EXPECT_EQ(harness.fetchCount, 2u);
+    const PageStreamingStats stats = streaming.getStats();
+    EXPECT_EQ(stats.totalFetchFailures, 1u);
+    EXPECT_EQ(stats.pendingFetchCount, 0u);
+    EXPECT_EQ(stats.abandonedPageCount, 0u);
+
+    streaming.unregisterMesh(range);
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+TEST(PageStreamingTest, FetchGivesUpAfterMaxAttempts)
+{
+    ValidationRHIScope rhiScope{};
+    ASSERT_TRUE(rhiScope.initialize(rhi::kNullRHIModuleName));
+
+    PagePoolDesc poolDesc{};
+    poolDesc.pageSlotBytes = kMinPagePoolSlotBytes;
+    poolDesc.maxPhysicalPages = 4u;
+    poolDesc.maxVirtualPages = 16u;
+    GeometryPagePool pagePool(poolDesc);
+    ASSERT_TRUE(pagePool.isValid());
+    GpuUploader uploader{};
+
+    FlakyFetchHarness harness{};
+    harness.failuresBeforeSuccess = 0xFFFFFFFFu;
+    PageStreamingManagerDesc desc{};
+    desc.pagePool = &pagePool;
+    desc.uploader = &uploader;
+    desc.maxRequestsPerFrame = 8u;
+    desc.fetchCallback = &FlakyFetchHarness::fetch;
+    desc.fetchUserData = &harness;
+    PageStreamingManager streaming(desc);
+    ASSERT_TRUE(streaming.isValid());
+    harness.manager = &streaming;
+
+    VirtualPageRange range{};
+    ASSERT_TRUE(streaming.registerMesh(1u, 2u, range));
+    const PageFeedbackEntry request{ range.baseVirtualPageId + 1u, 10u };
+
+    // 2 + 4 + 8 + 16 frames of backoff fit well inside 128 frames.
+    for (UInt32 frame = 0u; frame < 128u; ++frame)
+    {
+        ASSERT_TRUE(streaming.submitFeedbackEntries(gp::ConstVectorView<PageFeedbackEntry>(&request, 1u)));
+        streaming.update(true);
+    }
+
+    EXPECT_EQ(harness.fetchCount, kPageFetchMaxAttempts);
+    const PageStreamingStats stats = streaming.getStats();
+    EXPECT_EQ(stats.totalFetchFailures, static_cast<UInt64>(kPageFetchMaxAttempts));
+    EXPECT_EQ(stats.abandonedPageCount, 1u);
+    EXPECT_EQ(stats.pendingFetchCount, 0u);
+    EXPECT_FALSE(pagePool.isPageResident(request.virtualPageId));
+
+    streaming.unregisterMesh(range);
+}
+
+TEST(PageStreamingTest, InstallOrderIsParentBeforeChild)
+{
+    ValidationRHIScope rhiScope{};
+    ASSERT_TRUE(rhiScope.initialize(rhi::kNullRHIModuleName));
+
+    PagePoolDesc poolDesc{};
+    poolDesc.pageSlotBytes = kMinPagePoolSlotBytes;
+    poolDesc.maxPhysicalPages = 8u;
+    poolDesc.maxVirtualPages = 16u;
+    GeometryPagePool pagePool(poolDesc);
+    ASSERT_TRUE(pagePool.isValid());
+    GpuUploader uploader{};
+
+    PageStreamingManagerDesc desc{};
+    desc.pagePool = &pagePool;
+    desc.uploader = &uploader;
+    PageStreamingManager streaming(desc);
+    ASSERT_TRUE(streaming.isValid());
+
+    const ChainDependencies chain{};
+    VirtualPageRange range{};
+    ASSERT_TRUE(streaming.registerMesh(1u, 4u, range, chain.makeDesc()));
+    const UInt32 base = range.baseVirtualPageId;
+    const gp::Vector<UInt8> rootBytes = makeDummyPageBytes(0u, 1024u);
+    ASSERT_TRUE(streaming.installRootPage(base, gp::ConstVectorView<UInt8>(rootBytes.data(), rootBytes.size())));
+
+    // The grandchild arrives first: it must wait, untouched, while its parent is missing.
+    streaming.submitDecodedPage(base + 2u, makeDummyPageBytes(2u, 1024u));
+    for (UInt32 frame = 0u; frame < rdg::kMaxFramesInFlight + 2u; ++frame)
+    {
+        streaming.update(true);
+    }
+    EXPECT_FALSE(pagePool.isPageResident(base + 2u));
+    EXPECT_EQ(pagePool.getResidencyEntry(base + 2u).flags, PageResidencyFlags::None);
+    EXPECT_EQ(streaming.getStats().waitingInstallCount, 1u);
+
+    streaming.submitDecodedPage(base + 1u, makeDummyPageBytes(1u, 1024u));
+    for (UInt32 frame = 0u; frame < 4u * rdg::kMaxFramesInFlight + 4u; ++frame)
+    {
+        streaming.update(true);
+        if (pagePool.isPageResident(base + 2u))
+        {
+            EXPECT_TRUE(pagePool.isPageResident(base + 1u)) << "child resident before its parent";
+        }
+    }
+    EXPECT_TRUE(pagePool.isPageResident(base + 1u));
+    EXPECT_TRUE(pagePool.isPageResident(base + 2u));
+    EXPECT_EQ(streaming.getStats().waitingInstallCount, 0u);
+    EXPECT_EQ(pagePool.getResidentDependentCount(base + 1u), 1u);
+
+    streaming.unregisterMesh(range);
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+TEST(PageStreamingTest, EvictionNeverRemovesPageWithResidentDependents)
+{
+    ValidationRHIScope rhiScope{};
+    ASSERT_TRUE(rhiScope.initialize(rhi::kNullRHIModuleName));
+
+    // Root + 2 streaming slots.
+    PagePoolDesc poolDesc{};
+    poolDesc.pageSlotBytes = kMinPagePoolSlotBytes;
+    poolDesc.maxPhysicalPages = 3u;
+    poolDesc.maxVirtualPages = 16u;
+    GeometryPagePool pagePool(poolDesc);
+    ASSERT_TRUE(pagePool.isValid());
+    GpuUploader uploader{};
+
+    PageStreamingManagerDesc desc{};
+    desc.pagePool = &pagePool;
+    desc.uploader = &uploader;
+    PageStreamingManager streaming(desc);
+    ASSERT_TRUE(streaming.isValid());
+
+    const ChainDependencies chain{};
+    VirtualPageRange range{};
+    ASSERT_TRUE(streaming.registerMesh(1u, 4u, range, chain.makeDesc()));
+    const UInt32 base = range.baseVirtualPageId;
+    const gp::Vector<UInt8> rootBytes = makeDummyPageBytes(0u, 1024u);
+    ASSERT_TRUE(streaming.installRootPage(base, gp::ConstVectorView<UInt8>(rootBytes.data(), rootBytes.size())));
+
+    constexpr UInt32 kMaxFrames = 4u * rdg::kMaxFramesInFlight + 4u;
+    streaming.submitDecodedPage(base + 1u, makeDummyPageBytes(1u, 1024u));
+    ASSERT_TRUE(pumpUntilResident(streaming, pagePool, base + 1u, kMaxFrames));
+    streaming.submitDecodedPage(base + 2u, makeDummyPageBytes(2u, 1024u));
+    ASSERT_TRUE(pumpUntilResident(streaming, pagePool, base + 2u, kMaxFrames));
+
+    // Pool is full and page 1 is the least recently used page, but page 2 depends on it.
+    EXPECT_EQ(pagePool.getResidentDependentCount(base + 1u), 1u);
+    streaming.submitDecodedPage(base + 3u, makeDummyPageBytes(3u, 1024u));
+    ASSERT_TRUE(pumpUntilResident(streaming, pagePool, base + 3u, kMaxFrames));
+
+    EXPECT_TRUE(pagePool.isPageResident(base + 1u));
+    EXPECT_FALSE(pagePool.isPageResident(base + 2u));
+    EXPECT_EQ(pagePool.getStats().evictionCount, 1u);
+    // The evicted child released its pin on the parent.
+    EXPECT_EQ(pagePool.getResidentDependentCount(base + 1u), 0u);
+
+    streaming.unregisterMesh(range);
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
         << rhi::validation::getLastValidationFailureMessage().data();
 }

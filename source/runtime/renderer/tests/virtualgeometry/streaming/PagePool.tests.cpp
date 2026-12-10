@@ -3,10 +3,10 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "../../support/RendererTestRHI.hpp"
+#include "containers/arrays/Vector.hpp"
 #include "device/RHIGlobals.hpp"
 #include "virtualgeometry/streaming/GeometryPagePool.hpp"
 #include <gtest/gtest.h>
-#include <vector>
 
 namespace gp::renderer::tests
 {
@@ -49,9 +49,9 @@ TEST(PagePoolTest, AllocatesWritesAndFreesFixedSlotsWithConsistentResidencyTable
     EXPECT_NE(rootSlot, streamSlot);
 
     // Write valid <= 64 KiB payload into streaming slot; reject oversized payload.
-    std::vector<UInt8> pagePayload(4096u, 0xABu);
+    gp::Vector<UInt8> pagePayload(4096u, 0xABu);
     EXPECT_TRUE(pool.writePageData(streamSlot, gp::ConstVectorView<UInt8>(pagePayload.data(), pagePayload.size())));
-    std::vector<UInt8> oversized(desc.pageSlotBytes + 16u, 0xCDu);
+    gp::Vector<UInt8> oversized(desc.pageSlotBytes + 16u, 0xCDu);
     EXPECT_FALSE(pool.writePageData(streamSlot, gp::ConstVectorView<UInt8>(oversized.data(), oversized.size())));
 
     EXPECT_TRUE(pool.syncResidencyTableToGpu());
@@ -235,7 +235,7 @@ TEST(PagePoolTest, RealVulkanBufferAndBdaResidencySync)
     UInt32 rootSlot = kInvalidPhysicalPageSlot;
     ASSERT_TRUE(pool.allocatePage(range.baseVirtualPageId + 0u, PageKey{ 7u, 0u }, true, 1u, rootSlot));
 
-    std::vector<UInt8> payload(1024u, 0x5Au);
+    gp::Vector<UInt8> payload(1024u, 0x5Au);
     EXPECT_TRUE(pool.writePageData(rootSlot, gp::ConstVectorView<UInt8>(payload.data(), payload.size())));
     EXPECT_TRUE(pool.syncResidencyTableToGpu());
 
