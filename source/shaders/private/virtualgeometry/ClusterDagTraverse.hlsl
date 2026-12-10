@@ -2,28 +2,32 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-// GPU Cluster DAG traversal pass (RND-1004): multi-pass indirect BFS over `ClusterHierarchyNode` BVH per visible
+// GPU Cluster DAG traversal pass (RND-1004): level-batched BFS over the `ClusterHierarchyNode` BVH of every DAG
 // instance, applying Two-Pass Reverse-Z Hi-Z culling at both BVH node and cluster granularity, and selecting the
 // exact crack-free LOD cut where `projectedClusterError <= threshold && projectedParentError > threshold`.
 // With page streaming on, the cut is clamped to fully resident groups and every wanted child group requests its page
 // range (`PageRequests.hlsli`).
 //
 // Entry points:
-//   - `seedCS`         : seeds `gOutQueue` with one root `(instanceIndex, rootNodeIndex)` per visible DAG instance.
-//   - `clearQueueCS`   : resets ping-pong `gOutQueueArgs` to `{ 0, 1, 1, 0 }` before each BFS level dispatch.
-//   - `traverseNodeCS` : indirect-dispatched per BFS level (`dispatchIndirectComputeShader(gInQueueArgs, 0)`),
-//                        traversing internal BVH nodes into `gOutQueue` and emitting surviving cut clusters into
-//                        `gVisibleClusters` + `gClusterIndirectArgs` (same format as `ClusterCull.hlsl`).
+//   - `seedCS`         : publishes the instance list's dispatch args and resets the per-pass counters.
+//   - `traverseNodeCS` : one 64-lane group per input node walks `kDagLevelsPerDispatch` BVH levels in groupshared
+//                        memory, emits the cut clusters it reaches into `gVisibleClusters` + `gClusterIndirectArgs`
+//                        (same format as `ClusterCull.hlsl`), and spills the remaining frontier into a bounded queue
+//                        (`ClusterDagQueue.hlsli`) that the next dispatch consumes indirectly.
+//
+// Bounded memory, no holes: a node the queue cannot hold (or the frontier of the last dispatch) is replaced by its
+// instance's root group, which always lives in the resident root page. The instance loses LOD, never surface.
 
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/PageRequests.hlsli"
+#include "/Engine/Shaders/private/virtualgeometry/ClusterDagQueue.hlsli"
 
 static const uint kDagLeafSourceGroup = 0xFFFFFFFFu;
 static const uint kClusterCountSlotVisible = 0u;
 static const uint kClusterCountSlotDisoccluded = 3u;
-static const uint kQueueReadyBit = 0x80000000u;
-static const uint kQueueSectionMask = 0xFFFFu;
+static const uint kInstanceSectionCountMask = 0xFFFFu;
+static const uint kDagMaxRootWalkDepth = 32u;   // Bounds the root-group walk on a malformed BVH.
 
 static const uint kCullFlagFrustum = 1u << 0u;
 static const uint kCullFlagNormalCone = 1u << 1u;
@@ -50,7 +54,10 @@ static const uint kStatVisibleTriangles = 7u;
 static const uint kStatPageRequests = 8u;
 static const uint kStatPageDedupHits = 9u;
 static const uint kStatPageRingOverflows = 10u;
-static const uint kStatCount = 11u;   // Mirrors `kClusterDagStatsCounterCount`.
+static const uint kStatNodeQueueWriteTotal = 11u;
+static const uint kStatNodeQueueStored = 12u;
+static const uint kStatVisibleClustersDropped = 13u;
+static const uint kStatCount = 14u;   // Mirrors `kClusterDagStatsCounterCount`.
 
 struct DrawIndirectArgs
 {
@@ -73,34 +80,10 @@ struct ClusterDagInstanceRecord
     uint instanceIndex;
     uint rootNodeIndex;
     uint materialIndex;
-    uint reserved;
+    uint reserved;   // Low 16 bits: section count.
 };
 
-struct ClusterDagQueueItem
-{
-    uint instanceIndex;
-    uint nodeIndex;
-    uint materialIndex;
-    uint reserved;
-};
-
-#if defined(GP_DAG_ENTRY_CLEAR)
-
-[[vk::binding(0)]] RWStructuredBuffer<uint> gOutQueueArgs;
-
-[numthreads(1, 1, 1)]
-void clearQueueCS(uint3 dtid : SV_DispatchThreadID)
-{
-    if (dtid.x == 0u)
-    {
-        gOutQueueArgs[0] = 0u;
-        gOutQueueArgs[1] = 1u;
-        gOutQueueArgs[2] = 1u;
-        gOutQueueArgs[3] = 0u;
-    }
-}
-
-#elif defined(GP_DAG_ENTRY_SEED)
+#if defined(GP_DAG_ENTRY_SEED)
 
 float4x4 uViewProj;
 float4x4 uHzbViewProj;
@@ -111,81 +94,39 @@ float4 uLodParams;
 uint4 uQueueLimits;
 uint4 uCullFlags;
 
-[[vk::binding(1)]] StructuredBuffer<ClusterDagInstanceRecord> gDagInstances;
-[[vk::binding(2)]] RWStructuredBuffer<ClusterDagQueueItem> gOutQueue;
-[[vk::binding(3)]] RWStructuredBuffer<uint> gOutQueueArgs;
-[[vk::binding(4)]] RWStructuredBuffer<uint> gNextQueueArgs;
-[[vk::binding(5)]] RWStructuredBuffer<uint> gClusterIndirectCounts;
-[[vk::binding(6)]] RWStructuredBuffer<uint> gPass1OccludedNodeArgs;
-[[vk::binding(7)]] RWStructuredBuffer<uint> gDagStats;
-[[vk::binding(8)]] RWStructuredBuffer<uint> gSwIndirectArgs;
+[[vk::binding(1)]] RWStructuredBuffer<uint> gDagInstanceArgs;
+[[vk::binding(2)]] RWStructuredBuffer<uint> gClusterIndirectCounts;
+[[vk::binding(3)]] RWStructuredBuffer<uint> gPass1OccludedNodeArgs;
+[[vk::binding(4)]] RWStructuredBuffer<uint> gDagStats;
+[[vk::binding(5)]] RWStructuredBuffer<uint> gSwIndirectArgs;
 
-[numthreads(64, 1, 1)]
-void seedCS(uint3 dtid : SV_DispatchThreadID)
+// The instance list is the first traversal input: its args are published here, like any queue's args are published
+// by the dispatch that fills it.
+[numthreads(1, 1, 1)]
+void seedCS()
 {
-    const uint instanceCount = min(uQueueLimits.y, uQueueLimits.x);
-    const bool isPersistentMode = (uQueueLimits.z != 0u);
-    if (dtid.x == 0u)
+    writeDagQueueArgs(gDagInstanceArgs, uQueueLimits.y);
+    clearDagQueueArgs(gPass1OccludedNodeArgs);
+
+    gClusterIndirectCounts[0] = 0u;
+    gClusterIndirectCounts[1] = 1u;
+    gClusterIndirectCounts[2] = 1u;
+    gClusterIndirectCounts[3] = 0u;
+    gClusterIndirectCounts[4] = 1u;
+    gClusterIndirectCounts[5] = 1u;
+
+    gSwIndirectArgs[0] = 0u;
+    gSwIndirectArgs[1] = 1u;
+    gSwIndirectArgs[2] = 1u;
+    gSwIndirectArgs[3] = 0u;
+    gSwIndirectArgs[4] = 1u;
+    gSwIndirectArgs[5] = 1u;
+
+    [unroll]
+    for (uint s = 0u; s < kStatCount; ++s)
     {
-        if (isPersistentMode)
-        {
-            // Persistent queue state: [0]=readCursor, [1]=writeCursor, [2]=inFlightWork, [3]=itemCount.
-            gOutQueueArgs[0] = 0u;
-            gOutQueueArgs[1] = instanceCount;
-            gOutQueueArgs[2] = instanceCount;
-            gOutQueueArgs[3] = instanceCount;
-        }
-        else
-        {
-            gOutQueueArgs[0] = (instanceCount + 63u) / 64u;
-            gOutQueueArgs[1] = 1u;
-            gOutQueueArgs[2] = 1u;
-            gOutQueueArgs[3] = instanceCount;
-        }
-
-        gNextQueueArgs[0] = 0u;
-        gNextQueueArgs[1] = 1u;
-        gNextQueueArgs[2] = 1u;
-        gNextQueueArgs[3] = 0u;
-
-        gPass1OccludedNodeArgs[0] = 0u;
-        gPass1OccludedNodeArgs[1] = isPersistentMode ? 0u : 1u;
-        gPass1OccludedNodeArgs[2] = isPersistentMode ? 0u : 1u;
-        gPass1OccludedNodeArgs[3] = 0u;
-
-        gClusterIndirectCounts[0] = 0u;
-        gClusterIndirectCounts[1] = 1u;
-        gClusterIndirectCounts[2] = 1u;
-        gClusterIndirectCounts[3] = 0u;
-        gClusterIndirectCounts[4] = 1u;
-        gClusterIndirectCounts[5] = 1u;
-
-        gSwIndirectArgs[0] = 0u;
-        gSwIndirectArgs[1] = 1u;
-        gSwIndirectArgs[2] = 1u;
-        gSwIndirectArgs[3] = 0u;
-        gSwIndirectArgs[4] = 1u;
-        gSwIndirectArgs[5] = 1u;
-
-        [unroll]
-        for (uint s = 0u; s < kStatCount; ++s)
-        {
-            gDagStats[s] = 0u;
-        }
+        gDagStats[s] = 0u;
     }
-
-    if (dtid.x >= instanceCount)
-    {
-        return;
-    }
-
-    const ClusterDagInstanceRecord rec = gDagInstances[dtid.x];
-    ClusterDagQueueItem item;
-    item.instanceIndex = rec.instanceIndex;
-    item.nodeIndex = rec.rootNodeIndex;
-    item.materialIndex = rec.materialIndex;
-    item.reserved = (rec.reserved & kQueueSectionMask) | (isPersistentMode ? kQueueReadyBit : 0u);
-    gOutQueue[dtid.x] = item;
 }
 
 #else
@@ -196,7 +137,7 @@ float4 uFrustumPlanes[6];
 float4 uCameraPosition;
 float4 uViewportSize;
 float4 uLodParams;      // x: projScale, y: pixelErrorThreshold.
-uint4 uQueueLimits;     // x: maxQueueItems, y: instanceCount.
+uint4 uQueueLimits;     // x: maxQueueItems, y: instanceCount, z: `kDagDispatchFlag*` bits.
 uint4 uCullFlags;       // x: enableMask, y: hzbMaxMip, z: maxVisibleClusters, w: cullPass (0/1).
 
 [[vk::binding(1)]] Texture2D<float> gHZB;
@@ -209,13 +150,8 @@ uint4 uCullFlags;       // x: enableMask, y: hzbMaxMip, z: maxVisibleClusters, w
 [[vk::binding(8)]] StructuredBuffer<Meshlet> gMeshlets;
 [[vk::binding(9)]] StructuredBuffer<MeshletBounds> gMeshletBounds;
 [[vk::binding(10)]] StructuredBuffer<uint> gClusterSourceGroups;
-#if defined(GP_DAG_ENTRY_PERSISTENT)
-[[vk::binding(11)]] globallycoherent RWStructuredBuffer<ClusterDagQueueItem> gOutQueue;
-[[vk::binding(12)]] globallycoherent RWStructuredBuffer<uint> gOutQueueArgs;
-#else
 [[vk::binding(11)]] RWStructuredBuffer<ClusterDagQueueItem> gOutQueue;
 [[vk::binding(12)]] RWStructuredBuffer<uint> gOutQueueArgs;
-#endif
 [[vk::binding(13)]] RWStructuredBuffer<ClusterDagQueueItem> gPass1OccludedNodes;
 [[vk::binding(14)]] RWStructuredBuffer<uint> gPass1OccludedNodeArgs;
 [[vk::binding(15)]] RWStructuredBuffer<VisibleCluster> gVisibleClusters;
@@ -229,6 +165,25 @@ uint4 uCullFlags;       // x: enableMask, y: hzbMaxMip, z: maxVisibleClusters, w
 [[vk::binding(23)]] StructuredBuffer<PageResidencyEntry> gPageResidencyTable;
 [[vk::binding(24)]] RWByteAddressBuffer gPageFeedbackRing;
 [[vk::binding(25)]] RWStructuredBuffer<uint> gDisoccludedSwClusterIndices;
+[[vk::binding(26)]] StructuredBuffer<ClusterDagInstanceRecord> gDagInstances;
+
+// Per-group state of one input node's walk (one 64-lane group owns one input node at a time).
+groupshared uint sFrontier[2][kDagFrontierCapacity];   // Ping-pong node indices of the current and next level.
+groupshared uint sFrontierCount[2];                     // Append cursors; may run past capacity (clamped on read).
+groupshared uint sNeedsRootFallback;                    // Set when part of the subtree cannot be traversed.
+groupshared uint sQueueWriteTotal;                      // Queue appends attempted by this group (flushed once).
+groupshared uint sQueueStored;                          // Queue appends stored by this group (flushed once).
+
+/// Everything the traversal needs about one DAG instance, loaded once per input node.
+struct DagInstanceContext
+{
+    uint instanceIndex;   // GPU Scene slot of section 0.
+    uint materialIndex;   // Material of section 0.
+    uint sectionCount;    // At least 1.
+    uint rootNodeIndex;   // BVH root, start of the root-group walk.
+    PackedTransform3x4 worldFromLocal;
+    float maxScale;
+};
 
 /// Adds one `requestPageRange` result to the stats counters (skips the atomics when nothing was requested).
 void recordPageRequestCounts(PageRequestCounts counts)
@@ -440,44 +395,65 @@ bool isSphereOccludedByHZB(float3 center, float radius)
     return maxNDCZ < (minOccludingDepth - 0.0005f);
 }
 
-void enqueueNodeItem(ClusterDagQueueItem item)
+DagInstanceContext loadDagInstanceContext(uint dagInstanceIndex)
 {
-    uint slot = 0u;
-    InterlockedAdd(gOutQueueArgs[3], 1u, slot);
-    if (slot < uQueueLimits.x)
-    {
-        gOutQueue[slot] = item;
-        const uint neededGroups = (slot + 64u) / 64u;
-        uint ignored = 0u;
-        InterlockedMax(gOutQueueArgs[0], neededGroups, ignored);
-    }
+    const ClusterDagInstanceRecord record = gDagInstances[dagInstanceIndex];
+    DagInstanceContext ctx;
+    ctx.instanceIndex = record.instanceIndex;
+    ctx.materialIndex = record.materialIndex;
+    ctx.sectionCount = max(record.reserved & kInstanceSectionCountMask, 1u);
+    ctx.rootNodeIndex = record.rootNodeIndex;
+    ctx.worldFromLocal = gWorldFromLocal[record.instanceIndex];
+    ctx.maxScale = getTransformMaxScale(ctx.worldFromLocal);
+    return ctx;
 }
 
-void enqueuePass1OccludedNode(ClusterDagQueueItem item)
+/// Returns the instance's root group: the cooker packs groups in BVH order and pushes the root group last, so it is
+/// the last group of the last leaf reached by always taking the last child.
+uint findDagRootGroup(uint rootNodeIndex)
 {
-    uint slot = 0u;
-    if (uQueueLimits.z != 0u)
+    uint nodeIndex = rootNodeIndex;
+    for (uint depth = 0u; depth < kDagMaxRootWalkDepth; ++depth)
     {
-        InterlockedAdd(gPass1OccludedNodeArgs[1], 1u, slot);
-        if (slot < uQueueLimits.x)
+        const ClusterHierarchyNode node = gClusterNodes[nodeIndex];
+        const uint lastChild = node.childOffset + max(getClusterNodeChildCount(node), 1u) - 1u;
+        if ((getClusterNodeFlags(node) & GP_CLUSTER_NODE_FLAG_LEAF) != 0u)
         {
-            item.reserved = (item.reserved & kQueueSectionMask) | kQueueReadyBit;
-            gPass1OccludedNodes[slot] = item;
-            uint ignored = 0u;
-            InterlockedAdd(gPass1OccludedNodeArgs[2], 1u, ignored);
-            InterlockedAdd(gPass1OccludedNodeArgs[3], 1u, ignored);
+            return lastChild;
         }
+        nodeIndex = lastChild;
     }
-    else
+    return 0u;
+}
+
+/// Appends `count` consecutive nodes of one instance to a bounded queue; returns true when all of them were stored.
+bool appendDagNodes(
+    RWStructuredBuffer<ClusterDagQueueItem> queue,
+    RWStructuredBuffer<uint> queueArgs,
+    uint dagInstanceIndex,
+    uint firstNode,
+    uint count
+)
+{
+    uint base = 0u;
+    const uint stored = reserveDagQueueSlots(queueArgs, count, uQueueLimits.x, base);
+    for (uint k = 0u; k < stored; ++k)
     {
-        InterlockedAdd(gPass1OccludedNodeArgs[3], 1u, slot);
-        if (slot < uQueueLimits.x)
-        {
-            gPass1OccludedNodes[slot] = item;
-            const uint neededGroups = (slot + 64u) / 64u;
-            uint ignored = 0u;
-            InterlockedMax(gPass1OccludedNodeArgs[0], neededGroups, ignored);
-        }
+        queue[base + k] = makeDagQueueItem(dagInstanceIndex, firstNode + k);
+    }
+
+    uint ignored = 0u;
+    InterlockedAdd(sQueueWriteTotal, count, ignored);
+    InterlockedAdd(sQueueStored, stored, ignored);
+    return stored == count;
+}
+
+/// Hands nodes to the next dispatch. Nodes nobody will read (last dispatch or full queue) are covered by the root group.
+void spillDagNodes(uint dagInstanceIndex, uint firstNode, uint count, bool isLastDispatch)
+{
+    if (isLastDispatch || !appendDagNodes(gOutQueue, gOutQueueArgs, dagInstanceIndex, firstNode, count))
+    {
+        sNeedsRootFallback = 1u;
     }
 }
 
@@ -499,6 +475,9 @@ void emitVisibleCluster(
     InterlockedAdd(gDagStats[kStatClustersSelected], 1u, outSlot);
     if (outSlot >= uCullFlags.z)
     {
+        // Only this check can fail: the HW, SW and disoccluded lists hold at most as many entries as this one.
+        uint ignoredDrop = 0u;
+        InterlockedAdd(gDagStats[kStatVisibleClustersDropped], 1u, ignoredDrop);
         return;
     }
 
@@ -560,311 +539,277 @@ void emitVisibleCluster(
     }
 }
 
-void processDagNodeItem(ClusterDagQueueItem item)
+/// Applies the per-cluster frustum, cone, subpixel and pass-2 Hi-Z tests to one selected cluster and emits survivors.
+void cullAndEmitCluster(DagInstanceContext ctx, uint clusterIdx, uint lodLevel)
 {
+    const uint enableMask = uCullFlags.x;
+    uint ignored = 0u;
+
+    bool isPagedCluster = false;
+    if ((enableMask & kCullFlagPageStreaming) != 0u)
+    {
+        isPagedCluster = gClusterPageFixups[clusterIdx].pageIndex != GP_CLUSTER_PAGE_INVALID_INDEX;
+    }
+
+    const Meshlet meshlet = gMeshlets[clusterIdx];
+    const MeshletBounds mb = gMeshletBounds[clusterIdx];
+    const float3 cWorldCenter = transformPoint(ctx.worldFromLocal, mb.center);
+    const float cWorldRadius = mb.radius * ctx.maxScale;
+    const uint meshletFlags = getMeshletFlags(meshlet);
+
+    if ((enableMask & kCullFlagFrustum) != 0u && !isSphereInFrustum(cWorldCenter, cWorldRadius))
+    {
+        InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
+        return;
+    }
+    if ((enableMask & kCullFlagNormalCone) != 0u && (meshletFlags & GP_MESHLET_FLAG_DOUBLE_SIDED) == 0u &&
+        isConeBackfacing(ctx.worldFromLocal, cWorldCenter, cWorldRadius, mb.coneAxis, mb.coneCutoff))
+    {
+        InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
+        return;
+    }
+    if ((enableMask & kCullFlagSubpixel) != 0u && isSphereSubpixel(cWorldCenter, cWorldRadius))
+    {
+        InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
+        return;
+    }
+    if ((enableMask & kCullFlagHZB) != 0u && uCullFlags.w != 0u && isSphereOccludedByHZB(cWorldCenter, cWorldRadius))
+    {
+        InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
+        return;
+    }
+
+    const uint triCount = getMeshletTriangleCount(meshlet);
+    const uint emitFlags = meshletFlags | (isPagedCluster ? kVisibleClusterFlagPaged : 0u);
+    const bool isSwRaster = isClusterSwRasterCandidate(cWorldCenter, cWorldRadius, triCount, meshletFlags);
+    const uint sectionOffset = min(meshlet.materialSlot, ctx.sectionCount - 1u);
+    emitVisibleCluster(
+        ctx.instanceIndex + sectionOffset,
+        clusterIdx,
+        ctx.materialIndex + sectionOffset,
+        emitFlags,
+        lodLevel,
+        triCount,
+        isSwRaster
+    );
+}
+
+/// Emits the clusters of one leaf-node group that belong to the crack-free LOD cut.
+void emitGroupCut(DagInstanceContext ctx, uint groupIndex)
+{
+    const float pixelThreshold = uLodParams.y;
+    const bool pageStreamingEnabled = (uCullFlags.x & kCullFlagPageStreaming) != 0u;
+    const ClusterGroup group = gClusterGroups[groupIndex];
+    uint ignored = 0u;
+    InterlockedAdd(gDagStats[kStatGroupsEvaluated], 1u, ignored);
+
+    const float projParentErr = evaluateWorldProjectedError(
+        ctx.worldFromLocal, ctx.maxScale, group.parentBoundsCenter, group.parentBoundsRadius, group.parentError
+    );
+    if (projParentErr <= pixelThreshold)
+    {
+        return;
+    }
+
+    // Group-loaded test: a group draws only when all its parts are resident. Otherwise the parent clusters draw in its
+    // place (they run the same test on this group below), down to the always-resident root page.
+    if (pageStreamingEnabled &&
+        !isPageRangeResident(gPageResidencyTable, getClusterGroupPageRange(gClusterPageFixups, group)))
+    {
+        return;
+    }
+
+    const uint groupClusterCount = getClusterGroupCount(group);
+    const uint groupLodLevel = getClusterGroupLodLevel(group);
+    for (uint c = 0u; c < groupClusterCount; ++c)
+    {
+        const uint clusterIdx = group.firstCluster + c;
+        const uint srcGroupIdx = gClusterSourceGroups[clusterIdx];
+        float projSelfErr = 0.0f;
+        bool forceParentFallback = false;
+        if (srcGroupIdx != kDagLeafSourceGroup)
+        {
+            const ClusterGroup srcGroup = gClusterGroups[srcGroupIdx];
+            projSelfErr = evaluateWorldProjectedError(
+                ctx.worldFromLocal,
+                ctx.maxScale,
+                srcGroup.parentBoundsCenter,
+                srcGroup.parentBoundsRadius,
+                srcGroup.parentError
+            );
+
+            // The cluster wants its children: request the child group's whole page range, resident or not (the CPU
+            // keeps resident pages warm and fetches the rest). Until every part is resident, draw this cluster.
+            if (pageStreamingEnabled && projSelfErr > pixelThreshold)
+            {
+                const PageRange childRange = getClusterGroupPageRange(gClusterPageFixups, srcGroup);
+                recordPageRequestCounts(requestPageRange(
+                    gPageFeedbackRing, childRange, computePageRequestPriority(projSelfErr, pixelThreshold)
+                ));
+                forceParentFallback = !isPageRangeResident(gPageResidencyTable, childRange);
+            }
+        }
+
+        if (projSelfErr > pixelThreshold && !forceParentFallback)
+        {
+            continue;
+        }
+        cullAndEmitCluster(ctx, clusterIdx, groupLodLevel);
+    }
+}
+
+/// Tests one BVH node. A surviving internal node returns its child count (children are contiguous from
+/// `outFirstChild`); a surviving leaf emits its groups' cut clusters and returns 0, as does a rejected node.
+uint visitDagNode(DagInstanceContext ctx, uint dagInstanceIndex, uint nodeIndex, out uint outFirstChild)
+{
+    outFirstChild = 0u;
     uint ignored = 0u;
     InterlockedAdd(gDagStats[kStatNodesVisited], 1u, ignored);
 
-    const PackedTransform3x4 worldFromLocal = gWorldFromLocal[item.instanceIndex];
-    const float maxScale = getTransformMaxScale(worldFromLocal);
-    const ClusterHierarchyNode node = gClusterNodes[item.nodeIndex];
-
-    const float3 nodeWorldCenter = transformPoint(worldFromLocal, node.boundsCenter);
-    const float nodeWorldRadius = node.boundsRadius * maxScale;
-    const float pixelThreshold = uLodParams.y;
+    const ClusterHierarchyNode node = gClusterNodes[nodeIndex];
+    const float3 nodeWorldCenter = transformPoint(ctx.worldFromLocal, node.boundsCenter);
+    const float nodeWorldRadius = node.boundsRadius * ctx.maxScale;
     const uint enableMask = uCullFlags.x;
 
-    // 1. Node-level conservative LOD pruning: if even `maxParentError` projects <= threshold, a coarser ancestor won.
+    // 1. Conservative LOD pruning: if even `maxParentError` projects <= threshold, a coarser ancestor won.
     const float maxProjParentErr = evaluateWorldProjectedError(
-        worldFromLocal, maxScale, node.boundsCenter, node.boundsRadius, node.maxParentError
+        ctx.worldFromLocal, ctx.maxScale, node.boundsCenter, node.boundsRadius, node.maxParentError
     );
-    if (maxProjParentErr <= pixelThreshold)
+    if (maxProjParentErr <= uLodParams.y)
     {
         InterlockedAdd(gDagStats[kStatNodesPrunedByError], 1u, ignored);
-        return;
+        return 0u;
     }
 
-    // 2. Node-level Frustum culling.
+    // 2. Frustum culling.
     if ((enableMask & kCullFlagFrustum) != 0u && !isSphereInFrustum(nodeWorldCenter, nodeWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatNodesFrustumCulled], 1u, ignored);
-        return;
+        return 0u;
     }
 
-    // 3. Node-level Two-Pass Reverse-Z Hi-Z occlusion culling.
+    // 3. Two-Pass Reverse-Z Hi-Z occlusion: pass 1 hands the node to pass 2, which re-tests it against this frame.
     if ((enableMask & kCullFlagHZB) != 0u && isSphereOccludedByHZB(nodeWorldCenter, nodeWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatNodesHzbCulled], 1u, ignored);
-        if (uCullFlags.w == 0u)
+        if (uCullFlags.w == 0u &&
+            !appendDagNodes(gPass1OccludedNodes, gPass1OccludedNodeArgs, dagInstanceIndex, nodeIndex, 1u))
         {
-            enqueuePass1OccludedNode(item);
+            sNeedsRootFallback = 1u;
         }
-        return;
+        return 0u;
     }
 
     const uint childCount = getClusterNodeChildCount(node);
-    const uint nodeFlags = getClusterNodeFlags(node);
-
-    // Internal BVH node: enqueue all child nodes.
-    if ((nodeFlags & GP_CLUSTER_NODE_FLAG_LEAF) == 0u)
+    if ((getClusterNodeFlags(node) & GP_CLUSTER_NODE_FLAG_LEAF) == 0u)
     {
-        const uint sectionCount = item.reserved & kQueueSectionMask;
-#if defined(GP_DAG_ENTRY_PERSISTENT)
-        // Persistent mode: increment `inFlightWork` BEFORE advancing `writeCursor` so `inFlightWork` can never
-        // prematurely reach zero while child slots are being populated.
-        InterlockedAdd(gOutQueueArgs[2], childCount, ignored);
-        uint dstBase = 0u;
-        InterlockedAdd(gOutQueueArgs[1], childCount, dstBase);
-        uint validCount = 0u;
-        if (dstBase < uQueueLimits.x)
-        {
-            validCount = min(childCount, uQueueLimits.x - dstBase);
-        }
-        if (validCount < childCount)
-        {
-            InterlockedAdd(gOutQueueArgs[2], 0u - (childCount - validCount), ignored);
-        }
-        if (validCount > 0u)
-        {
-            for (uint k = 0u; k < validCount; ++k)
-            {
-                ClusterDagQueueItem childItem;
-                childItem.instanceIndex = item.instanceIndex;
-                childItem.nodeIndex = node.childOffset + k;
-                childItem.materialIndex = item.materialIndex;
-                childItem.reserved = sectionCount;
-                gOutQueue[dstBase + k] = childItem;
-            }
-            DeviceMemoryBarrier();
-            for (uint k = 0u; k < validCount; ++k)
-            {
-                uint prevReady = 0u;
-                InterlockedExchange(gOutQueue[dstBase + k].reserved, sectionCount | kQueueReadyBit, prevReady);
-            }
-        }
-#else
-        for (uint k = 0u; k < childCount; ++k)
-        {
-            ClusterDagQueueItem childItem;
-            childItem.instanceIndex = item.instanceIndex;
-            childItem.nodeIndex = node.childOffset + k;
-            childItem.materialIndex = item.materialIndex;
-            childItem.reserved = sectionCount;
-            enqueueNodeItem(childItem);
-        }
-#endif
-        return;
+        outFirstChild = node.childOffset;
+        return childCount;
     }
 
-    // Leaf BVH node: evaluate each `ClusterGroup` and emit clusters matching the exact crack-free LOD cut predicate.
     for (uint g = 0u; g < childCount; ++g)
     {
-        const ClusterGroup group = gClusterGroups[node.childOffset + g];
-        InterlockedAdd(gDagStats[kStatGroupsEvaluated], 1u, ignored);
-
-        const float projParentErr = evaluateWorldProjectedError(
-            worldFromLocal, maxScale, group.parentBoundsCenter, group.parentBoundsRadius, group.parentError
-        );
-        if (projParentErr <= pixelThreshold)
-        {
-            continue;
-        }
-
-        const uint groupClusterCount = getClusterGroupCount(group);
-        const uint groupLodLevel = getClusterGroupLodLevel(group);
-        const bool pageStreamingEnabled = (enableMask & kCullFlagPageStreaming) != 0u;
-
-        // Group-loaded test: a group draws only when all its parts are resident. Otherwise the parent clusters draw
-        // in its place (they run the same test on this group below), down to the always-resident root page.
-        if (pageStreamingEnabled &&
-            !isPageRangeResident(gPageResidencyTable, getClusterGroupPageRange(gClusterPageFixups, group)))
-        {
-            continue;
-        }
-
-        for (uint c = 0u; c < groupClusterCount; ++c)
-        {
-            const uint clusterIdx = group.firstCluster + c;
-            const uint srcGroupIdx = gClusterSourceGroups[clusterIdx];
-            float projSelfErr = 0.0f;
-            bool forceParentFallback = false;
-            if (srcGroupIdx != kDagLeafSourceGroup)
-            {
-                const ClusterGroup srcGroup = gClusterGroups[srcGroupIdx];
-                projSelfErr = evaluateWorldProjectedError(
-                    worldFromLocal, maxScale, srcGroup.parentBoundsCenter, srcGroup.parentBoundsRadius,
-                    srcGroup.parentError
-                );
-
-                // The cluster wants its children: request the child group's whole page range, resident or not (the
-                // CPU keeps resident pages warm and fetches the rest). Until every part is resident, draw this cluster.
-                if (pageStreamingEnabled && projSelfErr > pixelThreshold)
-                {
-                    const PageRange childRange = getClusterGroupPageRange(gClusterPageFixups, srcGroup);
-                    recordPageRequestCounts(requestPageRange(
-                        gPageFeedbackRing, childRange, computePageRequestPriority(projSelfErr, pixelThreshold)
-                    ));
-                    forceParentFallback = !isPageRangeResident(gPageResidencyTable, childRange);
-                }
-            }
-
-            if (projSelfErr > pixelThreshold && !forceParentFallback)
-            {
-                continue;
-            }
-
-            bool isPagedCluster = false;
-            if (pageStreamingEnabled)
-            {
-                isPagedCluster = gClusterPageFixups[clusterIdx].pageIndex != GP_CLUSTER_PAGE_INVALID_INDEX;
-            }
-
-            // Cluster belongs to the exact crack-free LOD cut! Apply per-cluster frustum, cone, subpixel, and Hi-Z.
-            const Meshlet meshlet = gMeshlets[clusterIdx];
-            const MeshletBounds mb = gMeshletBounds[clusterIdx];
-            const float3 cWorldCenter = transformPoint(worldFromLocal, mb.center);
-            const float cWorldRadius = mb.radius * maxScale;
-            const uint meshletFlags = getMeshletFlags(meshlet);
-
-            if ((enableMask & kCullFlagFrustum) != 0u && !isSphereInFrustum(cWorldCenter, cWorldRadius))
-            {
-                InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
-                continue;
-            }
-            if ((enableMask & kCullFlagNormalCone) != 0u && (meshletFlags & GP_MESHLET_FLAG_DOUBLE_SIDED) == 0u &&
-                isConeBackfacing(worldFromLocal, cWorldCenter, cWorldRadius, mb.coneAxis, mb.coneCutoff))
-            {
-                InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
-                continue;
-            }
-            if ((enableMask & kCullFlagSubpixel) != 0u && isSphereSubpixel(cWorldCenter, cWorldRadius))
-            {
-                InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
-                continue;
-            }
-            if ((enableMask & kCullFlagHZB) != 0u && uCullFlags.w != 0u &&
-                isSphereOccludedByHZB(cWorldCenter, cWorldRadius))
-            {
-                InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
-                continue;
-            }
-
-            const uint triCount = getMeshletTriangleCount(meshlet);
-            const uint emitFlags = meshletFlags | (isPagedCluster ? kVisibleClusterFlagPaged : 0u);
-            const bool isSwRaster =
-                isClusterSwRasterCandidate(cWorldCenter, cWorldRadius, triCount, meshletFlags);
-            const uint sectionCount = max(item.reserved & kQueueSectionMask, 1u);
-            const uint sectionOffset = min(meshlet.materialSlot, sectionCount - 1u);
-            const uint drawInstanceIndex = item.instanceIndex + sectionOffset;
-            emitVisibleCluster(
-                drawInstanceIndex,
-                clusterIdx,
-                item.materialIndex + sectionOffset,
-                emitFlags,
-                groupLodLevel,
-                triCount,
-                isSwRaster
-            );
-        }
+        emitGroupCut(ctx, node.childOffset + g);
     }
+    return 0u;
 }
 
-#if defined(GP_DAG_ENTRY_PERSISTENT)
-
-groupshared uint sBatchBase;
-groupshared uint sBatchCount;
-groupshared uint sDone;
-
+/// Level-batched BFS step. Group `g` walks input node `g` (grid-strided past `kDagMaxDispatchGroupsX`) for
+/// `kDagLevelsPerDispatch` levels in groupshared memory, then spills the frontier to `gOutQueue`.
 [numthreads(64, 1, 1)]
-void persistentTraverseCS(uint3 gtid : SV_GroupThreadID)
+void traverseNodeCS(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
 {
-    for (uint iter = 0u; iter < 65536u; ++iter)
-    {
-        if (gtid.x == 0u)
-        {
-            sBatchCount = 0u;
-            sDone = 0u;
+    const uint lane = groupThreadId.x;
+    const bool isInstanceInput = (uQueueLimits.z & kDagDispatchFlagInstanceInput) != 0u;
+    const bool isLastDispatch = (uQueueLimits.z & kDagDispatchFlagLastDispatch) != 0u;
+    const uint inputCapacity = isInstanceInput ? uQueueLimits.y : uQueueLimits.x;
+    const uint inputCount = getDagQueueStoredCount(gInQueueArgs[kDagQueueArgsWriteTotal], inputCapacity);
 
-            uint inFlight = 0u;
-            InterlockedOr(gOutQueueArgs[2], 0u, inFlight);
-            if (inFlight == 0u)
+    if (lane == 0u)
+    {
+        sQueueWriteTotal = 0u;
+        sQueueStored = 0u;
+    }
+
+    for (uint inputIndex = groupId.x; inputIndex < inputCount; inputIndex += kDagMaxDispatchGroupsX)
+    {
+        ClusterDagQueueItem item;
+        if (isInstanceInput)
+        {
+            item = makeDagQueueItem(inputIndex, gDagInstances[inputIndex].rootNodeIndex);
+        }
+        else
+        {
+            item = gInQueue[inputIndex];
+        }
+        const DagInstanceContext ctx = loadDagInstanceContext(item.dagInstanceIndex);
+
+        if (lane == 0u)
+        {
+            sFrontier[0][0] = item.nodeIndex;
+            sFrontierCount[0] = 1u;
+            sFrontierCount[1] = 0u;
+            sNeedsRootFallback = 0u;
+        }
+        GroupMemoryBarrierWithGroupSync();
+
+        for (uint level = 0u; level < kDagLevelsPerDispatch; ++level)
+        {
+            const uint cur = level & 1u;
+            const uint nxt = cur ^ 1u;
+            const bool isLastLevel = (level + 1u) == kDagLevelsPerDispatch;
+            if (lane < min(sFrontierCount[cur], kDagFrontierCapacity))
             {
-                sDone = 1u;
-            }
-            else
-            {
-                uint readPos = 0u;
-                uint writePosRaw = 0u;
-                InterlockedOr(gOutQueueArgs[0], 0u, readPos);
-                InterlockedOr(gOutQueueArgs[1], 0u, writePosRaw);
-                const uint writePos = min(writePosRaw, uQueueLimits.x);
-                if (readPos < writePos)
+                uint firstChild = 0u;
+                const uint childCount = visitDagNode(ctx, item.dagInstanceIndex, sFrontier[cur][lane], firstChild);
+                if (childCount != 0u && isLastLevel)
                 {
-                    const uint claim = min(64u, writePos - readPos);
-                    uint prevRead = 0u;
-                    InterlockedCompareExchange(gOutQueueArgs[0], readPos, readPos + claim, prevRead);
-                    if (prevRead == readPos)
+                    spillDagNodes(item.dagInstanceIndex, firstChild, childCount, isLastDispatch);
+                }
+                else if (childCount != 0u)
+                {
+                    uint base = 0u;
+                    InterlockedAdd(sFrontierCount[nxt], childCount, base);
+                    const uint kept = (base < kDagFrontierCapacity) ? min(childCount, kDagFrontierCapacity - base) : 0u;
+                    for (uint k = 0u; k < kept; ++k)
                     {
-                        sBatchBase = readPos;
-                        sBatchCount = claim;
+                        sFrontier[nxt][base + k] = firstChild + k;
+                    }
+                    // Unreachable with the 4-wide BVH (16 nodes at most before the last level); kept for wider BVHs.
+                    if (kept < childCount)
+                    {
+                        spillDagNodes(item.dagInstanceIndex, firstChild + kept, childCount - kept, isLastDispatch);
                     }
                 }
             }
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-        if (sDone != 0u)
-        {
-            break;
-        }
-
-        if (gtid.x < sBatchCount)
-        {
-            const uint slot = sBatchBase + gtid.x;
-            // Wait for producer ready-bit publication before reading the queue slot.
-            uint ready = 0u;
-            for (uint spin = 0u; spin < 65536u; ++spin)
+            GroupMemoryBarrierWithGroupSync();
+            if (lane == 0u)
             {
-                InterlockedOr(gOutQueue[slot].reserved, 0u, ready);
-                if ((ready & kQueueReadyBit) != 0u)
-                {
-                    break;
-                }
-                DeviceMemoryBarrier();
+                sFrontierCount[cur] = 0u;
             }
-            ClusterDagQueueItem item = gOutQueue[slot];
-            item.reserved = ready & kQueueSectionMask;
-            uint cleared = 0u;
-            InterlockedExchange(gOutQueue[slot].reserved, 0u, cleared);
-
-            if ((ready & kQueueReadyBit) != 0u)
-            {
-                processDagNodeItem(item);
-            }
-
-            // Decrement `inFlightWork` AFTER enqueueing any child nodes so it never hits 0 prematurely.
-            uint prevInFlight = 0u;
-            InterlockedAdd(gOutQueueArgs[2], 0xFFFFFFFFu, prevInFlight);
+            GroupMemoryBarrierWithGroupSync();
         }
 
+        // shortcut: the root group is emitted once per input node, so two overflowing input nodes of one instance draw
+        // it twice (overdraw, no hole); dedupe per instance with a frame bitmask if the overflow stat shows up in
+        // production captures.
+        if (sNeedsRootFallback != 0u)
+        {
+            const ClusterGroup rootGroup = gClusterGroups[findDagRootGroup(ctx.rootNodeIndex)];
+            if (lane < getClusterGroupCount(rootGroup))
+            {
+                cullAndEmitCluster(ctx, rootGroup.firstCluster + lane, getClusterGroupLodLevel(rootGroup));
+            }
+        }
         GroupMemoryBarrierWithGroupSync();
     }
-}
 
-#else
-
-[numthreads(64, 1, 1)]
-void traverseNodeCS(uint3 dtid : SV_DispatchThreadID)
-{
-    const uint itemCount = min(gInQueueArgs[3], uQueueLimits.x);
-    if (dtid.x >= itemCount)
+    if (lane == 0u && sQueueWriteTotal != 0u)
     {
-        return;
+        uint ignored = 0u;
+        InterlockedAdd(gDagStats[kStatNodeQueueWriteTotal], sQueueWriteTotal, ignored);
+        InterlockedAdd(gDagStats[kStatNodeQueueStored], sQueueStored, ignored);
     }
-
-    processDagNodeItem(gInQueue[dtid.x]);
 }
-
-#endif
 
 #endif
