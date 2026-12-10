@@ -12,10 +12,10 @@
 #include "memory/allocators/HeapAllocator.hpp"   // IWYU pragma: keep
 #include "memory/MemoryBase.hpp"
 #include "memory/utils/AllocatorUtilities.hpp"
+#include "templates/NumericLimits.hpp"
 #include <compare>
 #include <initializer_list>
 #include <iterator>
-#include <limits>
 #include <type_traits>
 #include <utility>
 
@@ -749,10 +749,10 @@ public:
     }
 
     /// @brief Returns the maximum theoretical bit count representable without iterator difference overflow.
-    /// @return Maximum addressable bit count (`std::numeric_limits<DifferenceType>::max()`).
+    /// @return Maximum addressable bit count (`gp::NumericLimits<DifferenceType>::max()`).
     [[nodiscard]] constexpr SizeType maxSize() const noexcept
     {
-        return static_cast<SizeType>(std::numeric_limits<DifferenceType>::max());
+        return static_cast<SizeType>(gp::NumericLimits<DifferenceType>::max());
     }
 
     /// @brief Checks whether the array contains zero bits (`size() == 0`).
