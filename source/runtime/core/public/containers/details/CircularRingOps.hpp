@@ -148,11 +148,7 @@ inline void rotateRelocatableLeft(InT* const data, const gp::USize count, const 
 /// @param[in] secondCount Number of wrapped elements in `[0, secondCount)`.
 template <typename InT>
 inline void linearizeWrappedRelocatableLargeGap(
-    InT* const data,
-    const gp::USize head,
-    const gp::USize size,
-    const gp::USize firstCount,
-    const gp::USize secondCount
+    InT* const data, const gp::USize head, const gp::USize size, const gp::USize firstCount, const gp::USize secondCount
 ) noexcept
 {
     gp::memory::moveMemory(data + secondCount, data + head, firstCount * sizeof(InT));
