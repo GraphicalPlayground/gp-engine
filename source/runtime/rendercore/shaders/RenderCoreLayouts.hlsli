@@ -520,7 +520,7 @@ struct ClusterPageFixupEntry
     uint parentPageIndex;
 };
 
-/// Mirrors `gp::rendercore::ClusterPagesChunkHeader` (32 bytes).
+/// Mirrors `gp::rendercore::ClusterPagesChunkHeader` (48 bytes).
 struct ClusterPagesChunkHeader
 {
     uint pageCount;
@@ -531,6 +531,10 @@ struct ClusterPagesChunkHeader
     uint directoryByteOffset;
     uint fixupByteOffset;
     uint pagesByteOffset;
+    uint dependencyRangeByteOffset;
+    uint dependencyPageByteOffset;
+    uint dependencyPageCount;
+    uint reserved;
 };
 
 /// Loads a `ClusterPageHeader` (64 B) from a `ByteAddressBuffer` page pool at `pageByteOffset`.
