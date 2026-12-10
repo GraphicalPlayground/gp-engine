@@ -4,7 +4,6 @@
 
 #pragma once
 
-#include "ClusterDagTraversal.hpp"
 #include "containers/arrays/BitArray.hpp"
 #include "containers/arrays/Vector.hpp"        // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"     // IWYU pragma: keep
@@ -15,6 +14,7 @@
 #include "resources/MaterialDesc.hpp"
 #include "scene/PackedTransform.hpp"
 #include "scene/RenderSceneTypes.hpp"
+#include "virtualgeometry/ClusterDagTraversal.hpp"
 
 namespace gp::renderer
 {

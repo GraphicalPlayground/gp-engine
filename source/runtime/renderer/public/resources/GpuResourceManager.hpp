@@ -11,7 +11,6 @@
 #include "geometry/MeshLayout.hpp"
 #include "Renderer.hpp"
 #include "resources/BindlessTable.hpp"
-#include "resources/GeometryPagePool.hpp"
 #include "resources/GeometryPool.hpp"
 #include "resources/GpuUploader.hpp"
 #include "resources/MaterialDesc.hpp"
@@ -20,6 +19,7 @@
 #include "resources/Texture.hpp"
 #include "resources/TextureUploadDesc.hpp"
 #include "texture/TextureLayout.hpp"
+#include "virtualgeometry/streaming/GeometryPagePool.hpp"
 
 namespace gp::renderer
 {

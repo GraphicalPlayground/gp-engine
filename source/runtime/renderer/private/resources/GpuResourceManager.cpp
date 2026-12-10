@@ -3,7 +3,6 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "resources/GpuResourceManager.hpp"
-#include "ClusterDagTraversal.hpp"
 #include "commands/CommandEnums.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
@@ -11,6 +10,7 @@
 #include "resources/TextureCreateDesc.hpp"
 #include "resources/TextureInitializer.hpp"
 #include "sync/SyncEnums.hpp"
+#include "virtualgeometry/ClusterDagTraversal.hpp"
 #include <cstring>
 #include <utility>
 

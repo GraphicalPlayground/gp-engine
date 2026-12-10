@@ -6,7 +6,7 @@
 // the `GpuResourceManager` the instances resolve through needs an RHI (null).
 
 #include "scene/GpuScene.hpp"
-#include "../RendererTestRHI.hpp"
+#include "../support/RendererTestRHI.hpp"
 #include "RDGBase.hpp"   // IWYU pragma: keep
 #include "resources/GpuResourceManager.hpp"
 #include "scene/RenderScene.hpp"

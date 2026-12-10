@@ -17,10 +17,10 @@
 #include "manifest/AssetManifest.hpp"
 #include "memory/pointers/UniquePtr.hpp"
 #include "resources/GpuUploader.hpp"
-#include "resources/PageStreamingManager.hpp"
 #include "resources/RenderResourceHandles.hpp"
 #include "streaming/AssetStreamer.hpp"
 #include "threading/jobs/JobSystemForward.hpp"
+#include "virtualgeometry/streaming/PageStreamingManager.hpp"
 
 namespace gp::renderer
 {

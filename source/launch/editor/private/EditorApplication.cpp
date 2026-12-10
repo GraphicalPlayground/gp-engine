@@ -11,6 +11,7 @@
 #include "console/IConsoleManager.hpp"
 #include "console/IConsoleVariable.hpp"        // IWYU pragma: keep
 #include "core/ResourceDeletionQueue.hpp"
+#include "deferred/SceneTextures.hpp"
 #include "device/DeviceEnums.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
@@ -31,7 +32,6 @@
 #include "scene/components/TransformComponents.hpp"
 #include "scene/CookedScene.hpp"
 #include "scene/EntityPicker.hpp"
-#include "SceneTextures.hpp"
 #include "vfs/VirtualFileSystem.hpp"
 #include "window/IWindow.hpp"
 #include "world/World.hpp"

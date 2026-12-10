@@ -3,9 +3,9 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "resources/GpuResourceManager.hpp"
-#include "../RendererTestRHI.hpp"
-#include "ClusterDagTraversal.hpp"
+#include "../support/RendererTestRHI.hpp"
 #include "RDGBase.hpp"
+#include "virtualgeometry/ClusterDagTraversal.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests

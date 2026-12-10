@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "resources/GpuUploader.hpp"
-#include "../RendererTestRHI.hpp"
+#include "../support/RendererTestRHI.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "RDGBase.hpp"
