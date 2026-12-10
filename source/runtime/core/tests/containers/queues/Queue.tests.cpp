@@ -156,9 +156,11 @@ struct MoveConstructOnlyItem
 
     MoveConstructOnlyItem(const MoveConstructOnlyItem&) = delete;
     MoveConstructOnlyItem& operator=(const MoveConstructOnlyItem&) = delete;
+
     MoveConstructOnlyItem(MoveConstructOnlyItem&& other) noexcept
         : value(other.value)
     {}
+
     MoveConstructOnlyItem& operator=(MoveConstructOnlyItem&&) = delete;
     ~MoveConstructOnlyItem() noexcept = default;
 };
@@ -242,10 +244,7 @@ struct PolymorphicLinearAdapter final : public gp::memory::IAllocator
     }
 
     [[nodiscard]] virtual void* reallocate(
-        void* ptr,
-        const gp::USize oldSizeInBytes,
-        const gp::USize newSizeInBytes,
-        const gp::UInt32 alignment
+        void* ptr, const gp::USize oldSizeInBytes, const gp::USize newSizeInBytes, const gp::UInt32 alignment
     ) noexcept override
     {
         return arena.reallocate(ptr, oldSizeInBytes, newSizeInBytes, alignment);
@@ -367,7 +366,12 @@ static_assert(gp::InlineQueue<gp::Int32, 5u>::kInlineElementCapacity == 8u, "Inl
     queue.commitWrite(2u);
 
     gp::Int32 sum = 0;
-    queue.forEach([&sum](const gp::Int32& v) -> void { sum += v; });
+    queue.forEach(
+        [&sum](const gp::Int32& v) -> void
+    {
+        sum += v;
+    }
+    );
     if (sum != (60 + 70 + 80 + 85 + 88))
     {
         return false;
@@ -892,7 +896,7 @@ TEST(QueueTest, SpansAndLinearizeAllRelocatableBranches)
         }
         q.discard(6u);   // head == 6, size == 1 ({6})
         q.enqueue(7);
-        q.enqueue(8);   // head == 6, size == 3 ({6, 7, 8}), wrapped
+        q.enqueue(8);    // head == 6, size == 3 ({6, 7, 8}), wrapped
         EXPECT_FALSE(q.isLinear());
         q.linearize();
         EXPECT_TRUE(q.isLinear());
@@ -972,7 +976,7 @@ TEST(QueueTest, ShrinkToFitWrappedRelocatableAndResetClear)
     }
     q.discard(14u);   // head == 14, size == 1 ({14})
     q.enqueue(15);
-    q.enqueue(16);   // wrapped in cap 16 (size == 3 <= cap/2)
+    q.enqueue(16);    // wrapped in cap 16 (size == 3 <= cap/2)
     EXPECT_FALSE(q.isLinear());
 
     q.shrinkToFit();
@@ -1160,9 +1164,9 @@ TEST(QueueTest, MoveOnlyUniquePtrSupport)
     EXPECT_EQ(*moved.front(), 33);
 
     // Batch move-enqueue and batch move-dequeue with move-only UniquePtr elements across a wrap boundary
-    gp::UniquePtr<gp::Int32> batch[3] = {
-        gp::makeUnique<gp::Int32>(44), gp::makeUnique<gp::Int32>(55), gp::makeUnique<gp::Int32>(66)
-    };
+    gp::UniquePtr<gp::Int32> batch[3] = { gp::makeUnique<gp::Int32>(44),
+                                          gp::makeUnique<gp::Int32>(55),
+                                          gp::makeUnique<gp::Int32>(66) };
     moved.enqueueRangeMove(gp::VectorView<gp::UniquePtr<gp::Int32>>(batch, 3u));
     EXPECT_EQ(moved.size(), 4u);
     EXPECT_EQ(batch[0].get(), nullptr);
@@ -1209,7 +1213,12 @@ TEST(QueueTest, ForEachVisitsLinearAndWrappedQueuesInFifoOrder)
 
     // Empty forEach
     gp::Int32 emptyCount = 0;
-    queue.forEach([&emptyCount](gp::Int32&) -> void { ++emptyCount; });
+    queue.forEach(
+        [&emptyCount](gp::Int32&) -> void
+    {
+        ++emptyCount;
+    }
+    );
     EXPECT_EQ(emptyCount, 0);
 
     // Wrapped queue: {10, 20, 30, 40} with head == 2
@@ -1226,13 +1235,23 @@ TEST(QueueTest, ForEachVisitsLinearAndWrappedQueuesInFifoOrder)
     EXPECT_FALSE(queue.isLinear());
 
     // Mutable forEach doubles each item in FIFO order
-    queue.forEach([](gp::Int32& item) -> void { item *= 2; });
+    queue.forEach(
+        [](gp::Int32& item) -> void
+    {
+        item *= 2;
+    }
+    );
 
     // Const forEach verifies exact FIFO order
     gp::Int32 observed[4]{};
     gp::USize idx = 0u;
     const gp::Queue<gp::Int32>& cqueue = queue;
-    cqueue.forEach([&observed, &idx](const gp::Int32& item) -> void { observed[idx++] = item; });
+    cqueue.forEach(
+        [&observed, &idx](const gp::Int32& item) -> void
+    {
+        observed[idx++] = item;
+    }
+    );
     ASSERT_EQ(idx, 4u);
     EXPECT_EQ(observed[0], 60);
     EXPECT_EQ(observed[1], 80);
@@ -1255,7 +1274,7 @@ TEST(QueueTest, CopyMoveSwapAndCrossAllocatorEqualityOrdering)
 
     const gp::InlineQueue<gp::Int32, 4u> qInline(qA);
     EXPECT_EQ(qInline, qA);
-    EXPECT_EQ((qInline <=> qA), std::strong_ordering::equal);
+    EXPECT_EQ(qInline <=> qA, std::strong_ordering::equal);
 
     const gp::Queue<gp::Int32> qFromInline(qInline, gp::memory::DefaultAllocator{});
     EXPECT_EQ(qFromInline, qA);
@@ -1309,7 +1328,9 @@ TEST(QueueTest, ContainsHashAppendAndReserveOverflow)
     EXPECT_EQ(gp::hashing::hashOf<gp::hashing::XxHash64>(wrapped), gp::hashing::hashOf<gp::hashing::XxHash64>(linear));
 
     const gp::Queue<gp::Int32> different{ 10, 20, 40, 30 };
-    EXPECT_NE(gp::hashing::hashOf<gp::hashing::XxHash64>(wrapped), gp::hashing::hashOf<gp::hashing::XxHash64>(different));
+    EXPECT_NE(
+        gp::hashing::hashOf<gp::hashing::XxHash64>(wrapped), gp::hashing::hashOf<gp::hashing::XxHash64>(different)
+    );
 
     // Overflow guard on tryReserve
     EXPECT_FALSE(wrapped.tryReserve(wrapped.maxSize() + 1u));
