@@ -13,6 +13,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"   // BeginViewportSideBar(), DockBuilder*(), ImStristr().
 #include "ImGuiLayerDesc.hpp"
+#include "logging/LogFormatter.hpp"
 #include "maths/base/Constants.hpp"
 #include "maths/simd/vector/Vector4F.hpp"
 #include "pathtracing/PathTracerDenoiser.hpp"
@@ -36,7 +37,6 @@
 #include "widgets/ImGuiVectorWidgets.hpp"
 #include "window/IWindow.hpp"
 #include "world/World.hpp"
-#include <cstdio>
 
 namespace gp::editor
 {
@@ -262,10 +262,9 @@ void EditorUI::drawMainMenuBar(const EditorUIFrame& frame) noexcept
     // Right-aligned live readout.
     char readout[64]{};
     const gp::Float32 frameMs = frame.timeStats->unscaledDeltaTime * 1000.0f;
-    (void)std::snprintf(
+    (void)gp::log::formatTo(
         readout,
-        sizeof(readout),
-        "%.0f FPS  %.2f ms",
+        "{:.0f} FPS  {:.2f} ms",
         static_cast<gp::Float64>(frame.timeStats->smoothedFps),
         static_cast<gp::Float64>(frameMs)
     );
@@ -290,9 +289,7 @@ void EditorUI::drawStatusBar(const EditorUIFrame& frame) noexcept
         if (ImGui::BeginMenuBar())
         {
             char rhiName[32]{};
-            (void)std::snprintf(
-                rhiName, sizeof(rhiName), "%.*s", static_cast<int>(frame.rhiName.size()), frame.rhiName.data()
-            );
+            (void)gp::log::formatTo(rhiName, "{}", frame.rhiName);
             ImGui::StatusBadge(rhiName, ImGui::GetStyleColorVec4(ImGuiCol_CheckMark));
             ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 3.0f);
             ImGui::TextDisabled("Viewport");
@@ -468,10 +465,9 @@ void EditorUI::drawViewportPanel(const EditorUIFrame& frame) noexcept
         char readout[128]{};
         if (!frame.scene->debugInspectTexture.isNone())
         {
-            (void)std::snprintf(
+            (void)gp::log::formatTo(
                 readout,
-                sizeof(readout),
-                "%u x %u  |  Inspect: %s",
+                "{} x {}  |  Inspect: {}",
                 m_viewportPixelWidth,
                 m_viewportPixelHeight,
                 frame.scene->debugInspectTexture.baseCString()
@@ -479,10 +475,9 @@ void EditorUI::drawViewportPanel(const EditorUIFrame& frame) noexcept
         }
         else
         {
-            (void)std::snprintf(
+            (void)gp::log::formatTo(
                 readout,
-                sizeof(readout),
-                "%u x %u  |  %s%s%s",
+                "{} x {}  |  {}{}{}",
                 m_viewportPixelWidth,
                 m_viewportPixelHeight,
                 frame.scene->isWireframe ? "Wireframe" : "Lit",
@@ -657,13 +652,11 @@ void EditorUI::drawOutlinerPanel(const EditorUIFrame& frame) noexcept
                 if (const gp::engine::NameComponent* const nameComp = world.get<gp::engine::NameComponent>(entity);
                     nameComp != nullptr && !nameComp->name.isNone())
                 {
-                    (void)std::snprintf(row.label, sizeof(row.label), "%s", nameComp->name.baseCString());
+                    (void)gp::log::formatTo(row.label, "{}", nameComp->name.baseCString());
                 }
                 else
                 {
-                    (void)std::snprintf(
-                        row.label, sizeof(row.label), "%s #%u", row.type, static_cast<unsigned>(entity.index)
-                    );
+                    (void)gp::log::formatTo(row.label, "{} #{}", row.type, static_cast<unsigned>(entity.index));
                 }
                 rows.pushBack(row);
             }
@@ -1208,17 +1201,17 @@ void EditorUI::drawDetailsPanel(const EditorUIFrame& frame) noexcept
             {
                 const gp::renderer::GpuMesh& mesh = frame.resources->getMesh(meshComp->mesh);
                 char buf[64]{};
-                (void)std::snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(mesh.lods.size()));
+                (void)gp::log::formatTo(buf, "{}", static_cast<unsigned>(mesh.lods.size()));
                 propertyText("LOD Count", buf);
-                (void)std::snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(mesh.layout.sectionCount));
+                (void)gp::log::formatTo(buf, "{}", static_cast<unsigned>(mesh.layout.sectionCount));
                 propertyText("Sections", buf);
-                (void)std::snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(mesh.layout.vertexCount));
+                (void)gp::log::formatTo(buf, "{}", static_cast<unsigned>(mesh.layout.vertexCount));
                 propertyText("Vertices (all LODs)", buf);
-                (void)std::snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(mesh.layout.indexCount / 3u));
+                (void)gp::log::formatTo(buf, "{}", static_cast<unsigned>(mesh.layout.indexCount / 3u));
                 propertyText("Triangles (all LODs)", buf);
-                (void)std::snprintf(buf, sizeof(buf), "%u", static_cast<unsigned>(mesh.layout.meshletCount));
+                (void)gp::log::formatTo(buf, "{}", static_cast<unsigned>(mesh.layout.meshletCount));
                 propertyText("Meshlets (all LODs)", buf);
-                (void)std::snprintf(buf, sizeof(buf), "%.2f m", static_cast<double>(mesh.layout.bounds.sphereRadius));
+                (void)gp::log::formatTo(buf, "{:.2f} m", static_cast<double>(mesh.layout.bounds.sphereRadius));
                 propertyText("Bounds Radius", buf);
             }
             else
@@ -1298,11 +1291,11 @@ void EditorUI::drawStatsPanel(const EditorUIFrame& frame) noexcept
     if (ImGui::SectionHeader("Device") && ImGui::BeginPropertyGrid("##device"))
     {
         char value[64]{};
-        (void)std::snprintf(value, sizeof(value), "%.*s", static_cast<int>(frame.rhiName.size()), frame.rhiName.data());
+        (void)gp::log::formatTo(value, "{}", frame.rhiName);
         propertyText("RHI", value);
-        (void)std::snprintf(value, sizeof(value), "%u x %u", frame.viewportWidth, frame.viewportHeight);
+        (void)gp::log::formatTo(value, "{} x {}", frame.viewportWidth, frame.viewportHeight);
         propertyText("Viewport", value);
-        (void)std::snprintf(value, sizeof(value), "%llu", static_cast<unsigned long long>(timeStats.frameIndex));
+        (void)gp::log::formatTo(value, "{}", static_cast<unsigned long long>(timeStats.frameIndex));
         propertyText("Frame index", value);
         ImGui::EndPropertyGrid();
     }

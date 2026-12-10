@@ -14,6 +14,7 @@
 #include "device/DynamicRHI.hpp"
 #include "EditorLog.hpp"
 #include "execution/RDGHost.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/BlendStateDesc.hpp"
 #include "pipeline/BoundShaderState.hpp"
 #include "pipeline/DepthStencilStateDesc.hpp"
@@ -211,8 +212,8 @@ bool EditorOverlayRenderer::initialize(
     // Bake every unit mesh into one vertex and one index buffer: cube, then cone, then torus.
     gp::Float32 vertices[kGizmoVertexCount][3]{};
     gp::UInt16 indices[kGizmoIndexCount]{};
-    std::memcpy(vertices, kCubeCorners, sizeof(kCubeCorners));
-    std::memcpy(indices, kCubeIndices, sizeof(kCubeIndices));
+    gp::memory::copyMemory(vertices, kCubeCorners, sizeof(kCubeCorners));
+    gp::memory::copyMemory(indices, kCubeIndices, sizeof(kCubeIndices));
     constexpr gp::Float32 kTwoPi = 6.28318530718f;
 
     constexpr gp::UInt32 kConeApex = 8u;
@@ -480,7 +481,7 @@ void EditorOverlayRenderer::addGizmoPass(
         }
         GizmoDrawCommand& command = gizmoData.handles[gizmoData.handleCount++];
         multiplyColumnMajor(viewProjection, handle.worldFromModel, command.globals.mvp);
-        std::memcpy(command.globals.color, handle.color, sizeof(command.globals.color));
+        gp::memory::copyMemory(command.globals.color, handle.color, sizeof(command.globals.color));
         command.mesh = handle.mesh;
     }
 

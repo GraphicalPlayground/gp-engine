@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "scene/EntityPicker.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "maths/geometry/primitives/Aabb.hpp"
 #include "query/ChunkView.hpp"
 #include "query/QueryDesc.hpp"
@@ -11,9 +12,9 @@
 #include "scene/components/MeshComponents.hpp"
 #include "scene/components/TransformComponents.hpp"
 #include "scene/TransformGizmo.hpp"
+#include "templates/NumericLimits.hpp"
 #include "world/World.hpp"
-#include <cmath>
-#include <limits>
+#include <cmath>   // IWYU pragma: keep
 
 namespace gp::editor
 {
@@ -37,10 +38,10 @@ constexpr gp::Float32 kLightPickRadius = 0.1f;
 ) noexcept
 {
     gp::Float32 tMin = 0.0f;
-    gp::Float32 tMax = std::numeric_limits<gp::Float32>::max();
+    gp::Float32 tMax = gp::NumericLimits<gp::Float32>::max();
     for (gp::Int32 axis = 0; axis < 3; ++axis)
     {
-        if (std::fabs(direction[axis]) < 1.0e-12f)
+        if (gp::math::abs(direction[axis]) < 1.0e-12f)
         {
             // Parallel to this slab: inside it for the whole ray, or never.
             if (origin[axis] < box.min[axis] || origin[axis] > box.max[axis])
@@ -87,7 +88,7 @@ gp::ecs::Entity pickEntity(
     const Vec3 origin = view.eye;
     const Vec3 direction = view.getRayDirection(u, v);
     gp::ecs::Entity picked{};
-    gp::Float32 nearest = std::numeric_limits<gp::Float32>::max();
+    gp::Float32 nearest = gp::NumericLimits<gp::Float32>::max();
 
     world.query<gp::ecs::With<const gp::engine::StaticMeshComponent, const gp::engine::WorldTransform>>().forEachChunk(
         [&resources, &origin, &direction, &picked, &nearest](gp::ecs::ChunkView& chunk) -> void
@@ -146,7 +147,7 @@ gp::ecs::Entity pickEntity(
             {
                 continue;
             }
-            const gp::Float32 distance = along - std::sqrt(radiusSquared - missSquared);
+            const gp::Float32 distance = along - gp::math::sqrt(radiusSquared - missSquared);
             if (distance < nearest)
             {
                 nearest = distance;
