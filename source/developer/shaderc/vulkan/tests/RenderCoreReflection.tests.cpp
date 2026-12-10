@@ -451,13 +451,14 @@ TEST(RenderCoreReflectionTest, NanitePhase3And4ShadersCompileToValidSpirv)
     ASSERT_TRUE(findRenderCoreShaderDirectory(renderCoreDir));
     const std::filesystem::path repoRoot =
         std::filesystem::path(renderCoreDir).parent_path().parent_path().parent_path().parent_path();
-    const std::filesystem::path privateShaderDir = repoRoot / "source" / "shaders" / "private";
-    ASSERT_TRUE(std::filesystem::is_regular_file(privateShaderDir / "ClusterDagTraverse.hlsl"));
+    const std::filesystem::path engineShaderDir = repoRoot / "source" / "shaders";
+    const std::filesystem::path privateShaderDir = engineShaderDir / "private";
+    ASSERT_TRUE(std::filesystem::is_regular_file(privateShaderDir / "virtualgeometry" / "ClusterDagTraverse.hlsl"));
 
     FileSystemIncludeResolver resolver{};
     ASSERT_TRUE(resolver.mountDirectory("/Engine/RenderCore", gp::StringView(renderCoreDir.c_str())));
-    const std::string privateDirStr = privateShaderDir.generic_string();
-    ASSERT_TRUE(resolver.mountDirectory("/Engine/Private", gp::StringView(privateDirStr.c_str())));
+    const std::string engineDirStr = engineShaderDir.generic_string();
+    ASSERT_TRUE(resolver.mountDirectory("/Engine/Shaders", gp::StringView(engineDirStr.c_str())));
 
     const auto compileEngineShader = [&resolver, &privateShaderDir](
                                          const char* const filename,
@@ -468,7 +469,7 @@ TEST(RenderCoreReflectionTest, NanitePhase3And4ShadersCompileToValidSpirv)
                                      ) -> bool
     {
         const std::filesystem::path fullPath = privateShaderDir / filename;
-        std::string vPath = std::string("/Engine/Private/") + filename;
+        std::string vPath = std::string("/Engine/Shaders/private/") + filename;
         ShaderCompileRequest req{};
         req.virtualPath = gp::String(vPath.c_str());
         req.entryPoint = gp::String(entryPoint);
@@ -499,39 +500,51 @@ TEST(RenderCoreReflectionTest, NanitePhase3And4ShadersCompileToValidSpirv)
 
     using rhi::shader::ShaderFrequency;
     EXPECT_TRUE(compileEngineShader(
-        "ClusterDagTraverse.hlsl", "seedCS", ShaderFrequency::Compute, ShaderModel::SM_6_0, "GP_DAG_ENTRY_SEED"
+        "virtualgeometry/ClusterDagTraverse.hlsl",
+        "seedCS",
+        ShaderFrequency::Compute,
+        ShaderModel::SM_6_0,
+        "GP_DAG_ENTRY_SEED"
     ));
     EXPECT_TRUE(compileEngineShader(
-        "ClusterDagTraverse.hlsl", "traverseNodeCS", ShaderFrequency::Compute, ShaderModel::SM_6_0, nullptr
+        "virtualgeometry/ClusterDagTraverse.hlsl",
+        "traverseNodeCS",
+        ShaderFrequency::Compute,
+        ShaderModel::SM_6_0,
+        nullptr
     ));
     EXPECT_TRUE(compileEngineShader(
-        "ClusterDagTraverse.hlsl",
+        "virtualgeometry/ClusterDagTraverse.hlsl",
         "persistentTraverseCS",
         ShaderFrequency::Compute,
         ShaderModel::SM_6_0,
         "GP_DAG_ENTRY_PERSISTENT"
     ));
-    EXPECT_TRUE(
-        compileEngineShader("MicropolyRaster.hlsl", "clearCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr)
-    );
-    EXPECT_TRUE(
-        compileEngineShader("MicropolyRaster.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr)
-    );
-    EXPECT_TRUE(
-        compileEngineShader("VisBufferRaster.hlsl", "mainVS", ShaderFrequency::Vertex, ShaderModel::SM_6_0, nullptr)
-    );
-    EXPECT_TRUE(
-        compileEngineShader("VisBufferRaster.hlsl", "mainPS", ShaderFrequency::Pixel, ShaderModel::SM_6_0, nullptr)
-    );
     EXPECT_TRUE(compileEngineShader(
-        "VisBufferRaster.hlsl", "mainPSUnified", ShaderFrequency::Pixel, ShaderModel::SM_6_6, "GP_VISBUFFER_UNIFIED_64"
+        "virtualgeometry/MicropolyRaster.hlsl", "clearCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr
     ));
-    EXPECT_TRUE(
-        compileEngineShader("VisBufferShade.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr)
-    );
-    EXPECT_TRUE(
-        compileEngineShader("BufferVisualization.hlsl", "mainPS", ShaderFrequency::Pixel, ShaderModel::SM_6_0, nullptr)
-    );
+    EXPECT_TRUE(compileEngineShader(
+        "virtualgeometry/MicropolyRaster.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "visbuffer/VisBufferRaster.hlsl", "mainVS", ShaderFrequency::Vertex, ShaderModel::SM_6_0, nullptr
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "visbuffer/VisBufferRaster.hlsl", "mainPS", ShaderFrequency::Pixel, ShaderModel::SM_6_0, nullptr
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "visbuffer/VisBufferRaster.hlsl",
+        "mainPSUnified",
+        ShaderFrequency::Pixel,
+        ShaderModel::SM_6_6,
+        "GP_VISBUFFER_UNIFIED_64"
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "visbuffer/VisBufferShade.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "debug/BufferVisualization.hlsl", "mainPS", ShaderFrequency::Pixel, ShaderModel::SM_6_0, nullptr
+    ));
 }
 
 }   // namespace gp::shaderc::vulkan::tests

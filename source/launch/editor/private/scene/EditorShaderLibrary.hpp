@@ -108,7 +108,7 @@ private:
     };
 
     /// @brief Compiles one entry point, registers it in the host registry and tracks it for hot reload.
-    /// @param[in] fileName File name under the shader directory (e.g. `"GBuffer.hlsl"`).
+    /// @param[in] fileName File name under the shader directory (e.g. `"deferred/GBuffer.hlsl"`).
     /// @param[in] entryPoint Entry point name.
     /// @param[in] frequency Pipeline stage.
     /// @param[in] shaderModel Optional shader model override (`SM_6_6` for mesh/BDA shaders; default `SM_6_0`).
