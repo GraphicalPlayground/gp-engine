@@ -4,8 +4,8 @@
 
 #include "maths/matrix/Matrix3x4.hpp"
 #include "maths/base/Constants.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::math::tests
 {
@@ -313,10 +313,10 @@ TYPED_TEST(Matrix3x4TypedTest, IsFinite)
     using T = TypeParam;
     EXPECT_TRUE(Matrix3x4<T>::identity().isFinite());
     Matrix3x4<T> nanM = Matrix3x4<T>::identity();
-    nanM.m03 = std::numeric_limits<T>::quiet_NaN();
+    nanM.m03 = gp::NumericLimits<T>::quietNaN();
     EXPECT_FALSE(nanM.isFinite());
     Matrix3x4<T> infM = Matrix3x4<T>::identity();
-    infM.m21 = std::numeric_limits<T>::infinity();
+    infM.m21 = gp::NumericLimits<T>::infinity();
     EXPECT_FALSE(infM.isFinite());
 }
 

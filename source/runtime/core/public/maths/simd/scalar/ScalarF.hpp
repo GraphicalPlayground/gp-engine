@@ -6,14 +6,16 @@
 
 #include "concepts/Concepts.hpp"
 #include "CoreMinimal.hpp"
+#include "maths/base/Arithmetic.hpp"   // IWYU pragma: keep
+#include "maths/base/FloatingPoint.hpp"
 #include "maths/simd/scalar/ScalarCommon.hpp"
 #include "maths/simd/SimdArg.hpp"
 #include "maths/simd/SimdConfig.hpp"
 #include "maths/simd/SimdConstants.hpp"
 #include "maths/simd/SimdTypes.hpp"
+#include "templates/NumericLimits.hpp"
 #include <algorithm>   // IWYU pragma: keep
 #include <cmath>
-#include <limits>
 
 namespace gp::simd
 {
@@ -97,7 +99,7 @@ GP_FORCEINLINE void scalarStore(const gp::Float32 input, gp::Float32* const outp
 #if GP_SSE2_INTRINSICS
     return scalarCast(scalarFloor(scalarSet(input)));
 #else
-    return std::floor(input);
+    return gp::math::floor(input);
 #endif
 }
 
@@ -166,7 +168,7 @@ GP_FORCEINLINE void scalarStore(const gp::Float32 input, gp::Float32* const outp
 #if GP_SSE2_INTRINSICS
     return _mm_cvtss_f32(_mm_min_ss(_mm_set_ps1(maxVal), _mm_max_ss(_mm_set_ps1(minVal), _mm_set_ps1(input))));
 #else
-    return (std::min)((std::max)(input, minVal), maxVal);
+    return gp::math::min(gp::math::max(input, minVal), maxVal);
 #endif
 }
 
@@ -208,7 +210,7 @@ GP_FORCEINLINE void scalarStore(const gp::Float32 input, gp::Float32* const outp
     const __m128 absMask = _mm_castsi128_ps(_mm_set1_epi32(static_cast<gp::Int32>(constants::kAbsMaskF)));
     return _mm_cvtss_f32(_mm_and_ps(_mm_set_ps1(input), absMask));
 #else
-    return std::fabs(input);
+    return gp::math::abs(input);
 #endif
 }
 
@@ -230,7 +232,7 @@ GP_FORCEINLINE void scalarStore(const gp::Float32 input, gp::Float32* const outp
 #if GP_SSE2_INTRINSICS
     return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ps1(input)));
 #else
-    return std::sqrt(input);
+    return gp::math::sqrt(input);
 #endif
 }
 
@@ -547,7 +549,7 @@ GP_FORCEINLINE void scalarStore(const gp::Float32 input, gp::Float32* const outp
 #if GP_SSE2_INTRINSICS
     return _mm_cvtss_f32(_mm_min_ss(_mm_set_ps1(rhs), _mm_set_ps1(lhs)));
 #else
-    return (std::min)(lhs, rhs);
+    return gp::math::min(lhs, rhs);
 #endif
 }
 
@@ -571,7 +573,7 @@ GP_FORCEINLINE void scalarStore(const gp::Float32 input, gp::Float32* const outp
 #if GP_SSE2_INTRINSICS
     return _mm_cvtss_f32(_mm_max_ss(_mm_set_ps1(rhs), _mm_set_ps1(lhs)));
 #else
-    return (std::max)(lhs, rhs);
+    return gp::math::max(lhs, rhs);
 #endif
 }
 
@@ -704,7 +706,7 @@ GP_FORCEINLINE void scalarStore(const gp::Float32 input, gp::Float32* const outp
 {
     const __m128 absMask = _mm_castsi128_ps(_mm_set1_epi32(static_cast<gp::Int32>(constants::kAbsMaskF)));
     const __m128 absInput = _mm_and_ps(input.value, absMask);
-    const __m128 infinity = _mm_set_ps1(std::numeric_limits<gp::Float32>::infinity());
+    const __m128 infinity = _mm_set_ps1(gp::NumericLimits<gp::Float32>::infinity());
     const __m128 isInf = _mm_cmpeq_ss(absInput, infinity);
     const __m128 isNaN = _mm_cmpneq_ss(input.value, input.value);
     const __m128 isNotFinite = _mm_or_ps(isInf, isNaN);
@@ -717,7 +719,7 @@ GP_FORCEINLINE void scalarStore(const gp::Float32 input, gp::Float32* const outp
 /// @return True if finite; false otherwise.
 [[nodiscard]] GP_FORCEINLINE bool scalarIsFinite(const gp::Float32 input) noexcept
 {
-    return std::isfinite(input);
+    return gp::math::isFinite(input);
 }
 
 #if GP_SSE2_INTRINSICS
@@ -1147,7 +1149,7 @@ inline void scalarSinCos(const gp::Float32 angle, gp::Float32& outSin, gp::Float
     const ScalarF c = scalarCos(angle);
     if (scalarCast(c) == 0.0f)
     {
-        return scalarSet(std::copysign(std::numeric_limits<gp::Float32>::infinity(), scalarCast(angle)));
+        return scalarSet(std::copysign(gp::NumericLimits<gp::Float32>::infinity(), scalarCast(angle)));
     }
     return scalarDiv(s, c);
 }
@@ -1166,7 +1168,7 @@ inline void scalarSinCos(const gp::Float32 angle, gp::Float32& outSin, gp::Float
     const ScalarF c = scalarCos(angleS);
     if (scalarCast(c) == 0.0f)
     {
-        return std::copysign(std::numeric_limits<gp::Float32>::infinity(), angle);
+        return std::copysign(gp::NumericLimits<gp::Float32>::infinity(), angle);
     }
     return scalarCast(scalarDiv(s, c));
 #endif

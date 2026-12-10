@@ -16,8 +16,8 @@
 #include "maths/simd/matrix/Matrix4x4F.hpp"   // IWYU pragma: keep
 #include "maths/vector/Vector3.hpp"
 #include "maths/vector/Vector4.hpp"
+#include "templates/NumericLimits.hpp"
 #include <cmath>   // IWYU pragma: keep
-#include <limits>
 #include <type_traits>
 
 namespace gp::math
@@ -354,7 +354,7 @@ public:
     /// @param[in] epsilon Minimum absolute 3x3 determinant considered invertible.
     /// @return Affine inverse matrix, or `fallback` if singular.
     [[nodiscard]] constexpr Matrix4x4<T> inversedAffine(
-        const Matrix4x4<T>& fallback = identity(), T epsilon = (std::numeric_limits<T>::min)()
+        const Matrix4x4<T>& fallback = identity(), T epsilon = (gp::NumericLimits<T>::min)()
     ) const noexcept;
 
     /// @brief Fast inverse assuming a rigid transform (orthonormal 3x3 rotation + translation, zero divisions).
@@ -382,14 +382,14 @@ public:
     /// @param[in] epsilon Minimum absolute determinant considered invertible.
     /// @return Inverse matrix, or `fallback` if singular.
     [[nodiscard]] constexpr Matrix4x4<T>
-        inversed(const Matrix4x4<T>& fallback = identity(), T epsilon = (std::numeric_limits<T>::min)()) const noexcept;
+        inversed(const Matrix4x4<T>& fallback = identity(), T epsilon = (gp::NumericLimits<T>::min)()) const noexcept;
 
     /// @brief Attempts to invert this matrix; writes `outInverse` and returns `true` on success.
     /// @param[out] outInverse Receives the inverse when invertible; unmodified on failure.
     /// @param[in] epsilon Minimum absolute determinant considered invertible.
     /// @return `true` if inversion succeeded, `false` if singular.
     [[nodiscard]] constexpr bool
-        tryInverse(Matrix4x4<T>& outInverse, T epsilon = (std::numeric_limits<T>::min)()) const noexcept;
+        tryInverse(Matrix4x4<T>& outInverse, T epsilon = (gp::NumericLimits<T>::min)()) const noexcept;
 
     /// @brief Transforms a 4D column vector (`M * v`).
     /// @param[in] v 4D column vector to transform.

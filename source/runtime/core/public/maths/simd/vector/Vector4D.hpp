@@ -13,8 +13,8 @@
 #include "maths/simd/SimdMemory.hpp"   // IWYU pragma: keep
 #include "maths/simd/SimdTypes.hpp"
 #include "maths/simd/vector/VectorCommon.hpp"
+#include "templates/NumericLimits.hpp"
 #include <cmath>   // IWYU pragma: keep
-#include <limits>
 
 namespace gp::simd
 {
@@ -1349,7 +1349,7 @@ inline void GP_SIMD_CALL vectorSinCos(Vector4DArg angle, Vector4D& outSin, Vecto
 /// @brief Per-lane finiteness check.
 [[nodiscard]] GP_FORCEINLINE Mask4D GP_SIMD_CALL vectorFinite(Vector4DArg input) noexcept
 {
-    const Vector4D infinity = vectorSet(std::numeric_limits<gp::Float64>::infinity());
+    const Vector4D infinity = vectorSet(gp::NumericLimits<gp::Float64>::infinity());
     return vectorLessThan(vectorAbs(input), infinity);
 }
 

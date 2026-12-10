@@ -9,8 +9,8 @@
 #include "maths/simd/SimdConstants.hpp"   // IWYU pragma: keep
 #include "maths/simd/SimdMemory.hpp"
 #include "maths/simd/SimdTypes.hpp"
+#include "templates/NumericLimits.hpp"
 #include <cmath>   // IWYU pragma: keep
-#include <limits>
 
 namespace gp::simd
 {
@@ -195,18 +195,18 @@ inline constexpr gp::Float64 kLogF64S2 = -7.69691943550460008604e2;
     }
     if (input < 0.0f)
     {
-        return std::numeric_limits<gp::Float32>::quiet_NaN();
+        return gp::NumericLimits<gp::Float32>::quietNaN();
     }
     if (input == 0.0f)
     {
-        return -std::numeric_limits<gp::Float32>::infinity();
+        return -gp::NumericLimits<gp::Float32>::infinity();
     }
-    if (input == std::numeric_limits<gp::Float32>::infinity())
+    if (input == gp::NumericLimits<gp::Float32>::infinity())
     {
         return input;
     }
 
-    const bool isDenormal = input < (std::numeric_limits<gp::Float32>::min)();
+    const bool isDenormal = input < (gp::NumericLimits<gp::Float32>::min)();
     const gp::Float32 x = isDenormal ? (input * kLogF32DenormalScale) : input;
     const gp::Float32 exponentOffset = isDenormal ? 23.0f : 0.0f;
 
@@ -314,18 +314,18 @@ inline constexpr gp::Float64 kLogF64S2 = -7.69691943550460008604e2;
     }
     if (input < 0.0)
     {
-        return std::numeric_limits<gp::Float64>::quiet_NaN();
+        return gp::NumericLimits<gp::Float64>::quietNaN();
     }
     if (input == 0.0)
     {
-        return -std::numeric_limits<gp::Float64>::infinity();
+        return -gp::NumericLimits<gp::Float64>::infinity();
     }
-    if (input == std::numeric_limits<gp::Float64>::infinity())
+    if (input == gp::NumericLimits<gp::Float64>::infinity())
     {
         return input;
     }
 
-    const bool isDenormal = input < (std::numeric_limits<gp::Float64>::min)();
+    const bool isDenormal = input < (gp::NumericLimits<gp::Float64>::min)();
     const gp::Float64 x = isDenormal ? (input * kLogF64DenormalScale) : input;
     const gp::Float64 exponentOffset = isDenormal ? 54.0 : 0.0;
 
@@ -414,7 +414,7 @@ inline constexpr gp::Float64 kLogF64S2 = -7.69691943550460008604e2;
 /// @brief Computes `ln(input)` for each lane of a 4x32-bit SSE2 register.
 [[nodiscard]] inline __m128 GP_SIMD_CALL logF32x4(const __m128 input) noexcept
 {
-    const __m128 isDenormal = _mm_cmplt_ps(input, _mm_set_ps1((std::numeric_limits<gp::Float32>::min)()));
+    const __m128 isDenormal = _mm_cmplt_ps(input, _mm_set_ps1((gp::NumericLimits<gp::Float32>::min)()));
     const __m128 x = selectF32x4(isDenormal, _mm_mul_ps(input, _mm_set_ps1(kLogF32DenormalScale)), input);
     const __m128 exponentOffset = _mm_and_ps(isDenormal, _mm_set_ps1(23.0f));
 
@@ -444,11 +444,11 @@ inline constexpr gp::Float64 kLogF64S2 = -7.69691943550460008604e2;
     result = _mm_add_ps(result, m);
     result = _mm_add_ps(result, _mm_mul_ps(exponent, _mm_set_ps1(kF32Ln2Hi)));
 
-    const __m128 infinity = _mm_set_ps1(std::numeric_limits<gp::Float32>::infinity());
+    const __m128 infinity = _mm_set_ps1(gp::NumericLimits<gp::Float32>::infinity());
     const __m128 zero = _mm_setzero_ps();
     result = selectF32x4(_mm_cmpeq_ps(input, infinity), infinity, result);
-    result = selectF32x4(_mm_cmpeq_ps(input, zero), _mm_set_ps1(-std::numeric_limits<gp::Float32>::infinity()), result);
-    result = selectF32x4(_mm_cmplt_ps(input, zero), _mm_set_ps1(std::numeric_limits<gp::Float32>::quiet_NaN()), result);
+    result = selectF32x4(_mm_cmpeq_ps(input, zero), _mm_set_ps1(-gp::NumericLimits<gp::Float32>::infinity()), result);
+    result = selectF32x4(_mm_cmplt_ps(input, zero), _mm_set_ps1(gp::NumericLimits<gp::Float32>::quietNaN()), result);
     return selectF32x4(_mm_cmpunord_ps(input, input), input, result);
 }
 
@@ -491,7 +491,7 @@ inline constexpr gp::Float64 kLogF64S2 = -7.69691943550460008604e2;
 /// @brief Computes `ln(input)` for each lane of a 2x64-bit SSE2 register.
 [[nodiscard]] inline __m128d GP_SIMD_CALL logF64x2(const __m128d input) noexcept
 {
-    const __m128d isDenormal = _mm_cmplt_pd(input, _mm_set1_pd((std::numeric_limits<gp::Float64>::min)()));
+    const __m128d isDenormal = _mm_cmplt_pd(input, _mm_set1_pd((gp::NumericLimits<gp::Float64>::min)()));
     const __m128d x = selectF64x2(isDenormal, _mm_mul_pd(input, _mm_set1_pd(kLogF64DenormalScale)), input);
     const __m128d exponentOffset = _mm_and_pd(isDenormal, _mm_set1_pd(54.0));
 
@@ -527,11 +527,11 @@ inline constexpr gp::Float64 kLogF64S2 = -7.69691943550460008604e2;
     result = _mm_add_pd(result, s);
     result = _mm_add_pd(result, _mm_mul_pd(exponent, _mm_set1_pd(kLogF64Ln2Hi)));
 
-    const __m128d infinity = _mm_set1_pd(std::numeric_limits<gp::Float64>::infinity());
+    const __m128d infinity = _mm_set1_pd(gp::NumericLimits<gp::Float64>::infinity());
     const __m128d zero = _mm_setzero_pd();
     result = selectF64x2(_mm_cmpeq_pd(input, infinity), infinity, result);
-    result = selectF64x2(_mm_cmpeq_pd(input, zero), _mm_set1_pd(-std::numeric_limits<gp::Float64>::infinity()), result);
-    result = selectF64x2(_mm_cmplt_pd(input, zero), _mm_set1_pd(std::numeric_limits<gp::Float64>::quiet_NaN()), result);
+    result = selectF64x2(_mm_cmpeq_pd(input, zero), _mm_set1_pd(-gp::NumericLimits<gp::Float64>::infinity()), result);
+    result = selectF64x2(_mm_cmplt_pd(input, zero), _mm_set1_pd(gp::NumericLimits<gp::Float64>::quietNaN()), result);
     return selectF64x2(_mm_cmpunord_pd(input, input), input, result);
 }
 
@@ -570,7 +570,7 @@ inline constexpr gp::Float64 kLogF64S2 = -7.69691943550460008604e2;
 
 [[nodiscard]] inline v128_t GP_SIMD_CALL logF32x4(const v128_t input) noexcept
 {
-    const v128_t isDenormal = wasm_f32x4_lt(input, wasm_f32x4_splat((std::numeric_limits<gp::Float32>::min)()));
+    const v128_t isDenormal = wasm_f32x4_lt(input, wasm_f32x4_splat((gp::NumericLimits<gp::Float32>::min)()));
     const v128_t x = selectF32x4(isDenormal, wasm_f32x4_mul(input, wasm_f32x4_splat(kLogF32DenormalScale)), input);
     const v128_t exponentOffset = wasm_v128_and(isDenormal, wasm_f32x4_splat(23.0f));
 
@@ -599,15 +599,13 @@ inline constexpr gp::Float64 kLogF64S2 = -7.69691943550460008604e2;
     result = wasm_f32x4_add(result, m);
     result = wasm_f32x4_add(result, wasm_f32x4_mul(exponent, wasm_f32x4_splat(kF32Ln2Hi)));
 
-    const v128_t infinity = wasm_f32x4_splat(std::numeric_limits<gp::Float32>::infinity());
+    const v128_t infinity = wasm_f32x4_splat(gp::NumericLimits<gp::Float32>::infinity());
     const v128_t zero = wasm_f32x4_splat(0.0f);
     result = selectF32x4(wasm_f32x4_eq(input, infinity), infinity, result);
-    result = selectF32x4(
-        wasm_f32x4_eq(input, zero), wasm_f32x4_splat(-std::numeric_limits<gp::Float32>::infinity()), result
-    );
-    result = selectF32x4(
-        wasm_f32x4_lt(input, zero), wasm_f32x4_splat(std::numeric_limits<gp::Float32>::quiet_NaN()), result
-    );
+    result =
+        selectF32x4(wasm_f32x4_eq(input, zero), wasm_f32x4_splat(-gp::NumericLimits<gp::Float32>::infinity()), result);
+    result =
+        selectF32x4(wasm_f32x4_lt(input, zero), wasm_f32x4_splat(gp::NumericLimits<gp::Float32>::quietNaN()), result);
     return selectF32x4(wasm_f32x4_ne(input, input), input, result);
 }
 
@@ -649,7 +647,7 @@ inline constexpr gp::Float64 kLogF64S2 = -7.69691943550460008604e2;
 
 [[nodiscard]] inline v128_t GP_SIMD_CALL logF64x2(const v128_t input) noexcept
 {
-    const v128_t isDenormal = wasm_f64x2_lt(input, wasm_f64x2_splat((std::numeric_limits<gp::Float64>::min)()));
+    const v128_t isDenormal = wasm_f64x2_lt(input, wasm_f64x2_splat((gp::NumericLimits<gp::Float64>::min)()));
     const v128_t x = selectF64x2(isDenormal, wasm_f64x2_mul(input, wasm_f64x2_splat(kLogF64DenormalScale)), input);
     const v128_t exponentOffset = wasm_v128_and(isDenormal, wasm_f64x2_splat(54.0));
 
@@ -683,15 +681,13 @@ inline constexpr gp::Float64 kLogF64S2 = -7.69691943550460008604e2;
     result = wasm_f64x2_add(result, s);
     result = wasm_f64x2_add(result, wasm_f64x2_mul(exponent, wasm_f64x2_splat(kLogF64Ln2Hi)));
 
-    const v128_t infinity = wasm_f64x2_splat(std::numeric_limits<gp::Float64>::infinity());
+    const v128_t infinity = wasm_f64x2_splat(gp::NumericLimits<gp::Float64>::infinity());
     const v128_t zero = wasm_f64x2_splat(0.0);
     result = selectF64x2(wasm_f64x2_eq(input, infinity), infinity, result);
-    result = selectF64x2(
-        wasm_f64x2_eq(input, zero), wasm_f64x2_splat(-std::numeric_limits<gp::Float64>::infinity()), result
-    );
-    result = selectF64x2(
-        wasm_f64x2_lt(input, zero), wasm_f64x2_splat(std::numeric_limits<gp::Float64>::quiet_NaN()), result
-    );
+    result =
+        selectF64x2(wasm_f64x2_eq(input, zero), wasm_f64x2_splat(-gp::NumericLimits<gp::Float64>::infinity()), result);
+    result =
+        selectF64x2(wasm_f64x2_lt(input, zero), wasm_f64x2_splat(gp::NumericLimits<gp::Float64>::quietNaN()), result);
     return selectF64x2(wasm_f64x2_ne(input, input), input, result);
 }
 
@@ -729,7 +725,7 @@ inline constexpr gp::Float64 kLogF64S2 = -7.69691943550460008604e2;
 
 [[nodiscard]] inline float32x4_t GP_SIMD_CALL logF32x4(const float32x4_t input) noexcept
 {
-    const uint32x4_t isDenormal = vcltq_f32(input, vdupq_n_f32((std::numeric_limits<gp::Float32>::min)()));
+    const uint32x4_t isDenormal = vcltq_f32(input, vdupq_n_f32((gp::NumericLimits<gp::Float32>::min)()));
     const float32x4_t x = vbslq_f32(isDenormal, vmulq_n_f32(input, kLogF32DenormalScale), input);
     const float32x4_t exponentOffset =
         vreinterpretq_f32_u32(vandq_u32(isDenormal, vreinterpretq_u32_f32(vdupq_n_f32(23.0f))));
@@ -765,11 +761,11 @@ inline constexpr gp::Float64 kLogF64S2 = -7.69691943550460008604e2;
     result = vaddq_f32(result, m);
     result = mulAddF32x4(exponent, vdupq_n_f32(kF32Ln2Hi), result);
 
-    const float32x4_t infinity = vdupq_n_f32(std::numeric_limits<gp::Float32>::infinity());
+    const float32x4_t infinity = vdupq_n_f32(gp::NumericLimits<gp::Float32>::infinity());
     const float32x4_t zero = vdupq_n_f32(0.0f);
     result = vbslq_f32(vceqq_f32(input, infinity), infinity, result);
-    result = vbslq_f32(vceqq_f32(input, zero), vdupq_n_f32(-std::numeric_limits<gp::Float32>::infinity()), result);
-    result = vbslq_f32(vcltq_f32(input, zero), vdupq_n_f32(std::numeric_limits<gp::Float32>::quiet_NaN()), result);
+    result = vbslq_f32(vceqq_f32(input, zero), vdupq_n_f32(-gp::NumericLimits<gp::Float32>::infinity()), result);
+    result = vbslq_f32(vcltq_f32(input, zero), vdupq_n_f32(gp::NumericLimits<gp::Float32>::quietNaN()), result);
     return vbslq_f32(vceqq_f32(input, input), result, input);
 }
 
@@ -812,7 +808,7 @@ inline constexpr gp::Float64 kLogF64S2 = -7.69691943550460008604e2;
 
 [[nodiscard]] inline float64x2_t GP_SIMD_CALL logF64x2(const float64x2_t input) noexcept
 {
-    const uint64x2_t isDenormal = vcltq_f64(input, vdupq_n_f64((std::numeric_limits<gp::Float64>::min)()));
+    const uint64x2_t isDenormal = vcltq_f64(input, vdupq_n_f64((gp::NumericLimits<gp::Float64>::min)()));
     const float64x2_t x = selectF64x2(isDenormal, vmulq_n_f64(input, kLogF64DenormalScale), input);
     const float64x2_t exponentOffset =
         vreinterpretq_f64_u64(vandq_u64(isDenormal, vreinterpretq_u64_f64(vdupq_n_f64(54.0))));
@@ -850,11 +846,11 @@ inline constexpr gp::Float64 kLogF64S2 = -7.69691943550460008604e2;
     result = vaddq_f64(result, s);
     result = vfmaq_f64(result, exponent, vdupq_n_f64(kLogF64Ln2Hi));
 
-    const float64x2_t infinity = vdupq_n_f64(std::numeric_limits<gp::Float64>::infinity());
+    const float64x2_t infinity = vdupq_n_f64(gp::NumericLimits<gp::Float64>::infinity());
     const float64x2_t zero = vdupq_n_f64(0.0);
     result = selectF64x2(vceqq_f64(input, infinity), infinity, result);
-    result = selectF64x2(vceqq_f64(input, zero), vdupq_n_f64(-std::numeric_limits<gp::Float64>::infinity()), result);
-    result = selectF64x2(vcltq_f64(input, zero), vdupq_n_f64(std::numeric_limits<gp::Float64>::quiet_NaN()), result);
+    result = selectF64x2(vceqq_f64(input, zero), vdupq_n_f64(-gp::NumericLimits<gp::Float64>::infinity()), result);
+    result = selectF64x2(vcltq_f64(input, zero), vdupq_n_f64(gp::NumericLimits<gp::Float64>::quietNaN()), result);
     return selectF64x2(vceqq_f64(input, input), result, input);
 }
 
