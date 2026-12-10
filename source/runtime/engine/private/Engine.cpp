@@ -3,8 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "Engine.hpp"
-#include "RDGBuilder.hpp"
-#include "RDGHost.hpp"
+#include "builder/RDGBuilder.hpp"
+#include "execution/RDGHost.hpp"
 #include "RenderFrameInputs.hpp"
 
 namespace gp::engine

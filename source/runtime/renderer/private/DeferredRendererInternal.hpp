@@ -4,21 +4,21 @@
 
 #pragma once
 
+#include "builder/RDGBlackboard.hpp"
+#include "builder/RDGPassBuilder.hpp"
+#include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
 #include "DeferredRenderer.hpp"
 #include "pipeline/SamplerState.hpp"
-#include "RDGBlackboard.hpp"
-#include "RDGHandle.hpp"
-#include "RDGPassBuilder.hpp"
 #include "RenderFrameInputs.hpp"
 #include "resources/BufferCreateDesc.hpp"   // IWYU pragma: keep
-#include "resources/RuntimePSOCache.hpp"
-#include "resources/RuntimeShaderRegistry.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "RHIPixelFormat.hpp"
 #include "scene/GpuLight.hpp"
 #include "scene/GpuScene.hpp"
 #include "SceneTextures.hpp"   // IWYU pragma: keep
+#include "shaders/RuntimePSOCache.hpp"
+#include "shaders/RuntimeShaderRegistry.hpp"
 #include "views/ViewDesc.hpp"
 
 /// @file DeferredRendererInternal.hpp

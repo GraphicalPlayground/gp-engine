@@ -550,6 +550,11 @@ and single-source-of-truth CPU/GPU geometry and texture layouts.
   > (`RenderCoreLayouts.hlsli`), mandating split Structure-of-Arrays (SoA) vertex streams with
   > programmable vertex pulling, 8-byte octahedral `SNorm16` tangent frames, `UNorm16` scale-biased
   > UVs, 48-byte `PackedTransform3x4` matrices, and 64-vertex / 124-triangle meshlets.
+- [**ADR-0068**: Domain Folder Hierarchy for Rendering Modules](./ADR-0068.md)
+  > Rendering modules (`rdg`, `rendercore`, `renderer`, engine shaders) organise `public/`, `private/` and `tests/`
+  > into the same mirrored domain folders, modelled on `rhi/base`: module-wide headers at the root, one concern per
+  > file, no grab-bag folders, at most 25 files per folder and 3 levels deep, so that a file's path alone tells a
+  > reader where its declaration, implementation and tests live.
 
 ### Asset Pipeline & Offline Cooking
 

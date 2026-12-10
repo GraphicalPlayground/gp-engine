@@ -5,6 +5,7 @@
 #pragma once
 
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
+#include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"                // IWYU pragma: keep
 #include "DeferredRenderer.hpp"
 #include "FileSystemIncludeResolver.hpp"
@@ -13,7 +14,6 @@
 #include "hotreload/ShaderHotReloadManager.hpp"
 #include "modules/ModuleForward.hpp"
 #include "RDGForward.hpp"
-#include "RDGHandle.hpp"
 #include "ShaderCache.hpp"
 #include "ShaderCompilerManager.hpp"
 #include "ShaderDependencyGraph.hpp"

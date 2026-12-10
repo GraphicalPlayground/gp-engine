@@ -7,6 +7,7 @@
 #include "ClusterCulling.hpp"                // IWYU pragma: keep
 #include "ClusterDagTraversal.hpp"           // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
+#include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
 #include "HzbPyramid.hpp"
@@ -17,7 +18,6 @@
 #include "pipeline/RasterizerState.hpp"        // IWYU pragma: keep
 #include "pipeline/SamplerState.hpp"           // IWYU pragma: keep
 #include "RDGForward.hpp"
-#include "RDGHandle.hpp"
 #include "Renderer.hpp"
 #include "resources/Buffer.hpp"   // IWYU pragma: keep
 #include "resources/TextureEnums.hpp"

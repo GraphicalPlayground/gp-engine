@@ -6,16 +6,16 @@
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
 #include "EditorLog.hpp"
+#include "execution/RDGHost.hpp"
 #include "modules/ModuleManager.hpp"
 #include "platforms/base/system/FileSystem.hpp"
 #include "platforms/base/system/Paths.hpp"
-#include "RDGHost.hpp"
 #include "reflection/ShaderReflectionBridge.hpp"
-#include "resources/RuntimeShaderRegistry.hpp"
 #include "ShaderCEnums.hpp"
 #include "ShaderCModuleDiscovery.hpp"
 #include "ShaderCompileDesc.hpp"
 #include "ShaderFormatRegistry.hpp"
+#include "shaders/RuntimeShaderRegistry.hpp"
 
 namespace gp::editor
 {

@@ -3,8 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "ui/RenderGraphPanel.hpp"
+#include "debug/RDGGraphSnapshot.hpp"
 #include "imgui.h"
-#include "RDGGraphSnapshot.hpp"
 #include <cstdio>
 
 namespace gp::editor

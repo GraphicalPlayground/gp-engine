@@ -8,13 +8,13 @@
 /// @details Owns two cross-frame histories (TAA color, adapted exposure): each frame extracts the new one from the
 ///          graph and re-imports the previous one, rotated here before any pass reads it.
 
+#include "builder/RDGBuilder.hpp"
 #include "commands/CommandList.hpp"
 #include "DeferredRendererInternal.hpp"
+#include "execution/RDGHost.hpp"
 #include "maths/vector/Vector4.hpp"
-#include "RDGBuilder.hpp"
-#include "RDGHost.hpp"
-#include "RDGResourcePool.hpp"
-#include "RDGResourceResolver.hpp"
+#include "resources/RDGResourcePool.hpp"
+#include "resources/RDGResourceResolver.hpp"
 #include "shaders/ComputeShader.hpp"
 #include "shaders/ShaderParameters.hpp"
 #include <cstring>

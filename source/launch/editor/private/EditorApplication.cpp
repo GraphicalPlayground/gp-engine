@@ -3,6 +3,9 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "EditorApplication.hpp"
+#include "builder/RDGBlackboard.hpp"
+#include "builder/RDGBuilder.hpp"
+#include "builder/RDGPassBuilder.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
 #include "console/IConsoleManager.hpp"
@@ -12,6 +15,7 @@
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
 #include "EditorLog.hpp"
+#include "execution/RDGHost.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "maths/base/Constants.hpp"
 #include "maths/simd/quat/QuatF.hpp"
@@ -19,10 +23,6 @@
 #include "modules/ModuleManager.hpp"
 #include "profiling/Profiler.hpp"
 #include "profiling/ProfilingControl.hpp"
-#include "RDGBlackboard.hpp"
-#include "RDGBuilder.hpp"
-#include "RDGHost.hpp"
-#include "RDGPassBuilder.hpp"
 #include "sandbox/SandboxDemos.hpp"
 #include "scene/components/CameraComponent.hpp"
 #include "scene/components/LightComponents.hpp"

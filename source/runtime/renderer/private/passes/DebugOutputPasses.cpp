@@ -10,15 +10,15 @@
 ///          `SceneViewOutput::colorTarget`, else the backbuffer, else (headless) a transient `SceneColorLDR` kept alive
 ///          with `NeverCull`. It completes `SceneTextures::sceneColor` for callbacks registered after the renderer.
 
+#include "builder/RDGBuilder.hpp"
 #include "commands/CommandList.hpp"
 #include "core/ClearValueBinding.hpp"
 #include "DeferredRendererInternal.hpp"
-#include "RDGBuilder.hpp"
-#include "RDGHost.hpp"
-#include "RDGResourcePool.hpp"
-#include "RDGResourceResolver.hpp"
+#include "execution/RDGHost.hpp"
 #include "resources/GeometryPagePool.hpp"
 #include "resources/GeometryPool.hpp"
+#include "resources/RDGResourcePool.hpp"
+#include "resources/RDGResourceResolver.hpp"
 #include "scene/GpuScene.hpp"
 #include "scene/RenderScene.hpp"
 #include "shaders/PixelShader.hpp"

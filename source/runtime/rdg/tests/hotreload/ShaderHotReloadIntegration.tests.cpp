@@ -7,9 +7,9 @@
 #include "core/ResourceDeletionQueue.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIModuleDiscovery.hpp"
+#include "execution/RDGHost.hpp"
 #include "hotreload/IShaderReloadBridge.hpp"
 #include "modules/ModuleManager.hpp"
-#include "RDGHost.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::rdg::tests

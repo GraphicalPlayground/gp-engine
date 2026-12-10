@@ -2,10 +2,10 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "builder/RDGBuilder.hpp"
 #include "DeferredRenderer.hpp"
+#include "execution/RDGHost.hpp"
 #include "hotreload/RDGPassRegistry.hpp"
-#include "RDGBuilder.hpp"
-#include "RDGHost.hpp"
 #include "RendererTestRHI.hpp"
 #include <gtest/gtest.h>
 
