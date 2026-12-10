@@ -5,11 +5,11 @@
 #include "sync/Transition.hpp"
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "memory/MemoryBase.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "sync/SyncEnums.hpp"
 #include "sync/TransitionDesc.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
-#include <thread>
 #include <type_traits>
 
 namespace gp::rhi::sync::tests
@@ -210,12 +210,12 @@ TEST_F(TransitionTestFixture, ConcurrentSplitBeginAndEndRetireEveryTransitionOnc
 
     gp::thread::Atomic<bool> startLatch{ false };
 
-    std::thread graphicsThread(
+    gp::platform::ScopedThread graphicsThread(
         [&transitions, &startLatch]() -> void
     {
         while (!startLatch.load(gp::memory::MemoryOrder::Acquire))
         {
-            std::this_thread::yield();
+            gp::platform::Thread::yieldExecution();
         }
         for (gp::UInt32 i = 0u; i < kTransitionCount; ++i)
         {
@@ -225,12 +225,12 @@ TEST_F(TransitionTestFixture, ConcurrentSplitBeginAndEndRetireEveryTransitionOnc
     }
     );
 
-    std::thread asyncComputeThread(
+    gp::platform::ScopedThread asyncComputeThread(
         [&transitions, &startLatch]() -> void
     {
         while (!startLatch.load(gp::memory::MemoryOrder::Acquire))
         {
-            std::this_thread::yield();
+            gp::platform::Thread::yieldExecution();
         }
         for (gp::UInt32 i = 0u; i < kTransitionCount; ++i)
         {

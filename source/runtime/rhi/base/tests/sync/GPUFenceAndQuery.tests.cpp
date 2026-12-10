@@ -12,13 +12,13 @@
 #include "memory/MemoryOrder.hpp"
 #include "memory/pointers/PointerConcepts.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "sync/GPUFence.hpp"
 #include "sync/RenderQuery.hpp"
 #include "sync/RenderQueryPool.hpp"
 #include "sync/SyncForward.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
-#include <thread>
 #include <type_traits>
 #include <utility>
 
@@ -320,16 +320,17 @@ TEST_F(GPUFenceAndQueryTestFixture, GPUFencePendingWriteCounterMultiThreaded)
 
     // Phase 1: concurrent increments across all threads.
     {
-        std::thread workers[kThreadCount];
+        gp::platform::ScopedThread workers[kThreadCount];
         for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
         {
-            workers[t] = std::thread(
-                [&fence, &readyCount, &startFlag]() -> void
+            EXPECT_TRUE(
+                workers[t].start(
+                    [&fence, &readyCount, &startFlag]() -> void
             {
                 readyCount.fetchAdd(1u, gp::memory::MemoryOrder::Release);
                 while (!startFlag.load(gp::memory::MemoryOrder::Acquire))
                 {
-                    std::this_thread::yield();
+                    gp::platform::Thread::yieldExecution();
                 }
 
                 for (gp::Int32 i = 0; i < kIterationsPerThread; ++i)
@@ -337,12 +338,13 @@ TEST_F(GPUFenceAndQueryTestFixture, GPUFencePendingWriteCounterMultiThreaded)
                     fence->incrementPendingWriteCommands();
                 }
             }
+                )
             );
         }
 
         while (readyCount.load(gp::memory::MemoryOrder::Acquire) < kThreadCount)
         {
-            std::this_thread::yield();
+            gp::platform::Thread::yieldExecution();
         }
         startFlag.store(true, gp::memory::MemoryOrder::Release);
 
@@ -360,16 +362,17 @@ TEST_F(GPUFenceAndQueryTestFixture, GPUFencePendingWriteCounterMultiThreaded)
     readyCount.store(0u, gp::memory::MemoryOrder::SeqCst);
     startFlag.store(false, gp::memory::MemoryOrder::SeqCst);
     {
-        std::thread workers[kThreadCount];
+        gp::platform::ScopedThread workers[kThreadCount];
         for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
         {
-            workers[t] = std::thread(
-                [&fence, &readyCount, &startFlag]() -> void
+            EXPECT_TRUE(
+                workers[t].start(
+                    [&fence, &readyCount, &startFlag]() -> void
             {
                 readyCount.fetchAdd(1u, gp::memory::MemoryOrder::Release);
                 while (!startFlag.load(gp::memory::MemoryOrder::Acquire))
                 {
-                    std::this_thread::yield();
+                    gp::platform::Thread::yieldExecution();
                 }
 
                 for (gp::Int32 i = 0; i < kIterationsPerThread; ++i)
@@ -377,12 +380,13 @@ TEST_F(GPUFenceAndQueryTestFixture, GPUFencePendingWriteCounterMultiThreaded)
                     fence->decrementPendingWriteCommands();
                 }
             }
+                )
             );
         }
 
         while (readyCount.load(gp::memory::MemoryOrder::Acquire) < kThreadCount)
         {
-            std::this_thread::yield();
+            gp::platform::Thread::yieldExecution();
         }
         startFlag.store(true, gp::memory::MemoryOrder::Release);
 

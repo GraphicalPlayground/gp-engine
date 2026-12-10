@@ -6,11 +6,11 @@
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "core/Resource.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include "threading/roles/ScopedThreadRole.hpp"
 #include "threading/roles/ThreadRoleEnums.hpp"
 #include <gtest/gtest.h>
-#include <thread>
 
 namespace gp::rhi::resource::tests
 {
@@ -267,16 +267,17 @@ TEST_F(ResourceDeletionQueueTestFixture, ConcurrencyStressMultiProducerDeferredD
     Resource::startTrackingAllResources();
 #endif
 
-    std::thread producers[kProducerThreads];
+    gp::platform::ScopedThread producers[kProducerThreads];
 
     for (gp::UInt32 threadIndex = 0u; threadIndex < kProducerThreads; ++threadIndex)
     {
-        producers[threadIndex] = std::thread(
-            [threadIndex, &startLatch, &finishedProducers]() -> void
+        EXPECT_TRUE(
+            producers[threadIndex].start(
+                [threadIndex, &startLatch, &finishedProducers]() -> void
         {
             while (!startLatch.load(gp::memory::MemoryOrder::Acquire))
             {
-                std::this_thread::yield();
+                gp::platform::Thread::yieldExecution();
             }
 
             for (gp::UInt32 i = 0u; i < kResourcesPerThread; ++i)
@@ -298,15 +299,16 @@ TEST_F(ResourceDeletionQueueTestFixture, ConcurrencyStressMultiProducerDeferredD
 
             finishedProducers.fetchAdd(1u, gp::memory::MemoryOrder::Release);
         }
+            )
         );
     }
 
-    std::thread consumer(
+    gp::platform::ScopedThread consumer(
         [&startLatch, &finishedProducers]() -> void
     {
         while (!startLatch.load(gp::memory::MemoryOrder::Acquire))
         {
-            std::this_thread::yield();
+            gp::platform::Thread::yieldExecution();
         }
 
         gp::Vector<Resource*> batch{};
@@ -320,7 +322,7 @@ TEST_F(ResourceDeletionQueueTestFixture, ConcurrencyStressMultiProducerDeferredD
             }
             else
             {
-                std::this_thread::yield();
+                gp::platform::Thread::yieldExecution();
             }
         }
 

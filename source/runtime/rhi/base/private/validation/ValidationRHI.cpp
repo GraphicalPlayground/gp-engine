@@ -8,6 +8,7 @@
 #include "core/RHIStrings.hpp"
 #include "CoreMinimal.hpp"
 #include "device/RHIGlobals.hpp"
+#include "logging/LogFormatter.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "memory/GlobalMemory.hpp"
 #include "pipeline/PipelineEnums.hpp"
@@ -17,7 +18,6 @@
 #include "validation/ValidationResource.hpp"
 #include "validation/ValidationTypes.hpp"
 #include "views/UnorderedAccessView.hpp"
-#include <cstdio>
 #include <new>   // IWYU pragma: keep
 #include <utility>
 
@@ -1005,15 +1005,14 @@ void ValidationRHI::createTransition(
             if (sync::isInvalidAccess(info.accessAfter))
             {
                 char msg[256]{};
-                const int len = std::snprintf(
+                const gp::USize len = gp::log::formatTo(
                     msg,
-                    sizeof(msg),
-                    "TransitionInfo::accessAfter (%s) combines mutually incompatible read/write states.",
+                    "TransitionInfo::accessAfter ({}) combines mutually incompatible read/write states.",
                     getRHIAccessName(info.accessAfter).cString()
                 );
-                if (len > 0)
+                if (len > 0u)
                 {
-                    validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                    validation::reportValidationFailure(gp::StringView(msg, len));
                 }
                 continue;
             }
@@ -1407,17 +1406,16 @@ void ValidationRHI::validateThreadGroupCount(
     if (threadGroupCountX == 0u || threadGroupCountY == 0u || threadGroupCountZ == 0u)
     {
         char msg[256]{};
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Dispatch thread group count (%u, %u, %u) has a zero dimension; all dimensions must be >= 1.",
+            "Dispatch thread group count ({}, {}, {}) has a zero dimension; all dimensions must be >= 1.",
             threadGroupCountX,
             threadGroupCountY,
             threadGroupCountZ
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            validation::reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
@@ -1429,10 +1427,9 @@ void ValidationRHI::validateThreadGroupCount(
     if (threadGroupCountX > maxPerDim || threadGroupCountY > maxPerDim || threadGroupCountZ > maxPerDim)
     {
         char msg[256]{};
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Dispatch thread group count (%u, %u, %u) exceeds device limits (%u, %u, %u).",
+            "Dispatch thread group count ({}, {}, {}) exceeds device limits ({}, {}, {}).",
             threadGroupCountX,
             threadGroupCountY,
             threadGroupCountZ,
@@ -1440,9 +1437,9 @@ void ValidationRHI::validateThreadGroupCount(
             maxPerDim,
             maxPerDim
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            validation::reportValidationFailure(gp::StringView(msg, len));
         }
     }
 }
@@ -1465,15 +1462,14 @@ void ValidationRHI::validateIndirectArgsBuffer(
     {
         char msg[256]{};
         const gp::String bufName = argumentBuffer->getName().toString();
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Buffer '%s' used as indirect argument buffer without BufferUsageFlags::DrawIndirect.",
+            "Buffer '{}' used as indirect argument buffer without BufferUsageFlags::DrawIndirect.",
             bufName.cString()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            validation::reportValidationFailure(gp::StringView(msg, len));
         }
     }
 
@@ -1487,18 +1483,17 @@ void ValidationRHI::validateIndirectArgsBuffer(
     {
         char msg[256]{};
         const gp::String bufName = argumentBuffer->getName().toString();
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Indirect argument range [offset=%u, size=%u] exceeds Buffer '%s' size (%u).",
+            "Indirect argument range [offset={}, size={}] exceeds Buffer '{}' size ({}).",
             argumentOffset,
             argumentSizeInBytes,
             bufName.cString(),
             argumentBuffer->getSize()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            validation::reportValidationFailure(gp::StringView(msg, len));
         }
     }
 }

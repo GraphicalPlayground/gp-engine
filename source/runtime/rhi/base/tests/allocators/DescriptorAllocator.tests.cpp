@@ -4,10 +4,11 @@
 
 #include "allocators/DescriptorAllocator.hpp"
 #include "containers/arrays/Array.hpp"
+#include "containers/arrays/Vector.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::rhi::allocator::tests
 {
@@ -313,15 +314,16 @@ TEST(DescriptorAllocatorTest, MultiThreadedConcurrentAllocateAndFree)
 
     DescriptorAllocator allocator(kThreadCount * kSlotsPerThread, statPtrs);
 
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
     {
-        workers.emplace_back(
-            [&allocator]() -> void
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>(
+                [&allocator]() -> void
         {
-            std::vector<view::DescriptorHandle> localHandles;
+            gp::Vector<view::DescriptorHandle> localHandles;
             localHandles.reserve(kSlotsPerThread);
 
             for (gp::UInt32 iter = 0u; iter < kIterations; ++iter)
@@ -331,7 +333,7 @@ TEST(DescriptorAllocatorTest, MultiThreadedConcurrentAllocateAndFree)
                 {
                     const view::DescriptorHandle handle = allocator.allocate(view::DescriptorType::BufferSRV);
                     ASSERT_TRUE(handle.isValid());
-                    localHandles.push_back(handle);
+                    localHandles.pushBack(handle);
                 }
 
                 for (const view::DescriptorHandle handle: localHandles)
@@ -340,12 +342,13 @@ TEST(DescriptorAllocatorTest, MultiThreadedConcurrentAllocateAndFree)
                 }
             }
         }
+            )
         );
     }
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     EXPECT_EQ(statCounter.load(gp::MemoryOrder::Acquire), 0);

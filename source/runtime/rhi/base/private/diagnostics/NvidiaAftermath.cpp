@@ -4,12 +4,12 @@
 
 #include "diagnostics/NvidiaAftermath.hpp"
 #include "containers/arrays/Vector.hpp"
+#include "containers/strings/CharTraits.hpp"
 #include "CoreMinimal.hpp"
 #include "hashing/Fnv1a.hpp"
 #include "RHIDefinitions.hpp"
 #include "threading/sync/Mutex.hpp"
 #include "threading/sync/UniqueLock.hpp"
-#include <cstring>
 #include <utility>
 
 namespace gp::rhi::diagnostics::nvidia
@@ -46,7 +46,7 @@ Marker::Marker(const BreadcrumbNode* const node) noexcept
         if (str != nullptr && str[0] != '\0')
         {
             m_resolvedText = str;
-            m_sizeInBytes = static_cast<gp::UInt32>(std::strlen(str) + 1u);
+            m_sizeInBytes = static_cast<gp::UInt32>(gp::CharTraits<char>::length(str) + 1u);
             m_nodeId = node->id;
             return;
         }

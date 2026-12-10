@@ -4,8 +4,9 @@
 
 #include "validation/ValidationContext.hpp"
 #include "commands/CommandEnums.hpp"
-#include "core/RHIStrings.hpp"         // IWYU pragma: keep
+#include "core/RHIStrings.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "logging/LogFormatter.hpp"
 #include "maths/base/Arithmetic.hpp"   // IWYU pragma: keep
 #include "pipeline/ComputePipelineState.hpp"
 #include "pipeline/GraphicsPipelineState.hpp"
@@ -23,7 +24,6 @@
 #include "validation/ValidationUtils.hpp"
 #include "views/ShaderResourceView.hpp"
 #include "views/UnorderedAccessView.hpp"
-#include <cstdio>
 
 namespace gp::rhi
 {
@@ -148,15 +148,14 @@ void validateShaderParametersCommon(
                 {
                     char msg[256]{};
                     const gp::String texName = tex->getName().toString();
-                    const int len = std::snprintf(
+                    const gp::USize len = gp::log::formatTo(
                         msg,
-                        sizeof(msg),
-                        "Texture '%s' bound as shader texture without TextureCreateFlags::ShaderResource.",
+                        "Texture '{}' bound as shader texture without TextureCreateFlags::ShaderResource.",
                         texName.cString()
                     );
-                    if (len > 0)
+                    if (len > 0u)
                     {
-                        validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                        validation::reportValidationFailure(gp::StringView(msg, len));
                     }
                 }
 #if GP_ENABLE_RHI_VALIDATION
@@ -185,19 +184,17 @@ void validateShaderParametersCommon(
                         if (check.bindPoint == entry.index && check.stride != 0u && check.stride != viewId.stride)
                         {
                             char msg[256]{};
-                            const int len = std::snprintf(
+                            const gp::USize len = gp::log::formatTo(
                                 msg,
-                                sizeof(msg),
-                                "Shader '%.*s' slot %u expects buffer SRV stride %u, but bound SRV has stride %u.",
-                                static_cast<int>(targetShader->getShaderName().size()),
-                                targetShader->getShaderName().data(),
+                                "Shader '{}' slot {} expects buffer SRV stride {}, but bound SRV has stride {}.",
+                                targetShader->getShaderName(),
                                 static_cast<gp::UInt32>(entry.index),
                                 static_cast<gp::UInt32>(check.stride),
                                 viewId.stride
                             );
-                            if (len > 0)
+                            if (len > 0u)
                             {
-                                validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                                validation::reportValidationFailure(gp::StringView(msg, len));
                             }
                         }
                     }
@@ -251,21 +248,18 @@ void validateShaderParametersCommon(
                     {
                         char msg[384]{};
                         const gp::StringView ubName = ub->getLayout().getDebugName();
-                        const int len = std::snprintf(
+                        const gp::USize len = gp::log::formatTo(
                             msg,
-                            sizeof(msg),
-                            "Shader '%.*s' UB slot %u layout hash mismatch: expected 0x%08X, got 0x%08X ('%.*s').",
-                            static_cast<int>(targetShader->getShaderName().size()),
-                            targetShader->getShaderName().data(),
+                            "Shader '{}' UB slot {} layout hash mismatch: expected 0x{:08X}, got 0x{:08X} ('{}').",
+                            targetShader->getShaderName(),
                             static_cast<gp::UInt32>(entry.index),
                             expectedHash,
                             actualHash,
-                            static_cast<int>(ubName.size()),
-                            ubName.data()
+                            ubName
                         );
-                        if (len > 0)
+                        if (len > 0u)
                         {
-                            validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                            validation::reportValidationFailure(gp::StringView(msg, len));
                         }
                     }
                 }
@@ -278,19 +272,17 @@ void validateShaderParametersCommon(
                         {
                             char msg[256]{};
                             const gp::StringView ubName = ub->getLayout().getDebugName();
-                            const int len = std::snprintf(
+                            const gp::USize len = gp::log::formatTo(
                                 msg,
-                                sizeof(msg),
-                                "UniformBuffer '%.*s' size (%u) is smaller than shader slot %u requirement (%u).",
-                                static_cast<int>(ubName.size()),
-                                ubName.data(),
+                                "UniformBuffer '{}' size ({}) is smaller than shader slot {} requirement ({}).",
+                                ubName,
                                 ub->getSize(),
                                 static_cast<gp::UInt32>(entry.index),
                                 szCheck.size
                             );
-                            if (len > 0)
+                            if (len > 0u)
                             {
-                                validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                                validation::reportValidationFailure(gp::StringView(msg, len));
                             }
                         }
                     }
@@ -1299,15 +1291,12 @@ void ValidationContext::setStreamSource(
         {
             char msg[256]{};
             const gp::String vbName = vertexBuffer->getName().toString();
-            const int len = std::snprintf(
-                msg,
-                sizeof(msg),
-                "Buffer '%s' bound via setStreamSource without BufferUsageFlags::VertexBuffer.",
-                vbName.cString()
+            const gp::USize len = gp::log::formatTo(
+                msg, "Buffer '{}' bound via setStreamSource without BufferUsageFlags::VertexBuffer.", vbName.cString()
             );
-            if (len > 0)
+            if (len > 0u)
             {
-                validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                validation::reportValidationFailure(gp::StringView(msg, len));
             }
         }
         if (offset >= vertexBuffer->getSize() && vertexBuffer->getSize() > 0u)
@@ -1764,16 +1753,12 @@ void ValidationContext::beginRenderPass(const command::RenderPassInfo& inInfo, c
         {
             char msg[256]{};
             const gp::String rtName = rt->getName().toString();
-            const int len = std::snprintf(
-                msg,
-                sizeof(msg),
-                "Render target '%s' at slot %u lacks TextureCreateFlags::RenderTargetable.",
-                rtName.cString(),
-                i
+            const gp::USize len = gp::log::formatTo(
+                msg, "Render target '{}' at slot {} lacks TextureCreateFlags::RenderTargetable.", rtName.cString(), i
             );
-            if (len > 0)
+            if (len > 0u)
             {
-                validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                validation::reportValidationFailure(gp::StringView(msg, len));
             }
         }
 
@@ -1829,15 +1814,12 @@ void ValidationContext::beginRenderPass(const command::RenderPassInfo& inInfo, c
         {
             char msg[256]{};
             const gp::String dsName = ds->getName().toString();
-            const int len = std::snprintf(
-                msg,
-                sizeof(msg),
-                "Depth-stencil target '%s' lacks TextureCreateFlags::DepthStencilTargetable.",
-                dsName.cString()
+            const gp::USize len = gp::log::formatTo(
+                msg, "Depth-stencil target '{}' lacks TextureCreateFlags::DepthStencilTargetable.", dsName.cString()
             );
-            if (len > 0)
+            if (len > 0u)
             {
-                validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                validation::reportValidationFailure(gp::StringView(msg, len));
             }
         }
 
