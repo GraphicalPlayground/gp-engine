@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "geometry/VertexPacking.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "maths/base/Constants.hpp"
 #include <cmath>
 #include <gtest/gtest.h>
@@ -20,9 +21,9 @@ constexpr Float64 kMaxTangentErrorDegrees = 0.02;   // Same bound plus the stole
 /// @brief Returns the `index`-th point of an evenly distributed Fibonacci lattice on the unit sphere.
 math::Vector3<Float32> fibonacciSpherePoint(const UInt32 index, const UInt32 count)
 {
-    const Float64 goldenAngle = math::Constants<Float64>::pi * (3.0 - std::sqrt(5.0));
+    const Float64 goldenAngle = math::Constants<Float64>::pi * (3.0 - gp::math::sqrt(5.0));
     const Float64 z = 1.0 - (2.0 * static_cast<Float64>(index) + 1.0) / static_cast<Float64>(count);
-    const Float64 radius = std::sqrt(1.0 - z * z);
+    const Float64 radius = gp::math::sqrt(1.0 - z * z);
     const Float64 phi = goldenAngle * static_cast<Float64>(index);
     return math::Vector3<Float32>{ static_cast<Float32>(radius * std::cos(phi)),
                                    static_cast<Float32>(radius * std::sin(phi)),
@@ -40,8 +41,8 @@ Float64 angleDegrees(const math::Vector3<Float32>& lhs, const math::Vector3<Floa
 /// @brief Builds a unit tangent orthogonal to `normal`.
 math::Vector3<Float32> orthogonalTangent(const math::Vector3<Float32>& normal)
 {
-    const math::Vector3<Float32> helper = std::fabs(normal.z) < 0.9f ? math::Vector3<Float32>{ 0.0f, 0.0f, 1.0f }
-                                                                     : math::Vector3<Float32>{ 1.0f, 0.0f, 0.0f };
+    const math::Vector3<Float32> helper = gp::math::abs(normal.z) < 0.9f ? math::Vector3<Float32>{ 0.0f, 0.0f, 1.0f }
+                                                                         : math::Vector3<Float32>{ 1.0f, 0.0f, 0.0f };
     const math::Vector3<Float32> tangent = helper.cross(normal);
     return tangent / tangent.length();
 }
