@@ -11,7 +11,8 @@
 
 #include "/Engine/Shaders/private/lighting/restir/RestirCommon.hlsli"
 
-[[vk::binding(0, 0)]] ConstantBuffer<RestirParams> gParams : register(b0);
+// Loose global struct: packed into `$Globals` (binding 0), the engine's parameter convention.
+RestirParams gParams;
 [[vk::binding(1, 0)]] StructuredBuffer<RestirSurface> gCurrSurfaces : register(t0);
 [[vk::binding(2, 0)]] StructuredBuffer<RestirSurface> gPrevSurfaces : register(t1);
 [[vk::binding(3, 0)]] StructuredBuffer<SceneInstanceData> gInstanceData : register(t2);

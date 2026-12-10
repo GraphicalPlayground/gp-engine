@@ -4,10 +4,10 @@
 
 #include "lighting/LightTree.hpp"
 #include "../support/RendererTestRHI.hpp"
+#include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "CoreMinimal.hpp"
 #include "device/DynamicRHI.hpp"
-#include "LightTreeTestShaders.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/BufferCreateDesc.hpp"
@@ -228,10 +228,19 @@ TEST(LightTreeTest, GpuCdfBuildAndUnbiasedImportanceSamplingOnVulkan)
 
     const rhi::shader::ShaderHash hash{};
     const rhi::shader::ComputeShaderRef cdfCS = rhi->createComputeShader(
-        gp::ConstVectorView<UInt8>(kLightTreeBuildCdfCSBlob, sizeof(kLightTreeBuildCdfCSBlob)), hash
+        compileTestShader(
+            "lighting/LightTreeBuildCdf.hlsl",
+            "mainCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        hash
     );
     const rhi::shader::ComputeShaderRef probeCS = rhi->createComputeShader(
-        gp::ConstVectorView<UInt8>(kLightTreeSampleProbeCSBlob, sizeof(kLightTreeSampleProbeCSBlob)), hash
+        compileTestShader(
+            "/Engine/RendererTests/lighting/LightTreeSampleProbe.hlsl", "mainCS", rhi::shader::ShaderFrequency::Compute
+        ),
+        hash
     );
     ASSERT_TRUE(cdfCS.isValid() && probeCS.isValid());
     const rhi::pipeline::ComputePipelineStateRef cdfPSO = rhi->createComputePipelineState(cdfCS.get());

@@ -2,9 +2,8 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-#include "../culling/BuildHzbTestShader.hpp"
-#include "../culling/InstanceCullTestShader.hpp"
 #include "../support/RendererTestRHI.hpp"
+#include "../support/TestShaderCompiler.hpp"
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
@@ -350,10 +349,10 @@ TEST(RDGTwoPassOcclusionVulkanTest, CameraStrafeDisoccludesPass1CulledInstanceWi
 
     const rhi::shader::ShaderHash hash{};
     const rhi::shader::ComputeShaderRef hzbShader = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kBuildHzbVulkanShaderBlob.data(), kBuildHzbVulkanShaderBlob.size()), hash
+        compileTestShader("culling/BuildHZB.hlsl", "mainCS", rhi::shader::ShaderFrequency::Compute), hash
     );
     const rhi::shader::ComputeShaderRef cullShader = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kInstanceCullVulkanShaderBlob.data(), kInstanceCullVulkanShaderBlob.size()), hash
+        compileTestShader("culling/InstanceCull.hlsl", "mainCS", rhi::shader::ShaderFrequency::Compute), hash
     );
     ASSERT_TRUE(hzbShader.isValid() && cullShader.isValid());
 

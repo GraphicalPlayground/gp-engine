@@ -4,7 +4,7 @@
 
 #include "culling/HzbPyramid.hpp"
 #include "../support/RendererTestRHI.hpp"
-#include "BuildHzbTestShader.hpp"
+#include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "core/ResourceEnums.hpp"
 #include "deferred/DeferredRenderer.hpp"   // IWYU pragma: keep
@@ -399,7 +399,7 @@ TEST(HzbPyramidVulkanTest, SinglePassConservativeMinDepthMatchesReferenceAcrossA
 
     const rhi::shader::ShaderHash shaderHash{};
     const rhi::shader::ComputeShaderRef shader = rhi->createComputeShader(
-        gp::ConstVectorView<gp::UInt8>(kBuildHzbVulkanShaderBlob.data(), kBuildHzbVulkanShaderBlob.size()), shaderHash
+        compileTestShader("culling/BuildHZB.hlsl", "mainCS", rhi::shader::ShaderFrequency::Compute), shaderHash
     );
     ASSERT_TRUE(shader.isValid());
 

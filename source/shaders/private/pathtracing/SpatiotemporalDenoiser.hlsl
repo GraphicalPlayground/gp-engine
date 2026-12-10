@@ -54,7 +54,8 @@ struct DenoiserParams
     uint  finalModulate;
 };
 
-[[vk::binding(0, 0)]] ConstantBuffer<DenoiserParams> gParams : register(b0);
+// Loose global struct: packed into `$Globals` (binding 0), the engine's parameter convention.
+DenoiserParams gParams;
 [[vk::binding(1, 0)]] StructuredBuffer<RestirSurface> gCurrSurfaces : register(t0);
 [[vk::binding(2, 0)]] StructuredBuffer<RestirSurface> gPrevSurfaces : register(t1);
 [[vk::binding(3, 0)]] StructuredBuffer<float4> gNoisyRadiance : register(t2);

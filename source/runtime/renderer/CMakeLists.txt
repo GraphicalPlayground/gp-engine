@@ -5,7 +5,8 @@
 include(gp-build-tool)
 
 gpStartModule(renderer)
-  gpEnableTests()
+  # Test-only: the GPU suites compile the shipped HLSL (ADR-0069). The renderer itself never links a compiler.
+  gpEnableTests(DEPENDENCIES shaderc/base)
 
   gpAddDependency(PUBLIC core)
   gpAddDependency(PUBLIC rhi/base)

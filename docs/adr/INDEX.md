@@ -555,6 +555,11 @@ and single-source-of-truth CPU/GPU geometry and texture layouts.
   > into the same mirrored domain folders, modelled on `rhi/base`: module-wide headers at the root, one concern per
   > file, no grab-bag folders, at most 25 files per folder and 3 levels deep, so that a file's path alone tells a
   > reader where its declaration, implementation and tests live.
+- [**ADR-0069**: Test-Only Module Dependencies and Live Shader Compilation in Renderer GPU Tests](./ADR-0069.md)
+  > `gpEnableTests(DEPENDENCIES ...)` links extra modules into a module's test executable only, never into the module
+  > itself; `gp-renderer-tests` uses it to link `shaderc/base` and compiles the shipped `source/shaders` HLSL at test
+  > time through the same `ShaderCompilerManager` path, mounts and flags as the editor, so GPU tests can no longer
+  > drift from the shaders the engine actually runs.
 
 ### Asset Pipeline & Offline Cooking
 
