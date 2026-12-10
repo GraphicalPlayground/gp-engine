@@ -5,7 +5,6 @@
 #include "ManifestWriter.hpp"
 #include "AssetBlobWriter.hpp"
 #include "manifest/AssetManifest.hpp"
-#include <algorithm>
 
 namespace gp::cooker
 {
@@ -37,9 +36,7 @@ gp::Vector<UInt8> ManifestWriter::finish(const asset::AssetId manifestId, const 
     {
         sorted.pushBack(&row);
     }
-    std::sort(
-        sorted.begin(),
-        sorted.end(),
+    sorted.sort(
         [](const Row* const a, const Row* const b) -> bool
     {
         return a->id < b->id;
