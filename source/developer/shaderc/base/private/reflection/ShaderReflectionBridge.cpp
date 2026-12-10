@@ -8,7 +8,6 @@
 #include "reflection/ShaderReflectionData.hpp"
 #include "RHIBase.hpp"
 #include "shaders/Shader.hpp"
-#include <algorithm>
 #include <utility>
 
 namespace gp::shaderc
@@ -165,9 +164,7 @@ bool ShaderReflectionBridge::buildVertexDeclarationElements(
         sortedInputs.pushBack(&input);
     }
 
-    std::stable_sort(
-        sortedInputs.begin(),
-        sortedInputs.end(),
+    sortedInputs.stableSort(
         [](const ReflectedStageVariable* const lhs, const ReflectedStageVariable* const rhs) noexcept -> bool
     {
         return lhs->location < rhs->location;

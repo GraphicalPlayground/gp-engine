@@ -98,9 +98,7 @@ void ShaderParameterMap::buildFromReflection(const ShaderReflectionData& reflect
     }
 
     // Sort by ascending 64-bit name hash for O(log N) cache-friendly binary search at draw time.
-    std::stable_sort(
-        m_entries.begin(),
-        m_entries.end(),
+    m_entries.stableSort(
         [](const ShaderParameterBinding& lhs, const ShaderParameterBinding& rhs) noexcept -> bool
     {
         return lhs.nameHash < rhs.nameHash;
