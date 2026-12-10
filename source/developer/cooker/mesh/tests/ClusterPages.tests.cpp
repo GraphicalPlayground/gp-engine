@@ -240,6 +240,60 @@ TEST(ClusterPagesTest, PacksIcosphereDagWithin128KiBWithSelfContainedRootPageAnd
     EXPECT_GT(nonRootWithParent, 0u);
 }
 
+TEST(ClusterPagesTest, RejectsGroupWhoseClustersAreNotOnAscendingContiguousPages)
+{
+    gp::Vector<rendercore::VertexPosition> positions;
+    gp::Vector<UInt32> indices;
+    makeWeldedIcosphere(4u, positions, indices);
+
+    ClusterDagData dag{};
+    ASSERT_TRUE(buildClusterDag(
+        gp::ConstVectorView<rendercore::VertexPosition>(positions.data(), positions.size()),
+        gp::ConstVectorView<UInt32>(indices.data(), indices.size()),
+        gp::ConstVectorView<UInt32>{},
+        ClusterDagCookSettings{},
+        dag
+    ));
+    ClusterPageCookSettings pageSettings{};
+    pageSettings.maxPageBytes = 8u * 1024u;
+    ClusterPagesData pages{};
+    ASSERT_TRUE(buildClusterPages(
+        dag, gp::ConstVectorView<rendercore::VertexPosition>(positions.data(), positions.size()), pageSettings, pages
+    ));
+    ASSERT_TRUE(validateClusterPages(pages, dag));
+
+    // Swap the second cluster slot of a multi-cluster group with a cluster two or more pages away: the mapping stays
+    // 1-to-1, but the group's pages now jump.
+    const rendercore::ClusterGroup& rootGroup = dag.groups[dag.header.rootGroupIndex];
+    bool swapped = false;
+    for (UInt32 g = 0u; g < static_cast<UInt32>(dag.groups.size()) && !swapped; ++g)
+    {
+        const rendercore::ClusterGroup& group = dag.groups[g];
+        if (g == dag.header.rootGroupIndex || group.clusterCount < 2u)
+        {
+            continue;
+        }
+        const UInt32 victim = group.firstCluster + 1u;
+        const UInt32 page = pages.fixups[victim].pageIndex;
+        for (UInt32 c = 0u; c < pages.header.clusterCount; ++c)
+        {
+            const bool isRootCluster =
+                c >= rootGroup.firstCluster && c < rootGroup.firstCluster + rootGroup.clusterCount;
+            const UInt32 other = pages.fixups[c].pageIndex;
+            if (!isRootCluster && (other > page + 1u || other + 1u < page))
+            {
+                const rendercore::ClusterPageFixupEntry tmp = pages.fixups[victim];
+                pages.fixups[victim] = pages.fixups[c];
+                pages.fixups[c] = tmp;
+                swapped = true;
+                break;
+            }
+        }
+    }
+    ASSERT_TRUE(swapped);
+    EXPECT_FALSE(validateClusterPages(pages, dag));
+}
+
 TEST(ClusterPagesTest, SerializesAndRoundTripsThroughGpmsClusterPagesChunk)
 {
     gp::Vector<rendercore::VertexPosition> positions;
