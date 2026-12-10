@@ -16,6 +16,7 @@
 #include "views/ShaderResourceView.hpp"    // IWYU pragma: keep
 #include "views/UnorderedAccessView.hpp"   // IWYU pragma: keep
 #include "virtualgeometry/ClusterCulling.hpp"
+#include "virtualgeometry/ClusterDagDispatchSchedule.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
 
 namespace gp::renderer::tests
@@ -79,17 +80,29 @@ public:
 /// @return The texture (invalid on failure).
 [[nodiscard]] rhi::resource::TextureRef createSolidHzbTexture(const char* name, gp::Float32 depthValue);
 
-/// @brief Runs the live `ClusterDagTraverse.hlsl` (seed + 4 ping-pong BFS levels) over a `ProceduralCubeSphereDag`
-///        on the active RHI and reads the results back.
+/// @brief Sizes and instancing of one `ClusterDagGpuRunner`.
+struct ClusterDagGpuRunnerConfig
+{
+public:
+    gp::UInt32 queueCapacity{ 256u };     ///< Items per node queue (`maxQueueItems`).
+    gp::UInt32 visibleCapacity{ 256u };   ///< `VisibleCluster` slots (`maxVisibleClusters`).
+    gp::UInt32 instanceCount{ 1u };       ///< DAG instances, each with an identity transform and its own draw slot.
+    gp::UInt32 rootNodeIndex{ 0u };       ///< BVH root every instance starts from.
+};
+
+/// @brief Runs the live `ClusterDagTraverse.hlsl` (seed + `kClusterDagTraverseDispatchCount` level-batched dispatches)
+///        over a `ProceduralCubeSphereDag` on the active RHI and reads the results back.
 /// @details Owns the shaders, the DAG buffers and the queue / output buffers, and tracks every buffer state so
-///          `ValidationRHI` sees no mismatch across runs. One instance per test.
+///          `ValidationRHI` sees no mismatch across runs. Bindings follow `planClusterDagDispatch`, like the renderer.
+///          One instance per test.
 /// @note Blocks until the GPU is idle at the end of every `run`.
 class ClusterDagGpuRunner
 {
 public:
     /// @brief Compiles the traversal shaders and uploads `dag`.
     /// @param[in] dag DAG to traverse; must outlive the runner.
-    explicit ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag);
+    /// @param[in] config Queue / visible capacities and instancing.
+    explicit ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag, const ClusterDagGpuRunnerConfig& config = {});
 
     /// @brief Returns true when every shader, pipeline and buffer was created.
     /// @return Validity.
@@ -97,24 +110,35 @@ public:
 
     /// @brief Traverses the DAG with one camera and reads back the cut.
     /// @param[in] desc Camera, flags and optional page streaming bindings.
-    /// @param[out] outResult Emitted clusters and counters.
+    /// @param[out] outResult Emitted clusters (at most `visibleCapacity`) and counters.
     void run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRunResult& outResult);
 
 private:
-    /// @brief Moves `buf` from `curState` to `dstState` and records the new state.
-    void
-        transition(rhi::resource::Buffer* buf, rhi::sync::ResourceAccess& curState, rhi::sync::ResourceAccess dstState);
+    /// @brief One read-write buffer with its views and tracked state.
+    struct RwBuffer
+    {
+        rhi::resource::BufferRef buffer{};
+        rhi::view::ShaderResourceViewRef srv{};
+        rhi::view::UnorderedAccessViewRef uav{};
+        rhi::sync::ResourceAccess state{ rhi::sync::ResourceAccess::UAVCompute };
+    };
+
+    /// @brief Creates a zeroed read-write buffer of `count` elements and its structured views.
+    void createRwBuffer(const char* name, gp::UInt32 stride, gp::UInt32 count, RwBuffer& outBuffer);
+
+    /// @brief Moves `buffer` to `dstState` and records the new state.
+    void transition(RwBuffer& buffer, rhi::sync::ResourceAccess dstState);
+
+    /// @brief Returns the item buffer of `list` (`QueueA`, `QueueB` or `OccludedNodes`).
+    [[nodiscard]] RwBuffer& getNodeList(ClusterDagNodeList list) noexcept;
 
     /// @brief Locks `buf` and copies its first `byteSize` bytes into `outData`.
     void readBack(rhi::resource::Buffer* buf, void* outData, gp::UInt32 byteSize);
 
-    static constexpr gp::UInt32 kMaxQueue = 256u;
-    static constexpr gp::UInt32 kMaxVisible = 256u;
+    ClusterDagGpuRunnerConfig m_config{};
 
-    rhi::shader::ComputeShaderRef m_clearCS{};
     rhi::shader::ComputeShaderRef m_seedCS{};
     rhi::shader::ComputeShaderRef m_traverseCS{};
-    rhi::pipeline::ComputePipelineStateRef m_clearPipe{};
     rhi::pipeline::ComputePipelineStateRef m_seedPipe{};
     rhi::pipeline::ComputePipelineStateRef m_traversePipe{};
     rhi::pipeline::SamplerStateRef m_pointSampler{};
@@ -126,18 +150,6 @@ private:
     rhi::resource::BufferRef m_meshletBuf{};
     rhi::resource::BufferRef m_boundsBuf{};
     rhi::resource::BufferRef m_srcGrpBuf{};
-    rhi::resource::BufferRef m_queueA{};
-    rhi::resource::BufferRef m_queueB{};
-    rhi::resource::BufferRef m_argsA{};
-    rhi::resource::BufferRef m_argsB{};
-    rhi::resource::BufferRef m_occNodes{};
-    rhi::resource::BufferRef m_occArgs{};
-    rhi::resource::BufferRef m_visClusters{};
-    rhi::resource::BufferRef m_visDrawArgs{};
-    rhi::resource::BufferRef m_visCounts{};
-    rhi::resource::BufferRef m_stats{};
-    rhi::resource::BufferRef m_swIdx{};
-    rhi::resource::BufferRef m_swArgs{};
 
     rhi::view::ShaderResourceViewRef m_instSrv{};
     rhi::view::ShaderResourceViewRef m_xformSrv{};
@@ -146,36 +158,19 @@ private:
     rhi::view::ShaderResourceViewRef m_meshletSrv{};
     rhi::view::ShaderResourceViewRef m_boundsSrv{};
     rhi::view::ShaderResourceViewRef m_srcGrpSrv{};
-    rhi::view::ShaderResourceViewRef m_queueASrv{};
-    rhi::view::ShaderResourceViewRef m_queueBSrv{};
-    rhi::view::ShaderResourceViewRef m_argsASrv{};
-    rhi::view::ShaderResourceViewRef m_argsBSrv{};
-    rhi::view::ShaderResourceViewRef m_occNodesSrv{};
-    rhi::view::ShaderResourceViewRef m_occArgsSrv{};
-    rhi::view::UnorderedAccessViewRef m_queueAUav{};
-    rhi::view::UnorderedAccessViewRef m_queueBUav{};
-    rhi::view::UnorderedAccessViewRef m_argsAUav{};
-    rhi::view::UnorderedAccessViewRef m_argsBUav{};
-    rhi::view::UnorderedAccessViewRef m_occNodesUav{};
-    rhi::view::UnorderedAccessViewRef m_occArgsUav{};
-    rhi::view::UnorderedAccessViewRef m_visClustersUav{};
-    rhi::view::UnorderedAccessViewRef m_visDrawArgsUav{};
-    rhi::view::UnorderedAccessViewRef m_visCountsUav{};
-    rhi::view::UnorderedAccessViewRef m_statsUav{};
-    rhi::view::UnorderedAccessViewRef m_swIdxUav{};
-    rhi::view::UnorderedAccessViewRef m_swArgsUav{};
 
-    rhi::sync::ResourceAccess m_stateQueueA{ rhi::sync::ResourceAccess::UAVCompute };
-    rhi::sync::ResourceAccess m_stateQueueB{ rhi::sync::ResourceAccess::UAVCompute };
-    rhi::sync::ResourceAccess m_stateArgsA{ rhi::sync::ResourceAccess::UAVCompute };
-    rhi::sync::ResourceAccess m_stateArgsB{ rhi::sync::ResourceAccess::UAVCompute };
-    rhi::sync::ResourceAccess m_stateOccNodes{ rhi::sync::ResourceAccess::UAVCompute };
-    rhi::sync::ResourceAccess m_stateOccArgs{ rhi::sync::ResourceAccess::UAVCompute };
-    rhi::sync::ResourceAccess m_stateVisClusters{ rhi::sync::ResourceAccess::UAVCompute };
-    rhi::sync::ResourceAccess m_stateVisCounts{ rhi::sync::ResourceAccess::UAVCompute };
-    rhi::sync::ResourceAccess m_stateStats{ rhi::sync::ResourceAccess::UAVCompute };
-    rhi::sync::ResourceAccess m_stateSwIdx{ rhi::sync::ResourceAccess::UAVCompute };
-    rhi::sync::ResourceAccess m_stateSwArgs{ rhi::sync::ResourceAccess::UAVCompute };
+    RwBuffer m_queueA{};
+    RwBuffer m_queueB{};
+    RwBuffer m_occNodes{};
+    RwBuffer m_instArgs{};
+    RwBuffer m_occArgs{};
+    RwBuffer m_levelArgs[kClusterDagTraverseDispatchCount]{};
+    RwBuffer m_visClusters{};
+    RwBuffer m_visDrawArgs{};
+    RwBuffer m_visCounts{};
+    RwBuffer m_stats{};
+    RwBuffer m_swIdx{};
+    RwBuffer m_swArgs{};
 };
 
 }   // namespace gp::renderer::tests
