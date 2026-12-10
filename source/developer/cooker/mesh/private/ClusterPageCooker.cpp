@@ -725,6 +725,21 @@ bool validateClusterPages(const ClusterPagesData& pages, const ClusterDagData& d
         }
     }
 
+    // GPU traversal reads a group's pages as the range [first cluster's page, last cluster's page]
+    // (`PageRequests.hlsli`): each group's clusters must sit on ascending, gap-free pages.
+    for (const rendercore::ClusterGroup& group: dag.groups)
+    {
+        for (UInt32 i = 1u; i < group.clusterCount; ++i)
+        {
+            const UInt32 previousPage = pages.fixups[group.firstCluster + i - 1u].pageIndex;
+            const UInt32 page = pages.fixups[group.firstCluster + i].pageIndex;
+            if (page != previousPage && page != previousPage + 1u)
+            {
+                return false;
+            }
+        }
+    }
+
     return validateClusterPageDependencies(pages);
 }
 

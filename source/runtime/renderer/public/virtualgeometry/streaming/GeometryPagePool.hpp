@@ -165,14 +165,17 @@ public:
     /// @brief Allocates (or reuses if already resident) a physical slot for `virtualPageId`.
     /// @details If the pool is full, evicts the least-recently-used non-pinned streaming slot in O(1), marks the
     ///          evicted virtual page non-resident in the residency table, and optionally reports it via `outEvicted`.
-    ///          Returns false without modifying any pinned slot if every physical slot is pinned.
+    ///          Returns false without modifying any slot if every physical slot is pinned, or if the least recently
+    ///          used page was used at `frameIndex` (touched or allocated this frame): pages on the current cut are
+    ///          never evicted to make room for new ones.
     /// @param[in] virtualPageId Target virtual page ID (`< maxVirtualPages`).
     /// @param[in] key Logical `(meshId, localPageIndex)` identifier stored on the slot.
     /// @param[in] pinned True for always-resident root pages (excluded from LRU eviction).
     /// @param[in] frameIndex Current render frame index for LRU recency tracking.
     /// @param[out] outPhysicalSlot Receives the assigned physical slot `[0 .. maxPhysicalPages - 1]`.
     /// @param[out] outEvicted Optional output populated if an LRU eviction occurred (`virtualPageId != invalid`).
-    /// @return True on success, or false if `virtualPageId` is invalid or all physical slots are pinned.
+    /// @return True on success, or false if `virtualPageId` is invalid, all physical slots are pinned, or every
+    ///         evictable page was used this frame.
     [[nodiscard]] bool allocatePage(
         UInt32 virtualPageId,
         PageKey key,

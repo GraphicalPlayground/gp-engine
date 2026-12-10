@@ -20,8 +20,8 @@ inline constexpr UInt32 kClusterDagMaxBfsDepth = 12u;
 /// @brief Number of `UInt32` words in a node queue indirect-args buffer (`{ groupCountX, 1, 1, itemCount }`).
 inline constexpr UInt32 kClusterDagQueueArgsUintCount = 4u;
 
-/// @brief Number of `UInt32` atomic counters in `ClusterDagTraverseStats`.
-inline constexpr UInt32 kClusterDagStatsCounterCount = 8u;
+/// @brief Number of `UInt32` atomic counters in `ClusterDagTraverseStats` (`kStatCount` in the shader).
+inline constexpr UInt32 kClusterDagStatsCounterCount = 11u;
 
 /// @brief Sentinel `clusterSourceGroups[c]` value for LOD 0 leaf clusters (no child group).
 inline constexpr UInt32 kClusterDagLeafSourceGroup = 0xFFFFFFFFu;
@@ -46,7 +46,9 @@ public:
     UInt32 reserved{ 0u };        ///< Reserved padding (0).
 };
 
-/// @brief GPU atomic statistics written by `ClusterDagTraverse.hlsl` (32 bytes, 8 `UInt32` counters).
+/// @brief GPU atomic statistics written by `ClusterDagTraverse.hlsl` (44 bytes, 11 `UInt32` counters).
+/// @details The page counters come from `PageRequests.hlsli`: `pageRequests - pageDedupHits` pages reached the feedback
+///          ring this frame, minus `pageRingOverflows` that did not fit.
 struct ClusterDagTraverseStats
 {
 public:
@@ -58,6 +60,9 @@ public:
     UInt32 clustersSelected{ 0u };     ///< Surviving clusters emitted to `gVisibleClusters`.
     UInt32 clustersCulled{ 0u };       ///< Cut-selected clusters rejected by frustum/cone/subpixel/HZB.
     UInt32 visibleTriangles{ 0u };     ///< Total triangles across all emitted visible clusters.
+    UInt32 pageRequests{ 0u };         ///< Page requests issued this frame, resident or not (before deduplication).
+    UInt32 pageDedupHits{ 0u };        ///< Requests dropped because the page was already requested this frame.
+    UInt32 pageRingOverflows{ 0u };    ///< First-time requests that did not fit in the feedback ring.
 };
 
 /// @brief Uniform buffer payload matching `$Globals` of `ClusterDagTraverse.hlsl` (304 bytes).
@@ -77,7 +82,10 @@ public:
 
 static_assert(sizeof(ClusterDagInstanceRecord) == 16u, "ClusterDagInstanceRecord must be 16 bytes.");
 static_assert(sizeof(ClusterDagQueueItem) == 16u, "ClusterDagQueueItem must be 16 bytes.");
-static_assert(sizeof(ClusterDagTraverseStats) == 32u, "ClusterDagTraverseStats must be 32 bytes.");
+static_assert(
+    sizeof(ClusterDagTraverseStats) == kClusterDagStatsCounterCount * sizeof(UInt32),
+    "ClusterDagTraverseStats must hold exactly kClusterDagStatsCounterCount counters."
+);
 static_assert(sizeof(ClusterDagTraverseParams) == 304u, "ClusterDagTraverseParams must match $Globals (304 bytes).");
 static_assert(std::is_trivially_copyable_v<ClusterDagInstanceRecord>);
 static_assert(std::is_trivially_copyable_v<ClusterDagQueueItem>);

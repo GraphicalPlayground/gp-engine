@@ -198,6 +198,12 @@ bool GeometryPagePool::allocatePage(
             // Every physical slot is pinned (root pages exhausted VRAM budget).
             return false;
         }
+        if (m_slots[m_lruTail].lastUsedFrame >= frameIndex)
+        {
+            // Even the least recently used page was used this frame: it is on the cut being drawn. Refuse rather than
+            // evict it; the caller keeps the new page waiting until something falls off the cut.
+            return false;
+        }
         slotIdx = m_lruTail;
         lruRemove(slotIdx);
 

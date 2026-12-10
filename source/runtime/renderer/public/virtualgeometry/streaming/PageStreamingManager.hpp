@@ -4,13 +4,10 @@
 
 #pragma once
 
-#include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
+#include "containers/arrays/Vector.hpp"        // IWYU pragma: keep
 #include "containers/maps/Map.hpp"
-#include "containers/views/VectorView.hpp"   // IWYU pragma: keep
+#include "containers/views/VectorView.hpp"     // IWYU pragma: keep
 #include "CoreMinimal.hpp"
-#include "geometry/ClusterDag.hpp"
-#include "geometry/ClusterPage.hpp"
-#include "maths/vector/Vector3.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "RDGBase.hpp"
 #include "Renderer.hpp"
@@ -31,23 +28,53 @@ inline constexpr UInt32 kPageFetchMaxAttempts = 5u;
 /// @brief Upper bound, in frames, of the exponential retry delay after a failed page fetch (`2^attempt`).
 inline constexpr UInt32 kPageFetchMaxRetryDelayFrames = 64u;
 
-/// @brief One missing-page request emitted by GPU DAG traversal into the GPU feedback ring buffer (8 bytes).
+/// @brief One page request emitted by GPU DAG traversal into the GPU feedback ring buffer (8 bytes).
+/// @details GPU traversal requests every page of a wanted child group, resident or not (`PageRequests.hlsli`): a
+///          resident page is refreshed in the LRU, a missing one is fetched.
 struct PageFeedbackEntry
 {
 public:
-    UInt32 virtualPageId{ kInvalidVirtualPageId };   ///< Requested non-resident virtual page ID.
-    UInt32 priority{ 0u };                           ///< Higher = more urgent (e.g. quantized screen-space error).
+    UInt32 virtualPageId{ kInvalidVirtualPageId };   ///< Requested virtual page ID.
+    UInt32 priority{ 0u };   ///< Higher = more urgent. GPU: `projectedError / threshold` in 24.8 fixed point.
 };
 
 /// @brief Header at byte offset 0 of each GPU feedback ring buffer slot (16 bytes).
+/// @details A slot is `[header][PageFeedbackEntry x capacity][UInt32 x dedupMaskWordCount]`. The trailing bitmask holds
+///          one bit per virtual page: the first GPU lane to set a page's bit appends the entry, the rest only count a
+///          dedup hit. The CPU zeroes the header counters and the mask when it recycles the slot.
 struct PageFeedbackHeader
 {
 public:
-    UInt32 requestCount{ 0u };   ///< Atomic counter incremented by GPU traversal (`<= capacity` stored).
-    UInt32 capacity{ 0u };       ///< Maximum `PageFeedbackEntry` records that fit in this ring slot.
-    UInt32 droppedCount{ 0u };   ///< Number of requests dropped because `requestCount >= capacity`.
-    UInt32 reserved{ 0u };       ///< Reserved padding (0).
+    UInt32 requestCount{ 0u };         ///< Atomic counter incremented by GPU traversal (`<= capacity` stored).
+    UInt32 capacity{ 0u };             ///< Maximum `PageFeedbackEntry` records that fit in this ring slot.
+    UInt32 droppedCount{ 0u };         ///< Number of requests dropped because `requestCount >= capacity`.
+    UInt32 dedupMaskWordCount{ 0u };   ///< 32-bit words in the per-slot dedup bitmask that follows the entries.
 };
+
+/// @brief Returns how many 32-bit dedup mask words cover `maxVirtualPages` virtual page IDs (one bit each).
+/// @param[in] maxVirtualPages Residency table capacity of the page pool.
+/// @return `ceil(maxVirtualPages / 32)`.
+[[nodiscard]] constexpr UInt32 getPageFeedbackDedupMaskWordCount(const UInt32 maxVirtualPages) noexcept
+{
+    return (maxVirtualPages + 31u) / 32u;
+}
+
+/// @brief Returns the byte offset of the dedup bitmask in a feedback ring slot (right after the entries).
+/// @param[in] capacity `PageFeedbackHeader::capacity` of the slot.
+/// @return `sizeof(PageFeedbackHeader) + capacity * sizeof(PageFeedbackEntry)`.
+[[nodiscard]] constexpr UInt32 getPageFeedbackDedupMaskByteOffset(const UInt32 capacity) noexcept
+{
+    return static_cast<UInt32>(sizeof(PageFeedbackHeader)) + capacity * static_cast<UInt32>(sizeof(PageFeedbackEntry));
+}
+
+/// @brief Returns the total byte size of one feedback ring slot (header, entries, dedup bitmask).
+/// @param[in] capacity Entries per slot.
+/// @param[in] dedupMaskWordCount Dedup bitmask words per slot.
+/// @return Slot size in bytes.
+[[nodiscard]] constexpr UInt32 getPageFeedbackSlotBytes(const UInt32 capacity, const UInt32 dedupMaskWordCount) noexcept
+{
+    return getPageFeedbackDedupMaskByteOffset(capacity) + dedupMaskWordCount * static_cast<UInt32>(sizeof(UInt32));
+}
 
 /// @brief Callback invoked by `PageStreamingManager::update()` to schedule an async ranged read + decode (e.g.
 ///        `AssetIOThread` + `JobSystem` zstd decode) off the render thread.
@@ -63,41 +90,44 @@ struct PageStreamingManagerDesc
 public:
     GeometryPagePool* pagePool{ nullptr };   ///< Target fixed-slot GPU page pool + residency table (non-null).
     GpuUploader* uploader{ nullptr };        ///< Budgeted async GPU uploader (non-null).
-    UInt32 maxRequestsPerFrame{ 1024u };     ///< Capacity of each GPU feedback ring slot in `PageFeedbackEntry` items.
-    UInt32 maxConcurrentFetches{ 32u };      ///< Maximum simultaneous in-flight async page fetches.
-    PageFetchFn fetchCallback{ nullptr };    ///< Host async ranged-read + decode callback.
-    void* fetchUserData{ nullptr };          ///< Opaque pointer passed to `fetchCallback`.
+    /// @brief Capacity of each GPU feedback ring slot in `PageFeedbackEntry` items. Resident cut pages are requested
+    ///        every frame too, so keep it above the pool's `maxPhysicalPages` plus the expected misses.
+    UInt32 maxRequestsPerFrame{ 1024u };
+    UInt32 maxConcurrentFetches{ 32u };     ///< Maximum simultaneous in-flight async page fetches.
+    PageFetchFn fetchCallback{ nullptr };   ///< Host async ranged-read + decode callback.
+    void* fetchUserData{ nullptr };         ///< Opaque pointer passed to `fetchCallback`.
 };
 
 /// @brief Runtime telemetry snapshot for `PageStreamingManager`.
 struct PageStreamingStats
 {
 public:
-    UInt64 frameIndex{ 0u };                   ///< Current streaming frame counter.
-    UInt32 pendingFetchCount{ 0u };            ///< Pages currently awaiting async I/O + decode completion.
-    UInt32 pendingUploadCount{ 0u };           ///< Pages currently awaiting `GpuUploader` transfer retirement.
-    UInt32 waitingInstallCount{ 0u };          ///< Decoded pages parked until their parent pages are resident.
-    UInt32 abandonedPageCount{ 0u };           ///< Pages that failed `kPageFetchMaxAttempts` times (no more retries).
-    UInt64 totalFetchFailures{ 0u };           ///< Cumulative failed fetches reported through `onFetchFailed`.
-    UInt64 totalFeedbackRequests{ 0u };        ///< Cumulative feedback entries read back across all frames.
-    UInt64 totalPagesStreamed{ 0u };           ///< Cumulative streaming pages promoted to `Resident`.
-    UInt64 totalFallbackSubstitutions{ 0u };   ///< Cumulative non-resident clusters substituted by a resident ancestor.
+    UInt64 frameIndex{ 0u };              ///< Current streaming frame counter.
+    UInt32 pendingFetchCount{ 0u };       ///< Pages currently awaiting async I/O + decode completion.
+    UInt32 pendingUploadCount{ 0u };      ///< Pages currently awaiting `GpuUploader` transfer retirement.
+    UInt32 waitingInstallCount{ 0u };     ///< Decoded pages parked until their parent pages are resident.
+    UInt32 abandonedPageCount{ 0u };      ///< Pages that failed `kPageFetchMaxAttempts` times (no more retries).
+    UInt64 totalFetchFailures{ 0u };      ///< Cumulative failed fetches reported through `onFetchFailed`.
+    UInt64 totalFeedbackRequests{ 0u };   ///< Cumulative feedback entries read back across all frames.
+    UInt64 totalPagesStreamed{ 0u };      ///< Cumulative streaming pages promoted to `Resident`.
 };
 
 /// @brief Asynchronous virtual geometry page streaming feedback loop (`RND-1203`).
 /// @details Coordinates the complete zero-hitch streaming cycle:
-///          1. **GPU Feedback Ring (`rdg::kMaxFramesInFlight` slots):** GPU DAG traversal writes missing
-///             `virtualPageId`s into the active ring slot; the render thread reads back the slot from
-///             `kMaxFramesInFlight` frames ago without stalling the GPU.
-///          2. **Async Fetch & Decode:** Deduplicates missing pages, orders by priority, and invokes `fetchCallback`
-///             (wired to `AssetIOThread` ranged reads + `JobSystem` zstd decode in `engine`).
+///          1. **GPU Feedback Ring (`rdg::kMaxFramesInFlight` slots):** GPU DAG traversal writes every page the cut
+///             wants (resident or not, once per page thanks to the slot's dedup bitmask) into the active ring slot;
+///             the render thread reads back the slot from `kMaxFramesInFlight` frames ago without stalling the GPU.
+///          2. **LRU Refresh, Async Fetch & Decode:** Requested resident pages move to the LRU tail (so the cut is
+///          never
+///             evicted); missing pages are ordered by priority and passed to `fetchCallback` (wired to
+///             `AssetIOThread` ranged reads + `JobSystem` zstd decode in `engine`).
 ///          3. **Budgeted Transfer Upload:** Worker threads push decoded page bytes via `submitDecodedPage(...)`. On
 ///             the render thread, `update()` allocates a slot in `GeometryPagePool` (triggering O(1) LRU eviction under
 ///             VRAM pressure), marks it `PendingUpload`, and enqueues it into `GpuUploader` (transfer queue).
 ///          4. **Residency Patching:** When `GpuUploader::advanceFrame()` retires the transfer, the completion callback
 ///             marks the page `Resident` and `syncResidencyTableToGpu()` patches the GPU residency table.
-///          5. **Graceful Parent Fallback:** While a child page is streaming, `evaluateResidentLodCut` substitutes the
-///             nearest resident ancestor cluster (guaranteed to terminate at always-resident Root Page 0).
+///          5. **Graceful Parent Fallback (GPU):** A group draws only once all its pages are resident; until then the
+///             traversal draws the parent clusters (`ClusterDagTraverse.hlsl`), down to always-resident Root Page 0.
 ///
 ///          Robustness rules (enforced with `PageDependencyTracker` on the cooked dependency tables):
 ///          - **No leaked fetches:** every fetch ends in `submitDecodedPage` or `onFetchFailed`. A failure retries
@@ -192,34 +222,6 @@ public:
     ///                          when the caller drives `GpuUploader` directly (e.g. `RenderAssetBridge::update`).
     void update(bool readbackImmediate = false, bool flushUploader = true) noexcept;
 
-    /// @brief Evaluates the view-dependent LOD cut with graceful fallback to the nearest resident ancestor whenever a
-    ///        desired child page is not yet resident in `GeometryPagePool`.
-    /// @details Resident clusters touch their owning page in `GeometryPagePool` (keeping active pages MRU). Missing
-    ///          child pages are appended to `outMissingPages` (for feedback submission) while their nearest resident
-    ///          ancestor cluster (guaranteed to terminate at pinned Root Page 0) is emitted into `outResidentClusters`.
-    /// @param[in] groups DAG `ClusterGroup` array.
-    /// @param[in] clusterSourceGroups Parallel `clusterSourceGroups[c]` array (`kClusterDagLeafSourceGroup` for
-    /// leaves).
-    /// @param[in] fixups Per-cluster `ClusterPageFixupEntry` table from `RC-1201`.
-    /// @param[in] baseVirtualPageId Mesh's base virtual page ID (`range.baseVirtualPageId`).
-    /// @param[in] cameraPosition Camera position in mesh-local space.
-    /// @param[in] projScale Perspective pixel projection scale (`0.5 * H * P[1][1]`).
-    /// @param[in] pixelErrorThreshold Maximum tolerated screen-space error in pixels (e.g. `1.0f`).
-    /// @param[out] outResidentClusters Receives resident cluster indices guaranteed to render with zero missing
-    /// geometry.
-    /// @param[out] outMissingPages Receives feedback entries for non-resident child pages needed to refine the cut.
-    void evaluateResidentLodCut(
-        gp::ConstVectorView<rendercore::ClusterGroup> groups,
-        gp::ConstVectorView<UInt32> clusterSourceGroups,
-        gp::ConstVectorView<rendercore::ClusterPageFixupEntry> fixups,
-        UInt32 baseVirtualPageId,
-        const math::Vector3<Float32>& cameraPosition,
-        Float32 projScale,
-        Float32 pixelErrorThreshold,
-        gp::Vector<UInt32>& outResidentClusters,
-        gp::Vector<PageFeedbackEntry>& outMissingPages
-    ) noexcept;
-
     /// @brief Returns current streaming telemetry counters.
     [[nodiscard]] PageStreamingStats getStats() const noexcept;
 
@@ -293,12 +295,14 @@ private:
     /// @brief Reports whether `virtualPageId` is parked in the waiting list.
     [[nodiscard]] bool isPageWaiting(UInt32 virtualPageId) const noexcept;
 
-    /// @brief Resets a feedback ring slot's `PageFeedbackHeader` to `{ 0, capacity, 0, 0 }`.
+    /// @brief Recycles a feedback ring slot: header to `{ 0, capacity, 0, dedupMaskWordCount }` and dedup mask to zero.
+    /// @param[in] slotIdx Ring slot to reset.
     void resetFeedbackSlot(UInt32 slotIdx) noexcept;
 
     GeometryPagePool* m_pagePool{ nullptr };
     GpuUploader* m_uploader{ nullptr };
     UInt32 m_maxRequestsPerFrame{ 1024u };
+    UInt32 m_dedupMaskWordCount{ 0u };   ///< Dedup bitmask words per ring slot (one bit per virtual page).
     UInt32 m_maxConcurrentFetches{ 32u };
     PageFetchFn m_fetchCallback{ nullptr };
     void* m_fetchUserData{ nullptr };
@@ -319,7 +323,6 @@ private:
     UInt64 m_totalFetchFailures{ 0u };
     UInt64 m_totalFeedbackRequests{ 0u };
     UInt64 m_totalPagesStreamed{ 0u };
-    UInt64 m_totalFallbackSubstitutions{ 0u };
 };
 
 static_assert(sizeof(PageFeedbackEntry) == 8u);

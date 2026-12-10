@@ -5,6 +5,8 @@
 // GPU Cluster DAG traversal pass (RND-1004): multi-pass indirect BFS over `ClusterHierarchyNode` BVH per visible
 // instance, applying Two-Pass Reverse-Z Hi-Z culling at both BVH node and cluster granularity, and selecting the
 // exact crack-free LOD cut where `projectedClusterError <= threshold && projectedParentError > threshold`.
+// With page streaming on, the cut is clamped to fully resident groups and every wanted child group requests its page
+// range (`PageRequests.hlsli`).
 //
 // Entry points:
 //   - `seedCS`         : seeds `gOutQueue` with one root `(instanceIndex, rootNodeIndex)` per visible DAG instance.
@@ -15,6 +17,7 @@
 
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
+#include "/Engine/Shaders/private/virtualgeometry/PageRequests.hlsli"
 
 static const uint kDagLeafSourceGroup = 0xFFFFFFFFu;
 static const uint kClusterCountSlotVisible = 0u;
@@ -44,6 +47,10 @@ static const uint kStatGroupsEvaluated = 4u;
 static const uint kStatClustersSelected = 5u;
 static const uint kStatClustersCulled = 6u;
 static const uint kStatVisibleTriangles = 7u;
+static const uint kStatPageRequests = 8u;
+static const uint kStatPageDedupHits = 9u;
+static const uint kStatPageRingOverflows = 10u;
+static const uint kStatCount = 11u;   // Mirrors `kClusterDagStatsCounterCount`.
 
 struct DrawIndirectArgs
 {
@@ -161,7 +168,7 @@ void seedCS(uint3 dtid : SV_DispatchThreadID)
         gSwIndirectArgs[5] = 1u;
 
         [unroll]
-        for (uint s = 0u; s < 8u; ++s)
+        for (uint s = 0u; s < kStatCount; ++s)
         {
             gDagStats[s] = 0u;
         }
@@ -223,40 +230,22 @@ uint4 uCullFlags;       // x: enableMask, y: hzbMaxMip, z: maxVisibleClusters, w
 [[vk::binding(24)]] RWByteAddressBuffer gPageFeedbackRing;
 [[vk::binding(25)]] RWStructuredBuffer<uint> gDisoccludedSwClusterIndices;
 
-bool isVirtualPageResident(uint virtualPageId)
+/// Adds one `requestPageRange` result to the stats counters (skips the atomics when nothing was requested).
+void recordPageRequestCounts(PageRequestCounts counts)
 {
-    if (virtualPageId == GP_CLUSTER_PAGE_INVALID_INDEX)
-    {
-        return true;
-    }
-    const PageResidencyEntry res = gPageResidencyTable[virtualPageId];
-    return (res.physicalSlot != GP_PAGE_RESIDENCY_INVALID_SLOT) &&
-           ((res.flags & GP_PAGE_RESIDENCY_FLAG_RESIDENT) != 0u);
-}
-
-void emitPageFeedback(uint virtualPageId, uint lodLevel, float projectedError)
-{
-    if (virtualPageId == GP_CLUSTER_PAGE_INVALID_INDEX)
+    if (counts.requests == 0u)
     {
         return;
     }
-    const uint capacity = gPageFeedbackRing.Load(4u);
-    if (capacity == 0u)
+    uint ignored = 0u;
+    InterlockedAdd(gDagStats[kStatPageRequests], counts.requests, ignored);
+    if (counts.dedupHits != 0u)
     {
-        return;
+        InterlockedAdd(gDagStats[kStatPageDedupHits], counts.dedupHits, ignored);
     }
-    uint slot = 0u;
-    gPageFeedbackRing.InterlockedAdd(0u, 1u, slot);
-    if (slot < capacity)
+    if (counts.ringOverflows != 0u)
     {
-        const uint priority = (lodLevel + 1u) * 1000u + uint(clamp(projectedError, 0.0f, 999.0f));
-        const uint entryByteOffset = 16u + slot * 8u;
-        gPageFeedbackRing.Store2(entryByteOffset, uint2(virtualPageId, priority));
-    }
-    else
-    {
-        uint ignored = 0u;
-        gPageFeedbackRing.InterlockedAdd(8u, 1u, ignored);
+        InterlockedAdd(gDagStats[kStatPageRingOverflows], counts.ringOverflows, ignored);
     }
 }
 
@@ -684,6 +673,15 @@ void processDagNodeItem(ClusterDagQueueItem item)
         const uint groupClusterCount = getClusterGroupCount(group);
         const uint groupLodLevel = getClusterGroupLodLevel(group);
         const bool pageStreamingEnabled = (enableMask & kCullFlagPageStreaming) != 0u;
+
+        // Group-loaded test: a group draws only when all its parts are resident. Otherwise the parent clusters draw
+        // in its place (they run the same test on this group below), down to the always-resident root page.
+        if (pageStreamingEnabled &&
+            !isPageRangeResident(gPageResidencyTable, getClusterGroupPageRange(gClusterPageFixups, group)))
+        {
+            continue;
+        }
+
         for (uint c = 0u; c < groupClusterCount; ++c)
         {
             const uint clusterIdx = group.firstCluster + c;
@@ -698,22 +696,15 @@ void processDagNodeItem(ClusterDagQueueItem item)
                     srcGroup.parentError
                 );
 
-                // NG-304: If the child group wants to refine (`projSelfErr > pixelThreshold`) but any child cluster's
-                // streaming page is not yet resident, request the missing page(s) and render this resident parent
-                // cluster instead (crack-free, zero popping, terminates at pinned Root Page 0).
+                // The cluster wants its children: request the child group's whole page range, resident or not (the
+                // CPU keeps resident pages warm and fetches the rest). Until every part is resident, draw this cluster.
                 if (pageStreamingEnabled && projSelfErr > pixelThreshold)
                 {
-                    const uint childCountInGroup = getClusterGroupCount(srcGroup);
-                    const uint childLodLevel = getClusterGroupLodLevel(srcGroup);
-                    for (uint cc = 0u; cc < childCountInGroup; ++cc)
-                    {
-                        const ClusterPageFixupEntry childFixup = gClusterPageFixups[srcGroup.firstCluster + cc];
-                        if (!isVirtualPageResident(childFixup.pageIndex))
-                        {
-                            emitPageFeedback(childFixup.pageIndex, childLodLevel, projSelfErr);
-                            forceParentFallback = true;
-                        }
-                    }
+                    const PageRange childRange = getClusterGroupPageRange(gClusterPageFixups, srcGroup);
+                    recordPageRequestCounts(requestPageRange(
+                        gPageFeedbackRing, childRange, computePageRequestPriority(projSelfErr, pixelThreshold)
+                    ));
+                    forceParentFallback = !isPageRangeResident(gPageResidencyTable, childRange);
                 }
             }
 
@@ -722,20 +713,10 @@ void processDagNodeItem(ClusterDagQueueItem item)
                 continue;
             }
 
-            // If this cluster's own page is non-resident, emit a feedback request and let its resident parent render.
             bool isPagedCluster = false;
             if (pageStreamingEnabled)
             {
-                const ClusterPageFixupEntry selfFixup = gClusterPageFixups[clusterIdx];
-                if (selfFixup.pageIndex != GP_CLUSTER_PAGE_INVALID_INDEX)
-                {
-                    if (!isVirtualPageResident(selfFixup.pageIndex))
-                    {
-                        emitPageFeedback(selfFixup.pageIndex, groupLodLevel, projParentErr);
-                        continue;
-                    }
-                    isPagedCluster = true;
-                }
+                isPagedCluster = gClusterPageFixups[clusterIdx].pageIndex != GP_CLUSTER_PAGE_INVALID_INDEX;
             }
 
             // Cluster belongs to the exact crack-free LOD cut! Apply per-cluster frustum, cone, subpixel, and Hi-Z.
