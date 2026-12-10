@@ -6,8 +6,8 @@
 
 #include "concepts/Concepts.hpp"
 #include "CoreMinimal.hpp"
+#include "templates/NumericLimits.hpp"
 #include <bit>
-#include <limits>
 #include <type_traits>
 
 #if GP_COMPILER_MSVC && GP_ARCHITECTURE_64BIT && !GP_COMPILER_CLANG
@@ -155,7 +155,7 @@ GP_FORCEINLINE_HINT constexpr void
 /// @return Canonical 32-bit IEEE-754 representation.
 [[nodiscard]] constexpr gp::UInt32 normalizeFloatBits32(const gp::Float32 value) noexcept
 {
-    static_assert(sizeof(gp::Float32) == 4u && std::numeric_limits<gp::Float32>::is_iec559, "IEEE-754 float required.");
+    static_assert(sizeof(gp::Float32) == 4u && gp::NumericLimits<gp::Float32>::kIsIEC559, "IEEE-754 float required.");
     if (value == 0.0f)
     {
         return 0u;
@@ -173,9 +173,7 @@ GP_FORCEINLINE_HINT constexpr void
 /// @return Canonical 64-bit IEEE-754 representation.
 [[nodiscard]] constexpr gp::UInt64 normalizeFloatBits64(const gp::Float64 value) noexcept
 {
-    static_assert(
-        sizeof(gp::Float64) == 8u && std::numeric_limits<gp::Float64>::is_iec559, "IEEE-754 double required."
-    );
+    static_assert(sizeof(gp::Float64) == 8u && gp::NumericLimits<gp::Float64>::kIsIEC559, "IEEE-754 double required.");
     if (value == 0.0)
     {
         return 0ULL;

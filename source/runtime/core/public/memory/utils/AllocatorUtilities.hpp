@@ -9,7 +9,7 @@
 #include "memory/Memory.hpp"
 #include "memory/MemoryBase.hpp"
 #include "platforms/base/Platform.hpp"
-#include <limits>
+#include "templates/NumericLimits.hpp"
 
 namespace gp
 {
@@ -67,8 +67,8 @@ template <typename InSizeType>
             const gp::USize quantizedBytes =
                 gp::memory::getActualAllocationSize(newElements * bytesPerElement, alignment);
             const gp::USize quantizedElements = quantizedBytes / bytesPerElement;
-            const gp::USize maxElements = static_cast<gp::USize>(std::numeric_limits<InSizeType>::max());
-            result = (quantizedElements > maxElements) ? std::numeric_limits<InSizeType>::max()
+            const gp::USize maxElements = static_cast<gp::USize>(gp::NumericLimits<InSizeType>::max());
+            result = (quantizedElements > maxElements) ? gp::NumericLimits<InSizeType>::max()
                                                        : static_cast<InSizeType>(quantizedElements);
         }
     }
@@ -106,11 +106,11 @@ template <typename InSizeType>
         const gp::USize quantizedBytes =
             gp::memory::getActualAllocationSize(requestedElements * bytesPerElement, alignment);
         const gp::USize quantizedElements = quantizedBytes / bytesPerElement;
-        const gp::USize maxElements = static_cast<gp::USize>(std::numeric_limits<InSizeType>::max());
+        const gp::USize maxElements = static_cast<gp::USize>(gp::NumericLimits<InSizeType>::max());
 
         if (quantizedElements > maxElements || quantizedElements < requestedElements)
         {
-            return std::numeric_limits<InSizeType>::max();
+            return gp::NumericLimits<InSizeType>::max();
         }
 
         return static_cast<InSizeType>(quantizedElements);
@@ -221,10 +221,10 @@ template <typename InSizeType>
         grow = gp::memory::getActualAllocationSize(grow * bytesPerElement, alignment) / bytesPerElement;
     }
 
-    const gp::USize maxElements = static_cast<gp::USize>(std::numeric_limits<InSizeType>::max());
+    const gp::USize maxElements = static_cast<gp::USize>(gp::NumericLimits<InSizeType>::max());
     if (grow > maxElements || grow < requestedElements)
     {
-        return std::numeric_limits<InSizeType>::max();
+        return gp::NumericLimits<InSizeType>::max();
     }
 
     return static_cast<InSizeType>(grow);
@@ -265,11 +265,11 @@ template <typename InSizeType, gp::concepts::IsAllocator InAllocatorType>
         const gp::USize actualBytes = allocator.getActualAllocationSize(requestedBytes, alignment);
         const gp::USize quantizedBytes = actualBytes >= requestedBytes ? actualBytes : requestedBytes;
         const gp::USize quantizedElements = quantizedBytes / bytesPerElement;
-        const gp::USize maxElements = static_cast<gp::USize>(std::numeric_limits<InSizeType>::max());
+        const gp::USize maxElements = static_cast<gp::USize>(gp::NumericLimits<InSizeType>::max());
 
         if (quantizedElements > maxElements || quantizedElements < requestedElements)
         {
-            return std::numeric_limits<InSizeType>::max();
+            return gp::NumericLimits<InSizeType>::max();
         }
 
         return static_cast<InSizeType>(quantizedElements);

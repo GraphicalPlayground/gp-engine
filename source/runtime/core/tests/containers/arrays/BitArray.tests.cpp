@@ -12,11 +12,11 @@
 #include "memory/allocators/LinearAllocator.hpp"
 #include "memory/allocators/PolymorphicAllocator.hpp"
 #include "memory/allocators/ThreadScratchAllocator.hpp"
+#include "templates/NumericLimits.hpp"
 #include <algorithm>
 #include <compare>
 #include <gtest/gtest.h>
 #include <iterator>
-#include <limits>
 #include <ranges>   // IWYU pragma: keep
 #include <utility>
 
@@ -909,7 +909,7 @@ TEST(BitArrayTests, BoundaryEdgesCrossAllocatorOpsRangesAndInlineLifecycle)
     EXPECT_EQ(requeueBits.countSetBits(), 1u);
 
     // Unified hashOf / hashValues / DynamicHasher parity and maxSize() safety bound.
-    EXPECT_EQ(zero64.maxSize(), static_cast<gp::USize>(std::numeric_limits<gp::ISize>::max()));
+    EXPECT_EQ(zero64.maxSize(), static_cast<gp::USize>(gp::NumericLimits<gp::ISize>::max()));
     const gp::BitArray<> zero64Copy(zero64);
     EXPECT_EQ(gp::hashing::hashOf(zero64), gp::hashing::hash(zero64Copy));
     EXPECT_EQ(gp::hashing::hashValues(zero64, zero65), gp::hashing::hashValues(zero64Copy, zero65));

@@ -5,8 +5,8 @@
 #include "memory/utils/AllocatorUtilities.hpp"
 #include "memory/allocators/FixedBufferAllocator.hpp"
 #include "memory/allocators/PoolAllocator.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 #include <type_traits>
 
 namespace gp::memory::tests
@@ -173,14 +173,14 @@ TEST(AllocatorUtilitiesTest, GrowClampsToSizeTypeMaxInsteadOfWrappingOn32BitSize
     const gp::Int32 currentCap = 1'600'000'000;
     const gp::Int32 requested = 1'800'000'000;
     const gp::Int32 grown = detail::defaultCalculateSlackGrow<gp::Int32>(requested, currentCap, 4u, false);
-    EXPECT_EQ(grown, std::numeric_limits<gp::Int32>::max());
+    EXPECT_EQ(grown, gp::NumericLimits<gp::Int32>::max());
 
     // For UInt32, requesting growth from 3,500,000,000 elements (1.375x = 4,812,500,000 > UINT32_MAX)
     // where modulo 2^32 wrap would otherwise land on ~517,532,704, must clamp to UINT32_MAX.
     const gp::UInt32 uCurrentCap = 3'200'000'000u;
     const gp::UInt32 uRequested = 3'500'000'000u;
     const gp::UInt32 uGrown = detail::defaultCalculateSlackGrow<gp::UInt32>(uRequested, uCurrentCap, 4u, false);
-    EXPECT_EQ(uGrown, std::numeric_limits<gp::UInt32>::max());
+    EXPECT_EQ(uGrown, gp::NumericLimits<gp::UInt32>::max());
 }
 
 TEST(AllocatorUtilitiesTest, AllocatorAwareSlackFunctionsRespectBoundAllocatorQuantization)

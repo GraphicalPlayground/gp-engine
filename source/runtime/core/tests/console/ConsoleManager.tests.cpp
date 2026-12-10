@@ -17,9 +17,10 @@
 #include "containers/views/StringView.hpp"
 #include "CoreMinimal.hpp"
 #include "miscellaneous/CommandLine.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
+#include "platforms/base/system/Thread.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
-#include <thread>
 
 namespace gp::console::tests
 {
@@ -663,12 +664,12 @@ TEST_F(ConsoleManagerTest, ConcurrentGameThreadWritesAndLockFreeRenderAnyThreadR
     gp::thread::Atomic<bool> stopFlag{ false };
     gp::thread::Atomic<bool> observedTearOrRegression{ false };
 
-    std::thread renderReader(
+    gp::platform::ScopedThread renderReader(
         [&frameVar, &timeVar, &labelVar, &startFlag, &stopFlag, &observedTearOrRegression]() noexcept -> void
     {
         while (!startFlag.load(gp::MemoryOrder::Acquire))
         {
-            std::this_thread::yield();
+            gp::platform::Thread::yieldExecution();
         }
 
         gp::Int32 lastFrame = -1;
@@ -695,12 +696,12 @@ TEST_F(ConsoleManagerTest, ConcurrentGameThreadWritesAndLockFreeRenderAnyThreadR
     }
     );
 
-    std::thread anyReader(
+    gp::platform::ScopedThread anyReader(
         [&frameVar, &labelVar, &startFlag, &stopFlag, &observedTearOrRegression]() noexcept -> void
     {
         while (!startFlag.load(gp::MemoryOrder::Acquire))
         {
-            std::this_thread::yield();
+            gp::platform::Thread::yieldExecution();
         }
 
         gp::Int32 lastFrame = -1;

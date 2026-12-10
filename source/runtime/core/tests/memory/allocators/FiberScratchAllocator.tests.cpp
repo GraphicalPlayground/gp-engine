@@ -3,15 +3,16 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "memory/allocators/FiberScratchAllocator.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "memory/allocators/ThreadScratchAllocator.hpp"
-#include "memory/Memory.hpp"   // IWYU pragma: keep
+#include "memory/Memory.hpp"              // IWYU pragma: keep
 #include "memory/MemoryOrder.hpp"
+#include "memory/pointers/UniquePtr.hpp"
 #include "memory/utils/MemoryOps.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
 #include <new>   // IWYU pragma: keep
-#include <thread>
-#include <vector>
 
 namespace gp::memory::tests
 {
@@ -204,12 +205,13 @@ TEST(FiberScratchAllocatorTest, CrossThreadWorkStealingFiberMigrationStressTest)
     // Phase 1: Worker Thread `t` starts executing a subset of fibers, allocates multi-page scratch memory + items,
     //          and yields the fiber without unwinding its scratch scope.
     {
-        std::vector<std::thread> phase1Workers;
+        gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> phase1Workers;
         phase1Workers.reserve(kWorkerThreadCount);
 
         for (gp::UInt32 workerId = 0u; workerId < kWorkerThreadCount; ++workerId)
         {
-            phase1Workers.emplace_back([workerId, &fibers]()
+            phase1Workers.pushBack(
+                gp::makeUnique<gp::platform::ScopedThread>([workerId, &fibers]()
             {
                 FiberScratchAllocator scratch{};
                 for (gp::UInt32 fiberId = workerId; fiberId < kFiberCount; fiberId += kWorkerThreadCount)
@@ -247,12 +249,13 @@ TEST(FiberScratchAllocatorTest, CrossThreadWorkStealingFiberMigrationStressTest)
                         ::new (static_cast<void*>(&fiber.items[i])) FiberLifecycleItem(fiberId, i);
                     }
                 }
-            });
+            })
+            );
         }
 
-        for (std::thread& worker: phase1Workers)
+        for (gp::UniquePtr<gp::platform::ScopedThread>& worker: phase1Workers)
         {
-            worker.join();
+            worker->join();
         }
     }
 
@@ -267,12 +270,13 @@ TEST(FiberScratchAllocatorTest, CrossThreadWorkStealingFiberMigrationStressTest)
     //          (`(workerId + 3) % kWorkerThreadCount`), which verifies its memory, grows an allocation, destroys its
     //          items, and rewinds the fiber's `MemoryMark` on the new CPU thread!
     {
-        std::vector<std::thread> phase2Workers;
+        gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> phase2Workers;
         phase2Workers.reserve(kWorkerThreadCount);
 
         for (gp::UInt32 workerId = 0u; workerId < kWorkerThreadCount; ++workerId)
         {
-            phase2Workers.emplace_back([workerId, &fibers]()
+            phase2Workers.pushBack(
+                gp::makeUnique<gp::platform::ScopedThread>([workerId, &fibers]()
             {
                 FiberScratchAllocator scratch{};
                 const gp::UInt32 stolenGroup = (workerId + 3u) % kWorkerThreadCount;
@@ -314,12 +318,13 @@ TEST(FiberScratchAllocatorTest, CrossThreadWorkStealingFiberMigrationStressTest)
                     scratch.rewind(fiber.scopeMark);
                     EXPECT_EQ(fiber.scratchArena.getLeasedPageCount(), 0u);
                 }
-            });
+            })
+            );
         }
 
-        for (std::thread& worker: phase2Workers)
+        for (gp::UniquePtr<gp::platform::ScopedThread>& worker: phase2Workers)
         {
-            worker.join();
+            worker->join();
         }
     }
 

@@ -6,15 +6,16 @@
 #include "containers/arrays/Vector.hpp"
 #include "containers/strings/FixedString.hpp"
 #include "diagnostics/Assert.hpp"
+#include "memory/pointers/UniquePtr.hpp"
 #include "platforms/apple/system/AppleSharedLibraryNaming.hpp"
 #include "platforms/base/system/FileSystem.hpp"
 #include "platforms/base/system/Paths.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "platforms/base/system/SharedLibraryTypes.hpp"
+#include "platforms/base/system/Thread.hpp"
 #include "platforms/unix/system/UnixSharedLibraryNaming.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::platform::generic::tests
 {
@@ -325,17 +326,18 @@ TEST_F(SharedLibrarySearchRegistryTest, ConcurrentAddAndCollectAreRaceFree)
     gp::thread::Atomic<bool> startLatch(false);
     gp::thread::Atomic<gp::UInt32> readyCount(0u);
 
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
     {
-        workers.emplace_back([t, &registry, &sharedDir, &startLatch, &readyCount]() noexcept
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>([t, &registry, &sharedDir, &startLatch, &readyCount]() noexcept
         {
             readyCount.fetchAdd(1u, gp::memory::MemoryOrder::AcqRel);
             while (!startLatch.load(gp::memory::MemoryOrder::Acquire))
             {
-                std::this_thread::yield();
+                gp::platform::Thread::yieldExecution();
             }
 
             const PathBuffer query("libConcurrent.so");
@@ -349,18 +351,19 @@ TEST_F(SharedLibrarySearchRegistryTest, ConcurrentAddAndCollectAreRaceFree)
                 }
                 registry.collectCandidates(&query, 1u, batch);
             }
-        });
+        })
+        );
     }
 
     while (readyCount.load(gp::memory::MemoryOrder::Acquire) < kThreadCount)
     {
-        std::this_thread::yield();
+        gp::platform::Thread::yieldExecution();
     }
     startLatch.store(true, gp::memory::MemoryOrder::Release);
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     EXPECT_EQ(registry.getRegisteredDirectoryCount(), 1u);

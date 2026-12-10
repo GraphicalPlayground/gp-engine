@@ -4,10 +4,11 @@
 
 #include "threading/atomics/Atomic.hpp"
 #include "concepts/Concepts.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "memory/MemoryOrder.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::thread::tests
 {
@@ -469,12 +470,13 @@ TEST(AtomicConcurrencyTest, MultiThreadedCompareExchangeWeakLoop)
 
     Atomic<PackedPod64> sharedState({ 0u, 0.0f });
 
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
     {
-        workers.emplace_back([&sharedState]()
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>([&sharedState]()
         {
             for (gp::UInt32 i = 0u; i < kIterationsPerThread; ++i)
             {
@@ -487,12 +489,13 @@ TEST(AtomicConcurrencyTest, MultiThreadedCompareExchangeWeakLoop)
                 }
                 while (!sharedState.compareExchangeWeak(expected, desired, MemoryOrder::AcqRel, MemoryOrder::Relaxed));
             }
-        });
+        })
+        );
     }
 
-    for (auto& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     const PackedPod64 finalState = sharedState.load(MemoryOrder::Acquire);

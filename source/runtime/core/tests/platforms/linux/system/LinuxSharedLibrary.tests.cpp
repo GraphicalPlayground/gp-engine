@@ -3,6 +3,10 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "platforms/linux/system/LinuxSharedLibrary.hpp"
+#include "containers/arrays/Vector.hpp"             // IWYU pragma: keep
+#include "memory/pointers/UniquePtr.hpp"            // IWYU pragma: keep
+#include "platforms/base/system/ScopedThread.hpp"   // IWYU pragma: keep
+#include "platforms/base/system/Thread.hpp"         // IWYU pragma: keep
 #include <gtest/gtest.h>
 #include <type_traits>
 
@@ -11,9 +15,7 @@
     #include "platforms/base/system/FileSystem.hpp"
     #include "platforms/base/system/Paths.hpp"
     #include "threading/atomics/Atomic.hpp"
-    #include <thread>
     #include <unistd.h>
-    #include <vector>
 #endif
 
 namespace gp::platform::linux::tests
@@ -82,17 +84,18 @@ TEST_F(LinuxSharedLibraryTest, MultiThreadedConcurrentLookupsAreRaceFree)
     gp::thread::Atomic<gp::UInt32> readyCount(0u);
     gp::thread::Atomic<gp::UInt32> successfulLookups(0u);
 
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
     {
-        workers.emplace_back([&startLatch, &readyCount, &successfulLookups]() noexcept
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>([&startLatch, &readyCount, &successfulLookups]() noexcept
         {
             readyCount.fetchAdd(1u, gp::memory::MemoryOrder::AcqRel);
             while (!startLatch.load(gp::memory::MemoryOrder::Acquire))
             {
-                std::this_thread::yield();
+                gp::platform::Thread::yieldExecution();
             }
 
             for (gp::UInt32 i = 0u; i < kIterationsPerThread; ++i)
@@ -107,18 +110,19 @@ TEST_F(LinuxSharedLibraryTest, MultiThreadedConcurrentLookupsAreRaceFree)
                     SharedLibrary::freeHandle(handle);
                 }
             }
-        });
+        })
+        );
     }
 
     while (readyCount.load(gp::memory::MemoryOrder::Acquire) < kThreadCount)
     {
-        std::this_thread::yield();
+        gp::platform::Thread::yieldExecution();
     }
     startLatch.store(true, gp::memory::MemoryOrder::Release);
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     EXPECT_EQ(successfulLookups.load(gp::memory::MemoryOrder::Acquire), kThreadCount * kIterationsPerThread);

@@ -8,15 +8,16 @@
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "containers/strings/String.hpp"
 #include "memory/GlobalMemory.hpp"
+#include "memory/pointers/UniquePtr.hpp"
 #include "modules/Modules.hpp"
 #include "platforms/base/Platform.hpp"
 #include "platforms/base/system/FileSystem.hpp"
 #include "platforms/base/system/Paths.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "platforms/base/system/SharedLibrary.hpp"
+#include "platforms/base/system/Thread.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::modules::tests
 {
@@ -618,22 +619,23 @@ TEST_F(ModuleManagerTest, MultiThreadedConcurrentLoadAndQueriesAreRaceFree)
     gp::thread::Atomic<gp::UInt32> alreadyLoadedCount(0u);
     gp::thread::Atomic<IModule*> firstObservedInstance(nullptr);
 
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
     {
-        workers.emplace_back([this,
-                              &startLatch,
-                              &readyThreads,
-                              &firstLoaderCount,
-                              &alreadyLoadedCount,
-                              &firstObservedInstance]() noexcept
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>([this,
+                                                        &startLatch,
+                                                        &readyThreads,
+                                                        &firstLoaderCount,
+                                                        &alreadyLoadedCount,
+                                                        &firstObservedInstance]() noexcept
         {
             readyThreads.fetchAdd(1u, gp::MemoryOrder::AcqRel);
             while (!startLatch.load(gp::MemoryOrder::Acquire))
             {
-                std::this_thread::yield();
+                gp::platform::Thread::yieldExecution();
             }
 
             for (gp::UInt32 i = 0u; i < kIterationsPerThread; ++i)
@@ -654,18 +656,19 @@ TEST_F(ModuleManagerTest, MultiThreadedConcurrentLoadAndQueriesAreRaceFree)
 
                 EXPECT_EQ(m_manager.getModule("rhi_concurrent_d3d12"), mod);
             }
-        });
+        })
+        );
     }
 
     while (readyThreads.load(gp::MemoryOrder::Acquire) < kThreadCount)
     {
-        std::this_thread::yield();
+        gp::platform::Thread::yieldExecution();
     }
     startLatch.store(true, gp::MemoryOrder::Release);
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     // Exactly ONE thread must have performed the initial load (ModuleLoadResult::Success), and all other

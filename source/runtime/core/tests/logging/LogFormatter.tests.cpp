@@ -67,6 +67,29 @@ TEST(LogFormatterTest, FormatsFloatingPointMultiDigitPrecisionAndScientific)
     EXPECT_EQ(result, "Fixed2=3.14 Fixed6=3.141593 Sci=1.25e+03");
 }
 
+TEST(LogFormatterTest, FormatsIntoRawCharArrayAndReportsWrittenLength)
+{
+    char buffer[32]{};
+
+    const gp::USize written = formatTo(buffer, "Mip={} Hex={:08X} Ms={:.2f}", 3, 0xBEEFu, 1.5);
+
+    EXPECT_EQ(written, 26u);
+    EXPECT_EQ(gp::StringView(buffer, written), "Mip=3 Hex=0000BEEF Ms=1.50");
+    EXPECT_EQ(buffer[written], '\0');
+}
+
+TEST(LogFormatterTest, RawCharArrayTruncatesAndStaysNullTerminated)
+{
+    char buffer[8]{};
+
+    const gp::USize written = formatTo(buffer, "{}", "a-long-label");
+
+    // Unlike snprintf, the count is what was written (capacity N - 1), never the untruncated length.
+    EXPECT_EQ(written, 7u);
+    EXPECT_EQ(gp::StringView(buffer, written), "a-long-");
+    EXPECT_EQ(buffer[7], '\0');
+}
+
 TEST(LogFormatterTest, EvaluatesAtCompileTimeAndPreservesCStringAndEnums)
 {
     constexpr auto buildCompileTimeString = []() consteval -> gp::FixedString<64>

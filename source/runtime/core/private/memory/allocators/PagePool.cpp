@@ -8,7 +8,7 @@
 #include "memory/Memory.hpp"   // IWYU pragma: keep
 #include "memory/MemoryOrder.hpp"
 #include "profiling/Profiler.hpp"
-#include <limits>
+#include "templates/NumericLimits.hpp"
 
 namespace gp::memory
 {
@@ -48,7 +48,7 @@ bool PagePool::initialize(
         memory::align(static_cast<gp::UInt64>(minPageSize), static_cast<gp::UInt64>(kPageAlignment))
     );
     if (alignedPageSize < minPageSize ||
-        static_cast<gp::USize>(pageCount) > (std::numeric_limits<gp::USize>::max() / alignedPageSize)) [[unlikely]]
+        static_cast<gp::USize>(pageCount) > (gp::NumericLimits<gp::USize>::max() / alignedPageSize)) [[unlikely]]
     {
         return false;
     }
