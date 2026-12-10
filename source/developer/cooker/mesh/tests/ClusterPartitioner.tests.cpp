@@ -7,8 +7,9 @@
 #include "format/AssetBlobValidation.hpp"
 #include "geometry/MeshLayout.hpp"   // IWYU pragma: keep
 #include "geometry/Meshlet.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "MeshCooker.hpp"
-#include <cmath>
+#include <cmath>     // IWYU pragma: keep
 #include <cstring>   // IWYU pragma: keep
 #include <gtest/gtest.h>
 
@@ -23,7 +24,7 @@ using Vec3 = math::Vector3<Float32>;
 /// @brief Unit icosphere subdivided `levels` times (`20 * 4^levels` triangles).
 [[nodiscard]] MeshDescription makeIcosphere(const UInt32 levels, const bool splitHemisphereMaterials)
 {
-    const Float32 t = (1.0f + std::sqrt(5.0f)) * 0.5f;
+    const Float32 t = (1.0f + gp::math::sqrt(5.0f)) * 0.5f;
     MeshDescription mesh{};
     const Vec3 seeds[12]{ Vec3(-1.0f, t, 0.0f), Vec3(1.0f, t, 0.0f), Vec3(-1.0f, -t, 0.0f), Vec3(1.0f, -t, 0.0f),
                           Vec3(0.0f, -1.0f, t), Vec3(0.0f, 1.0f, t), Vec3(0.0f, -1.0f, -t), Vec3(0.0f, 1.0f, -t),

@@ -4,12 +4,12 @@
 
 #include "ClusterDagCooker.hpp"
 #include "AssetBlobWriter.hpp"
+#include "containers/maps/Map.hpp"
 #include "format/AssetBlobValidation.hpp"
-#include <algorithm>
-#include <cmath>
-#include <cstring>
+#include "maths/base/Arithmetic.hpp"
+#include "memory/Memory.hpp"
+#include <cmath>   // IWYU pragma: keep
 #include <gtest/gtest.h>
-#include <map>
 
 namespace gp::cooker::tests
 {
@@ -27,7 +27,7 @@ void makeWeldedIcosphere(
     outPositions.clear();
     outIndices.clear();
 
-    const Float32 t = (1.0f + std::sqrt(5.0f)) * 0.5f;
+    const Float32 t = (1.0f + gp::math::sqrt(5.0f)) * 0.5f;
     const Vec3 seeds[12]{ Vec3(-1.0f, t, 0.0f), Vec3(1.0f, t, 0.0f), Vec3(-1.0f, -t, 0.0f), Vec3(1.0f, -t, 0.0f),
                           Vec3(0.0f, -1.0f, t), Vec3(0.0f, 1.0f, t), Vec3(0.0f, -1.0f, -t), Vec3(0.0f, 1.0f, -t),
                           Vec3(t, 0.0f, -1.0f), Vec3(t, 0.0f, 1.0f), Vec3(-t, 0.0f, -1.0f), Vec3(-t, 0.0f, 1.0f) };
@@ -42,7 +42,7 @@ void makeWeldedIcosphere(
 
     for (UInt32 level = 0u; level < levels; ++level)
     {
-        std::map<UInt64, UInt32> midpointCache{};
+        gp::Map<UInt64, UInt32> midpointCache{};
         const auto getMidpoint = [&outPositions, &midpointCache](const UInt32 a, const UInt32 b) -> UInt32
         {
             const UInt32 lo = (a < b) ? a : b;
@@ -107,7 +107,7 @@ void makeWeldedIcosphere(
         return 1u;
     }
 
-    std::sort(edges.data(), edges.data() + edges.size());
+    edges.sort();
 
     UInt32 badEdges = 0u;
     USize i = 0u;
@@ -332,7 +332,7 @@ TEST(ClusterDagCookerTest, SerializesAndRoundTripsThroughAssetBlobClusterDagChun
     ClusterDagData roundTrip{};
     ASSERT_TRUE(deserializeClusterDag(chunkBytes, roundTrip));
 
-    EXPECT_EQ(std::memcmp(&original.header, &roundTrip.header, sizeof(original.header)), 0);
+    EXPECT_EQ(gp::memory::compareMemory(&original.header, &roundTrip.header, sizeof(original.header)), 0);
     EXPECT_EQ(original.nodes.size(), roundTrip.nodes.size());
     EXPECT_EQ(original.groups.size(), roundTrip.groups.size());
     EXPECT_EQ(original.clusters.size(), roundTrip.clusters.size());
@@ -342,13 +342,13 @@ TEST(ClusterDagCookerTest, SerializesAndRoundTripsThroughAssetBlobClusterDagChun
     EXPECT_EQ(original.clusterTriangles.size(), roundTrip.clusterTriangles.size());
 
     EXPECT_EQ(
-        std::memcmp(
+        gp::memory::compareMemory(
             original.groups.data(), roundTrip.groups.data(), original.groups.size() * sizeof(rendercore::ClusterGroup)
         ),
         0
     );
     EXPECT_EQ(
-        std::memcmp(
+        gp::memory::compareMemory(
             original.nodes.data(),
             roundTrip.nodes.data(),
             original.nodes.size() * sizeof(rendercore::ClusterHierarchyNode)
