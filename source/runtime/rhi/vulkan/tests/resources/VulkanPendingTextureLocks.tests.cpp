@@ -3,13 +3,14 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "resources/VulkanPendingTextureLocks.hpp"
+#include "containers/arrays/Vector.hpp"
 #include "core/ResourceEnums.hpp"
 #include "CoreMinimal.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "resources/VulkanResourceForward.hpp"   // IWYU pragma: keep
 #include "resources/VulkanTextureTypes.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::rhi::vulkan::tests
 {
@@ -94,13 +95,14 @@ TEST(VulkanPendingTextureLocksTest, ConcurrentAddAndTakeBalance)
     constexpr gp::UInt32 kIterationsPerThread = 2000u;
 
     VulkanPendingTextureLockRegistry registry{};
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreadCount);
-    std::vector<gp::UInt32> failures(kThreadCount, 0u);
+    gp::Vector<gp::UInt32> failures(kThreadCount, 0u);
 
     for (gp::UInt32 threadIndex = 0u; threadIndex < kThreadCount; ++threadIndex)
     {
-        workers.emplace_back([&registry, &failures, threadIndex]()
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>([&registry, &failures, threadIndex]()
         {
             const VulkanTexture* const texture = fakeTexture(threadIndex);
             for (gp::UInt32 iteration = 0u; iteration < kIterationsPerThread; ++iteration)
@@ -112,12 +114,13 @@ TEST(VulkanPendingTextureLocksTest, ConcurrentAddAndTakeBalance)
                     ++failures[threadIndex];
                 }
             }
-        });
+        })
+        );
     }
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     for (const gp::UInt32 failureCount: failures)

@@ -7,6 +7,8 @@
 #include "console/IConsoleManager.hpp"
 #include "console/IConsoleVariable.hpp"
 #include "containers/arrays/Vector.hpp"
+#include "containers/strings/CharTraits.hpp"
+#include "containers/views/StringView.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "extensions/VulkanDeviceExtension.hpp"
@@ -18,7 +20,6 @@
 #include "miscellaneous/CommandLine.hpp"
 #include "VulkanConfiguration.hpp"
 #include "VulkanThirdParty.hpp"   // IWYU pragma: keep
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::rhi::vulkan::tests
@@ -31,7 +32,7 @@ VkExtensionProperties makeLayerExtension(const char* const name) noexcept
 {
     VkExtensionProperties props{};
     gp::memory::zeroMemory(&props, sizeof(props));
-    const gp::USize length = std::strlen(name);
+    const gp::USize length = gp::CharTraits<char>::length(name);
     const gp::USize copyLen =
         (length < VK_MAX_EXTENSION_NAME_SIZE - 1u) ? length : static_cast<gp::USize>(VK_MAX_EXTENSION_NAME_SIZE - 1u);
     gp::memory::copyMemory(props.extensionName, name, copyLen);
@@ -44,7 +45,7 @@ VulkanLayerWithExtensions
 {
     VulkanLayerWithExtensions layer;
     gp::memory::zeroMemory(&layer.layerProperties, sizeof(layer.layerProperties));
-    const gp::USize length = std::strlen(layerName);
+    const gp::USize length = gp::CharTraits<char>::length(layerName);
     const gp::USize copyLen =
         (length < VK_MAX_EXTENSION_NAME_SIZE - 1u) ? length : static_cast<gp::USize>(VK_MAX_EXTENSION_NAME_SIZE - 1u);
     gp::memory::copyMemory(layer.layerProperties.layerName, layerName, copyLen);
@@ -62,7 +63,7 @@ bool containsString(const gp::Vector<const char*>& list, const char* const targe
 {
     for (const char* const item: list)
     {
-        if (item != nullptr && std::strcmp(item, target) == 0)
+        if (item != nullptr && gp::StringView(item).compare(gp::StringView(target)) == 0)
         {
             return true;
         }
@@ -222,7 +223,7 @@ TEST(VulkanLayersTest, SetupInstanceLayersSelectsValidationAndDebugUtils)
     EXPECT_TRUE(containsString(result.enabledLayers, kKhronosStandardValidationLayerName));
     // Duplicates must be removed and layers sorted lexicographically.
     ASSERT_EQ(result.enabledLayers.size(), 2u);
-    EXPECT_LT(std::strcmp(result.enabledLayers[0], result.enabledLayers[1]), 0);
+    EXPECT_LT(gp::StringView(result.enabledLayers[0]).compare(gp::StringView(result.enabledLayers[1])), 0);
     EXPECT_EQ(result.activeDebugLayerExtension, ActiveDebugLayerExtension::DebugUtilsExtension);
 
     const gp::Int32 debugUtilsIdx = VulkanExtensionBase::findExtension(extensions, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);

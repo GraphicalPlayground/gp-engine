@@ -29,7 +29,6 @@
 #include "VulkanCommon.hpp"
 #include "VulkanConfiguration.hpp"
 #include "VulkanThirdParty.hpp"   // IWYU pragma: keep
-#include <algorithm>
 #include <utility>                // IWYU pragma: keep
 
 namespace gp::rhi::vulkan
@@ -1172,9 +1171,7 @@ void VulkanMemoryManager::freePoolAllocations(gp::VectorView<VulkanAllocation> a
         allocations[index].disown();
     }
 
-    std::sort(
-        allocations.begin(),
-        allocations.end(),
+    allocations.sort(
         [](const VulkanAllocation& lhs, const VulkanAllocation& rhs) noexcept -> bool
     {
         return lhs.allocatorIndex < rhs.allocatorIndex;

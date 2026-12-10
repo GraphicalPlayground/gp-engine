@@ -7,10 +7,13 @@
 #include "console/ConsoleEnums.hpp"
 #include "containers/arrays/Array.hpp"
 #include "containers/arrays/Vector.hpp"    // IWYU pragma: keep
+#include "containers/strings/CharTraits.hpp"
 #include "containers/strings/String.hpp"   // IWYU pragma: keep
+#include "containers/views/StringView.hpp"
 #include "CoreMinimal.hpp"
 #include "hashing/Crc32.hpp"
 #include "loader/VulkanCommandWrappers.hpp"
+#include "logging/LogFormatter.hpp"
 #include "logging/LogMacros.hpp"
 #include "memory/Memory.hpp"
 #include "miscellaneous/CommandLine.hpp"
@@ -18,7 +21,6 @@
 #include "threading/sync/UniqueLock.hpp"
 #include "VulkanCommon.hpp"
 #include "VulkanConfiguration.hpp"
-#include <cstdio>
 #include <cstring>
 
 namespace gp::rhi::vulkan
@@ -121,7 +123,7 @@ VKAPI_ATTR VkResult VKAPI_CALL
     }
 
     gp::hashing::Crc32 hasher;
-    hasher.update(reinterpret_cast<const gp::UInt8*>(text), std::strlen(text));
+    hasher.update(reinterpret_cast<const gp::UInt8*>(text), gp::CharTraits<char>::length(text));
     return hasher.finalize();
 }
 
@@ -226,30 +228,34 @@ bool isFilteredValidationMessage(const VkDebugUtilsMessengerCallbackDataEXT* con
     if (callbackData->pMessageIdName != nullptr)
     {
         const char* const idName = callbackData->pMessageIdName;
-        if (std::strcmp(idName, "UNASSIGNED-CoreValidation-Shader-OutputNotConsumed") == 0 ||
-            std::strcmp(idName, "Undefined-Value-ShaderOutputNotConsumed") == 0 ||
-            std::strcmp(idName, "Undefined-Value-ShaderOutputNotConsumed-DynamicRendering") == 0)
+        if (gp::StringView(idName).compare(gp::StringView("UNASSIGNED-CoreValidation-Shader-OutputNotConsumed")) == 0 ||
+            gp::StringView(idName).compare(gp::StringView("Undefined-Value-ShaderOutputNotConsumed")) == 0 ||
+            gp::StringView(idName).compare(
+                gp::StringView("Undefined-Value-ShaderOutputNotConsumed-DynamicRendering")
+            ) == 0)
         {
             return true;
         }
 
-        if (std::strcmp(idName, "VUID-VkSwapchainCreateInfoKHR-imageExtent-01274") == 0 ||
-            std::strcmp(idName, "VUID-VkSwapchainCreateInfoKHR-pNext-07781") == 0)
+        if (gp::StringView(idName).compare(gp::StringView("VUID-VkSwapchainCreateInfoKHR-imageExtent-01274")) == 0 ||
+            gp::StringView(idName).compare(gp::StringView("VUID-VkSwapchainCreateInfoKHR-pNext-07781")) == 0)
         {
             return true;
         }
 
-        if (std::strcmp(idName, "UNASSIGNED-GPU-Assisted Validation Setup Error.") == 0)
+        if (gp::StringView(idName).compare(gp::StringView("UNASSIGNED-GPU-Assisted Validation Setup Error.")) == 0)
         {
             return true;
         }
 
-        if (std::strcmp(idName, "VUID-RuntimeSpirv-Fragment-06427") == 0)
+        if (gp::StringView(idName).compare(gp::StringView("VUID-RuntimeSpirv-Fragment-06427")) == 0)
         {
             return true;
         }
 
-        if (std::strcmp(idName, "UNASSIGNED-BestPractices-vkCreateDevice-deprecated-extension") == 0)
+        if (gp::StringView(idName).compare(
+                gp::StringView("UNASSIGNED-BestPractices-vkCreateDevice-deprecated-extension")
+            ) == 0)
         {
             return true;
         }
@@ -287,7 +293,7 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugUtilsCallback(
     if (callbackData->pMessageIdName == nullptr)
     {
         char idBuffer[32]{};
-        std::snprintf(idBuffer, sizeof(idBuffer), "%d", callbackData->messageIdNumber);
+        gp::log::formatTo(idBuffer, "{}", callbackData->messageIdNumber);
 
         gp::String formatted("*** [");
         formatted.append(severityStr);

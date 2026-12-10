@@ -8,6 +8,7 @@
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
 #include "device/VulkanDynamicRHI.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/BufferCreateDesc.hpp"
@@ -21,7 +22,6 @@
 #include "views/ViewDesc.hpp"
 #include "VulkanRayTracingTestShaders.hpp"
 #include <cmath>   // IWYU pragma: keep
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::rhi::vulkan::tests
@@ -119,7 +119,7 @@ TEST(VulkanRayTracingTest, BlasTlasBuildCompactionRefitAndRayQueryHitWithValidat
     {
         void* const dst = cmdList.lockBuffer(vb.get(), 0u, sizeof(vertices), resource::ResourceLockMode::WriteOnly);
         ASSERT_NE(dst, nullptr);
-        std::memcpy(dst, vertices, sizeof(vertices));
+        gp::memory::copyMemory(dst, vertices, sizeof(vertices));
         cmdList.unlockBuffer(vb.get());
     }
 
@@ -136,7 +136,7 @@ TEST(VulkanRayTracingTest, BlasTlasBuildCompactionRefitAndRayQueryHitWithValidat
     {
         void* const dst = cmdList.lockBuffer(ib.get(), 0u, sizeof(indices), resource::ResourceLockMode::WriteOnly);
         ASSERT_NE(dst, nullptr);
-        std::memcpy(dst, indices, sizeof(indices));
+        gp::memory::copyMemory(dst, indices, sizeof(indices));
         cmdList.unlockBuffer(ib.get());
     }
 
@@ -196,7 +196,7 @@ TEST(VulkanRayTracingTest, BlasTlasBuildCompactionRefitAndRayQueryHitWithValidat
     {
         void* const dst = cmdList.lockBuffer(instBuf.get(), 0u, sizeof(inst), resource::ResourceLockMode::WriteOnly);
         ASSERT_NE(dst, nullptr);
-        std::memcpy(dst, &inst, sizeof(inst));
+        gp::memory::copyMemory(dst, &inst, sizeof(inst));
         cmdList.unlockBuffer(instBuf.get());
     }
 
@@ -290,7 +290,7 @@ TEST(VulkanRayTracingTest, BlasTlasBuildCompactionRefitAndRayQueryHitWithValidat
             cmdList.lockBuffer(outBuf.get(), 0u, sizeof(RayHitResultGpu), resource::ResourceLockMode::ReadOnly);
         ASSERT_NE(ptr, nullptr);
         RayHitResultGpu hit{};
-        std::memcpy(&hit, ptr, sizeof(hit));
+        gp::memory::copyMemory(&hit, ptr, sizeof(hit));
         cmdList.unlockBuffer(outBuf.get());
 
         EXPECT_EQ(hit.hit, 1u);
