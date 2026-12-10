@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "scene/systems/RenderSyncSystem.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "query/ChunkView.hpp"
 #include "query/QueryDesc.hpp"
 #include "scene/components/LightComponents.hpp"
@@ -10,7 +11,7 @@
 #include "scene/components/TransformComponents.hpp"
 #include "scene/RenderScene.hpp"
 #include "world/World.hpp"
-#include <cmath>
+#include <cmath>   // IWYU pragma: keep
 
 namespace gp::engine
 {
@@ -33,7 +34,7 @@ namespace
     // A scaled transform must not scale the direction.
     const Float32 lengthSquared =
         direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2];
-    const Float32 inverseLength = (lengthSquared > 0.0f) ? 1.0f / std::sqrt(lengthSquared) : 0.0f;
+    const Float32 inverseLength = (lengthSquared > 0.0f) ? 1.0f / gp::math::sqrt(lengthSquared) : 0.0f;
     for (UInt32 axis = 0u; axis < 3u; ++axis)
     {
         gpuLight.position[axis] = position[axis];

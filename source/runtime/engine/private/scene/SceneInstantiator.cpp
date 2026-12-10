@@ -4,6 +4,7 @@
 
 #include "scene/SceneInstantiator.hpp"
 #include "assets/RenderAssetBridge.hpp"
+#include "logging/LogFormatter.hpp"
 #include "maths/simd/quat/QuatF.hpp"
 #include "maths/simd/vector/Vector4F.hpp"
 #include "scene/components/CameraComponent.hpp"
@@ -12,7 +13,6 @@
 #include "scene/components/NameComponent.hpp"
 #include "scene/components/TransformComponents.hpp"
 #include "world/World.hpp"
-#include <cstdio>
 
 namespace gp::engine
 {
@@ -67,19 +67,19 @@ void spawnSceneEntities(
         char nameBuf[48]{};
         if (source.mesh != asset::kInvalidAssetId)
         {
-            (void)std::snprintf(nameBuf, sizeof(nameBuf), "StaticMesh_%u", static_cast<unsigned>(row));
+            (void)gp::log::formatTo(nameBuf, "StaticMesh_{}", static_cast<unsigned>(row));
         }
         else if (source.lightIndex >= 0 && static_cast<USize>(source.lightIndex) < scene.lights.size())
         {
-            (void)std::snprintf(nameBuf, sizeof(nameBuf), "SceneLight_%u", static_cast<unsigned>(row));
+            (void)gp::log::formatTo(nameBuf, "SceneLight_{}", static_cast<unsigned>(row));
         }
         else if (source.cameraIndex >= 0 && static_cast<USize>(source.cameraIndex) < scene.cameras.size())
         {
-            (void)std::snprintf(nameBuf, sizeof(nameBuf), "SceneCamera_%u", static_cast<unsigned>(row));
+            (void)gp::log::formatTo(nameBuf, "SceneCamera_{}", static_cast<unsigned>(row));
         }
         else
         {
-            (void)std::snprintf(nameBuf, sizeof(nameBuf), "SceneNode_%u", static_cast<unsigned>(row));
+            (void)gp::log::formatTo(nameBuf, "SceneNode_{}", static_cast<unsigned>(row));
         }
         world.add(entity, NameComponent{ gp::Name(nameBuf) });
 
