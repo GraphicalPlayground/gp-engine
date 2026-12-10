@@ -166,6 +166,48 @@ TEST(PagePoolTest, LruEvictsLeastRecentlyUsedStreamingPagesAndNeverEvictsPinnedR
         << rhi::validation::getLastValidationFailureMessage().data();
 }
 
+TEST(PagePoolTest, FullPoolNeverEvictsAPageUsedThisFrame)
+{
+    ValidationRHIScope rhiScope{};
+    ASSERT_TRUE(rhiScope.initialize(rhi::kNullRHIModuleName));
+
+    PagePoolDesc desc{};
+    desc.pageSlotBytes = kMinPagePoolSlotBytes;
+    desc.maxPhysicalPages = 2u;
+    desc.maxVirtualPages = 8u;
+    GeometryPagePool pool(desc);
+    ASSERT_TRUE(pool.isValid());
+
+    VirtualPageRange range{};
+    ASSERT_TRUE(pool.registerMeshPages(4u, range));
+    const UInt32 base = range.baseVirtualPageId;
+
+    UInt32 slot = 0u;
+    ASSERT_TRUE(pool.allocatePage(base + 0u, PageKey{ 3u, 0u }, false, 1u, slot));
+    ASSERT_TRUE(pool.allocatePage(base + 1u, PageKey{ 3u, 1u }, false, 1u, slot));
+
+    // Both pages were touched at frame 2 (the cut uses them): a new page must wait instead of evicting one.
+    pool.touchPage(base + 0u, 2u);
+    pool.touchPage(base + 1u, 2u);
+    PageEvictionRecord evicted{};
+    EXPECT_FALSE(pool.allocatePage(base + 2u, PageKey{ 3u, 2u }, false, 2u, slot, &evicted));
+    EXPECT_EQ(slot, kInvalidPhysicalPageSlot);
+    EXPECT_EQ(evicted.virtualPageId, kInvalidVirtualPageId);
+    EXPECT_TRUE(pool.isPageResident(base + 0u));
+    EXPECT_TRUE(pool.isPageResident(base + 1u));
+    EXPECT_EQ(pool.getStats().evictionCount, 0u);
+
+    // Next frame only page 1 is still on the cut: page 0 is now the LRU tail and may go.
+    pool.touchPage(base + 1u, 3u);
+    ASSERT_TRUE(pool.allocatePage(base + 2u, PageKey{ 3u, 2u }, false, 3u, slot, &evicted));
+    EXPECT_EQ(evicted.virtualPageId, base + 0u);
+    EXPECT_TRUE(pool.isPageResident(base + 1u));
+    EXPECT_TRUE(pool.isPageResident(base + 2u));
+
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+}
+
 TEST(PagePoolTest, UnregisterMeshReclaimsAllSlotsAndClearsResidencyEntries)
 {
     ValidationRHIScope rhiScope{};
