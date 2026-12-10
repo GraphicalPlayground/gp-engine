@@ -34,6 +34,7 @@ class RayTracingSceneManager;
 
 namespace deferred
 {
+struct ClusterDagTraversalShaders;
 struct CullingData;
 struct DeferredViewData;
 }   // namespace deferred
@@ -144,20 +145,13 @@ struct DeferredRendererShaders
     ///        RND-805).
     gp::rdg::ShaderAssetHandle clusterCullCS{};
 
-    /// @brief Cluster DAG indirect queue clear compute shader (`ClusterDagTraverse.hlsl:clearQueueCS`, optional).
-    gp::rdg::ShaderAssetHandle clusterDagClearQueueCS{};
-
-    /// @brief Cluster DAG root-node seed compute shader (`ClusterDagTraverse.hlsl:seedCS`, optional).
+    /// @brief Cluster DAG seed compute shader: instance-list args and per-pass counter reset
+    ///        (`ClusterDagTraverse.hlsl:seedCS`, optional).
     gp::rdg::ShaderAssetHandle clusterDagSeedCS{};
 
-    /// @brief Cluster DAG BVH traversal and continuous LOD cut compute shader
-    /// (`ClusterDagTraverse.hlsl:traverseNodeCS`,
-    ///        optional).
+    /// @brief Cluster DAG level-batched BVH traversal and continuous LOD cut compute shader
+    ///        (`ClusterDagTraverse.hlsl:traverseNodeCS`, optional).
     gp::rdg::ShaderAssetHandle clusterDagTraverseCS{};
-
-    /// @brief Single-dispatch persistent-threads Cluster DAG traversal compute shader
-    ///        (`ClusterDagTraverse.hlsl:persistentTraverseCS`, optional, `NG-401`).
-    gp::rdg::ShaderAssetHandle clusterDagPersistentCS{};
 
     /// @brief Vertex-pulling cluster geometry vertex shader (`ClusterGeometry.hlsl:mainVS`, optional).
     gp::rdg::ShaderAssetHandle clusterGeometryVS{};
@@ -316,9 +310,6 @@ struct DeferredRendererSettings
     /// @brief True to traverse cooked Cluster DAGs on the GPU for continuous per-cluster virtual geometry LOD (`NG-2`).
     bool useClusterDag{ true };
 
-    /// @brief True to use single-dispatch persistent-threads DAG traversal instead of 12-level BFS (`NG-401`).
-    bool usePersistentDagTraversal{ true };
-
     /// @brief True to drive directional shadow cascades via `ClusterDagTraverse` micropolygon LOD cuts (`NG-502`).
     bool useClusterDagShadows{ true };
 
@@ -413,7 +404,7 @@ class GP_RENDERER_API DeferredRenderer final : public gp::rdg::IRenderFeatureMod
 {
 public:
     /// @brief Layout version of `DeferredRendererSettings`; bump it whenever the struct changes.
-    static constexpr gp::UInt32 kSettingsVersion = 14u;
+    static constexpr gp::UInt32 kSettingsVersion = 15u;
 
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
@@ -645,6 +636,12 @@ private:
     /// @brief Persistent instance buffers, updated by the `SceneUpload` + `SceneScatterUpload` passes.
     gp::UniquePtr<GpuScene> m_gpuScene{};
 
+    /// @brief Gathers the seed and traversal pipelines, shaders and Hi-Z sampler of `ClusterDagTraverse.hlsl`.
+    /// @param[in] settings Settings that own the shader handles.
+    /// @return The shaders shared by every traversal of the frame.
+    [[nodiscard]] deferred::ClusterDagTraversalShaders
+        getClusterDagTraversalShaders(const DeferredRendererSettings& settings) const noexcept;
+
     /// @brief Runs GPU Cluster DAG traversal for one directional shadow cascade view (`NG-502`), producing compacted
     ///        `VisibleCluster` + `DrawIndirectParameters` + `ClusterIndirectCounts` buffers for `ShadowCascade{c}`.
     void addClusterDagShadowViewPass(
@@ -723,17 +720,11 @@ private:
     /// @brief GPU two-level cluster culling compute pipeline.
     gp::rdg::PipelineHandle m_clusterCullPipeline{};
 
-    /// @brief Cluster DAG indirect queue clear compute pipeline.
-    gp::rdg::PipelineHandle m_clusterDagClearQueuePipeline{};
-
-    /// @brief Cluster DAG root-node seed compute pipeline.
+    /// @brief Cluster DAG seed compute pipeline.
     gp::rdg::PipelineHandle m_clusterDagSeedPipeline{};
 
     /// @brief Cluster DAG BVH traversal compute pipeline.
     gp::rdg::PipelineHandle m_clusterDagTraversePipeline{};
-
-    /// @brief Single-dispatch persistent-threads Cluster DAG traversal compute pipeline (`NG-401`).
-    gp::rdg::PipelineHandle m_clusterDagPersistentPipeline{};
 
     /// @brief Single-pass full-chain conservative Hi-Z pyramid builder compute pipeline.
     gp::rdg::PipelineHandle m_buildHzbPipeline{};

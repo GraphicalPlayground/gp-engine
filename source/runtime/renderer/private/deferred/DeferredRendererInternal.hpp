@@ -20,6 +20,7 @@
 #include "shaders/RuntimePSOCache.hpp"
 #include "shaders/RuntimeShaderRegistry.hpp"
 #include "views/ViewDesc.hpp"
+#include "virtualgeometry/ClusterDagDispatchSchedule.hpp"
 
 /// @file DeferredRendererInternal.hpp
 /// @brief Types shared by the deferred renderer's stage translation units (`DeferredRenderer.cpp`, `passes/*.cpp`).
@@ -397,11 +398,13 @@ struct CullingData
     gp::UInt32 pageResidencyCapacity{ 1u };
     bool usePageStreaming{ false };
 
-    /// @brief Transient BFS ping-pong node queues and Pass 1 occluded node list for Two-Pass DAG traversal.
+    /// @brief Transient bounded node queues of the level-batched DAG traversal (`ClusterDagTraversalPasses.hpp`).
+    /// @details `dagQueueA` / `dagQueueB` ping-pong between dispatches; each dispatch publishes its own
+    ///          `dagLevelArgs[dispatchIndex]`, so a level's args are written exactly once per traversal.
     RDGBufferHandle dagQueueA{};
     RDGBufferHandle dagQueueB{};
-    RDGBufferHandle dagQueueArgsA{};
-    RDGBufferHandle dagQueueArgsB{};
+    RDGBufferHandle dagInstanceArgs{};
+    RDGBufferHandle dagLevelArgs[kClusterDagTraverseDispatchCount]{};
     RDGBufferHandle pass1OccludedNodes{};
     RDGBufferHandle pass1OccludedNodeArgs{};
     gp::UInt32 maxDagQueueItems{ kDefaultMaxVisibleClusters };

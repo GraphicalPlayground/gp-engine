@@ -29,6 +29,7 @@
 #include "scene/RenderScene.hpp"   // IWYU pragma: keep
 #include "shaders/ComputeShader.hpp"
 #include "shaders/ShaderParameters.hpp"
+#include "virtualgeometry/ClusterDagTraversalPasses.hpp"
 #include "virtualgeometry/streaming/PageStreamingManager.hpp"
 #include <cmath>
 
@@ -151,72 +152,6 @@ struct ClusterCullPassData
     bool isPass2{ false };
 };
 
-/// @brief Pass data of `ClusterDagClear` (`ClusterDagTraverse.hlsl:clearQueueCS`).
-struct ClusterDagClearPassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    RDGUAVHandle outQueueArgs{};
-};
-
-/// @brief Pass data of `ClusterDagSeed` (`ClusterDagTraverse.hlsl:seedCS`).
-struct ClusterDagSeedPassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    ClusterDagTraverseParams params{};
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    RDGSRVHandle dagInstances{};
-    RDGUAVHandle outQueue{};
-    RDGUAVHandle outQueueArgs{};
-    RDGUAVHandle nextQueueArgs{};
-    RDGUAVHandle clusterIndirectCounts{};
-    RDGUAVHandle pass1OccludedNodeArgs{};
-    RDGUAVHandle dagStats{};
-    RDGUAVHandle swIndirectArgs{};
-    gp::UInt32 dagInstanceCount{ 0u };
-};
-
-/// @brief Pass data of one BFS level of `ClusterDagTraverse` (`ClusterDagTraverse.hlsl:traverseNodeCS`).
-struct ClusterDagTraversePassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    ClusterDagTraverseParams params{};
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    gp::rhi::pipeline::SamplerState* pointClampSampler{ nullptr };
-    RDGTextureHandle hzb{};
-    RDGBufferHandle inQueueArgsBuf{};
-    RDGSRVHandle inQueue{};
-    RDGSRVHandle inQueueArgs{};
-    RDGSRVHandle worldFromLocal{};
-    RDGSRVHandle clusterNodes{};
-    RDGSRVHandle clusterGroups{};
-    RDGSRVHandle meshlets{};
-    RDGSRVHandle meshletBounds{};
-    RDGSRVHandle clusterSourceGroups{};
-    RDGUAVHandle outQueue{};
-    RDGUAVHandle outQueueArgs{};
-    RDGUAVHandle pass1OccludedNodes{};
-    RDGUAVHandle pass1OccludedNodeArgs{};
-    RDGUAVHandle visibleClusters{};
-    RDGUAVHandle clusterIndirectArgs{};
-    RDGUAVHandle clusterIndirectCounts{};
-    RDGUAVHandle dagStats{};
-    RDGUAVHandle swClusterIndices{};
-    RDGUAVHandle swIndirectArgs{};
-    RDGUAVHandle disoccludedClusterArgs{};
-    RDGSRVHandle clusterPageFixups{};
-    RDGSRVHandle pageResidencyTable{};
-    RDGUAVHandle pageFeedbackRing{};
-    RDGUAVHandle disoccludedSwClusterIndices{};
-    bool isPersistent{ false };
-};
-
 /// @brief Pass data of the non-blocking GPU stats copy (`ClusterDagStatsReadback`).
 struct ClusterDagStatsReadbackPassData
 {
@@ -331,503 +266,6 @@ void extractFrustumPlanes(const gp::Float32 (&vp)[16], gp::Float32 (&outPlanes)[
     return params;
 }
 
-/// @brief Adds `kClusterDagMaxBfsDepth` ping-pong indirect BFS passes (`Clear` + `Traverse`) for Pass 1 or Pass 2.
-void addClusterDagBfsPasses(
-    gp::rdg::RDGBuilder& builder,
-    const PipelineHandle clearPipeline,
-    const PipelineHandle traversePipeline,
-    const ShaderAssetHandle clearShader,
-    const ShaderAssetHandle traverseShader,
-    gp::rhi::pipeline::SamplerState* const pointClampSampler,
-    const PassResources& passResources,
-    const ShadedView* const shadedView,
-    const CullingData& culling,
-    const RDGTextureHandle hzb,
-    const ClusterDagTraverseParams& params,
-    const bool isPass2
-) noexcept
-{
-    constexpr gp::UInt32 kQueueItemStride = static_cast<gp::UInt32>(sizeof(ClusterDagQueueItem));
-    constexpr gp::UInt32 kClusterIndirectStride =
-        static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndirectParameters));
-    constexpr gp::UInt32 kUintStride = static_cast<gp::UInt32>(sizeof(gp::UInt32));
-
-    for (gp::UInt32 step = 0u; step < kClusterDagMaxBfsDepth; ++step)
-    {
-        const bool fromOcc = isPass2 && (step == 0u);
-        const bool aToB = (step % 2u) == 0u;
-        const RDGBufferHandle inQueue =
-            fromOcc ? culling.pass1OccludedNodes : (aToB ? culling.dagQueueA : culling.dagQueueB);
-        const RDGBufferHandle inQueueArgs =
-            fromOcc ? culling.pass1OccludedNodeArgs : (aToB ? culling.dagQueueArgsA : culling.dagQueueArgsB);
-        const RDGBufferHandle outQueue = aToB ? culling.dagQueueB : culling.dagQueueA;
-        const RDGBufferHandle outQueueArgs = aToB ? culling.dagQueueArgsB : culling.dagQueueArgsA;
-        // When `fromOcc` reads `pass1OccludedNodes` as SRV, bind `dagQueueA` / `dagQueueArgsA` to unused Pass 2
-        // occluded UAV slots so RDG never sees SRV + UAV aliasing on the same buffer.
-        const RDGBufferHandle occOutNodes = fromOcc ? culling.dagQueueA : culling.pass1OccludedNodes;
-        const RDGBufferHandle occOutArgs = fromOcc ? culling.dagQueueArgsA : culling.pass1OccludedNodeArgs;
-
-        static_cast<void>(builder.addPass<ClusterDagClearPassData>(
-            isPass2 ? "ClusterDagClearPass2" : "ClusterDagClearPass1",
-            RDGPassFlags::Compute,
-            [&passResources, shadedView, clearPipeline, clearShader, outQueueArgs](
-                RDGPassBuilder& passBuilder, ClusterDagClearPassData& passData
-            ) -> void
-        {
-            static_cast<void>(passBuilder.writeBuffer(outQueueArgs, ResourceAccess::UAVCompute));
-            passData.resources = passResources;
-            passData.view = shadedView;
-            passData.pipeline = clearPipeline;
-            passData.computeShader = clearShader;
-            passData.outQueueArgs = passBuilder.createUAV(
-                outQueueArgs, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
-            );
-        },
-            [](const RDGPassExecutionContext& ctx, const ClusterDagClearPassData& passData) -> void
-        {
-            if (passData.view == nullptr || !passData.pipeline.isValid() || passData.resources.pipelines == nullptr ||
-                passData.resources.shaders == nullptr)
-            {
-                return;
-            }
-            gp::rhi::pipeline::ComputePipelineState* const pipeline =
-                passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-            gp::rhi::shader::ComputeShader* const shader =
-                passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-            if (pipeline == nullptr || shader == nullptr)
-            {
-                return;
-            }
-            ctx.cmdList.setComputePipelineState(pipeline);
-            gp::rhi::shader::BatchedShaderParameters& sp = ctx.cmdList.getScratchShaderParameters();
-            sp.setUAVParameter(0u, ctx.resources.getUAV(passData.outQueueArgs));
-            ctx.cmdList.setBatchedShaderParameters(shader, sp);
-            ctx.cmdList.dispatchComputeShader(1u, 1u, 1u);
-        }
-        ));
-
-        static_cast<void>(builder.addPass<ClusterDagTraversePassData>(
-            isPass2 ? "ClusterDagTraversePass2" : "ClusterDagTraversePass1",
-            RDGPassFlags::Compute | RDGPassFlags::NeverCull,
-            [&passResources,
-             shadedView,
-             &culling,
-             hzb,
-             params,
-             traversePipeline,
-             traverseShader,
-             pointClampSampler,
-             inQueue,
-             inQueueArgs,
-             outQueue,
-             outQueueArgs,
-             occOutNodes,
-             occOutArgs](RDGPassBuilder& passBuilder, ClusterDagTraversePassData& passData) -> void
-        {
-            const RDGBufferHandle worldFromLocal = culling.getGpuScene(GpuSceneBuffer::WorldFromLocal);
-            static_cast<void>(passBuilder.readTexture(hzb, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.readBuffer(inQueue, ResourceAccess::SRVCompute));
-            static_cast<void>(
-                passBuilder.readBuffer(inQueueArgs, ResourceAccess::IndirectArgs | ResourceAccess::SRVCompute)
-            );
-            static_cast<void>(passBuilder.readBuffer(worldFromLocal, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.readBuffer(culling.clusterNodes, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.readBuffer(culling.clusterGroups, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.readBuffer(culling.meshlets, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.readBuffer(culling.meshletBounds, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.readBuffer(culling.clusterSourceGroups, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.writeBuffer(outQueue, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(outQueueArgs, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(occOutNodes, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(occOutArgs, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.visibleClusters, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.clusterIndirectArgs, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.clusterIndirectCounts, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.clusterStats, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.swClusterIndices, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.swIndirectArgs, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.disoccludedClusterArgs, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.readBuffer(culling.clusterPageFixups, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.readBuffer(culling.pageResidencyTable, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.pageFeedbackRing, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.disoccludedSwClusterIndices, ResourceAccess::UAVCompute));
-
-            passData.resources = passResources;
-            passData.view = shadedView;
-            passData.params = params;
-            passData.pipeline = traversePipeline;
-            passData.computeShader = traverseShader;
-            passData.pointClampSampler = pointClampSampler;
-            passData.hzb = hzb;
-            passData.inQueueArgsBuf = inQueueArgs;
-            passData.inQueue =
-                passBuilder.createSRV(inQueue, makeStructuredBufferSRVDesc(kQueueItemStride, culling.maxDagQueueItems));
-            passData.inQueueArgs = passBuilder.createSRV(
-                inQueueArgs, makeStructuredBufferSRVDesc(kUintStride, kClusterDagQueueArgsUintCount)
-            );
-            passData.worldFromLocal = passBuilder.createSRV(
-                worldFromLocal,
-                makeStructuredBufferSRVDesc(
-                    GpuScene::getStride(GpuSceneBuffer::WorldFromLocal), culling.gpuSceneCapacity
-                )
-            );
-            passData.clusterNodes = passBuilder.createSRV(
-                culling.clusterNodes,
-                makeStructuredBufferSRVDesc(
-                    GeometryPool::getArenaStride(GeometryArena::ClusterNode), culling.clusterNodeCapacity
-                )
-            );
-            passData.clusterGroups = passBuilder.createSRV(
-                culling.clusterGroups,
-                makeStructuredBufferSRVDesc(
-                    GeometryPool::getArenaStride(GeometryArena::ClusterGroup), culling.clusterGroupCapacity
-                )
-            );
-            passData.meshlets = passBuilder.createSRV(
-                culling.meshlets,
-                makeStructuredBufferSRVDesc(
-                    GeometryPool::getArenaStride(GeometryArena::Meshlet), culling.meshletCapacity
-                )
-            );
-            passData.meshletBounds = passBuilder.createSRV(
-                culling.meshletBounds,
-                makeStructuredBufferSRVDesc(
-                    GeometryPool::getArenaStride(GeometryArena::MeshletBounds), culling.meshletCapacity
-                )
-            );
-            passData.clusterSourceGroups = passBuilder.createSRV(
-                culling.clusterSourceGroups,
-                makeStructuredBufferSRVDesc(
-                    GeometryPool::getArenaStride(GeometryArena::ClusterSourceGroup), culling.meshletCapacity
-                )
-            );
-            passData.outQueue = passBuilder.createUAV(
-                outQueue, makeStructuredBufferUAVDesc(kQueueItemStride, culling.maxDagQueueItems)
-            );
-            passData.outQueueArgs = passBuilder.createUAV(
-                outQueueArgs, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
-            );
-            passData.pass1OccludedNodes = passBuilder.createUAV(
-                occOutNodes, makeStructuredBufferUAVDesc(kQueueItemStride, culling.maxDagQueueItems)
-            );
-            passData.pass1OccludedNodeArgs = passBuilder.createUAV(
-                occOutArgs, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
-            );
-            passData.visibleClusters = passBuilder.createUAV(
-                culling.visibleClusters,
-                makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
-            );
-            passData.clusterIndirectArgs = passBuilder.createUAV(
-                culling.clusterIndirectArgs,
-                makeStructuredBufferUAVDesc(kClusterIndirectStride, culling.maxVisibleClusters)
-            );
-            passData.clusterIndirectCounts = passBuilder.createUAV(
-                culling.clusterIndirectCounts, makeStructuredBufferUAVDesc(kUintStride, kClusterCullCountSlotCount)
-            );
-            passData.dagStats = passBuilder.createUAV(
-                culling.clusterStats, makeStructuredBufferUAVDesc(kUintStride, kClusterDagStatsCounterCount)
-            );
-            passData.swClusterIndices = passBuilder.createUAV(
-                culling.swClusterIndices, makeStructuredBufferUAVDesc(kUintStride, culling.maxVisibleClusters)
-            );
-            passData.swIndirectArgs = passBuilder.createUAV(
-                culling.swIndirectArgs, makeStructuredBufferUAVDesc(kUintStride, kSwClusterIndirectArgsUintCount)
-            );
-            passData.disoccludedClusterArgs = passBuilder.createUAV(
-                culling.disoccludedClusterArgs,
-                makeStructuredBufferUAVDesc(kClusterIndirectStride, culling.maxVisibleClusters)
-            );
-            passData.clusterPageFixups = passBuilder.createSRV(
-                culling.clusterPageFixups,
-                makeStructuredBufferSRVDesc(
-                    GeometryPool::getArenaStride(GeometryArena::ClusterPageFixup), culling.clusterPageFixupCapacity
-                )
-            );
-            passData.pageResidencyTable = passBuilder.createSRV(
-                culling.pageResidencyTable,
-                makeStructuredBufferSRVDesc(
-                    static_cast<gp::UInt32>(sizeof(PageResidencyEntry)), culling.pageResidencyCapacity
-                )
-            );
-            passData.pageFeedbackRing = passBuilder.createUAV(
-                culling.pageFeedbackRing,
-                gp::rhi::view::ViewDesc::createBufferUAV().setType(gp::rhi::view::BufferViewType::Raw).asViewDesc()
-            );
-            passData.disoccludedSwClusterIndices = passBuilder.createUAV(
-                culling.disoccludedSwClusterIndices,
-                makeStructuredBufferUAVDesc(kUintStride, culling.maxVisibleClusters)
-            );
-            passData.isPersistent = false;
-        },
-            [](const RDGPassExecutionContext& ctx, const ClusterDagTraversePassData& passData) -> void
-        {
-            if (passData.view == nullptr || !passData.pipeline.isValid() || passData.resources.pipelines == nullptr ||
-                passData.resources.shaders == nullptr)
-            {
-                return;
-            }
-            gp::rhi::pipeline::ComputePipelineState* const pipeline =
-                passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-            gp::rhi::shader::ComputeShader* const shader =
-                passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-            gp::rhi::resource::Buffer* const argsBuf = ctx.resources.getBuffer(passData.inQueueArgsBuf);
-            if (pipeline == nullptr || shader == nullptr || argsBuf == nullptr)
-            {
-                return;
-            }
-
-            ctx.cmdList.setComputePipelineState(pipeline);
-            gp::rhi::shader::BatchedShaderParameters& sp = ctx.cmdList.getScratchShaderParameters();
-            sp.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.params)), &passData.params);
-            sp.setShaderTexture(1u, ctx.resources.getTexture(passData.hzb));
-            sp.setShaderSampler(2u, passData.pointClampSampler);
-            sp.setShaderResourceViewParameter(3u, ctx.resources.getSRV(passData.inQueue));
-            sp.setShaderResourceViewParameter(4u, ctx.resources.getSRV(passData.inQueueArgs));
-            sp.setShaderResourceViewParameter(5u, ctx.resources.getSRV(passData.worldFromLocal));
-            sp.setShaderResourceViewParameter(6u, ctx.resources.getSRV(passData.clusterNodes));
-            sp.setShaderResourceViewParameter(7u, ctx.resources.getSRV(passData.clusterGroups));
-            sp.setShaderResourceViewParameter(8u, ctx.resources.getSRV(passData.meshlets));
-            sp.setShaderResourceViewParameter(9u, ctx.resources.getSRV(passData.meshletBounds));
-            sp.setShaderResourceViewParameter(10u, ctx.resources.getSRV(passData.clusterSourceGroups));
-            sp.setUAVParameter(11u, ctx.resources.getUAV(passData.outQueue));
-            sp.setUAVParameter(12u, ctx.resources.getUAV(passData.outQueueArgs));
-            sp.setUAVParameter(13u, ctx.resources.getUAV(passData.pass1OccludedNodes));
-            sp.setUAVParameter(14u, ctx.resources.getUAV(passData.pass1OccludedNodeArgs));
-            sp.setUAVParameter(15u, ctx.resources.getUAV(passData.visibleClusters));
-            sp.setUAVParameter(16u, ctx.resources.getUAV(passData.clusterIndirectArgs));
-            sp.setUAVParameter(17u, ctx.resources.getUAV(passData.clusterIndirectCounts));
-            sp.setUAVParameter(18u, ctx.resources.getUAV(passData.dagStats));
-            sp.setUAVParameter(19u, ctx.resources.getUAV(passData.swClusterIndices));
-            sp.setUAVParameter(20u, ctx.resources.getUAV(passData.swIndirectArgs));
-            sp.setUAVParameter(21u, ctx.resources.getUAV(passData.disoccludedClusterArgs));
-            sp.setShaderResourceViewParameter(22u, ctx.resources.getSRV(passData.clusterPageFixups));
-            sp.setShaderResourceViewParameter(23u, ctx.resources.getSRV(passData.pageResidencyTable));
-            sp.setUAVParameter(24u, ctx.resources.getUAV(passData.pageFeedbackRing));
-            sp.setUAVParameter(25u, ctx.resources.getUAV(passData.disoccludedSwClusterIndices));
-            ctx.cmdList.setBatchedShaderParameters(shader, sp);
-            if (passData.isPersistent)
-            {
-                constexpr gp::UInt32 kPersistentDagWorkgroups = 128u;
-                ctx.cmdList.dispatchComputeShader(kPersistentDagWorkgroups, 1u, 1u);
-            }
-            else
-            {
-                ctx.cmdList.dispatchIndirectComputeShader(argsBuf, 0u);
-            }
-        }
-        ));
-    }
-}
-
-/// @brief Records a single persistent-threads Cluster DAG traversal pass (`NG-401`), replacing 12 indirect BFS
-///        dispatches and eliminating 11 GPU pipeline barriers per cull pass.
-void addClusterDagPersistentPass(
-    gp::rdg::RDGBuilder& builder,
-    const PipelineHandle persistentPipeline,
-    const ShaderAssetHandle persistentShader,
-    gp::rhi::pipeline::SamplerState* const pointClampSampler,
-    const PassResources& passResources,
-    const ShadedView* const shadedView,
-    const CullingData& culling,
-    const RDGTextureHandle hzb,
-    const ClusterDagTraverseParams& params,
-    const bool isPass2
-) noexcept
-{
-    constexpr gp::UInt32 kQueueItemStride = static_cast<gp::UInt32>(sizeof(ClusterDagQueueItem));
-    constexpr gp::UInt32 kClusterIndirectStride =
-        static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndirectParameters));
-    constexpr gp::UInt32 kUintStride = static_cast<gp::UInt32>(sizeof(gp::UInt32));
-
-    // In persistent mode `gOutQueue` / `gOutQueueArgs` act as the single globallycoherent work queue;
-    // `persistentTraverseCS` does not reference `gInQueue` / `gInQueueArgs`, so DXC strips bindings 3 and 4 from the
-    // reflected descriptor layout.
-    const RDGBufferHandle workQueue = isPass2 ? culling.pass1OccludedNodes : culling.dagQueueA;
-    const RDGBufferHandle workQueueState = isPass2 ? culling.pass1OccludedNodeArgs : culling.dagQueueArgsA;
-    const RDGBufferHandle occOutNodes = isPass2 ? culling.dagQueueA : culling.pass1OccludedNodes;
-    const RDGBufferHandle occOutArgs = isPass2 ? culling.dagQueueArgsA : culling.pass1OccludedNodeArgs;
-
-    static_cast<void>(builder.addPass<ClusterDagTraversePassData>(
-        isPass2 ? "ClusterDagPersistentPass2" : "ClusterDagPersistentPass1",
-        RDGPassFlags::Compute | RDGPassFlags::NeverCull,
-        [&passResources,
-         shadedView,
-         &culling,
-         hzb,
-         params,
-         persistentPipeline,
-         persistentShader,
-         pointClampSampler,
-         workQueue,
-         workQueueState,
-         occOutNodes,
-         occOutArgs](RDGPassBuilder& passBuilder, ClusterDagTraversePassData& passData) -> void
-    {
-        const RDGBufferHandle worldFromLocal = culling.getGpuScene(GpuSceneBuffer::WorldFromLocal);
-        static_cast<void>(passBuilder.readTexture(hzb, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.readBuffer(worldFromLocal, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.readBuffer(culling.clusterNodes, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.readBuffer(culling.clusterGroups, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.readBuffer(culling.meshlets, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.readBuffer(culling.meshletBounds, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.readBuffer(culling.clusterSourceGroups, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.writeBuffer(workQueue, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(workQueueState, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(occOutNodes, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(occOutArgs, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(culling.visibleClusters, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(culling.clusterIndirectArgs, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(culling.clusterIndirectCounts, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(culling.clusterStats, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(culling.swClusterIndices, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(culling.swIndirectArgs, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(culling.disoccludedClusterArgs, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.readBuffer(culling.clusterPageFixups, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.readBuffer(culling.pageResidencyTable, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.writeBuffer(culling.pageFeedbackRing, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(culling.disoccludedSwClusterIndices, ResourceAccess::UAVCompute));
-
-        passData.resources = passResources;
-        passData.view = shadedView;
-        passData.params = params;
-        passData.pipeline = persistentPipeline;
-        passData.computeShader = persistentShader;
-        passData.pointClampSampler = pointClampSampler;
-        passData.hzb = hzb;
-        passData.worldFromLocal = passBuilder.createSRV(
-            worldFromLocal,
-            makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::WorldFromLocal), culling.gpuSceneCapacity)
-        );
-        passData.clusterNodes = passBuilder.createSRV(
-            culling.clusterNodes,
-            makeStructuredBufferSRVDesc(
-                GeometryPool::getArenaStride(GeometryArena::ClusterNode), culling.clusterNodeCapacity
-            )
-        );
-        passData.clusterGroups = passBuilder.createSRV(
-            culling.clusterGroups,
-            makeStructuredBufferSRVDesc(
-                GeometryPool::getArenaStride(GeometryArena::ClusterGroup), culling.clusterGroupCapacity
-            )
-        );
-        passData.meshlets = passBuilder.createSRV(
-            culling.meshlets,
-            makeStructuredBufferSRVDesc(GeometryPool::getArenaStride(GeometryArena::Meshlet), culling.meshletCapacity)
-        );
-        passData.meshletBounds = passBuilder.createSRV(
-            culling.meshletBounds,
-            makeStructuredBufferSRVDesc(
-                GeometryPool::getArenaStride(GeometryArena::MeshletBounds), culling.meshletCapacity
-            )
-        );
-        passData.clusterSourceGroups = passBuilder.createSRV(
-            culling.clusterSourceGroups,
-            makeStructuredBufferSRVDesc(
-                GeometryPool::getArenaStride(GeometryArena::ClusterSourceGroup), culling.meshletCapacity
-            )
-        );
-        passData.outQueue =
-            passBuilder.createUAV(workQueue, makeStructuredBufferUAVDesc(kQueueItemStride, culling.maxDagQueueItems));
-        passData.outQueueArgs = passBuilder.createUAV(
-            workQueueState, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
-        );
-        passData.pass1OccludedNodes =
-            passBuilder.createUAV(occOutNodes, makeStructuredBufferUAVDesc(kQueueItemStride, culling.maxDagQueueItems));
-        passData.pass1OccludedNodeArgs =
-            passBuilder.createUAV(occOutArgs, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount));
-        passData.visibleClusters = passBuilder.createUAV(
-            culling.visibleClusters,
-            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
-        );
-        passData.clusterIndirectArgs = passBuilder.createUAV(
-            culling.clusterIndirectArgs, makeStructuredBufferUAVDesc(kClusterIndirectStride, culling.maxVisibleClusters)
-        );
-        passData.clusterIndirectCounts = passBuilder.createUAV(
-            culling.clusterIndirectCounts, makeStructuredBufferUAVDesc(kUintStride, kClusterCullCountSlotCount)
-        );
-        passData.dagStats = passBuilder.createUAV(
-            culling.clusterStats, makeStructuredBufferUAVDesc(kUintStride, kClusterDagStatsCounterCount)
-        );
-        passData.swClusterIndices = passBuilder.createUAV(
-            culling.swClusterIndices, makeStructuredBufferUAVDesc(kUintStride, culling.maxVisibleClusters)
-        );
-        passData.swIndirectArgs = passBuilder.createUAV(
-            culling.swIndirectArgs, makeStructuredBufferUAVDesc(kUintStride, kSwClusterIndirectArgsUintCount)
-        );
-        passData.disoccludedClusterArgs = passBuilder.createUAV(
-            culling.disoccludedClusterArgs,
-            makeStructuredBufferUAVDesc(kClusterIndirectStride, culling.maxVisibleClusters)
-        );
-        passData.clusterPageFixups = passBuilder.createSRV(
-            culling.clusterPageFixups,
-            makeStructuredBufferSRVDesc(
-                GeometryPool::getArenaStride(GeometryArena::ClusterPageFixup), culling.clusterPageFixupCapacity
-            )
-        );
-        passData.pageResidencyTable = passBuilder.createSRV(
-            culling.pageResidencyTable,
-            makeStructuredBufferSRVDesc(
-                static_cast<gp::UInt32>(sizeof(PageResidencyEntry)), culling.pageResidencyCapacity
-            )
-        );
-        passData.pageFeedbackRing = passBuilder.createUAV(
-            culling.pageFeedbackRing,
-            gp::rhi::view::ViewDesc::createBufferUAV().setType(gp::rhi::view::BufferViewType::Raw).asViewDesc()
-        );
-        passData.disoccludedSwClusterIndices = passBuilder.createUAV(
-            culling.disoccludedSwClusterIndices, makeStructuredBufferUAVDesc(kUintStride, culling.maxVisibleClusters)
-        );
-        passData.isPersistent = true;
-    },
-        [](const RDGPassExecutionContext& ctx, const ClusterDagTraversePassData& passData) -> void
-    {
-        if (passData.view == nullptr || !passData.pipeline.isValid() || passData.resources.pipelines == nullptr ||
-            passData.resources.shaders == nullptr)
-        {
-            return;
-        }
-        gp::rhi::pipeline::ComputePipelineState* const pipeline =
-            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-        gp::rhi::shader::ComputeShader* const shader =
-            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-        if (pipeline == nullptr || shader == nullptr)
-        {
-            return;
-        }
-
-        ctx.cmdList.setComputePipelineState(pipeline);
-        gp::rhi::shader::BatchedShaderParameters& sp = ctx.cmdList.getScratchShaderParameters();
-        sp.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.params)), &passData.params);
-        sp.setShaderTexture(1u, ctx.resources.getTexture(passData.hzb));
-        sp.setShaderSampler(2u, passData.pointClampSampler);
-        sp.setShaderResourceViewParameter(3u, ctx.resources.getSRV(passData.worldFromLocal));
-        sp.setShaderResourceViewParameter(4u, ctx.resources.getSRV(passData.clusterNodes));
-        sp.setShaderResourceViewParameter(5u, ctx.resources.getSRV(passData.clusterGroups));
-        sp.setShaderResourceViewParameter(6u, ctx.resources.getSRV(passData.meshlets));
-        sp.setShaderResourceViewParameter(7u, ctx.resources.getSRV(passData.meshletBounds));
-        sp.setShaderResourceViewParameter(8u, ctx.resources.getSRV(passData.clusterSourceGroups));
-        sp.setUAVParameter(9u, ctx.resources.getUAV(passData.outQueue));
-        sp.setUAVParameter(10u, ctx.resources.getUAV(passData.outQueueArgs));
-        sp.setUAVParameter(11u, ctx.resources.getUAV(passData.pass1OccludedNodes));
-        sp.setUAVParameter(12u, ctx.resources.getUAV(passData.pass1OccludedNodeArgs));
-        sp.setUAVParameter(13u, ctx.resources.getUAV(passData.visibleClusters));
-        sp.setUAVParameter(14u, ctx.resources.getUAV(passData.clusterIndirectArgs));
-        sp.setUAVParameter(15u, ctx.resources.getUAV(passData.clusterIndirectCounts));
-        sp.setUAVParameter(16u, ctx.resources.getUAV(passData.dagStats));
-        sp.setUAVParameter(17u, ctx.resources.getUAV(passData.swClusterIndices));
-        sp.setUAVParameter(18u, ctx.resources.getUAV(passData.swIndirectArgs));
-        sp.setUAVParameter(19u, ctx.resources.getUAV(passData.disoccludedClusterArgs));
-        sp.setShaderResourceViewParameter(20u, ctx.resources.getSRV(passData.clusterPageFixups));
-        sp.setShaderResourceViewParameter(21u, ctx.resources.getSRV(passData.pageResidencyTable));
-        sp.setUAVParameter(22u, ctx.resources.getUAV(passData.pageFeedbackRing));
-        sp.setUAVParameter(23u, ctx.resources.getUAV(passData.disoccludedSwClusterIndices));
-        ctx.cmdList.setBatchedShaderParameters(shader, sp);
-        constexpr gp::UInt32 kPersistentDagWorkgroups = 128u;
-        ctx.cmdList.dispatchComputeShader(kPersistentDagWorkgroups, 1u, 1u);
-    }
-    ));
-}
-
 }   // namespace
 
 }   // namespace gp::renderer::deferred
@@ -906,8 +344,7 @@ void DeferredRenderer::addCullingPasses(
     {
         gpuScene.sync(*shadedView->scene, *shadedView->resources);
         wantsClusterDag = settings.enableClusterRasterization && settings.useClusterDag &&
-                          gpuScene.hasAllClusterDags() && settings.shaders.clusterDagClearQueueCS.isValid() &&
-                          settings.shaders.clusterDagSeedCS.isValid() &&
+                          gpuScene.hasAllClusterDags() && settings.shaders.clusterDagSeedCS.isValid() &&
                           settings.shaders.clusterDagTraverseCS.isValid();
         const gp::Float32* const lodCameraPos = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
                                                     ? renderer.m_frozenCullCameraPos
@@ -1757,46 +1194,7 @@ void DeferredRenderer::addCullingPasses(
     // otherwise fall back to discrete per-instance `ClusterCull`.
     if (culling.useClusterDag)
     {
-        constexpr gp::UInt32 kQueueItemStride = static_cast<gp::UInt32>(sizeof(ClusterDagQueueItem));
-        constexpr gp::UInt32 kUintStride = static_cast<gp::UInt32>(sizeof(gp::UInt32));
-        const gp::UInt32 maxDagQueueItems = maxVisibleClusters;
-        culling.maxDagQueueItems = maxDagQueueItems;
-        culling.dagQueueA = builder.createBuffer(
-            "ClusterDagQueueA",
-            gp::rhi::resource::BufferCreateDesc::create(
-                "ClusterDagQueueA", maxDagQueueItems * kQueueItemStride, kQueueItemStride, kStructuredRW
-            )
-        );
-        culling.dagQueueB = builder.createBuffer(
-            "ClusterDagQueueB",
-            gp::rhi::resource::BufferCreateDesc::create(
-                "ClusterDagQueueB", maxDagQueueItems * kQueueItemStride, kQueueItemStride, kStructuredRW
-            )
-        );
-        culling.dagQueueArgsA = builder.createBuffer(
-            "ClusterDagQueueArgsA",
-            gp::rhi::resource::BufferCreateDesc::create(
-                "ClusterDagQueueArgsA", kClusterDagQueueArgsUintCount * kUintStride, kUintStride, kIndirectRW
-            )
-        );
-        culling.dagQueueArgsB = builder.createBuffer(
-            "ClusterDagQueueArgsB",
-            gp::rhi::resource::BufferCreateDesc::create(
-                "ClusterDagQueueArgsB", kClusterDagQueueArgsUintCount * kUintStride, kUintStride, kIndirectRW
-            )
-        );
-        culling.pass1OccludedNodes = builder.createBuffer(
-            "ClusterDagPass1OccludedNodes",
-            gp::rhi::resource::BufferCreateDesc::create(
-                "ClusterDagPass1OccludedNodes", maxDagQueueItems * kQueueItemStride, kQueueItemStride, kStructuredRW
-            )
-        );
-        culling.pass1OccludedNodeArgs = builder.createBuffer(
-            "ClusterDagPass1OccludedNodeArgs",
-            gp::rhi::resource::BufferCreateDesc::create(
-                "ClusterDagPass1OccludedNodeArgs", kClusterDagQueueArgsUintCount * kUintStride, kUintStride, kIndirectRW
-            )
-        );
+        createClusterDagQueueBuffers(builder, ClusterDagTraversalView::Main, maxVisibleClusters, culling);
 
         const gp::Float32(&cullVP)[16] = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
                                              ? renderer.m_frozenCullViewProj
@@ -1838,10 +1236,7 @@ void DeferredRenderer::addCullingPasses(
             shadedView->resources->getPageStreamingManager()->markFeedbackSlotActive();
         }
 
-        const bool usePersistentDag = settings.usePersistentDagTraversal &&
-                                      renderer.m_clusterDagPersistentPipeline.isValid() &&
-                                      settings.shaders.clusterDagPersistentCS.isValid();
-        ClusterDagTraverseParams pass1Params = buildClusterDagTraverseParams(
+        const ClusterDagTraverseParams pass1Params = buildClusterDagTraverseParams(
             cullVP,
             prevUnjitteredVP,
             cullCamPos,
@@ -1852,160 +1247,24 @@ void DeferredRenderer::addCullingPasses(
             hzbHeight,
             hzbMipCount,
             settings.clusterDagMaxPixelsPerEdge,
-            maxDagQueueItems,
+            culling.maxDagQueueItems,
             culling.dagInstanceCount,
             maxVisibleClusters,
             dagCullFlags,
             false
         );
-        pass1Params.queueLimits[2] = usePersistentDag ? 1u : 0u;
-
-        if (usePersistentDag)
-        {
-            struct ClearPersistentDagQueuesData
-            {
-                RDGUAVHandle queueA{};
-                RDGUAVHandle occludedNodes{};
-            };
-
-            static_cast<void>(builder.addPass<ClearPersistentDagQueuesData>(
-                "ClearPersistentDagQueues",
-                RDGPassFlags::Compute,
-                [&culling](RDGPassBuilder& passBuilder, ClearPersistentDagQueuesData& passData) -> void
-            {
-                static_cast<void>(passBuilder.writeBuffer(culling.dagQueueA, ResourceAccess::UAVCompute));
-                static_cast<void>(passBuilder.writeBuffer(culling.pass1OccludedNodes, ResourceAccess::UAVCompute));
-                passData.queueA = passBuilder.createUAV(
-                    culling.dagQueueA, makeStructuredBufferUAVDesc(kQueueItemStride, culling.maxDagQueueItems)
-                );
-                passData.occludedNodes = passBuilder.createUAV(
-                    culling.pass1OccludedNodes, makeStructuredBufferUAVDesc(kQueueItemStride, culling.maxDagQueueItems)
-                );
-            },
-                [](const RDGPassExecutionContext& ctx, const ClearPersistentDagQueuesData& passData) -> void
-            {
-                const gp::rhi::resource::UIntVector4 zero{ 0u, 0u, 0u, 0u };
-                ctx.cmdList.clearUAVUint(ctx.resources.getUAV(passData.queueA), zero);
-                ctx.cmdList.clearUAVUint(ctx.resources.getUAV(passData.occludedNodes), zero);
-            }
-            ));
-        }
-
-        static_cast<void>(builder.addPass<ClusterDagSeedPassData>(
-            "ClusterDagSeed",
-            RDGPassFlags::Compute,
-            [&renderer, &passResources, &settings, &culling, shadedView, pass1Params](
-                RDGPassBuilder& passBuilder, ClusterDagSeedPassData& passData
-            ) -> void
-        {
-            static_cast<void>(passBuilder.readBuffer(culling.dagInstances, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.dagQueueA, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.dagQueueArgsA, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.dagQueueArgsB, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.clusterIndirectCounts, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.pass1OccludedNodeArgs, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.clusterStats, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(culling.swIndirectArgs, ResourceAccess::UAVCompute));
-
-            passData.resources = passResources;
-            passData.view = shadedView;
-            passData.params = pass1Params;
-            passData.pipeline = renderer.m_clusterDagSeedPipeline;
-            passData.computeShader = settings.shaders.clusterDagSeedCS;
-            passData.dagInstances = passBuilder.createSRV(
-                culling.dagInstances,
-                makeStructuredBufferSRVDesc(
-                    static_cast<gp::UInt32>(sizeof(ClusterDagInstanceRecord)), culling.dagInstanceCount
-                )
-            );
-            passData.outQueue = passBuilder.createUAV(
-                culling.dagQueueA, makeStructuredBufferUAVDesc(kQueueItemStride, culling.maxDagQueueItems)
-            );
-            passData.outQueueArgs = passBuilder.createUAV(
-                culling.dagQueueArgsA, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
-            );
-            passData.nextQueueArgs = passBuilder.createUAV(
-                culling.dagQueueArgsB, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
-            );
-            passData.clusterIndirectCounts = passBuilder.createUAV(
-                culling.clusterIndirectCounts, makeStructuredBufferUAVDesc(kUintStride, kClusterCullCountSlotCount)
-            );
-            passData.pass1OccludedNodeArgs = passBuilder.createUAV(
-                culling.pass1OccludedNodeArgs, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
-            );
-            passData.dagStats = passBuilder.createUAV(
-                culling.clusterStats, makeStructuredBufferUAVDesc(kUintStride, kClusterDagStatsCounterCount)
-            );
-            passData.swIndirectArgs = passBuilder.createUAV(
-                culling.swIndirectArgs, makeStructuredBufferUAVDesc(kUintStride, kSwClusterIndirectArgsUintCount)
-            );
-            passData.dagInstanceCount = culling.dagInstanceCount;
-        },
-            [](const RDGPassExecutionContext& ctx, const ClusterDagSeedPassData& passData) -> void
-        {
-            if (passData.view == nullptr || passData.dagInstanceCount == 0u || !passData.pipeline.isValid() ||
-                passData.resources.pipelines == nullptr || passData.resources.shaders == nullptr)
-            {
-                return;
-            }
-            gp::rhi::pipeline::ComputePipelineState* const pipeline =
-                passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-            gp::rhi::shader::ComputeShader* const shader =
-                passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-            if (pipeline == nullptr || shader == nullptr)
-            {
-                return;
-            }
-            ctx.cmdList.setComputePipelineState(pipeline);
-            gp::rhi::shader::BatchedShaderParameters& sp = ctx.cmdList.getScratchShaderParameters();
-            sp.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.params)), &passData.params);
-            sp.setShaderResourceViewParameter(1u, ctx.resources.getSRV(passData.dagInstances));
-            sp.setUAVParameter(2u, ctx.resources.getUAV(passData.outQueue));
-            sp.setUAVParameter(3u, ctx.resources.getUAV(passData.outQueueArgs));
-            sp.setUAVParameter(4u, ctx.resources.getUAV(passData.nextQueueArgs));
-            sp.setUAVParameter(5u, ctx.resources.getUAV(passData.clusterIndirectCounts));
-            sp.setUAVParameter(6u, ctx.resources.getUAV(passData.pass1OccludedNodeArgs));
-            sp.setUAVParameter(7u, ctx.resources.getUAV(passData.dagStats));
-            sp.setUAVParameter(8u, ctx.resources.getUAV(passData.swIndirectArgs));
-            ctx.cmdList.setBatchedShaderParameters(shader, sp);
-            ctx.cmdList.dispatchComputeShader(
-                getGroupCount(passData.dagInstanceCount, kClusterDagTraverseGroupSize), 1u, 1u
-            );
-        }
-        ));
-
-        if (usePersistentDag)
-        {
-            addClusterDagPersistentPass(
-                builder,
-                renderer.m_clusterDagPersistentPipeline,
-                settings.shaders.clusterDagPersistentCS,
-                renderer.m_clampPointSampler.get(),
-                passResources,
-                shadedView,
-                culling,
-                hzbHistoryPrev,
-                pass1Params,
-                false
-            );
-        }
-        else
-        {
-            addClusterDagBfsPasses(
-                builder,
-                renderer.m_clusterDagClearQueuePipeline,
-                renderer.m_clusterDagTraversePipeline,
-                settings.shaders.clusterDagClearQueueCS,
-                settings.shaders.clusterDagTraverseCS,
-                renderer.m_clampPointSampler.get(),
-                passResources,
-                shadedView,
-                culling,
-                hzbHistoryPrev,
-                pass1Params,
-                false
-            );
-        }
+        const ClusterDagTraversalShaders dagShaders = renderer.getClusterDagTraversalShaders(settings);
+        addClusterDagSeedPass(builder, "ClusterDagSeed", dagShaders, passResources, shadedView, culling, pass1Params);
+        addClusterDagTraversalPasses(
+            builder,
+            dagShaders,
+            passResources,
+            shadedView,
+            culling,
+            hzbHistoryPrev,
+            pass1Params,
+            ClusterDagNodeList::Instances
+        );
         return;
     }
 
@@ -2556,10 +1815,7 @@ void DeferredRenderer::addClusterCullPass2(
             dagCullFlags |= ClusterCullFlags::PageStreaming;
         }
 
-        const bool usePersistentDag = settings.usePersistentDagTraversal &&
-                                      renderer.m_clusterDagPersistentPipeline.isValid() &&
-                                      settings.shaders.clusterDagPersistentCS.isValid();
-        ClusterDagTraverseParams pass2Params = buildClusterDagTraverseParams(
+        const ClusterDagTraverseParams pass2Params = buildClusterDagTraverseParams(
             cullVP,
             cullVP,
             cullCamPos,
@@ -2576,40 +1832,16 @@ void DeferredRenderer::addClusterCullPass2(
             dagCullFlags,
             true
         );
-        pass2Params.queueLimits[2] = usePersistentDag ? 1u : 0u;
-
-        if (usePersistentDag)
-        {
-            addClusterDagPersistentPass(
-                builder,
-                renderer.m_clusterDagPersistentPipeline,
-                settings.shaders.clusterDagPersistentCS,
-                renderer.m_clampPointSampler.get(),
-                passResources,
-                shadedView,
-                culling,
-                hzbPass1,
-                pass2Params,
-                true
-            );
-        }
-        else
-        {
-            addClusterDagBfsPasses(
-                builder,
-                renderer.m_clusterDagClearQueuePipeline,
-                renderer.m_clusterDagTraversePipeline,
-                settings.shaders.clusterDagClearQueueCS,
-                settings.shaders.clusterDagTraverseCS,
-                renderer.m_clampPointSampler.get(),
-                passResources,
-                shadedView,
-                culling,
-                hzbPass1,
-                pass2Params,
-                true
-            );
-        }
+        addClusterDagTraversalPasses(
+            builder,
+            renderer.getClusterDagTraversalShaders(settings),
+            passResources,
+            shadedView,
+            culling,
+            hzbPass1,
+            pass2Params,
+            ClusterDagNodeList::OccludedNodes
+        );
 
         // Non-blocking ring-buffered GPU stats readback (read back `kDagStatsReadbackSlots` frames later).
         const gp::UInt32 readbackSlot = renderer.m_dagStatsFrameCursor % DeferredRenderer::kDagStatsReadbackSlots;
@@ -2893,6 +2125,18 @@ void DeferredRenderer::addClusterCullPass2(
     ));
 }
 
+ClusterDagTraversalShaders
+    DeferredRenderer::getClusterDagTraversalShaders(const DeferredRendererSettings& settings) const noexcept
+{
+    ClusterDagTraversalShaders shaders{};
+    shaders.seedPipeline = m_clusterDagSeedPipeline;
+    shaders.traversePipeline = m_clusterDagTraversePipeline;
+    shaders.seedShader = settings.shaders.clusterDagSeedCS;
+    shaders.traverseShader = settings.shaders.clusterDagTraverseCS;
+    shaders.pointClampSampler = m_clampPointSampler.get();
+    return shaders;
+}
+
 void DeferredRenderer::addClusterDagShadowViewPass(
     gp::rdg::RDGBuilder& builder,
     const DeferredViewData& viewData,
@@ -2912,7 +2156,6 @@ void DeferredRenderer::addClusterDagShadowViewPass(
         return;
     }
 
-    constexpr gp::UInt32 kQueueItemStride = static_cast<gp::UInt32>(sizeof(ClusterDagQueueItem));
     constexpr gp::UInt32 kClusterIndirectStride =
         static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndirectParameters));
     constexpr gp::UInt32 kUintStride = static_cast<gp::UInt32>(sizeof(gp::UInt32));
@@ -2963,42 +2206,7 @@ void DeferredRenderer::addClusterDagShadowViewPass(
             "ShadowDagSwIndirectArgs", kSwClusterIndirectArgsUintCount * kUintStride, kUintStride, kIndirectRW
         )
     );
-    shadowCulling.dagQueueA = builder.createBuffer(
-        "ShadowDagQueueA",
-        gp::rhi::resource::BufferCreateDesc::create(
-            "ShadowDagQueueA", maxQueue * kQueueItemStride, kQueueItemStride, kStructuredRW
-        )
-    );
-    shadowCulling.dagQueueB = builder.createBuffer(
-        "ShadowDagQueueB",
-        gp::rhi::resource::BufferCreateDesc::create(
-            "ShadowDagQueueB", maxQueue * kQueueItemStride, kQueueItemStride, kStructuredRW
-        )
-    );
-    shadowCulling.dagQueueArgsA = builder.createBuffer(
-        "ShadowDagQueueArgsA",
-        gp::rhi::resource::BufferCreateDesc::create(
-            "ShadowDagQueueArgsA", kClusterDagQueueArgsUintCount * kUintStride, kUintStride, kIndirectRW
-        )
-    );
-    shadowCulling.dagQueueArgsB = builder.createBuffer(
-        "ShadowDagQueueArgsB",
-        gp::rhi::resource::BufferCreateDesc::create(
-            "ShadowDagQueueArgsB", kClusterDagQueueArgsUintCount * kUintStride, kUintStride, kIndirectRW
-        )
-    );
-    shadowCulling.pass1OccludedNodes = builder.createBuffer(
-        "ShadowDagUnusedOccNodes",
-        gp::rhi::resource::BufferCreateDesc::create(
-            "ShadowDagUnusedOccNodes", maxQueue * kQueueItemStride, kQueueItemStride, kStructuredRW
-        )
-    );
-    shadowCulling.pass1OccludedNodeArgs = builder.createBuffer(
-        "ShadowDagUnusedOccArgs",
-        gp::rhi::resource::BufferCreateDesc::create(
-            "ShadowDagUnusedOccArgs", kClusterDagQueueArgsUintCount * kUintStride, kUintStride, kIndirectRW
-        )
-    );
+    createClusterDagQueueBuffers(builder, ClusterDagTraversalView::Shadow, maxQueue, shadowCulling);
 
     const RDGTextureHandle dummyHzb = builder.createTexture(
         "ShadowDagDummyHZB", makeTargetDesc("ShadowDagDummyHZB", 1u, 1u, gp::rhi::PixelFormat::R32_Float, kStorage)
@@ -3012,9 +2220,7 @@ void DeferredRenderer::addClusterDagShadowViewPass(
         shadowFlags |= ClusterCullFlags::Frustum;
     }
     const gp::Float32 shadowErrorScale = 1.0f + static_cast<gp::Float32>(cascadeIndex) * 0.75f;
-    const bool usePersistentDag = settings.usePersistentDagTraversal && m_clusterDagPersistentPipeline.isValid() &&
-                                  settings.shaders.clusterDagPersistentCS.isValid();
-    ClusterDagTraverseParams shadowParams = buildClusterDagTraverseParams(
+    const ClusterDagTraverseParams shadowParams = buildClusterDagTraverseParams(
         cascadeViewProj,
         cascadeViewProj,
         shadedView->cameraPosition,
@@ -3031,149 +2237,20 @@ void DeferredRenderer::addClusterDagShadowViewPass(
         shadowFlags,
         false
     );
-    shadowParams.queueLimits[2] = usePersistentDag ? 1u : 0u;
-
-    if (usePersistentDag)
-    {
-        struct ClearShadowDagQueueData
-        {
-            RDGUAVHandle queueA{};
-        };
-
-        static_cast<void>(builder.addPass<ClearShadowDagQueueData>(
-            "ClearShadowPersistentDagQueue",
-            RDGPassFlags::Compute,
-            [shadowCulling](RDGPassBuilder& passBuilder, ClearShadowDagQueueData& passData) -> void
-        {
-            static_cast<void>(passBuilder.writeBuffer(shadowCulling.dagQueueA, ResourceAccess::UAVCompute));
-            passData.queueA = passBuilder.createUAV(
-                shadowCulling.dagQueueA, makeStructuredBufferUAVDesc(kQueueItemStride, shadowCulling.maxDagQueueItems)
-            );
-        },
-            [](const RDGPassExecutionContext& ctx, const ClearShadowDagQueueData& passData) -> void
-        {
-            ctx.cmdList.clearUAVUint(
-                ctx.resources.getUAV(passData.queueA), gp::rhi::resource::UIntVector4{ 0u, 0u, 0u, 0u }
-            );
-        }
-        ));
-    }
-
-    static_cast<void>(builder.addPass<ClusterDagSeedPassData>(
-        "ShadowClusterDagSeed",
-        RDGPassFlags::Compute,
-        [this, &passResources, &settings, shadowCulling, shadedView, shadowParams](
-            RDGPassBuilder& passBuilder, ClusterDagSeedPassData& passData
-        ) -> void
-    {
-        static_cast<void>(passBuilder.readBuffer(shadowCulling.dagInstances, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.writeBuffer(shadowCulling.dagQueueA, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(shadowCulling.dagQueueArgsA, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(shadowCulling.dagQueueArgsB, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(shadowCulling.clusterIndirectCounts, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(shadowCulling.pass1OccludedNodeArgs, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(shadowCulling.clusterStats, ResourceAccess::UAVCompute));
-        static_cast<void>(passBuilder.writeBuffer(shadowCulling.swIndirectArgs, ResourceAccess::UAVCompute));
-
-        passData.resources = passResources;
-        passData.view = shadedView;
-        passData.params = shadowParams;
-        passData.pipeline = m_clusterDagSeedPipeline;
-        passData.computeShader = settings.shaders.clusterDagSeedCS;
-        passData.dagInstances = passBuilder.createSRV(
-            shadowCulling.dagInstances,
-            makeStructuredBufferSRVDesc(
-                static_cast<gp::UInt32>(sizeof(ClusterDagInstanceRecord)), shadowCulling.dagInstanceCount
-            )
-        );
-        passData.outQueue = passBuilder.createUAV(
-            shadowCulling.dagQueueA, makeStructuredBufferUAVDesc(kQueueItemStride, shadowCulling.maxDagQueueItems)
-        );
-        passData.outQueueArgs = passBuilder.createUAV(
-            shadowCulling.dagQueueArgsA, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
-        );
-        passData.nextQueueArgs = passBuilder.createUAV(
-            shadowCulling.dagQueueArgsB, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
-        );
-        passData.clusterIndirectCounts = passBuilder.createUAV(
-            shadowCulling.clusterIndirectCounts, makeStructuredBufferUAVDesc(kUintStride, kClusterCullCountSlotCount)
-        );
-        passData.pass1OccludedNodeArgs = passBuilder.createUAV(
-            shadowCulling.pass1OccludedNodeArgs, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
-        );
-        passData.dagStats = passBuilder.createUAV(
-            shadowCulling.clusterStats, makeStructuredBufferUAVDesc(kUintStride, kClusterDagStatsCounterCount)
-        );
-        passData.swIndirectArgs = passBuilder.createUAV(
-            shadowCulling.swIndirectArgs, makeStructuredBufferUAVDesc(kUintStride, kSwClusterIndirectArgsUintCount)
-        );
-        passData.dagInstanceCount = shadowCulling.dagInstanceCount;
-    },
-        [](const RDGPassExecutionContext& ctx, const ClusterDagSeedPassData& passData) -> void
-    {
-        if (passData.view == nullptr || passData.dagInstanceCount == 0u || !passData.pipeline.isValid() ||
-            passData.resources.pipelines == nullptr || passData.resources.shaders == nullptr)
-        {
-            return;
-        }
-        gp::rhi::pipeline::ComputePipelineState* const pipeline =
-            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-        gp::rhi::shader::ComputeShader* const shader =
-            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-        if (pipeline == nullptr || shader == nullptr)
-        {
-            return;
-        }
-        ctx.cmdList.setComputePipelineState(pipeline);
-        gp::rhi::shader::BatchedShaderParameters& sp = ctx.cmdList.getScratchShaderParameters();
-        sp.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.params)), &passData.params);
-        sp.setShaderResourceViewParameter(1u, ctx.resources.getSRV(passData.dagInstances));
-        sp.setUAVParameter(2u, ctx.resources.getUAV(passData.outQueue));
-        sp.setUAVParameter(3u, ctx.resources.getUAV(passData.outQueueArgs));
-        sp.setUAVParameter(4u, ctx.resources.getUAV(passData.nextQueueArgs));
-        sp.setUAVParameter(5u, ctx.resources.getUAV(passData.clusterIndirectCounts));
-        sp.setUAVParameter(6u, ctx.resources.getUAV(passData.pass1OccludedNodeArgs));
-        sp.setUAVParameter(7u, ctx.resources.getUAV(passData.dagStats));
-        sp.setUAVParameter(8u, ctx.resources.getUAV(passData.swIndirectArgs));
-        ctx.cmdList.setBatchedShaderParameters(shader, sp);
-        ctx.cmdList.dispatchComputeShader(
-            getGroupCount(passData.dagInstanceCount, kClusterDagTraverseGroupSize), 1u, 1u
-        );
-    }
-    ));
-
-    if (usePersistentDag)
-    {
-        addClusterDagPersistentPass(
-            builder,
-            m_clusterDagPersistentPipeline,
-            settings.shaders.clusterDagPersistentCS,
-            m_clampPointSampler.get(),
-            passResources,
-            shadedView,
-            shadowCulling,
-            dummyHzb,
-            shadowParams,
-            false
-        );
-    }
-    else
-    {
-        addClusterDagBfsPasses(
-            builder,
-            m_clusterDagClearQueuePipeline,
-            m_clusterDagTraversePipeline,
-            settings.shaders.clusterDagClearQueueCS,
-            settings.shaders.clusterDagTraverseCS,
-            m_clampPointSampler.get(),
-            passResources,
-            shadedView,
-            shadowCulling,
-            dummyHzb,
-            shadowParams,
-            false
-        );
-    }
+    const ClusterDagTraversalShaders dagShaders = getClusterDagTraversalShaders(settings);
+    addClusterDagSeedPass(
+        builder, "ShadowClusterDagSeed", dagShaders, passResources, shadedView, shadowCulling, shadowParams
+    );
+    addClusterDagTraversalPasses(
+        builder,
+        dagShaders,
+        passResources,
+        shadedView,
+        shadowCulling,
+        dummyHzb,
+        shadowParams,
+        ClusterDagNodeList::Instances
+    );
 
     outVisibleClusters = shadowCulling.visibleClusters;
     outIndirectArgs = shadowCulling.clusterIndirectArgs;
