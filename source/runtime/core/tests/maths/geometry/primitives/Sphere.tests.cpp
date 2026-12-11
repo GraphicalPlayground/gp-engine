@@ -3,6 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "maths/geometry/primitives/Sphere.hpp"
+#include "maths/matrix/Matrix3x4.hpp"
+#include "maths/matrix/Matrix4x4.hpp"
 #include "maths/simd/Simd.hpp"
 #include <gtest/gtest.h>
 
@@ -116,6 +118,46 @@ TEST(SphereTest, TransformScalesRadiusByLargestAxis)
 TEST(SphereTest, TransformKeepsEmptySphereEmpty)
 {
     EXPECT_TRUE(Sphere{}.transform(simd::matrixIdentity()).isEmpty());
+}
+
+TEST(SphereTest, ScalarMatrix3x4TransformMatchesSimdPath)
+{
+    const Sphere sphere{
+        Vector3<Float32>{ 1.0f, -2.0f, 0.5f },
+        1.5f
+    };
+    const simd::Matrix3x4F simdTransform = simd::matrixFromQuatTranslationScale(
+        simd::quatFromAxisAngle(simd::vectorNormalize3(simd::vectorSet(1.0f, 2.0f, 3.0f, 0.0f)), 0.7f),
+        simd::vectorSet(4.0f, -1.0f, 2.0f, 0.0f),
+        simd::vectorSet(2.0f, 1.0f, 3.0f, 0.0f)
+    );
+    const Sphere expected = sphere.transform(simdTransform);
+
+    const Sphere result = sphere.transform(Matrix3x4F::fromSimd(simdTransform));
+
+    expectVectorNear(result.center, expected.center);
+    EXPECT_NEAR(result.radius, expected.radius, kEps);
+    EXPECT_TRUE(Sphere{}.transform(Matrix3x4F::identity()).isEmpty());
+}
+
+TEST(SphereTest, ScalarMatrix4x4TransformMatchesSimdPathAndIgnoresProjectiveRow)
+{
+    const Sphere sphere{
+        Vector3<Float32>{ 1.0f, 0.0f, 0.0f },
+        2.0f
+    };
+    const simd::Matrix3x4F simdTransform = simd::matrixFromQuatTranslationScale(
+        simd::quatIdentityF(), simd::vectorSet(0.0f, 5.0f, 0.0f, 0.0f), simd::vectorSet(2.0f, 1.0f, 3.0f, 0.0f)
+    );
+    const Sphere expected = sphere.transform(simdTransform);
+    Matrix4x4F affine{ Matrix3x4F::fromSimd(simdTransform) };
+    affine.m32 = 7.0f;   // A projective row would change a perspective transform; the affine overload drops it.
+
+    const Sphere result = sphere.transform(affine);
+
+    expectVectorNear(result.center, expected.center);
+    EXPECT_NEAR(result.radius, expected.radius, kEps);
+    EXPECT_TRUE(Sphere{}.transform(Matrix4x4F::identity()).isEmpty());
 }
 
 }   // namespace gp::math::tests
