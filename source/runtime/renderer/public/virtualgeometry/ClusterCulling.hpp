@@ -30,12 +30,56 @@ inline constexpr UInt32 kClusterCullCountSlotCount = 6u;
 /// @brief Number of `UInt32` atomic counters in `ClusterCullStats`.
 inline constexpr UInt32 kClusterCullStatsCounterCount = 8u;
 
-/// @brief Number of `UInt32` entries in `SwRasterIndirectArgs` (`{ pass1Count, 1, 1, pass2Count, 1, 1 }`, 24 bytes)
-///        for `dispatchIndirectComputeShader` at byte offsets `0` (Pass 1) and `12` (Pass 2) (`RND-1101` / `NG-402`).
-inline constexpr UInt32 kSwClusterIndirectArgsUintCount = 6u;
+/// @brief `UInt32`s of one pass's SW raster record `{ groupsX, groupsY, groupsZ, clusterCount }`.
+/// @details Mirrors `SwRasterArgs.hlsli`. The first three are `dispatchIndirectComputeShader` args; the count lets
+///          `MicropolyRaster.hlsl` skip the padding groups of a dispatch wrapped into Y.
+inline constexpr UInt32 kSwRasterArgsUintsPerPass = 4u;
+
+/// @brief `UInt32` index of the cluster count inside one pass's SW raster record.
+inline constexpr UInt32 kSwRasterArgsClusterCountIndex = 3u;
+
+/// @brief Largest X group count of one SW raster dispatch: the Vulkan minimum for `maxComputeWorkGroupCount[0]`.
+inline constexpr UInt32 kSwRasterMaxGroupsX = 65535u;
+
+/// @brief Number of `UInt32` entries in `SwRasterIndirectArgs`: one record for Pass 1 (byte 0) and one for Pass 2
+///        (byte 16) (`RND-1101` / `NG-402`).
+inline constexpr UInt32 kSwClusterIndirectArgsUintCount = 2u * kSwRasterArgsUintsPerPass;
 
 /// @brief Byte offset of Pass 2 disoccluded SW cluster indirect dispatch args inside `SwRasterIndirectArgs`.
-inline constexpr UInt32 kSwClusterPass2IndirectByteOffset = 3u * static_cast<UInt32>(sizeof(UInt32));
+inline constexpr UInt32 kSwClusterPass2IndirectByteOffset =
+    kSwRasterArgsUintsPerPass * static_cast<UInt32>(sizeof(UInt32));
+
+/// @brief Empty `SwRasterIndirectArgs`: both passes dispatch `{ 0, 1, 1 }` and hold no cluster.
+inline constexpr UInt32 kSwClusterIndirectArgsReset[kSwClusterIndirectArgsUintCount] = {
+    0u, 1u, 1u, 0u, 0u, 1u, 1u, 0u
+};
+
+/// @brief Wrapped group grid of one SW raster dispatch (one 128-lane group per cluster).
+struct SwRasterDispatchGroups
+{
+    UInt32 x{ 0u };   ///< `min(count, kSwRasterMaxGroupsX)`.
+    UInt32 y{ 1u };   ///< `ceil(count / kSwRasterMaxGroupsX)`, at least 1.
+};
+
+/// @brief Computes the group grid the GPU appends of `SwRasterArgs.hlsli` leave for `clusterCount` clusters.
+/// @param[in] clusterCount Clusters stored in the pass's SW index list.
+/// @return `{ min(n, 65535), max(1, ceil(n / 65535)) }`; `X * Y - n` trailing groups are padding.
+[[nodiscard]] constexpr SwRasterDispatchGroups getSwRasterDispatchGroups(const UInt32 clusterCount) noexcept
+{
+    SwRasterDispatchGroups groups{};
+    groups.x = clusterCount < kSwRasterMaxGroupsX ? clusterCount : kSwRasterMaxGroupsX;
+    groups.y = clusterCount == 0u ? 1u : (clusterCount - 1u) / kSwRasterMaxGroupsX + 1u;
+    return groups;
+}
+
+/// @brief Linear SW list slot of a wrapped dispatch group (`getSwRasterClusterSlot` in `SwRasterArgs.hlsli`).
+/// @param[in] groupX `SV_GroupID.x`.
+/// @param[in] groupY `SV_GroupID.y`.
+/// @return `groupY * kSwRasterMaxGroupsX + groupX`; the group is padding when it is not below the cluster count.
+[[nodiscard]] constexpr UInt32 getSwRasterClusterSlot(const UInt32 groupX, const UInt32 groupY) noexcept
+{
+    return groupY * kSwRasterMaxGroupsX + groupX;
+}
 
 /// @brief Runtime routing bit stored in the high 16 bits of `VisibleCluster::flags` when a cluster is classified for
 ///        compute software rasterization (`RND-1101`). Low 16 bits hold `rendercore::MeshletFlags`.

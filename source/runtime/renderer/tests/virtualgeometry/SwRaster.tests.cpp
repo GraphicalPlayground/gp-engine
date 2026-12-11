@@ -355,7 +355,7 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
     };
     const gp::UInt32 hwCounts[kClusterCullCountSlotCount] = { 2u, 1u, 1u, 0u, 1u, 1u };
     const gp::UInt32 swClusterIndices[2] = { 0u, 1u };
-    const gp::UInt32 swIndirectArgs[kSwClusterIndirectArgsUintCount] = { 2u, 1u, 1u };
+    const gp::UInt32 swIndirectArgs[kSwRasterArgsUintsPerPass] = { 2u, 1u, 1u, 2u };
 
     constexpr gp::UInt32 kExtent = 128u;
     const rhi::resource::BufferUsageFlags kRawUsage = rhi::resource::BufferUsageFlags::Static |
@@ -428,7 +428,7 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
         4u,
         swIndirectArgs,
         kIndirectUsage,
-        rhi::sync::ResourceAccess::IndirectArgs
+        rhi::sync::ResourceAccess::IndirectArgs | rhi::sync::ResourceAccess::SRVCompute
     );
     const rhi::resource::BufferRef swVis64Buf = cmdList.createBuffer(
         rhi::resource::BufferCreateDesc::create(
@@ -470,6 +470,7 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
         makeStructSrv(visClusterBuf.get(), sizeof(VisibleCluster), 2u);
     const rhi::view::ShaderResourceViewRef matSrv = makeStructSrv(matBuf.get(), sizeof(GpuMaterial), 1u);
     const rhi::view::ShaderResourceViewRef swIdxSrv = makeStructSrv(swIdxBuf.get(), 4u, 2u);
+    const rhi::view::ShaderResourceViewRef swArgsSrv = makeStructSrv(swArgsBuf.get(), 4u, kSwRasterArgsUintsPerPass);
     const rhi::view::UnorderedAccessViewRef swVis64Uav = rhi->createUnorderedAccessView(
         cmdList,
         swVis64Buf.get(),
@@ -577,6 +578,7 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
         sp.setShaderResourceViewParameter(7u, visClusterSrv.get());
         sp.setShaderResourceViewParameter(8u, swIdxSrv.get());
         sp.setUAVParameter(9u, swVis64Uav.get());
+        sp.setShaderResourceViewParameter(13u, swArgsSrv.get());
         cmdList.setBatchedShaderParameters(swMainCS.get(), sp);
         cmdList.dispatchIndirectComputeShader(swArgsBuf.get(), 0u);
     }
@@ -777,7 +779,7 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
     }
     const gp::Vector<gp::UInt32> hybHwCounts = { 3u };
     const gp::Vector<gp::UInt32> swIndices = { 1u };
-    const gp::Vector<gp::UInt32> swDispatchArgs = { 1u, 1u, 1u };
+    const gp::Vector<gp::UInt32> swDispatchArgs = { 1u, 1u, 1u, 1u };
 
     const auto makeBuf = [&](const char* name,
                              const rhi::resource::BufferUsageFlags usage,
@@ -790,7 +792,7 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
             ((usage & rhi::resource::BufferUsageFlags::UnorderedAccess) != rhi::resource::BufferUsageFlags::None)
                 ? rhi::sync::ResourceAccess::UAVCompute
                 : (((usage & rhi::resource::BufferUsageFlags::DrawIndirect) != rhi::resource::BufferUsageFlags::None)
-                       ? rhi::sync::ResourceAccess::IndirectArgs
+                       ? (rhi::sync::ResourceAccess::IndirectArgs | rhi::sync::ResourceAccess::SRVCompute)
                        : (rhi::sync::ResourceAccess::SRVGraphicsNonPixel | rhi::sync::ResourceAccess::SRVGraphicsPixel |
                           rhi::sync::ResourceAccess::SRVCompute));
         if (data != nullptr)
@@ -879,7 +881,7 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
         makeBuf("MergeHybHwCounts", indirectUsage, hybHwCounts.data(), 4u, 4u);
     const rhi::resource::BufferRef swIdxBuf =
         makeBuf("MergeSwIdx", structSrvUsage, swIndices.data(), static_cast<gp::UInt32>(swIndices.size() * 4u), 4u);
-    const rhi::resource::BufferRef swArgsBuf = makeBuf("MergeSwArgs", indirectUsage, swDispatchArgs.data(), 12u, 4u);
+    const rhi::resource::BufferRef swArgsBuf = makeBuf("MergeSwArgs", indirectUsage, swDispatchArgs.data(), 16u, 4u);
     const rhi::resource::BufferRef swVis64Buf =
         makeBuf("MergeSwVis64", swVisUsage, nullptr, kPixelCount * static_cast<gp::UInt32>(sizeof(gp::UInt64)), 8u);
 
@@ -917,6 +919,7 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
     const rhi::view::ShaderResourceViewRef visClusterSrv =
         makeStructSrv(visClusterBuf.get(), static_cast<gp::UInt32>(sizeof(VisibleCluster)), 4u);
     const rhi::view::ShaderResourceViewRef swIdxSrv = makeStructSrv(swIdxBuf.get(), 4u, 1u);
+    const rhi::view::ShaderResourceViewRef swArgsSrv = makeStructSrv(swArgsBuf.get(), 4u, kSwRasterArgsUintsPerPass);
     const rhi::view::ShaderResourceViewRef swVis64Srv = makeStructSrv(swVis64Buf.get(), 8u, kPixelCount);
     const rhi::view::UnorderedAccessViewRef swVis64Uav = rhi->createUnorderedAccessView(
         rhi::command::getImmediateCommandList(),
@@ -1133,6 +1136,7 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
         sp.setShaderResourceViewParameter(7u, visClusterSrv.get());
         sp.setShaderResourceViewParameter(8u, swIdxSrv.get());
         sp.setUAVParameter(9u, swVis64Uav.get());
+        sp.setShaderResourceViewParameter(13u, swArgsSrv.get());
         cmdList.setBatchedShaderParameters(swMainCS.get(), sp);
         cmdList.dispatchIndirectComputeShader(swArgsBuf.get(), 0u);
     }
@@ -1311,7 +1315,7 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
         swIndices[c] = c;
     }
     const gp::Vector<gp::UInt32> hwCounts = { kClusterCount };
-    const gp::Vector<gp::UInt32> swDispatchArgs = { kClusterCount, 1u, 1u };
+    const gp::Vector<gp::UInt32> swDispatchArgs = { kClusterCount, 1u, 1u, kClusterCount };
 
     const auto makeBuf = [&](const char* name,
                              const rhi::resource::BufferUsageFlags usage,
@@ -1324,7 +1328,7 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
             ((usage & rhi::resource::BufferUsageFlags::UnorderedAccess) != rhi::resource::BufferUsageFlags::None)
                 ? rhi::sync::ResourceAccess::UAVCompute
                 : (((usage & rhi::resource::BufferUsageFlags::DrawIndirect) != rhi::resource::BufferUsageFlags::None)
-                       ? rhi::sync::ResourceAccess::IndirectArgs
+                       ? (rhi::sync::ResourceAccess::IndirectArgs | rhi::sync::ResourceAccess::SRVCompute)
                        : (rhi::sync::ResourceAccess::SRVGraphicsNonPixel | rhi::sync::ResourceAccess::SRVGraphicsPixel |
                           rhi::sync::ResourceAccess::SRVCompute));
         if (data != nullptr)
@@ -1403,7 +1407,7 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
     const rhi::resource::BufferRef hwCountsBuf = makeBuf("BenchHwCounts", indirectUsage, hwCounts.data(), 4u, 4u);
     const rhi::resource::BufferRef swIdxBuf =
         makeBuf("BenchSwIdx", structSrvUsage, swIndices.data(), static_cast<gp::UInt32>(swIndices.size() * 4u), 4u);
-    const rhi::resource::BufferRef swArgsBuf = makeBuf("BenchSwArgs", indirectUsage, swDispatchArgs.data(), 12u, 4u);
+    const rhi::resource::BufferRef swArgsBuf = makeBuf("BenchSwArgs", indirectUsage, swDispatchArgs.data(), 16u, 4u);
     const rhi::resource::BufferRef swVis64Buf =
         makeBuf("BenchSwVis64", swVisUsage, nullptr, kPixelCount * static_cast<gp::UInt32>(sizeof(gp::UInt64)), 8u);
 
@@ -1441,6 +1445,7 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
     const rhi::view::ShaderResourceViewRef visClusterSrv =
         makeStructSrv(visClusterBuf.get(), static_cast<gp::UInt32>(sizeof(VisibleCluster)), kClusterCount);
     const rhi::view::ShaderResourceViewRef swIdxSrv = makeStructSrv(swIdxBuf.get(), 4u, kClusterCount);
+    const rhi::view::ShaderResourceViewRef swArgsSrv = makeStructSrv(swArgsBuf.get(), 4u, kSwRasterArgsUintsPerPass);
     const rhi::view::ShaderResourceViewRef swVis64Srv = makeStructSrv(swVis64Buf.get(), 8u, kPixelCount);
     const rhi::view::UnorderedAccessViewRef swVis64Uav = rhi->createUnorderedAccessView(
         rhi::command::getImmediateCommandList(),
@@ -1621,6 +1626,7 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
         sp.setShaderResourceViewParameter(7u, visClusterSrv.get());
         sp.setShaderResourceViewParameter(8u, swIdxSrv.get());
         sp.setUAVParameter(9u, swVis64Uav.get());
+        sp.setShaderResourceViewParameter(13u, swArgsSrv.get());
         cmdList.setBatchedShaderParameters(swMainCS.get(), sp);
         cmdList.dispatchIndirectComputeShader(swArgsBuf.get(), 0u);
 

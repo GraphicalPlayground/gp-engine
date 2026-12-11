@@ -31,7 +31,7 @@
 #include "shaders/ShaderParameters.hpp"
 #include "virtualgeometry/ClusterDagTraversalPasses.hpp"
 #include "virtualgeometry/streaming/PageStreamingManager.hpp"
-#include <cmath>
+#include <cmath>   // IWYU pragma: keep
 
 namespace gp::renderer::deferred
 {
@@ -749,13 +749,15 @@ void DeferredRenderer::addCullingPasses(
             if (gp::rhi::resource::Buffer* const swArgsBuffer = ctx.resources.getBuffer(passData.swIndirectArgs);
                 swArgsBuffer != nullptr)
             {
-                const gp::UInt32 initialSwArgs[kSwClusterIndirectArgsUintCount] = { 0u, 1u, 1u, 0u, 1u, 1u };
                 void* const mapped = ctx.cmdList.lockBuffer(
-                    swArgsBuffer, 0u, sizeof(initialSwArgs), gp::rhi::resource::ResourceLockMode::WriteOnly
+                    swArgsBuffer,
+                    0u,
+                    sizeof(kSwClusterIndirectArgsReset),
+                    gp::rhi::resource::ResourceLockMode::WriteOnly
                 );
                 if (mapped != nullptr)
                 {
-                    gp::memory::copyMemory(mapped, initialSwArgs, sizeof(initialSwArgs));
+                    gp::memory::copyMemory(mapped, kSwClusterIndirectArgsReset, sizeof(kSwClusterIndirectArgsReset));
                     ctx.cmdList.unlockBuffer(swArgsBuffer);
                 }
             }
@@ -1894,7 +1896,11 @@ void DeferredRenderer::addClusterCullPass2(
                 ctx.cmdList.copyBufferRegion(dst, 0u, stats, 0u, sizeof(ClusterDagTraverseStats));
                 ctx.cmdList.copyBufferRegion(dst, sizeof(ClusterDagTraverseStats), counts, 0u, sizeof(gp::UInt32));
                 ctx.cmdList.copyBufferRegion(
-                    dst, sizeof(ClusterDagTraverseStats) + sizeof(gp::UInt32), swArgs, 0u, sizeof(gp::UInt32)
+                    dst,
+                    sizeof(ClusterDagTraverseStats) + sizeof(gp::UInt32),
+                    swArgs,
+                    kSwRasterArgsClusterCountIndex * sizeof(gp::UInt32),
+                    sizeof(gp::UInt32)
                 );
             }
             ));

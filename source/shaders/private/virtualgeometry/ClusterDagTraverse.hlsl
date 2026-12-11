@@ -22,6 +22,8 @@
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/PageRequests.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/ClusterDagQueue.hlsli"
+#include "/Engine/Shaders/private/virtualgeometry/SwRasterArgs.hlsli"
+#include "/Engine/Shaders/private/virtualgeometry/SwRasterClassify.hlsli"
 
 static const uint kDagLeafSourceGroup = 0xFFFFFFFFu;
 static const uint kClusterCountSlotVisible = 0u;
@@ -40,8 +42,6 @@ static const uint kVisibleClusterFlagSwRaster = 1u << 16u;
 static const uint kVisibleClusterFlagPaged = 1u << 17u;
 static const uint kVisibleClusterLodShift = 20u;
 static const uint kVisibleClusterLodMask = 0xFu;
-static const float kSwRasterMaxTriEdgePxSq = 16.0f;
-static const float kSwRasterMaxClusterBoundsPx = 64.0f;
 
 static const uint kStatNodesVisited = 0u;
 static const uint kStatNodesPrunedByError = 1u;
@@ -115,12 +115,8 @@ void seedCS()
     gClusterIndirectCounts[4] = 1u;
     gClusterIndirectCounts[5] = 1u;
 
-    gSwIndirectArgs[0] = 0u;
-    gSwIndirectArgs[1] = 1u;
-    gSwIndirectArgs[2] = 1u;
-    gSwIndirectArgs[3] = 0u;
-    gSwIndirectArgs[4] = 1u;
-    gSwIndirectArgs[5] = 1u;
+    resetSwRasterArgs(gSwIndirectArgs, 0u);
+    resetSwRasterArgs(gSwIndirectArgs, kSwRasterArgsPass2Offset);
 
     [unroll]
     for (uint s = 0u; s < kStatCount; ++s)
@@ -303,45 +299,6 @@ bool isSphereSubpixel(float3 center, float radius)
     return any(floor(maxPx - 0.5f) < ceil(minPx - 0.5f));
 }
 
-bool isClusterSwRasterCandidate(float3 center, float radius, uint triangleCount, uint meshletFlags)
-{
-    if (triangleCount == 0u || (meshletFlags & GP_MESHLET_FLAG_ALPHA_MASKED) != 0u)
-    {
-        return false;
-    }
-
-    float2 minNDC = float2(1.0e9f, 1.0e9f);
-    float2 maxNDC = float2(-1.0e9f, -1.0e9f);
-    [unroll]
-    for (uint corner = 0u; corner < 8u; ++corner)
-    {
-        const float3 offset = float3(
-            (corner & 1u) != 0u ? radius : -radius,
-            (corner & 2u) != 0u ? radius : -radius,
-            (corner & 4u) != 0u ? radius : -radius
-        );
-        const float4 clip = mul(uViewProj, float4(center + offset, 1.0f));
-        if (clip.w <= 0.001f)
-        {
-            return false;
-        }
-        const float2 ndc = clip.xy / clip.w;
-        minNDC = min(minNDC, ndc);
-        maxNDC = max(maxNDC, ndc);
-    }
-
-    const float2 uvA = ndcToUV(minNDC);
-    const float2 uvB = ndcToUV(maxNDC);
-    const float2 screenSizePx = abs(uvB - uvA) * uViewportSize.xy;
-    if (max(screenSizePx.x, screenSizePx.y) > kSwRasterMaxClusterBoundsPx)
-    {
-        return false;
-    }
-    const float areaPx = max(screenSizePx.x, 1.0f) * max(screenSizePx.y, 1.0f);
-    const float avgTriEdgeSq = (2.0f * areaPx) / float(triangleCount);
-    return avgTriEdgeSq <= kSwRasterMaxTriEdgePxSq;
-}
-
 bool isSphereOccludedByHZB(float3 center, float radius)
 {
     float2 minNDC = float2(1.0e9f, 1.0e9f);
@@ -493,10 +450,9 @@ void emitVisibleCluster(
 
     if (isSwRaster)
     {
-        uint swSlot = 0u;
         if (uCullFlags.w != 0u)
         {
-            InterlockedAdd(gSwIndirectArgs[3u], 1u, swSlot);
+            const uint swSlot = appendSwRasterCluster(gSwIndirectArgs, kSwRasterArgsPass2Offset, uCullFlags.z);
             if (swSlot < uCullFlags.z)
             {
                 gDisoccludedSwClusterIndices[swSlot] = outSlot;
@@ -504,7 +460,7 @@ void emitVisibleCluster(
         }
         else
         {
-            InterlockedAdd(gSwIndirectArgs[0u], 1u, swSlot);
+            const uint swSlot = appendSwRasterCluster(gSwIndirectArgs, 0u, uCullFlags.z);
             if (swSlot < uCullFlags.z)
             {
                 gSwClusterIndices[swSlot] = outSlot;
@@ -581,7 +537,9 @@ void cullAndEmitCluster(DagInstanceContext ctx, uint clusterIdx, uint lodLevel)
 
     const uint triCount = getMeshletTriangleCount(meshlet);
     const uint emitFlags = meshletFlags | (isPagedCluster ? kVisibleClusterFlagPaged : 0u);
-    const bool isSwRaster = isClusterSwRasterCandidate(cWorldCenter, cWorldRadius, triCount, meshletFlags);
+    const bool isSwRaster = isClusterSwRasterCandidate(
+        uViewProj, uViewportSize.xy, cWorldCenter, cWorldRadius, triCount, meshletFlags
+    );
     const uint sectionOffset = min(meshlet.materialSlot, ctx.sectionCount - 1u);
     emitVisibleCluster(
         ctx.instanceIndex + sectionOffset,

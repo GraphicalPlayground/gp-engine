@@ -107,6 +107,7 @@ struct SwRasterPassData
     RDGSRVHandle pagePoolBuffer{};
     RDGSRVHandle clusterPageFixups{};
     RDGSRVHandle pageResidencyTable{};
+    RDGSRVHandle swRasterArgs{};
     gp::UInt32 indirectByteOffset{ 0u };
 };
 
@@ -150,7 +151,7 @@ void addSwRasterPass(
     initData.params.rasterParams[0] = width;
     initData.params.rasterParams[1] = height;
     initData.params.rasterParams[2] = 0u;   // Match `DeferredRenderer` `RasterizerCullMode::None`.
-    initData.params.rasterParams[3] = 0u;
+    initData.params.rasterParams[3] = indirectByteOffset / static_cast<gp::UInt32>(sizeof(gp::UInt32));
     initData.pipeline = pipeline;
     initData.computeShader = settings.shaders.swRasterCS;
     initData.swIndirectArgs = culling.swIndirectArgs;
@@ -164,7 +165,14 @@ void addSwRasterPass(
         ) -> void
     {
         passData = initData;
-        static_cast<void>(passBuilder.useIndirectArgsBuffer(culling.swIndirectArgs));
+        // The record is both the dispatch args and the cluster count `mainCS` reads to skip wrapped padding groups.
+        static_cast<void>(
+            passBuilder.readBuffer(culling.swIndirectArgs, ResourceAccess::IndirectArgs | ResourceAccess::SRVCompute)
+        );
+        passData.swRasterArgs = passBuilder.createSRV(
+            culling.swIndirectArgs,
+            makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kSwClusterIndirectArgsUintCount)
+        );
         static_cast<void>(passBuilder.writeBuffer(swVisBuffer64, ResourceAccess::UAVCompute));
         passData.swVisBuffer64 = passBuilder.createUAV(
             swVisBuffer64, makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt64)), pixelCount)
@@ -266,6 +274,7 @@ void addSwRasterPass(
         params.setShaderResourceViewParameter(10u, ctx.resources.getSRV(passData.pagePoolBuffer));
         params.setShaderResourceViewParameter(11u, ctx.resources.getSRV(passData.clusterPageFixups));
         params.setShaderResourceViewParameter(12u, ctx.resources.getSRV(passData.pageResidencyTable));
+        params.setShaderResourceViewParameter(13u, ctx.resources.getSRV(passData.swRasterArgs));
         ctx.cmdList.setBatchedShaderParameters(shader, params);
         ctx.cmdList.dispatchIndirectComputeShader(swArgs, passData.indirectByteOffset);
     }
