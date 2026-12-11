@@ -59,7 +59,7 @@ TEST(RHIFeatureHelpersTest, RegisteredConsoleVariablesAndDefaults)
     gp::console::IConsoleManager& consoleManager = gp::console::IConsoleManager::get();
     if (!consoleManager.isInitialized())
     {
-        consoleManager.initialize();
+        (void)consoleManager.initialize();
     }
 
     gp::console::IConsoleVariable* const cvarAtomic64 = consoleManager.findConsoleVariable("r.SM6.RequireAtomic64");
