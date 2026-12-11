@@ -127,4 +127,21 @@ TEST_F(RenderSyncSystemTest, LightChangeUpdatesTheRenderLight)
     EXPECT_EQ(m_renderScene.getLights().size(), 0u);
 }
 
+TEST_F(RenderSyncSystemTest, SpotLightCopiesItsConesToTheRenderLight)
+{
+    const ecs::Entity entity = m_world.create();
+    m_world.add(entity, LocalTransform{});
+    m_world.add(entity, WorldTransform{});
+    LightComponent light{};
+    light.type = renderer::GpuLightType::Spot;
+    light.spotCosInner = 0.9f;
+    light.spotCosOuter = 0.7f;
+    m_world.add(entity, light);
+    tick();
+    ASSERT_EQ(m_renderScene.getLights().size(), 1u);
+    EXPECT_EQ(m_renderScene.getLights()[0].type, renderer::GpuLightType::Spot);
+    EXPECT_FLOAT_EQ(m_renderScene.getLights()[0].spotCosInner, 0.9f);
+    EXPECT_FLOAT_EQ(m_renderScene.getLights()[0].spotCosOuter, 0.7f);
+}
+
 }   // namespace gp::engine::tests

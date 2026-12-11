@@ -29,6 +29,8 @@ namespace
     renderer::GpuLight gpuLight{};
     gpuLight.type = light.type;
     gpuLight.range = light.range;
+    gpuLight.spotCosInner = light.spotCosInner;
+    gpuLight.spotCosOuter = light.spotCosOuter;
     const Float32 position[3]{ m.m03, m.m13, m.m23 };
     const Float32 direction[3]{ -m.m02, -m.m12, -m.m22 };
     // A scaled transform must not scale the direction.
