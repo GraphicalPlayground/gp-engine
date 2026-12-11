@@ -7,45 +7,15 @@
 #include "commands/CommandListImmediate.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "maths/base/FloatingPoint.hpp"
+#include "maths/matrix/Matrix4x4.hpp"
 #include "memory/Memory.hpp"
 #include "resources/BufferCreateDesc.hpp"
+#include "scene/GpuMatrixPacking.hpp"
 #include "sync/SyncEnums.hpp"
-#include <cmath>
+#include <cmath>   // IWYU pragma: keep
 
 namespace gp::renderer
 {
-
-namespace
-{
-
-// TODO: Investigate why this is here instead of in math/Vector3.hpp
-[[nodiscard]] math::Vector3<Float32> normalizeVec3(const math::Vector3<Float32>& v) noexcept
-{
-    const Float32 lenSq = v.x * v.x + v.y * v.y + v.z * v.z;
-    if (lenSq <= 1e-12f)
-    {
-        return math::Vector3<Float32>{ 0.0f, 1.0f, 0.0f };
-    }
-    const Float32 invLen = 1.0f / gp::math::sqrt(lenSq);
-    return math::Vector3<Float32>{ v.x * invLen, v.y * invLen, v.z * invLen };
-}
-
-[[nodiscard]] math::Vector3<Float32>
-    crossVec3(const math::Vector3<Float32>& a, const math::Vector3<Float32>& b) noexcept
-{
-    return math::Vector3<Float32>{
-        a.y * b.z - a.z * b.y,
-        a.z * b.x - a.x * b.z,
-        a.x * b.y - a.y * b.x,
-    };
-}
-
-[[nodiscard]] Float32 dotVec3(const math::Vector3<Float32>& a, const math::Vector3<Float32>& b) noexcept
-{
-    return a.x * b.x + a.y * b.y + a.z * b.z;
-}
-
-}   // namespace
 
 VsmProjectionData buildDirectionalClipmapProjection(
     const math::Vector3<Float32>& sunDirection,
@@ -55,58 +25,38 @@ VsmProjectionData buildDirectionalClipmapProjection(
     const UInt32 vsmId
 ) noexcept
 {
-    const math::Vector3<Float32> lightDir = normalizeVec3(sunDirection);
-    const math::Vector3<Float32> worldUp = (gp::math::abs(lightDir.y) > 0.98f)
-                                               ? math::Vector3<Float32>{ 0.0f, 0.0f, 1.0f }
-                                               : math::Vector3<Float32>{ 0.0f, 1.0f, 0.0f };
-    const math::Vector3<Float32> right = normalizeVec3(crossVec3(worldUp, lightDir));
-    const math::Vector3<Float32> up = crossVec3(lightDir, right);
+    // A zero sun direction falls back to straight down from `+Y`.
+    const Float32 sunLength = sunDirection.length();
+    const math::Vector3F lightDir = (sunLength > 1e-6f) ? sunDirection / sunLength : math::Vector3F{ 0.0f, 1.0f, 0.0f };
+    const math::Vector3F worldUp =
+        (gp::math::abs(lightDir.y) > 0.98f) ? math::Vector3F{ 0.0f, 0.0f, 1.0f } : math::Vector3F{ 0.0f, 1.0f, 0.0f };
+    // Rows 0..2 of the light rotation are its right, up and forward (`lightDir`) axes.
+    const math::Matrix4x4F lightRotation = math::Matrix4x4F::lookAtLH(math::Vector3F{ 0.0f }, lightDir, worldUp);
 
     const UInt32 clampedLevel = (level < kVsmMaxClipmapLevels) ? level : (kVsmMaxClipmapLevels - 1u);
     const Float32 halfExtent =
         ((baseHalfExtent > 0.5f) ? baseHalfExtent : 4.0f) * static_cast<Float32>(1u << clampedLevel);
     const Float32 pageWorldSize = (2.0f * halfExtent) / static_cast<Float32>(kVsmPageTableDim);
 
-    // Snap clipmap center in light space to integer multiples of `pageWorldSize` so cached static pages remain valid
-    // across sub-page camera motion.
-    const Float32 camR = gp::math::floor(dotVec3(cameraPosition, right) / pageWorldSize) * pageWorldSize;
-    const Float32 camU = gp::math::floor(dotVec3(cameraPosition, up) / pageWorldSize) * pageWorldSize;
-    const Float32 camF = gp::math::floor(dotVec3(cameraPosition, lightDir) / pageWorldSize) * pageWorldSize;
-
-    const math::Vector3<Float32> snappedCenter{
-        right.x * camR + up.x * camU + lightDir.x * camF,
-        right.y * camR + up.y * camU + lightDir.y * camF,
-        right.z * camR + up.z * camU + lightDir.z * camF,
+    // Snap the clipmap center in light space to whole pages so cached static pages stay valid across sub-page camera
+    // motion: the light-space camera position, floored per axis, mapped back to world space.
+    const math::Vector3F lightSpaceCamera = lightRotation.transformDirection(cameraPosition);
+    const math::Vector3F snappedLightSpace{
+        gp::math::floor(lightSpaceCamera.x / pageWorldSize) * pageWorldSize,
+        gp::math::floor(lightSpaceCamera.y / pageWorldSize) * pageWorldSize,
+        gp::math::floor(lightSpaceCamera.z / pageWorldSize) * pageWorldSize,
     };
+    const math::Vector3F snappedCenter = lightRotation.transposed().transformDirection(snappedLightSpace);
 
+    // Reverse-Z slab of +/- `4 * halfExtent` around the center: the near plane sits toward the sun (`-lightDir`), so
+    // `nearZ = +depthRange` and `farZ = -depthRange` in the light view (closer to the sun -> higher depth).
     const Float32 depthRange = halfExtent * 4.0f;
-    const Float32 invExtent = 1.0f / halfExtent;
-    const Float32 invDepth = 1.0f / (2.0f * depthRange);
+    const math::Matrix4x4F lightView = math::Matrix4x4F::lookAtLH(snappedCenter, snappedCenter + lightDir, worldUp);
+    const math::Matrix4x4F lightProjection =
+        math::Matrix4x4F::orthographicReverseZLH(2.0f * halfExtent, 2.0f * halfExtent, depthRange, -depthRange);
 
-    // Column-major Reverse-Z orthographic matrix:
-    //   ndc.x = dot(right, P - center) / halfExtent
-    //   ndc.y = dot(up, P - center) / halfExtent
-    //   ndc.z = 0.5 + dot(lightDir, P - center) / (2 * depthRange)  (closer toward sun -> higher Reverse-Z depth!)
     VsmProjectionData proj{};
-    proj.viewProj[0] = right.x * invExtent;
-    proj.viewProj[4] = right.y * invExtent;
-    proj.viewProj[8] = right.z * invExtent;
-    proj.viewProj[12] = -dotVec3(right, snappedCenter) * invExtent;
-
-    proj.viewProj[1] = up.x * invExtent;
-    proj.viewProj[5] = up.y * invExtent;
-    proj.viewProj[9] = up.z * invExtent;
-    proj.viewProj[13] = -dotVec3(up, snappedCenter) * invExtent;
-
-    proj.viewProj[2] = lightDir.x * invDepth;
-    proj.viewProj[6] = lightDir.y * invDepth;
-    proj.viewProj[10] = lightDir.z * invDepth;
-    proj.viewProj[14] = 0.5f - dotVec3(lightDir, snappedCenter) * invDepth;
-
-    proj.viewProj[3] = 0.0f;
-    proj.viewProj[7] = 0.0f;
-    proj.viewProj[11] = 0.0f;
-    proj.viewProj[15] = 1.0f;
+    rendercore::toGpuColumnMajor(lightProjection * lightView, proj.viewProj);
 
     proj.worldCenterExtent[0] = snappedCenter.x;
     proj.worldCenterExtent[1] = snappedCenter.y;

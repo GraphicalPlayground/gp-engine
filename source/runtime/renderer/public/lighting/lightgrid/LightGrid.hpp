@@ -8,6 +8,7 @@
 #include "../../scene/GpuLight.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "maths/matrix/Matrix4x4.hpp"
 #include <type_traits>
 
 namespace gp::renderer
@@ -106,7 +107,7 @@ GP_RENDERER_API RasterLightCounts
 /// @param[in] height Render target height in pixels.
 /// @param[in] nearPlane Positive near plane distance (start of slice 0).
 /// @param[in] farPlane Far plane distance (end of the last slice); clamped above `nearPlane`.
-/// @param[in] viewProjection Unjittered view-projection, column-major (its row 3 gives view depth).
+/// @param[in] viewProjection Unjittered view-projection (column-vector convention; its row 3 gives view depth).
 /// @param[in] counts Raster light buffer split (`countRasterLights`).
 /// @return The packed layout to upload in `$Globals`.
 [[nodiscard]] GP_RENDERER_API LightGridParams makeLightGridParams(
@@ -114,18 +115,18 @@ GP_RENDERER_API RasterLightCounts
     const UInt32 height,
     const Float32 nearPlane,
     const Float32 farPlane,
-    const Float32 (&viewProjection)[16],
+    const math::Matrix4x4F& viewProjection,
     const RasterLightCounts counts
 ) noexcept;
 
 /// @brief Builds the frustum data the grid build reads to place cell corners.
-/// @param[in] inverseViewProjection Inverse of the unjittered view-projection, column-major.
+/// @param[in] inverseViewProjection Inverse of the unjittered view-projection; stored column-major for upload.
 /// @param[in] cameraPosition World-space eye position.
 /// @param[in] width Render target width in pixels.
 /// @param[in] height Render target height in pixels.
 /// @return The packed frustum to upload in the grid build's `$Globals`.
 [[nodiscard]] GP_RENDERER_API LightGridFrustum makeLightGridFrustum(
-    const Float32 (&inverseViewProjection)[16],
+    const math::Matrix4x4F& inverseViewProjection,
     const Float32 (&cameraPosition)[3],
     const UInt32 width,
     const UInt32 height

@@ -13,7 +13,7 @@
 #include "deferred/DeferredRendererInternal.hpp"
 #include "execution/RDGHost.hpp"
 #include "maths/vector/Vector4.hpp"
-#include "memory/Memory.hpp"
+#include "memory/Memory.hpp"   // IWYU pragma: keep
 #include "resources/RDGResourcePool.hpp"
 #include "resources/RDGResourceResolver.hpp"
 #include "shaders/ComputeShader.hpp"
@@ -151,8 +151,8 @@ void DeferredRenderer::addPostProcessPasses(
     const gp::UInt32 width = viewData.width;
     const gp::UInt32 height = viewData.height;
     const bool useCameraJitter = viewData.useCameraJitter;
-    const gp::Float32(&unjitteredInvVP)[16] = viewData.unjitteredInvViewProj;
-    const gp::Float32(&prevUnjitteredVP)[16] = viewData.prevUnjitteredViewProj;
+    const math::Matrix4x4F& unjitteredInvVP = viewData.unjitteredInvViewProj;
+    const math::Matrix4x4F& prevUnjitteredVP = viewData.prevUnjitteredViewProj;
 
     const SceneTextures& sceneTextures = builder.getBlackboard().get<SceneTextures>();
     const RDGTextureHandle sceneDepth = sceneTextures.sceneDepth;
@@ -316,12 +316,8 @@ void DeferredRenderer::addPostProcessPasses(
         passData.historyColor = hasValidTaaHistory ? taaHistoryPrev : sceneColorHDR;
         passData.output = passBuilder.createUAV(sceneColorTAA, makeTexture2DUAVDesc());
         // Use unjittered inverse VP for sky reprojection so a static camera produces exact zero sky velocity.
-        gp::memory::copyMemory(
-            passData.globals.inverseViewProjection, unjitteredInvVP, sizeof(passData.globals.inverseViewProjection)
-        );
-        gp::memory::copyMemory(
-            passData.globals.prevViewProjection, prevUnjitteredVP, sizeof(passData.globals.prevViewProjection)
-        );
+        rendercore::toGpuColumnMajor(unjitteredInvVP, passData.globals.inverseViewProjection);
+        rendercore::toGpuColumnMajor(prevUnjitteredVP, passData.globals.prevViewProjection);
         passData.globals.params[0] = static_cast<gp::Float32>(width);
         passData.globals.params[1] = static_cast<gp::Float32>(height);
         passData.globals.params[2] = 0.1f;

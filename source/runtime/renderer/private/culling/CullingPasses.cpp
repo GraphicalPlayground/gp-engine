@@ -21,6 +21,7 @@
 #include "execution/RDGHost.hpp"
 #include "geometry/ClusterDag.hpp"   // IWYU pragma: keep
 #include "maths/base/Arithmetic.hpp"
+#include "maths/geometry/primitives/Frustum.hpp"
 #include "memory/Memory.hpp"
 #include "resources/GpuResourceManager.hpp"
 #include "resources/RDGResourcePool.hpp"
@@ -90,9 +91,9 @@ struct InstanceCullPassData
 {
     PassResources resources{};
     const ShadedView* view{ nullptr };
-    gp::Float32 unjitteredViewProj[16]{};
-    gp::Float32 hzbViewProj[16]{};
-    gp::Float32 cascadeViewProj[DeferredRenderer::kShadowCascadeCount][16]{};
+    math::Matrix4x4F unjitteredViewProj{};
+    math::Matrix4x4F hzbViewProj{};
+    math::Matrix4x4F cascadeViewProj[DeferredRenderer::kShadowCascadeCount]{};
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
     gp::rhi::pipeline::SamplerState* pointClampSampler{ nullptr };
@@ -119,8 +120,8 @@ struct ClusterCullPassData
 {
     PassResources resources{};
     const ShadedView* view{ nullptr };
-    gp::Float32 unjitteredViewProj[16]{};
-    gp::Float32 hzbViewProj[16]{};
+    math::Matrix4x4F unjitteredViewProj{};
+    math::Matrix4x4F hzbViewProj{};
     gp::Float32 cameraPosition[3]{};
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
@@ -188,45 +189,28 @@ struct BuildHZBPassData
     gp::UInt32 hzbMipCount{ 1u };
 };
 
-/// @brief Extracts six normalized inward-pointing frustum planes from a column-major `[0, 1]`-depth view-projection
-///        matrix (Left, Right, Bottom, Top, Near, Far).
-void extractFrustumPlanes(const gp::Float32 (&vp)[16], gp::Float32 (&outPlanes)[6][4]) noexcept
+/// @brief Writes the six inward-facing frustum planes of a Reverse-Z view-projection into a GPU `float4[6]` array.
+/// @details Plane order is `FrustumPlane` (Left, Right, Bottom, Top, Near, Far), each `(normal, distance)`. The
+///          extraction itself is `Frustum::fromViewProjection`, which takes the row-vector SIMD form: the transpose.
+/// @param[in] viewProjection Column-vector view-projection.
+/// @param[out] outPlanes Receives the planes.
+void extractFrustumPlanes(const math::Matrix4x4F& viewProjection, gp::Float32 (&outPlanes)[6][4]) noexcept
 {
-    const gp::Float32 r0[4] = { vp[0], vp[4], vp[8], vp[12] };
-    const gp::Float32 r1[4] = { vp[1], vp[5], vp[9], vp[13] };
-    const gp::Float32 r2[4] = { vp[2], vp[6], vp[10], vp[14] };
-    const gp::Float32 r3[4] = { vp[3], vp[7], vp[11], vp[15] };
-
-    for (gp::UInt32 i = 0u; i < 4u; ++i)
+    const math::Frustum frustum = math::Frustum::fromViewProjection(viewProjection.transposed().toSimd());
+    for (gp::UInt32 p = 0u; p < math::Frustum::kPlaneCount; ++p)
     {
-        outPlanes[0][i] = r3[i] + r0[i];   // Left:   x >= -w
-        outPlanes[1][i] = r3[i] - r0[i];   // Right:  x <=  w
-        outPlanes[2][i] = r3[i] + r1[i];   // Bottom: y >= -w
-        outPlanes[3][i] = r3[i] - r1[i];   // Top:    y <=  w
-        outPlanes[4][i] = r3[i] - r2[i];   // Near:   z <=  w (Reverse-Z: 1.0 near)
-        outPlanes[5][i] = r2[i];           // Far:    z >=  0 (Reverse-Z: 0.0 far)
-    }
-
-    for (gp::UInt32 p = 0u; p < 6u; ++p)
-    {
-        const gp::Float32 len = gp::math::sqrt(
-            outPlanes[p][0] * outPlanes[p][0] + outPlanes[p][1] * outPlanes[p][1] + outPlanes[p][2] * outPlanes[p][2]
-        );
-        if (len > 1e-6f)
-        {
-            const gp::Float32 invLen = 1.0f / len;
-            outPlanes[p][0] *= invLen;
-            outPlanes[p][1] *= invLen;
-            outPlanes[p][2] *= invLen;
-            outPlanes[p][3] *= invLen;
-        }
+        const math::Plane& plane = frustum.planes[p];
+        outPlanes[p][0] = plane.normal.x;
+        outPlanes[p][1] = plane.normal.y;
+        outPlanes[p][2] = plane.normal.z;
+        outPlanes[p][3] = plane.distance;
     }
 }
 
 /// @brief Builds `ClusterDagTraverseParams` for Pass 1 or Pass 2 DAG BFS traversal.
 [[nodiscard]] ClusterDagTraverseParams buildClusterDagTraverseParams(
-    const gp::Float32 (&cullVP)[16],
-    const gp::Float32 (&hzbVP)[16],
+    const math::Matrix4x4F& cullVP,
+    const math::Matrix4x4F& hzbVP,
     const gp::Float32 (&cameraPos)[3],
     const gp::Float32 tanHalfFov,
     const gp::UInt32 viewWidth,
@@ -243,8 +227,8 @@ void extractFrustumPlanes(const gp::Float32 (&vp)[16], gp::Float32 (&outPlanes)[
 ) noexcept
 {
     ClusterDagTraverseParams params{};
-    gp::memory::copyMemory(params.viewProj, cullVP, sizeof(params.viewProj));
-    gp::memory::copyMemory(params.hzbViewProj, hzbVP, sizeof(params.hzbViewProj));
+    rendercore::toGpuColumnMajor(cullVP, params.viewProj);
+    rendercore::toGpuColumnMajor(hzbVP, params.hzbViewProj);
     extractFrustumPlanes(cullVP, params.frustumPlanes);
     params.cameraPosition[0] = cameraPos[0];
     params.cameraPosition[1] = cameraPos[1];
@@ -284,8 +268,8 @@ void DeferredRenderer::addCullingPasses(
     const DeferredRendererSettings& settings = viewData.settings;
     const PassResources& passResources = viewData.resources;
     const ShadedView* const shadedView = viewData.view;
-    const gp::Float32(&prevUnjitteredVP)[16] = viewData.prevUnjitteredViewProj;
-    const gp::Float32(&cascadeVP)[kShadowCascadeCount][16] = viewData.cascadeViewProj;
+    const math::Matrix4x4F& prevUnjitteredVP = viewData.prevUnjitteredViewProj;
+    const math::Matrix4x4F(&cascadeVP)[kShadowCascadeCount] = viewData.cascadeViewProj;
     const gp::UInt32 hzbWidth = getHzbExtent(viewData.width);
     const gp::UInt32 hzbHeight = getHzbExtent(viewData.height);
     const gp::UInt32 hzbMipCount = computeHzbMipCount(hzbWidth, hzbHeight);
@@ -932,12 +916,12 @@ void DeferredRenderer::addCullingPasses(
         passData.view = shadedView;
         if (shadedView != nullptr)
         {
-            const gp::Float32(&cullVP)[16] = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
+            const math::Matrix4x4F& cullVP = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
                                                  ? renderer.m_frozenCullViewProj
                                                  : shadedView->viewProjection;
-            gp::memory::copyMemory(passData.unjitteredViewProj, cullVP, sizeof(passData.unjitteredViewProj));
+            passData.unjitteredViewProj = cullVP;
         }
-        gp::memory::copyMemory(passData.hzbViewProj, prevUnjitteredVP, sizeof(passData.hzbViewProj));
+        passData.hzbViewProj = prevUnjitteredVP;
         gp::memory::copyMemory(passData.cascadeViewProj, cascadeVP, sizeof(passData.cascadeViewProj));
         passData.pipeline = renderer.m_instanceCullPipeline;
         passData.computeShader = settings.shaders.instanceCullCS;
@@ -985,8 +969,8 @@ void DeferredRenderer::addCullingPasses(
 
         const gp::UInt32 drawCount = passData.instanceCount;
         InstanceCullGlobals globals{};
-        gp::memory::copyMemory(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
-        gp::memory::copyMemory(globals.cascadeViewProj, passData.cascadeViewProj, sizeof(globals.cascadeViewProj));
+        rendercore::toGpuColumnMajor(passData.hzbViewProj, globals.hzbViewProj);
+        rendercore::toGpuColumnMajor(passData.cascadeViewProj, globals.cascadeViewProj);
         extractFrustumPlanes(passData.unjitteredViewProj, globals.frustumPlanes);
         globals.cullParams[0] = static_cast<gp::Float32>(drawCount);
         globals.cullParams[1] = passData.enableFrustum ? 1.0f : 0.0f;
@@ -1198,7 +1182,7 @@ void DeferredRenderer::addCullingPasses(
     {
         createClusterDagQueueBuffers(builder, ClusterDagTraversalView::Main, maxVisibleClusters, culling);
 
-        const gp::Float32(&cullVP)[16] = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
+        const math::Matrix4x4F& cullVP = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
                                              ? renderer.m_frozenCullViewProj
                                              : shadedView->viewProjection;
         const gp::Float32(&cullCamPos)[3] = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
@@ -1343,16 +1327,16 @@ void DeferredRenderer::addCullingPasses(
         passData.view = shadedView;
         if (shadedView != nullptr)
         {
-            const gp::Float32(&cullVP)[16] = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
+            const math::Matrix4x4F& cullVP = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
                                                  ? renderer.m_frozenCullViewProj
                                                  : shadedView->viewProjection;
             const gp::Float32* const cullCamPos = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
                                                       ? renderer.m_frozenCullCameraPos
                                                       : shadedView->cameraPosition;
-            gp::memory::copyMemory(passData.unjitteredViewProj, cullVP, sizeof(passData.unjitteredViewProj));
+            passData.unjitteredViewProj = cullVP;
             gp::memory::copyMemory(passData.cameraPosition, cullCamPos, sizeof(passData.cameraPosition));
         }
-        gp::memory::copyMemory(passData.hzbViewProj, prevUnjitteredVP, sizeof(passData.hzbViewProj));
+        passData.hzbViewProj = prevUnjitteredVP;
         passData.pipeline = renderer.m_clusterCullPipeline;
         passData.computeShader = settings.shaders.clusterCullCS;
         passData.pointClampSampler = renderer.m_clampPointSampler.get();
@@ -1450,8 +1434,8 @@ void DeferredRenderer::addCullingPasses(
         }
 
         ClusterCullParams globals{};
-        gp::memory::copyMemory(globals.viewProj, passData.unjitteredViewProj, sizeof(globals.viewProj));
-        gp::memory::copyMemory(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
+        rendercore::toGpuColumnMajor(passData.unjitteredViewProj, globals.viewProj);
+        rendercore::toGpuColumnMajor(passData.hzbViewProj, globals.hzbViewProj);
         extractFrustumPlanes(passData.unjitteredViewProj, globals.frustumPlanes);
         globals.cameraPosition[0] = passData.cameraPosition[0];
         globals.cameraPosition[1] = passData.cameraPosition[1];
@@ -1684,10 +1668,8 @@ void DeferredRenderer::addInstanceCullPass2(
         passData.view = shadedView;
         if (shadedView != nullptr)
         {
-            gp::memory::copyMemory(
-                passData.unjitteredViewProj, shadedView->viewProjection, sizeof(passData.unjitteredViewProj)
-            );
-            gp::memory::copyMemory(passData.hzbViewProj, shadedView->viewProjection, sizeof(passData.hzbViewProj));
+            passData.unjitteredViewProj = shadedView->viewProjection;
+            passData.hzbViewProj = shadedView->viewProjection;
         }
         passData.pipeline = renderer.m_instanceCullPipeline;
         passData.computeShader = settings.shaders.instanceCullCS;
@@ -1735,7 +1717,7 @@ void DeferredRenderer::addInstanceCullPass2(
 
         const gp::UInt32 drawCount = passData.instanceCount;
         InstanceCullGlobals globals{};
-        gp::memory::copyMemory(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
+        rendercore::toGpuColumnMajor(passData.hzbViewProj, globals.hzbViewProj);
         globals.cullParams[0] = static_cast<gp::Float32>(drawCount);
         globals.cullParams[1] = passData.enableFrustum ? 1.0f : 0.0f;
         globals.cullParams[2] = passData.enableHZB ? 1.0f : 0.0f;
@@ -1779,7 +1761,7 @@ void DeferredRenderer::addClusterCullPass2(
 
     if (culling.useClusterDag && shadedView != nullptr)
     {
-        const gp::Float32(&cullVP)[16] = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
+        const math::Matrix4x4F& cullVP = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
                                              ? renderer.m_frozenCullViewProj
                                              : shadedView->viewProjection;
         const gp::Float32(&cullCamPos)[3] = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
@@ -1979,14 +1961,14 @@ void DeferredRenderer::addClusterCullPass2(
         passData.view = shadedView;
         if (shadedView != nullptr)
         {
-            const gp::Float32(&cullVP)[16] = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
+            const math::Matrix4x4F& cullVP = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
                                                  ? renderer.m_frozenCullViewProj
                                                  : shadedView->viewProjection;
             const gp::Float32* const cullCamPos = (settings.freezeCulling && renderer.m_hasFrozenCullCamera)
                                                       ? renderer.m_frozenCullCameraPos
                                                       : shadedView->cameraPosition;
-            gp::memory::copyMemory(passData.unjitteredViewProj, cullVP, sizeof(passData.unjitteredViewProj));
-            gp::memory::copyMemory(passData.hzbViewProj, cullVP, sizeof(passData.hzbViewProj));
+            passData.unjitteredViewProj = cullVP;
+            passData.hzbViewProj = cullVP;
             gp::memory::copyMemory(passData.cameraPosition, cullCamPos, sizeof(passData.cameraPosition));
         }
         passData.pipeline = renderer.m_clusterCullPipeline;
@@ -2088,8 +2070,8 @@ void DeferredRenderer::addClusterCullPass2(
         }
 
         ClusterCullParams globals{};
-        gp::memory::copyMemory(globals.viewProj, passData.unjitteredViewProj, sizeof(globals.viewProj));
-        gp::memory::copyMemory(globals.hzbViewProj, passData.hzbViewProj, sizeof(globals.hzbViewProj));
+        rendercore::toGpuColumnMajor(passData.unjitteredViewProj, globals.viewProj);
+        rendercore::toGpuColumnMajor(passData.hzbViewProj, globals.hzbViewProj);
         extractFrustumPlanes(passData.unjitteredViewProj, globals.frustumPlanes);
         globals.cameraPosition[0] = passData.cameraPosition[0];
         globals.cameraPosition[1] = passData.cameraPosition[1];
@@ -2148,7 +2130,7 @@ void DeferredRenderer::addClusterDagShadowViewPass(
     const DeferredViewData& viewData,
     const CullingData& culling,
     const gp::UInt32 cascadeIndex,
-    const gp::Float32 (&cascadeViewProj)[16],
+    const math::Matrix4x4F& cascadeViewProj,
     RDGBufferHandle& outVisibleClusters,
     RDGBufferHandle& outIndirectArgs,
     RDGBufferHandle& outIndirectCounts
