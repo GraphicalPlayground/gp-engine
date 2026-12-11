@@ -7,8 +7,10 @@
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "RDGBase.hpp"
-#include "resources/Texture.hpp"   // IWYU pragma: keep
+#include "resources/Texture.hpp"          // IWYU pragma: keep
 #include "resources/TextureCreateDesc.hpp"
+#include "views/ShaderResourceView.hpp"   // IWYU pragma: keep
+#include "views/ViewDesc.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests
@@ -17,17 +19,27 @@ namespace gp::renderer::tests
 namespace
 {
 
-/// @brief Creates a minimal 1x1 shader-resource texture on the active RHI.
-[[nodiscard]] rhi::resource::TextureRef createDummyTexture(const char* const name) noexcept
+/// @brief Creates a minimal 1x1 shader-resource texture on the active RHI and a view over all its mips.
+/// @param[in] name Debug name of the texture.
+/// @return The view; it keeps the texture alive.
+[[nodiscard]] rhi::view::ShaderResourceViewRef createDummyView(const char* const name) noexcept
 {
-    return rhi::command::getImmediateCommandList().createTexture(
+    rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+    const rhi::resource::TextureRef texture = cmdList.createTexture(
         rhi::resource::TextureCreateDesc::create2D(name, 1, 1, rhi::PixelFormat::R8G8B8A8_UNorm)
             .setFlags(rhi::resource::TextureCreateFlags::ShaderResource)
             .setInitialState(rhi::sync::ResourceAccess::SRVGraphics)
     );
+    if (!texture.isValid())
+    {
+        return rhi::view::ShaderResourceViewRef{};
+    }
+    return cmdList.createShaderResourceView(
+        texture.get(), rhi::view::ViewDesc::createTextureSRV().setDimensionFromTexture(texture.get()).asViewDesc()
+    );
 }
 
-/// @brief Null RHI behind `ValidationRHI`; textures are destroyed before the RHI shuts down.
+/// @brief Null RHI behind `ValidationRHI`; views and textures are destroyed before the RHI shuts down.
 class BindlessTableTest : public ::testing::Test
 {
 protected:
@@ -47,21 +59,21 @@ TEST_F(BindlessTableTest, RegistersTexturesAndResolvesFallbacksOnNullRHI)
         BindlessTable table{};
         const UInt64 initialRevision = table.getRevision();
 
-        const rhi::resource::TextureRef whiteTex = createDummyTexture("White");
-        const rhi::resource::TextureRef blackTex = createDummyTexture("Black");
-        const rhi::resource::TextureRef normalTex = createDummyTexture("Normal");
-        const rhi::resource::TextureRef albedoTex = createDummyTexture("Albedo");
-        ASSERT_TRUE(whiteTex.isValid() && blackTex.isValid() && normalTex.isValid() && albedoTex.isValid());
+        const rhi::view::ShaderResourceViewRef whiteView = createDummyView("White");
+        const rhi::view::ShaderResourceViewRef blackView = createDummyView("Black");
+        const rhi::view::ShaderResourceViewRef normalView = createDummyView("Normal");
+        const rhi::view::ShaderResourceViewRef albedoView = createDummyView("Albedo");
+        ASSERT_TRUE(whiteView.isValid() && blackView.isValid() && normalView.isValid() && albedoView.isValid());
 
         const TextureHandle whiteHandle{ 0u, 1u };
         const TextureHandle blackHandle{ 1u, 1u };
         const TextureHandle normalHandle{ 2u, 1u };
         const TextureHandle albedoHandle{ 3u, 1u };
 
-        const UInt32 whiteIdx = table.registerTexture(whiteHandle, whiteTex.get());
-        const UInt32 blackIdx = table.registerTexture(blackHandle, blackTex.get());
-        const UInt32 normalIdx = table.registerTexture(normalHandle, normalTex.get());
-        const UInt32 albedoIdx = table.registerTexture(albedoHandle, albedoTex.get());
+        const UInt32 whiteIdx = table.registerTexture(whiteHandle, whiteView.get());
+        const UInt32 blackIdx = table.registerTexture(blackHandle, blackView.get());
+        const UInt32 normalIdx = table.registerTexture(normalHandle, normalView.get());
+        const UInt32 albedoIdx = table.registerTexture(albedoHandle, albedoView.get());
 
         EXPECT_NE(whiteIdx, kInvalidBindlessIndex);
         EXPECT_NE(blackIdx, kInvalidBindlessIndex);
@@ -95,18 +107,18 @@ TEST_F(BindlessTableTest, UnregisterAndDeferredSyntheticSlotRecycling)
 {
     {
         BindlessTable table{};
-        const rhi::resource::TextureRef fallbackTex = createDummyTexture("FallbackWhite");
-        const rhi::resource::TextureRef texA = createDummyTexture("TexA");
-        const rhi::resource::TextureRef texB = createDummyTexture("TexB");
-        const rhi::resource::TextureRef texC = createDummyTexture("TexC");
-        ASSERT_TRUE(fallbackTex.isValid() && texA.isValid() && texB.isValid() && texC.isValid());
+        const rhi::view::ShaderResourceViewRef fallbackView = createDummyView("FallbackWhite");
+        const rhi::view::ShaderResourceViewRef viewA = createDummyView("TexA");
+        const rhi::view::ShaderResourceViewRef viewB = createDummyView("TexB");
+        const rhi::view::ShaderResourceViewRef viewC = createDummyView("TexC");
+        ASSERT_TRUE(fallbackView.isValid() && viewA.isValid() && viewB.isValid() && viewC.isValid());
 
         const TextureHandle fallbackHandle{ 0u, 1u };
-        const UInt32 fallbackIdx = table.registerTexture(fallbackHandle, fallbackTex.get());
+        const UInt32 fallbackIdx = table.registerTexture(fallbackHandle, fallbackView.get());
         table.setFallbackTexture(FallbackTexture::White, fallbackHandle);
 
         const TextureHandle handleA{ 1u, 1u };
-        const UInt32 idxA = table.registerTexture(handleA, texA.get());
+        const UInt32 idxA = table.registerTexture(handleA, viewA.get());
         const UInt64 revBeforeUnregister = table.getRevision();
 
         table.unregisterTexture(handleA);
@@ -123,15 +135,38 @@ TEST_F(BindlessTableTest, UnregisterAndDeferredSyntheticSlotRecycling)
         }
         EXPECT_EQ(table.getPendingSlotReleaseCount(), 1u);
         const TextureHandle handleB{ 2u, 1u };
-        const UInt32 idxB = table.registerTexture(handleB, texB.get());
+        const UInt32 idxB = table.registerTexture(handleB, viewB.get());
         EXPECT_NE(idxB, idxA);
 
         // Once the retirement frame arrives, the synthetic slot is recycled.
         table.advanceFrame();
         EXPECT_EQ(table.getPendingSlotReleaseCount(), 0u);
         const TextureHandle handleC{ 3u, 1u };
-        const UInt32 idxC = table.registerTexture(handleC, texC.get());
+        const UInt32 idxC = table.registerTexture(handleC, viewC.get());
         EXPECT_EQ(idxC, idxA);
+    }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
+TEST_F(BindlessTableTest, ReRegisteringAHandleSwapsItsViewInPlace)
+{
+    {
+        BindlessTable table{};
+        const rhi::view::ShaderResourceViewRef coarseView = createDummyView("Coarse");
+        const rhi::view::ShaderResourceViewRef fineView = createDummyView("Fine");
+        ASSERT_TRUE(coarseView.isValid() && fineView.isValid());
+
+        // A streaming texture swaps its view as finer mips land: one entry, new index, old slot retired.
+        const TextureHandle handle{ 0u, 1u };
+        const UInt32 coarseIdx = table.registerTexture(handle, coarseView.get());
+        const UInt64 revision = table.getRevision();
+        const UInt32 fineIdx = table.registerTexture(handle, fineView.get());
+
+        EXPECT_NE(fineIdx, coarseIdx);
+        EXPECT_EQ(table.getTextureIndex(handle, FallbackTexture::White), fineIdx);
+        EXPECT_EQ(table.getRegisteredTextureCount(), 1u);
+        EXPECT_EQ(table.getPendingSlotReleaseCount(), 1u);   // Frames in flight may still read the coarse slot.
+        EXPECT_GT(table.getRevision(), revision);
     }
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
 }

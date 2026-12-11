@@ -19,6 +19,7 @@
 #include "resources/Texture.hpp"
 #include "resources/TextureUploadDesc.hpp"
 #include "texture/TextureLayout.hpp"
+#include "views/ShaderResourceView.hpp"   // IWYU pragma: keep
 #include "virtualgeometry/streaming/GeometryPagePool.hpp"
 
 namespace gp::renderer
@@ -86,6 +87,12 @@ struct GpuTexture
 
     /// @brief Finest (lowest-index) mip currently resident on the GPU, or `kInvalidMipIndex` if none is resident yet.
     UInt32 minResidentMip{ kInvalidMipIndex };
+
+    /// @brief View over mips `[minResidentMip, mipCount)`, registered in the `BindlessTable` for this texture.
+    /// @details Clamps sampling to resident mips: mips that have not streamed in hold undefined texels, and a view
+    ///          that starts at `minResidentMip` makes them unreachable without a per-sample `MinLod` in every shader.
+    ///          Null until a mip is resident.
+    rhi::view::ShaderResourceViewRef residentView{};
 };
 
 /// @brief Owner of every GPU mesh, texture and material, handed out as generational handles (ADR-0064 R2).
@@ -343,12 +350,24 @@ private:
         UInt64 retireFrame{ 0u };                      //<! `m_frameIndex` value at which it is destroyed.
         GeometryAllocation geometry{};                 //<! Ranges to give back to the pool (invalid for a texture).
         rhi::resource::TextureRef texture{};           //<! Texture to drop (null for a mesh).
+        rhi::view::ShaderResourceViewRef view{};       //<! Resident-mip view whose bindless slot frames may still read.
         UInt32 materialSlot{ kInvalidMaterialSlot };   //<! GPU material table slot to recycle after frames in flight.
     };
 
     /// @brief Allocates a GPU material table slot, reusing a retired slot when available.
     /// @return Zero-based material table slot index.
     [[nodiscard]] UInt32 allocateMaterialSlot() noexcept;
+
+    /// @brief Rebuilds the resident-mip view of `texture` and points its bindless slot at it.
+    /// @details Called whenever `minResidentMip` moves to a finer mip. The previous view is kept alive for
+    ///          `rdg::kMaxFramesInFlight` frames, because a frame in flight may still sample through its descriptor.
+    /// @param[in] handle Handle of `texture`.
+    /// @param[in,out] texture Record with a valid RHI texture and a resident `minResidentMip`; receives the new view.
+    void updateResidentView(const TextureHandle handle, GpuTexture& texture) noexcept;
+
+    /// @brief Defers the release of a texture and its resident view until no frame in flight can read them.
+    /// @param[in,out] texture Record whose RHI texture and view are moved out; both are null on return.
+    void deferTextureRelease(GpuTexture& texture) noexcept;
 
     /// @brief Returns true if `handle` names a fallback texture.
     [[nodiscard]] bool isFallbackTexture(const TextureHandle handle) const noexcept;

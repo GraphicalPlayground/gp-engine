@@ -6,12 +6,14 @@
 #include "format/MaterialBlob.hpp"
 #include "geometry/ClusterDag.hpp"
 #include "geometry/ClusterPageDependencies.hpp"
+#include "geometry/ClusterPageValidation.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "logging/LogMacros.hpp"
 #include "memory/Memory.hpp"
 #include "resources/GpuResourceManager.hpp"
 #include "resources/MaterialDesc.hpp"
 #include "resources/MeshUploadDesc.hpp"
+#include "resources/MeshUploadValidation.hpp"
 #include "resources/TextureUploadDesc.hpp"
 #include "texture/TextureLayout.hpp"
 #include "vfs/VirtualFileSystem.hpp"
@@ -146,10 +148,13 @@ struct ParsedClusterPagesView
     gp::ConstVectorView<UInt8> rootPageBytes{};
 };
 
-/// @brief Parses an optional `ChunkType::ClusterPages` chunk into zero-copy views for root-page pinning and streaming.
-/// @param[in] pageChunkBytes Raw bytes of `ChunkType::ClusterPages`.
+/// @brief Parses a `ChunkType::ClusterPages` chunk into zero-copy views for root-page pinning and streaming.
+/// @details Trust boundary: besides the table views, checks every directory range and fixup
+///          (`rendercore::isValidClusterPageTables`) and every page payload (`rendercore::isValidClusterPage`), so a
+///          later ranged fetch never leaves the chunk and no installed page holds a cluster offset outside itself.
+/// @param[in] pageChunkBytes Raw (decompressed) bytes of `ChunkType::ClusterPages`.
 /// @param[out] outView Receives the header, directory, fixups, dependency tables, and Root Page 0 bytes.
-/// @return True if parsed and structurally valid, false if empty or malformed.
+/// @return True if parsed and valid, false if empty, malformed, or cooked before the dependency tables.
 [[nodiscard]] bool
     parseClusterPagesChunk(const gp::ConstVectorView<UInt8> pageChunkBytes, ParsedClusterPagesView& outView) noexcept
 {
@@ -183,13 +188,24 @@ struct ParsedClusterPagesView
     {
         return false;
     }
-    const rendercore::ClusterPageDirectoryEntry& rootDir = outView.directory[0u];
-    const USize rootByteOffset = static_cast<USize>(outView.header.pagesByteOffset) + rootDir.byteOffset;
-    if (rootDir.byteSize < sizeof(rendercore::ClusterPageHeader) ||
-        rootDir.byteSize > rendercore::kClusterPageMaxBytes ||
-        !viewElements(pageChunkBytes, rootByteOffset, rootDir.byteSize, outView.rootPageBytes))
+    if (!rendercore::isValidClusterPageTables(outView.header, outView.directory, outView.fixups, pageChunkBytes.size()))
     {
         return false;
+    }
+    // The table check put every page range inside the chunk, so each slice below is in bounds.
+    for (UInt32 page = 0u; page < outView.header.pageCount; ++page)
+    {
+        const rendercore::ClusterPageDirectoryEntry& entry = outView.directory[page];
+        const gp::ConstVectorView<UInt8> pageBytes =
+            pageChunkBytes.slice(static_cast<USize>(outView.header.pagesByteOffset) + entry.byteOffset, entry.byteSize);
+        if (!rendercore::isValidClusterPage(entry, pageBytes))
+        {
+            return false;
+        }
+        if (page == rendercore::kClusterPageRootIndex)
+        {
+            outView.rootPageBytes = pageBytes;
+        }
     }
     return true;
 }
@@ -583,15 +599,35 @@ bool RenderAssetBridge::onMeshLoaded(
         return false;
     }
 
-    // NG-303: If `ChunkType::ClusterPages` is present, pin Root Page 0 immediately (zero startup hitch) and register
-    // streaming pages 1..N-1 for on-demand async `AssetIOThread` ranged reads.
+    // Trust boundary: a cooked file is untrusted, and the GPU indexes with these values unchecked. A rejected mesh
+    // keeps its placeholder handle, which draws nothing.
+    const renderer::MeshUploadError meshError = renderer::validateMeshUpload(desc);
+    if (meshError != renderer::MeshUploadError::None)
+    {
+        GP_LOG_ERROR(LogRenderAssetBridge, "Mesh {:016x} rejected: {}.", id, renderer::toString(meshError));
+        return false;
+    }
+
     const asset::AssetBlobChunk* const pagesChunk = view.findChunk(asset::ChunkType::ClusterPages);
     const gp::ConstVectorView<UInt8> rawPagesBytes = view.getRawChunkBytes(asset::ChunkType::ClusterPages);
+    const bool hasPages = pagesChunk != nullptr && !rawPagesBytes.isEmpty();
     ParsedClusterPagesView parsedPages{};
+    if (hasPages && (!parseClusterPagesChunk(rawPagesBytes, parsedPages) ||
+                     parsedPages.header.clusterCount != desc.dagHeader.clusterCount ||
+                     parsedPages.header.groupCount != desc.dagHeader.groupCount))
+    {
+        GP_LOG_ERROR(
+            LogRenderAssetBridge,
+            "Mesh {:016x} rejected: corrupt cluster pages chunk (or cooked before mesh cooker v5; re-cook it).",
+            id
+        );
+        return false;
+    }
+
+    // NG-303: If `ChunkType::ClusterPages` is present, pin Root Page 0 immediately (zero startup hitch) and register
+    // streaming pages 1..N-1 for on-demand async `AssetIOThread` ranged reads.
     UInt32 registeredPagedMeshId = 0u;
-    if (self->m_pageStreamer != nullptr && self->m_pageStreamer->isValid() && pagesChunk != nullptr &&
-        !rawPagesBytes.isEmpty() && parseClusterPagesChunk(rawPagesBytes, parsedPages) &&
-        parsedPages.header.clusterCount == desc.dagHeader.clusterCount)
+    if (hasPages && self->m_pageStreamer != nullptr && self->m_pageStreamer->isValid())
     {
         renderer::VirtualPageRange pageRange{};
         const UInt32 streamingMeshId = self->m_nextPagedMeshId++;
