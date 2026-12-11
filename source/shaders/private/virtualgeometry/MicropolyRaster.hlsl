@@ -4,8 +4,9 @@
 
 // Compute Software Rasterizer for Micropolygons (RND-1102):
 //   - `clearCS`: `[numthreads(8, 8, 1)]` zeroes `gSwVisBuffer64` (`uint64_t` buffer, 1 word per pixel).
-//   - `mainCS` : `[numthreads(128, 1, 1)]` dispatched via `dispatchIndirectComputeShader(gSwIndirectArgs, 0)` (1 workgroup
-//                per SW-classified cluster from `gSwClusterIndices`). Transforms up to 64 cluster vertices into LDS, then
+//   - `mainCS` : `[numthreads(128, 1, 1)]` dispatched via `dispatchIndirectComputeShader(gSwIndirectArgs, 0 or 16)` (1
+//                workgroup per SW-classified cluster from `gSwClusterIndices`, wrapped into Y past 65,535 groups; see
+//                `SwRasterArgs.hlsli`). Transforms up to 64 cluster vertices into LDS, then
 //                evaluates exact screen-space edge equations with Vulkan top-left fill tie-breaking and writes
 //                `((uint64_t)asuint(depth) << 32) | visId` into `gSwVisBuffer64` via lock-free 64-bit `InterlockedMax`
 //                (`shaderBufferInt64Atomics`), leveraging Reverse-Z so closer fragments win without locks.
@@ -13,6 +14,7 @@
 #define GP_VISBUFFER_ENABLE_INT64
 #include "/Engine/Shaders/private/scene/GpuScene.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisibilityBuffer.hlsli"
+#include "/Engine/Shaders/private/virtualgeometry/SwRasterArgs.hlsli"
 
 struct VisibleCluster
 {
@@ -23,7 +25,7 @@ struct VisibleCluster
 };
 
 float4x4 uViewProj;
-uint4 uRasterParams;   // x: width, y: height, z: cullBackfaces (0/1), w: unused.
+uint4 uRasterParams;   // x: width, y: height, z: cullBackfaces (0/1), w: uint offset of the pass record in gSwRasterArgs.
 
 [[vk::binding(1)]] ByteAddressBuffer gPositions;
 [[vk::binding(2)]] StructuredBuffer<PackedTransform3x4> gWorldFromLocal;
@@ -37,6 +39,7 @@ uint4 uRasterParams;   // x: width, y: height, z: cullBackfaces (0/1), w: unused
 [[vk::binding(10)]] ByteAddressBuffer gGeometryPagePool;
 [[vk::binding(11)]] StructuredBuffer<ClusterPageFixupEntry> gClusterPageFixups;
 [[vk::binding(12)]] StructuredBuffer<PageResidencyEntry> gPageResidencyTable;
+[[vk::binding(13)]] StructuredBuffer<uint> gSwRasterArgs;   // The indirect args buffer itself, read for the count.
 
 [numthreads(8, 8, 1)]
 void clearCS(uint3 dtid : SV_DispatchThreadID)
@@ -68,7 +71,13 @@ bool isTopLeftEdge(float2 a, float2 b)
 [numthreads(128, 1, 1)]
 void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 {
-    const uint visibleClusterSlot = gSwClusterIndices[groupId.x];
+    // Group-uniform exit, so every remaining group still reaches the barrier below with all its lanes.
+    const uint swSlot = getSwRasterClusterSlot(groupId);
+    if (swSlot >= gSwRasterArgs[uRasterParams.w + kSwRasterArgsClusterCount])
+    {
+        return;
+    }
+    const uint visibleClusterSlot = gSwClusterIndices[swSlot];
     const VisibleCluster vc = gVisibleClusters[visibleClusterSlot];
     const PackedTransform3x4 xform = gWorldFromLocal[vc.instanceIndex];
     const bool isPaged = (vc.flags & GP_VISIBLE_CLUSTER_FLAG_PAGED) != 0u;
@@ -153,7 +162,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float4 sv1 = sScreenVerts[i1];
     float4 sv2 = sScreenVerts[i2];
 
-    // Near-plane clipping guard (straddling clusters are routed to HW by `RND-1101`).
+    // No clipping: `isClusterSwRasterCandidate` keeps near-plane straddling clusters on HW; this guards bad input only.
     if (sv0.w <= 1.0e-6f || sv1.w <= 1.0e-6f || sv2.w <= 1.0e-6f)
     {
         return;

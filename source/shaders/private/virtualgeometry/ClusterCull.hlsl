@@ -27,6 +27,8 @@
 
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/Shaders/private/scene/GpuScene.hlsli"
+#include "/Engine/Shaders/private/virtualgeometry/SwRasterArgs.hlsli"
+#include "/Engine/Shaders/private/virtualgeometry/SwRasterClassify.hlsli"
 
 static const uint kDisoccludedInstanceCountSlot = 1u + GP_SHADOW_CASCADE_COUNT;
 static const uint kClusterCountSlotVisible = 0u;
@@ -39,8 +41,6 @@ static const uint kCullFlagSubpixel = 1u << 3u;
 static const uint kCullFlagSplitSwRaster = 1u << 4u;
 
 static const uint kVisibleClusterFlagSwRaster = 1u << 16u;
-static const float kSwRasterMaxTriEdgePxSq = 16.0f;      // 4.0 px ^ 2 (sub-pixel / 1-4 px triangles -> SW).
-static const float kSwRasterMaxClusterBoundsPx = 64.0f;  // Max cluster screen-space extent for SW compute raster.
 
 static const uint kStatExpanded = 0u;
 static const uint kStatFrustumCulled = 1u;
@@ -200,46 +200,6 @@ bool isSphereSubpixel(float3 center, float radius)
     return any(floor(maxPx - 0.5f) < ceil(minPx - 0.5f));
 }
 
-// Classifies a cluster as HW (false) vs SW compute raster (true) based on projected bounding box & triangle size.
-bool isClusterSwRasterCandidate(float3 center, float radius, uint triangleCount, uint meshletFlags)
-{
-    if (triangleCount == 0u || (meshletFlags & GP_MESHLET_FLAG_ALPHA_MASKED) != 0u)
-    {
-        return false;
-    }
-
-    float2 minNDC = float2(1.0e9f, 1.0e9f);
-    float2 maxNDC = float2(-1.0e9f, -1.0e9f);
-    [unroll]
-    for (uint corner = 0u; corner < 8u; ++corner)
-    {
-        const float3 offset = float3(
-            (corner & 1u) != 0u ? radius : -radius,
-            (corner & 2u) != 0u ? radius : -radius,
-            (corner & 4u) != 0u ? radius : -radius
-        );
-        const float4 clip = mul(uViewProj, float4(center + offset, 1.0f));
-        if (clip.w <= 0.001f)
-        {
-            return false;
-        }
-        const float2 ndc = clip.xy / clip.w;
-        minNDC = min(minNDC, ndc);
-        maxNDC = max(maxNDC, ndc);
-    }
-
-    const float2 uvA = ndcToUV(minNDC);
-    const float2 uvB = ndcToUV(maxNDC);
-    const float2 screenSizePx = abs(uvB - uvA) * uViewportSize.xy;
-    if (max(screenSizePx.x, screenSizePx.y) > kSwRasterMaxClusterBoundsPx)
-    {
-        return false;
-    }
-    const float areaPx = max(screenSizePx.x, 1.0f) * max(screenSizePx.y, 1.0f);
-    const float avgTriEdgeSq = (2.0f * areaPx) / float(triangleCount);
-    return avgTriEdgeSq <= kSwRasterMaxTriEdgePxSq;
-}
-
 bool isSphereOccludedByHZB(float3 center, float radius, float radiusScale)
 {
     const float r = radius * radiusScale;
@@ -342,8 +302,7 @@ void emitVisibleCluster(
 
     if (isSwRaster)
     {
-        uint swSlot = 0u;
-        InterlockedAdd(gSwIndirectArgs[0u], 1u, swSlot);
+        const uint swSlot = appendSwRasterCluster(gSwIndirectArgs, 0u, maxClusters);
         if (swSlot < maxClusters)
         {
             gSwClusterIndices[swSlot] = outSlot;
@@ -456,7 +415,8 @@ void testAndEmitCluster(
 
     const uint lodBits = ((instance.flags >> 8u) & 0xFu) << 20u;
     const bool isSwRaster =
-        hasValidSphere && isClusterSwRasterCandidate(worldCenter, worldRadius, triangleCount, meshletFlags);
+        hasValidSphere &&
+        isClusterSwRasterCandidate(uViewProj, uViewportSize.xy, worldCenter, worldRadius, triangleCount, meshletFlags);
     emitVisibleCluster(
         instanceIndex, globalMeshletIndex, instance.materialIndex, meshletFlags | lodBits, triangleCount, isSwRaster, isPass2
     );
@@ -502,7 +462,8 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dti
         const uint meshletFlags = getMeshletFlags(m);
         const uint lodBits = ((instance.flags >> 8u) & 0xFu) << 20u;
         const bool isSwRaster =
-            (worldRadius > 0.0f) && isClusterSwRasterCandidate(worldCenter, worldRadius, triangleCount, meshletFlags);
+            (worldRadius > 0.0f) &&
+            isClusterSwRasterCandidate(uViewProj, uViewportSize.xy, worldCenter, worldRadius, triangleCount, meshletFlags);
         emitVisibleCluster(
             rec.instanceIndex,
             rec.meshletIndex,
