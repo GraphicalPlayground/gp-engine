@@ -16,6 +16,7 @@
 #include "deferred/RenderFrameInputs.hpp"
 #include "device/RHIGlobals.hpp"
 #include "execution/RDGHost.hpp"
+#include "lighting/lightgrid/LightGridPasses.hpp"
 #include "lighting/LightTree.hpp"
 #include "maths/vector/Vector4.hpp"
 #include "memory/Memory.hpp"
@@ -47,14 +48,6 @@ struct SkyIBLGlobals
     gp::Float32 skyParams[4];
 };
 
-/// @brief `$Globals` of `LightCull.hlsl`.
-struct LightCullGlobals
-{
-    gp::Float32 inverseViewProjection[16];
-    gp::UInt32 grid[4];
-    gp::Float32 lightPositionRadius[kMaxSceneLights][4];
-};
-
 /// @brief `$Globals` of `SSAO.hlsl`.
 struct SSAOGlobals
 {
@@ -77,10 +70,8 @@ struct LightingGlobals
     gp::Float32 cascadeSplits[4];
     gp::Float32 shadowParams[4];
     gp::Float32 cameraPosition[4];
-    gp::Float32 sunDirection[4];
-    gp::UInt32 grid[4];
-    gp::Float32 lightPositionRadius[kMaxSceneLights][4];
-    gp::Float32 lightColorIntensity[kMaxSceneLights][4];
+    gp::UInt32 targetSize[4];
+    LightGridParams lightGrid;
 };
 
 /// @brief Pass data of the procedural SkyIBL compute pass.
@@ -91,20 +82,6 @@ struct SkyIBLPassData
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
     RDGUAVHandle skyIBL{};
-};
-
-/// @brief Pass data of the light-cull pass.
-struct LightCullPassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    gp::Float32 inverseViewProjection[16]{};
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    RDGTextureHandle sceneDepth{};
-    RDGUAVHandle lightGrid{};
-    gp::UInt32 width{ 0u };
-    gp::UInt32 height{ 0u };
 };
 
 /// @brief `$Globals` of `VisBufferTileClassify.hlsl`.
@@ -124,12 +101,10 @@ struct VisShadeGlobals
     gp::Float32 cascadeSplits[4];
     gp::Float32 shadowParams[4];
     gp::Float32 cameraPosition[4];
-    gp::Float32 sunDirection[4];
-    gp::UInt32 grid[4];
+    gp::UInt32 targetSize[4];
     gp::UInt32 shadeParams[4];
     GeometryPoolAddresses geometryPool{};
-    gp::Float32 lightPositionRadius[kMaxSceneLights][4];
-    gp::Float32 lightColorIntensity[kMaxSceneLights][4];
+    LightGridParams lightGrid;
 };
 
 /// @brief `$Globals` of `DeferredPathTrace.hlsl`.
@@ -232,7 +207,8 @@ struct VisShadePassData
     RDGSRVHandle materialTable{};
     RDGSRVHandle tileWorklists{};
     RDGBufferHandle tileIndirectArgs{};
-    RDGSRVHandle lightGrid{};
+    LightGridShaderViews lightGrid{};
+    LightGridParams lightGridParams{};
     RDGTextureHandle shadowCascades[DeferredRenderer::kShadowCascadeCount]{};
     RDGTextureHandle ssao{};
     RDGTextureHandle skyIBL{};
@@ -292,7 +268,8 @@ struct LightingPassData
     gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
     RDGTextureHandle gbuffers[4]{};
     RDGTextureHandle sceneDepth{};
-    RDGSRVHandle lightGrid{};
+    LightGridShaderViews lightGrid{};
+    LightGridParams lightGridParams{};
     RDGTextureHandle shadowCascades[DeferredRenderer::kShadowCascadeCount]{};
     RDGTextureHandle ssao{};
     RDGTextureHandle skyIBL{};
@@ -300,21 +277,6 @@ struct LightingPassData
     gp::UInt32 width{ 0u };
     gp::UInt32 height{ 0u };
 };
-
-/// @brief Copies the first `kMaxSceneLights` light spheres into a `float4` array.
-gp::UInt32 packLightSpheres(const ShadedView& view, gp::Float32 (&outPositionRadius)[kMaxSceneLights][4]) noexcept
-{
-    const gp::UInt32 count = view.lightCount;
-    for (gp::UInt32 i = 0u; i < count; ++i)
-    {
-        const ShadedPointLight& light = view.lights[i];
-        outPositionRadius[i][0] = light.position[0];
-        outPositionRadius[i][1] = light.position[1];
-        outPositionRadius[i][2] = light.position[2];
-        outPositionRadius[i][3] = light.radius;
-    }
-    return count;
-}
 
 }   // namespace
 
@@ -364,16 +326,22 @@ void DeferredRenderer::addLightingPasses(
         makeTargetDesc("SkyIBL", iblAtlasSize, iblAtlasSize, gp::rhi::PixelFormat::R16G16B16A16_Float, kStorage)
     );
 
-    const gp::UInt32 gridElementCount = getTileCount(width) * getTileCount(height) * kMaxLightsPerTile;
-    const RDGBufferHandle lightGrid = builder.createBuffer(
-        "LightGrid",
-        gp::rhi::resource::BufferCreateDesc::create(
-            "LightGrid",
-            gridElementCount * static_cast<gp::UInt32>(sizeof(gp::UInt32)),
-            static_cast<gp::UInt32>(sizeof(gp::UInt32)),
-            kStructuredRW
-        )
-    );
+    // Wave 0-3: raster light upload + froxel light grid (async, independent of depth).
+    LightGridShaders gridShaders{};
+    gridShaders.countPipeline = renderer.m_lightGridCountPipeline;
+    gridShaders.prefixSumPipeline = renderer.m_lightGridPrefixSumPipeline;
+    gridShaders.scatterPipeline = renderer.m_lightGridScatterPipeline;
+    gridShaders.countShader = settings.shaders.lightGridCountCS;
+    gridShaders.prefixSumShader = settings.shaders.lightGridPrefixSumCS;
+    gridShaders.scatterShader = settings.shaders.lightGridScatterCS;
+    LightGridViewInputs gridInputs{};
+    gridInputs.view = shadedView;
+    gp::memory::copyMemory(gridInputs.viewProjection, jitteredVP, sizeof(gridInputs.viewProjection));
+    gp::memory::copyMemory(gridInputs.inverseViewProjection, invJitteredVP, sizeof(gridInputs.inverseViewProjection));
+    gridInputs.width = width;
+    gridInputs.height = height;
+    const LightGridData lightGrid =
+        addLightGridPasses(builder, gridShaders, passResources, gridInputs, renderer.m_rasterLightStaging);
 
     const RDGTextureHandle ssaoRaw = builder.createTexture(
         "SSAORaw", makeTargetDesc("SSAORaw", width, height, gp::rhi::PixelFormat::R8_UNorm, kStorage)
@@ -430,69 +398,6 @@ void DeferredRenderer::addLightingPasses(
         ctx.cmdList.setBatchedShaderParameters(shader, params);
         const gp::UInt32 groups = getGroupCount(kIBLQuadrantSize * 2u, 8u);
         ctx.cmdList.dispatchComputeShader(groups, groups, 1u);
-    }
-    ));
-
-    // Wave 2: LightCull (Async) overlaps the G-buffer.
-    static_cast<void>(builder.addPass<LightCullPassData>(
-        "LightCull",
-        RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
-        [&renderer,
-         &passResources,
-         shadedView,
-         &invJitteredVP,
-         sceneDepth,
-         lightGrid,
-         gridElementCount,
-         width,
-         height,
-         &settings](RDGPassBuilder& passBuilder, LightCullPassData& passData) -> void
-    {
-        static_cast<void>(passBuilder.readTexture(sceneDepth, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.writeBuffer(lightGrid, ResourceAccess::UAVCompute));
-        passData.resources = passResources;
-        passData.view = shadedView;
-        gp::memory::copyMemory(passData.inverseViewProjection, invJitteredVP, sizeof(passData.inverseViewProjection));
-        passData.pipeline = renderer.m_lightCullPipeline;
-        passData.computeShader = settings.shaders.lightCullCS;
-        passData.sceneDepth = sceneDepth;
-        passData.lightGrid = passBuilder.createUAV(
-            lightGrid, makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), gridElementCount)
-        );
-        passData.width = width;
-        passData.height = height;
-    },
-        [](const RDGPassExecutionContext& ctx, const LightCullPassData& passData) -> void
-    {
-        if (passData.view == nullptr)
-        {
-            return;
-        }
-        gp::rhi::pipeline::ComputePipelineState* const pipeline =
-            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-        gp::rhi::shader::ComputeShader* const shader =
-            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-        if (pipeline == nullptr || shader == nullptr)
-        {
-            return;
-        }
-
-        LightCullGlobals globals{};
-        gp::memory::copyMemory(
-            globals.inverseViewProjection, passData.inverseViewProjection, sizeof(globals.inverseViewProjection)
-        );
-        globals.grid[0] = packLightSpheres(*passData.view, globals.lightPositionRadius);
-        globals.grid[1] = getTileCount(passData.width);
-        globals.grid[2] = passData.width;
-        globals.grid[3] = passData.height;
-
-        ctx.cmdList.setComputePipelineState(pipeline);
-        gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-        params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
-        params.setShaderTexture(1u, ctx.resources.getTexture(passData.sceneDepth));
-        params.setUAVParameter(2u, ctx.resources.getUAV(passData.lightGrid));
-        ctx.cmdList.setBatchedShaderParameters(shader, params);
-        ctx.cmdList.dispatchComputeShader(getTileCount(passData.width), getTileCount(passData.height), 1u);
     }
     ));
 
@@ -781,12 +686,11 @@ void DeferredRenderer::addLightingPasses(
              &culling,
              tileIndirectArgs,
              tileWorklists,
-             lightGrid,
+             &lightGrid,
              &shadowCascades,
              ssaoBlurred,
              skyIBL,
              sceneColorHDR,
-             gridElementCount,
              width,
              height,
              maxTilesPerBin,
@@ -831,7 +735,8 @@ void DeferredRenderer::addLightingPasses(
             }
             static_cast<void>(passBuilder.readBuffer(tileWorklists, ResourceAccess::SRVCompute));
             static_cast<void>(passBuilder.useIndirectArgsBuffer(tileIndirectArgs));
-            static_cast<void>(passBuilder.readBuffer(lightGrid, ResourceAccess::SRVCompute));
+            passData.lightGrid = readLightGrid(passBuilder, lightGrid, ResourceAccess::SRVCompute);
+            passData.lightGridParams = lightGrid.params;
             for (gp::UInt32 c = 0u; c < kShadowCascadeCount; ++c)
             {
                 static_cast<void>(passBuilder.readTexture(shadowCascades[c], ResourceAccess::SRVCompute));
@@ -878,9 +783,6 @@ void DeferredRenderer::addLightingPasses(
                 makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), totalWorklistEntries)
             );
             passData.tileIndirectArgs = tileIndirectArgs;
-            passData.lightGrid = passBuilder.createSRV(
-                lightGrid, makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), gridElementCount)
-            );
             passData.ssao = ssaoBlurred;
             passData.skyIBL = skyIBL;
             passData.output = passBuilder.createUAV(sceneColorHDR, makeTexture2DUAVDesc());
@@ -955,25 +857,14 @@ void DeferredRenderer::addLightingPasses(
                 globals.cameraPosition, activeView.cameraPosition, sizeof(activeView.cameraPosition)
             );
             globals.cameraPosition[3] = activeView.ambientIntensity;
-            gp::memory::copyMemory(globals.sunDirection, activeView.sunDirection, sizeof(activeView.sunDirection));
-            globals.sunDirection[3] = activeView.sunIntensity;
-            globals.grid[0] = packLightSpheres(activeView, globals.lightPositionRadius);
-            globals.grid[1] = getTileCount(passData.width);
-            globals.grid[2] = passData.width;
-            globals.grid[3] = passData.height;
+            globals.targetSize[0] = passData.width;
+            globals.targetSize[1] = passData.height;
             globals.shadeParams[1] = passData.maxTilesPerBin;
             if (activeView.resources != nullptr)
             {
                 globals.geometryPool = activeView.resources->getGeometryPool().getBufferDeviceAddresses();
             }
-            for (gp::UInt32 i = 0u; i < globals.grid[0]; ++i)
-            {
-                const ShadedPointLight& light = activeView.lights[i];
-                globals.lightColorIntensity[i][0] = light.color[0];
-                globals.lightColorIntensity[i][1] = light.color[1];
-                globals.lightColorIntensity[i][2] = light.color[2];
-                globals.lightColorIntensity[i][3] = light.intensity;
-            }
+            globals.lightGrid = passData.lightGridParams;
 
             gp::rhi::resource::Buffer* const indirectArgsBuf = ctx.resources.getBuffer(passData.tileIndirectArgs);
             if (indirectArgsBuf == nullptr)
@@ -994,7 +885,7 @@ void DeferredRenderer::addLightingPasses(
                 params.setShaderResourceViewParameter(5u, ctx.resources.getSRV(passData.instanceData));
                 params.setShaderResourceViewParameter(6u, ctx.resources.getSRV(passData.materialTable));
                 params.setShaderResourceViewParameter(7u, ctx.resources.getSRV(passData.tileWorklists));
-                params.setShaderResourceViewParameter(8u, ctx.resources.getSRV(passData.lightGrid));
+                params.setShaderResourceViewParameter(8u, ctx.resources.getSRV(passData.lightGrid.cells));
                 for (gp::UInt32 c = 0u; c < kShadowCascadeCount; ++c)
                 {
                     params.setShaderTexture(9u + c, ctx.resources.getTexture(passData.shadowCascades[c]));
@@ -1012,6 +903,8 @@ void DeferredRenderer::addLightingPasses(
                 params.setShaderResourceViewParameter(23u, ctx.resources.getSRV(passData.pagePoolBuffer));
                 params.setShaderResourceViewParameter(24u, ctx.resources.getSRV(passData.clusterPageFixups));
                 params.setShaderResourceViewParameter(25u, ctx.resources.getSRV(passData.pageResidencyTable));
+                params.setShaderResourceViewParameter(26u, ctx.resources.getSRV(passData.lightGrid.indices));
+                params.setShaderResourceViewParameter(27u, ctx.resources.getSRV(passData.lightGrid.lights));
                 ctx.cmdList.setBatchedShaderParameters(shader, params);
                 ctx.cmdList.dispatchIndirectComputeShader(
                     indirectArgsBuf, bin * 3u * static_cast<gp::UInt32>(sizeof(gp::UInt32))
@@ -1037,12 +930,11 @@ void DeferredRenderer::addLightingPasses(
              gbufferB,
              gbufferC,
              gbufferD,
-             lightGrid,
+             &lightGrid,
              &shadowCascades,
              ssaoBlurred,
              skyIBL,
              sceneColorHDR,
-             gridElementCount,
              width,
              height,
              &settings](RDGPassBuilder& passBuilder, LightingPassData& passData) -> void
@@ -1051,7 +943,8 @@ void DeferredRenderer::addLightingPasses(
             {
                 static_cast<void>(passBuilder.readTexture(gbuffer, ResourceAccess::SRVCompute));
             }
-            static_cast<void>(passBuilder.readBuffer(lightGrid, ResourceAccess::SRVCompute));
+            passData.lightGrid = readLightGrid(passBuilder, lightGrid, ResourceAccess::SRVCompute);
+            passData.lightGridParams = lightGrid.params;
             for (gp::UInt32 c = 0u; c < kShadowCascadeCount; ++c)
             {
                 static_cast<void>(passBuilder.readTexture(shadowCascades[c], ResourceAccess::SRVCompute));
@@ -1077,9 +970,6 @@ void DeferredRenderer::addLightingPasses(
             passData.gbuffers[2] = gbufferC;
             passData.gbuffers[3] = gbufferD;
             passData.sceneDepth = sceneDepth;
-            passData.lightGrid = passBuilder.createSRV(
-                lightGrid, makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), gridElementCount)
-            );
             passData.ssao = ssaoBlurred;
             passData.skyIBL = skyIBL;
             passData.output = passBuilder.createUAV(sceneColorHDR, makeTexture2DUAVDesc());
@@ -1118,20 +1008,9 @@ void DeferredRenderer::addLightingPasses(
                 globals.cameraPosition, activeView.cameraPosition, sizeof(activeView.cameraPosition)
             );
             globals.cameraPosition[3] = activeView.ambientIntensity;
-            gp::memory::copyMemory(globals.sunDirection, activeView.sunDirection, sizeof(activeView.sunDirection));
-            globals.sunDirection[3] = activeView.sunIntensity;
-            globals.grid[0] = packLightSpheres(activeView, globals.lightPositionRadius);
-            globals.grid[1] = getTileCount(passData.width);
-            globals.grid[2] = passData.width;
-            globals.grid[3] = passData.height;
-            for (gp::UInt32 i = 0u; i < globals.grid[0]; ++i)
-            {
-                const ShadedPointLight& light = activeView.lights[i];
-                globals.lightColorIntensity[i][0] = light.color[0];
-                globals.lightColorIntensity[i][1] = light.color[1];
-                globals.lightColorIntensity[i][2] = light.color[2];
-                globals.lightColorIntensity[i][3] = light.intensity;
-            }
+            globals.targetSize[0] = passData.width;
+            globals.targetSize[1] = passData.height;
+            globals.lightGrid = passData.lightGridParams;
 
             ctx.cmdList.setComputePipelineState(pipeline);
             gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
@@ -1141,7 +1020,7 @@ void DeferredRenderer::addLightingPasses(
                 params.setShaderTexture(1u + i, ctx.resources.getTexture(passData.gbuffers[i]));
             }
             params.setShaderTexture(5u, ctx.resources.getTexture(passData.sceneDepth));
-            params.setShaderResourceViewParameter(6u, ctx.resources.getSRV(passData.lightGrid));
+            params.setShaderResourceViewParameter(6u, ctx.resources.getSRV(passData.lightGrid.cells));
             for (gp::UInt32 c = 0u; c < kShadowCascadeCount; ++c)
             {
                 params.setShaderTexture(7u + c, ctx.resources.getTexture(passData.shadowCascades[c]));
@@ -1150,6 +1029,8 @@ void DeferredRenderer::addLightingPasses(
             params.setShaderTexture(12u, ctx.resources.getTexture(passData.skyIBL));
             params.setShaderSampler(13u, passData.linearClampSampler);
             params.setUAVParameter(14u, ctx.resources.getUAV(passData.output));
+            params.setShaderResourceViewParameter(15u, ctx.resources.getSRV(passData.lightGrid.indices));
+            params.setShaderResourceViewParameter(16u, ctx.resources.getSRV(passData.lightGrid.lights));
             ctx.cmdList.setBatchedShaderParameters(shader, params);
             ctx.cmdList.dispatchComputeShader(getTileCount(passData.width), getTileCount(passData.height), 1u);
         }
@@ -1497,7 +1378,6 @@ void DeferredRenderer::addLightingPasses(
     lighting.ssao = ssaoBlurred;
     lighting.skyIBL = skyIBL;
     lighting.lightGrid = lightGrid;
-    lighting.lightGridElementCount = gridElementCount;
 }
 
 }   // namespace gp::renderer

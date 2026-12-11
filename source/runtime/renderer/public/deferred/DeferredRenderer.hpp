@@ -5,6 +5,7 @@
 #pragma once
 
 #include "../Renderer.hpp"
+#include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"
@@ -21,6 +22,7 @@
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/TextureEnums.hpp"
 #include "RHIPixelFormat.hpp"
+#include "scene/GpuLight.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"        // IWYU pragma: keep
 #include "virtualgeometry/ClusterDagTraversal.hpp"   // IWYU pragma: keep
 
@@ -61,7 +63,9 @@ public:
 ///          | `gbufferVS / PS`               | `GBuffer.hlsl`            | `mainVS` / `mainPS`       |
 ///          | `velocityVS / PS`              | `Velocity.hlsl`           | `mainVS` / `mainPS`       |
 ///          | `skyIBLCS`                     | `SkyIBL.hlsl`             | `mainCS`                  |
-///          | `lightCullCS`                  | `LightCull.hlsl`          | `mainCS`                  |
+///          | `lightGridCountCS`             | `LightGridBuild.hlsl`     | `countCS`                 |
+///          | `lightGridPrefixSumCS`         | `LightGridBuild.hlsl`     | `prefixSumCS`             |
+///          | `lightGridScatterCS`           | `LightGridBuild.hlsl`     | `scatterCS`               |
 ///          | `ssaoCS`                       | `SSAO.hlsl`               | `mainCS`                  |
 ///          | `ssaoBlurCS`                   | `SSAOBlur.hlsl`           | `mainCS`                  |
 ///          | `lightingCS`                   | `DeferredLighting.hlsl`   | `mainCS`                  |
@@ -93,8 +97,14 @@ struct DeferredRendererShaders
     /// @brief Procedural atmospheric sky and prefiltered IBL atlas compute shader.
     gp::rdg::ShaderAssetHandle skyIBLCS{};
 
-    /// @brief Tiled light-culling compute shader.
-    gp::rdg::ShaderAssetHandle lightCullCS{};
+    /// @brief Froxel light grid build, step 1: per-cell light counts.
+    gp::rdg::ShaderAssetHandle lightGridCountCS{};
+
+    /// @brief Froxel light grid build, step 2: counts to offsets (single group).
+    gp::rdg::ShaderAssetHandle lightGridPrefixSumCS{};
+
+    /// @brief Froxel light grid build, step 3: per-cell light index lists.
+    gp::rdg::ShaderAssetHandle lightGridScatterCS{};
 
     /// @brief Screen-space ambient occlusion compute shader.
     gp::rdg::ShaderAssetHandle ssaoCS{};
@@ -218,11 +228,12 @@ struct DeferredRendererShaders
     [[nodiscard]] bool isComplete() const noexcept
     {
         return depthPrePassVS.isValid() && depthPrePassPS.isValid() && gbufferVS.isValid() && gbufferPS.isValid() &&
-               velocityVS.isValid() && velocityPS.isValid() && skyIBLCS.isValid() && lightCullCS.isValid() &&
-               ssaoCS.isValid() && ssaoBlurCS.isValid() && lightingCS.isValid() && taaCS.isValid() &&
-               histogramClearCS.isValid() && histogramCS.isValid() && autoExposureCS.isValid() &&
-               bloomDownsampleCS.isValid() && bloomUpsampleCS.isValid() && buildHzbCS.isValid() &&
-               instanceCullCS.isValid() && sceneScatterUploadCS.isValid() && tonemapVS.isValid() && tonemapPS.isValid();
+               velocityVS.isValid() && velocityPS.isValid() && skyIBLCS.isValid() && lightGridCountCS.isValid() &&
+               lightGridPrefixSumCS.isValid() && lightGridScatterCS.isValid() && ssaoCS.isValid() &&
+               ssaoBlurCS.isValid() && lightingCS.isValid() && taaCS.isValid() && histogramClearCS.isValid() &&
+               histogramCS.isValid() && autoExposureCS.isValid() && bloomDownsampleCS.isValid() &&
+               bloomUpsampleCS.isValid() && buildHzbCS.isValid() && instanceCullCS.isValid() &&
+               sceneScatterUploadCS.isValid() && tonemapVS.isValid() && tonemapPS.isValid();
     }
 };
 
@@ -369,10 +380,10 @@ struct DeferredRendererSettings
 ///          | Shadow (`passes/Shadow`)         | `ShadowCascade0..3`                            | `ShadowData`       |
 ///          | Geometry (`passes/Geometry`)     | `DepthPrePass`, `GBuffer`, `Velocity`          | `SceneTextures`    |
 ///          | Hi-Z (`passes/Culling`)          | `BuildHZB` (next frame's occlusion)            |                    |
-///          | Lighting (`passes/Lighting`)     | `SkyIBL`, `LightCull`, `SSAO`, `SSAOBlur`, `DeferredLighting` |
-///          `LightingData` | | Post (`passes/PostProcess`)      | `TAA`, luminance histogram, `AutoExposure`, bloom |
-///          `PostProcessData` | | Output (`passes/DebugOutput`)    | `Tonemap`, `BufferVisualization`, or
-///          `DebugTextureInspect` | `SceneTextures::sceneColor` |
+///          | Lighting (`passes/Lighting`)     | `SkyIBL`, `RasterLights`, `LightGrid*`, `SSAO`, `SSAOBlur`,
+///          `DeferredLighting` | `LightingData` | | Post (`passes/PostProcess`)      | `TAA`, luminance histogram,
+///          `AutoExposure`, bloom | `PostProcessData` | | Output (`passes/DebugOutput`)    | `Tonemap`,
+///          `BufferVisualization`, or `DebugTextureInspect` | `SceneTextures::sceneColor` |
 ///
 ///          The core of the frame:
 ///
@@ -380,7 +391,7 @@ struct DeferredRendererSettings
 ///          | :----------------- | :------------- | :---------------------------- | :------------------------ |
 ///          | `DepthPrePass`     | Graphics       |                               | `SceneDepth` (DSV)        |
 ///          | `GBuffer`          | Graphics       | `SceneDepth` (DSV read)       | `GBufferA/B/C/D` (4 RTVs) |
-///          | `LightCull`        | Async compute  | `SceneDepth` (SRV)            | `LightGrid` (UAV)         |
+///          | `LightGrid*`       | Async compute  | `RasterLights` (SRV)          | `LightGridCells/Indices`  |
 ///          | `DeferredLighting` | Graphics       | G-buffer, depth, light grid   | `SceneColorHDR` (UAV)     |
 ///          | `Tonemap`          | Graphics       | `SceneColorTAA` (SRV)         | backbuffer (RTV)          |
 ///
@@ -388,12 +399,12 @@ struct DeferredRendererSettings
 ///          `BufferVisualization` pass replaces `Tonemap`: it reads every intermediate above (G-buffer, depth, light
 ///          grid, scene color) and draws one of them, or all six in a grid, into the same output.
 ///
-///          `LightCull` only depends on the depth pre-pass, so on a GPU with an async compute queue it overlaps the
-///          G-buffer pass; RDG inserts the fork/join barriers. Every intermediate is transient and dies inside the
-///          frame, so the aliasing solver can pack them. The tonemap writes the blackboard's `SceneViewOutput` target
-///          when a host published one, else the backbuffer; headless (neither), it writes a transient `SceneColorLDR`
-///          kept alive with `NeverCull`. `SceneTextures` (depth + final color) is published for passes composited
-///          later.
+///          The froxel light grid (`LightGridCount -> LightGridPrefixSum -> LightGridScatter`) reads no depth, so on a
+///          GPU with an async compute queue it overlaps the whole geometry phase; RDG inserts the fork/join barriers.
+///          Every intermediate is transient and dies inside the frame, so the aliasing solver can pack them. The
+///          tonemap writes the blackboard's `SceneViewOutput` target when a host published one, else the backbuffer;
+///          headless (neither), it writes a transient `SceneColorLDR` kept alive with `NeverCull`. `SceneTextures`
+///          (depth + final color) is published for passes composited later.
 ///
 ///          The passes shade when the settings carry a complete `DeferredRendererShaders` set and the host published a
 ///          `RenderFrameInputs` with a scene; otherwise they keep the same graph shape and record clears (headless
@@ -404,7 +415,7 @@ class GP_RENDERER_API DeferredRenderer final : public gp::rdg::IRenderFeatureMod
 {
 public:
     /// @brief Layout version of `DeferredRendererSettings`; bump it whenever the struct changes.
-    static constexpr gp::UInt32 kSettingsVersion = 15u;
+    static constexpr gp::UInt32 kSettingsVersion = 16u;
 
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
@@ -414,9 +425,9 @@ public:
 
     /// @brief Number of passes added per frame (`SceneUpload + SceneScatterUpload + InstanceCull + ClusterCull +
     ///        SkyIBL + 4 CSM + DepthPrePass + BuildHZBPass1 + InstanceCullPass2 + ClusterCullPass2 +
-    ///        DepthPrePassPass2 + BuildHZB + GBuffer + Velocity + LightCull + 2 SSAO + Lighting + TAA +
-    ///        3 AutoExposure + 2 Bloom + Tonemap`).
-    static constexpr gp::UInt32 kPassCount = 28u;
+    ///        DepthPrePassPass2 + BuildHZB + GBuffer + Velocity + RasterLights + 3 LightGrid + 2 SSAO + Lighting +
+    ///        TAA + 3 AutoExposure + 2 Bloom + Tonemap`).
+    static constexpr gp::UInt32 kPassCount = 31u;
 
     /// @brief Number of graph-building callbacks registered in `RDGPassRegistry` (one per stage, see the class docs).
     static constexpr gp::UInt32 kFeatureStageCount = 8u;
@@ -538,8 +549,8 @@ private:
         gp::rdg::RDGBuilder& builder, DeferredRenderer& renderer, gp::rdg::RDGTextureHandle hzbPass1
     ) noexcept;
 
-    /// @brief Stage 6 (`passes/LightingPasses.cpp`): adds `SkyIBL`, `LightCull`, `SSAO`, `SSAOBlur`, and
-    ///        `DeferredLighting`.
+    /// @brief Stage 6 (`passes/LightingPasses.cpp`): adds `SkyIBL`, `RasterLights`, the `LightGrid*` build, `SSAO`,
+    ///        `SSAOBlur`, and `DeferredLighting`.
     /// @copydetails addFrameSetup()
     static void
         addLightingPasses(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
@@ -732,8 +743,14 @@ private:
     /// @brief Procedural sky and prefiltered IBL compute pipeline.
     gp::rdg::PipelineHandle m_skyIBLPipeline{};
 
-    /// @brief Light-cull compute pipeline.
-    gp::rdg::PipelineHandle m_lightCullPipeline{};
+    /// @brief Froxel light grid count compute pipeline (`LightGridBuild.hlsl:countCS`).
+    gp::rdg::PipelineHandle m_lightGridCountPipeline{};
+
+    /// @brief Froxel light grid prefix-sum compute pipeline (`LightGridBuild.hlsl:prefixSumCS`).
+    gp::rdg::PipelineHandle m_lightGridPrefixSumPipeline{};
+
+    /// @brief Froxel light grid scatter compute pipeline (`LightGridBuild.hlsl:scatterCS`).
+    gp::rdg::PipelineHandle m_lightGridScatterPipeline{};
 
     /// @brief SSAO compute pipeline.
     gp::rdg::PipelineHandle m_ssaoPipeline{};
@@ -836,6 +853,9 @@ private:
 
     /// @brief Persistent GPU Light Tree / Alias Table manager for live path tracing & ReSTIR.
     gp::UniquePtr<LightTreeManager> m_lightTree{};
+
+    /// @brief Raster lights packed at graph build and copied to the GPU by `RasterLights` (capacity kept per frame).
+    gp::Vector<GpuLight> m_rasterLightStaging{};
 
     /// @brief Extracted `R32G32B32A32_Float` path tracing temporal history texture from the previous frame.
     gp::rdg::RDGPooledTextureHandle m_ptHistory{};

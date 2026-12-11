@@ -12,7 +12,7 @@
 // | 2    | GBufferB (GBuffer)                     | world normal as stored: x red, y green, z blue                 |
 // | 3    | SceneDepth (DepthPrePass)              | eye distance: white near, black at the range; sky black        |
 // | 4    | GBufferC (GBuffer)                     | metallic in red, roughness in green                            |
-// | 5    | LightGrid (LightCull)                  | lights per 16 x 16 tile as a heat map over the dimmed lit image|
+// | 5    | LightGridCells (LightGridScatter)      | lights in each pixel's froxel as a heat map over the dimmed lit image |
 // | 6    | SSAOBlurred (SSAOBlur)                 | grayscale ambient occlusion (white = unoccluded)               |
 // | 7    | VelocityBuffer (Velocity)              | amplified screen-space motion (red = |dx|, green = |dy|)       |
 // | 8    | BloomHalf (BloomUpsample)              | tonemapped additive bloom glow                                 |
@@ -26,6 +26,7 @@
 // | 16   | VisibilityBuffer + PageResidencyTable  | `GeometryPagePool` residency & physical slot state (`NG-501`)  |
 
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
+#include "/Engine/Shaders/private/lighting/LightGridCommon.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisibilityBuffer.hlsli"
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
 
@@ -43,14 +44,15 @@ float4 uCascadeSplits;
 float4 uShadowParams;     // x: texel size (0 = disabled), y: normal bias, z: depth bias, w: unused.
 float4 uCameraPosition;   // xyz: eye, w: distance (m) shown as black in the depth view.
 float4 uParams;           // xy: output size (pixels), z: exposure, w: 1 to sRGB-encode (UNorm target), 0 if not.
-uint4 uMode;              // x: 0 overview, 1 + tile for one buffer fullscreen; y: light tiles along X; zw: render size.
+uint4 uMode;              // x: 0 overview, 1 + tile for one buffer fullscreen; y: unused; zw: render size.
+LightGridParams uLightGrid;
 
 [[vk::binding(1)]] Texture2D<float4> gSceneColorHDR;
 [[vk::binding(2)]] Texture2D<float4> gGBufferA;
 [[vk::binding(3)]] Texture2D<float4> gGBufferB;
 [[vk::binding(4)]] Texture2D<float4> gGBufferC;
 [[vk::binding(5)]] Texture2D<float> gSceneDepth;
-[[vk::binding(6)]] StructuredBuffer<uint> gLightGrid;
+[[vk::binding(6)]] StructuredBuffer<uint2> gLightGridCells;
 [[vk::binding(7)]] Texture2D<float> gSSAO;
 [[vk::binding(8)]] Texture2D<float2> gVelocity;
 [[vk::binding(9)]] Texture2D<float4> gBloom;
@@ -67,7 +69,7 @@ uint4 uMode;              // x: 0 overview, 1 + tile for one buffer fullscreen; 
 static const uint kOverviewColumns = 3;
 static const uint kOverviewRows = 2;
 
-// Lights per tile that saturate the heat map.
+// Lights per froxel that saturate the heat map.
 static const float kHeatMapMaxLights = 8.0f;
 
 // Blue -> cyan -> green -> yellow -> red over [0, 1].
@@ -179,8 +181,13 @@ float3 shadeTile(uint tile, uint2 pixel, float2 uv)
     case 5u:
     {
         const float3 dimmedLit = 0.35f * encodeSRGB(tonemapACES(gSceneColorHDR.Load(location).rgb * uParams.z));
-        const uint2 lightTile = pixel / GP_LIGHT_TILE_SIZE;
-        const uint lightCount = gLightGrid[(lightTile.y * uMode.y + lightTile.x) * GP_MAX_LIGHTS_PER_TILE];
+        const float depth = gSceneDepth.Load(location);
+        if (depth <= 0.0f)
+        {
+            return dimmedLit;
+        }
+        const float3 worldPosition = reconstructWorldPosition(pixel, float2(uMode.zw), depth, uInvViewProj);
+        const uint lightCount = gLightGridCells[computeLightGridCellIndexAtPixel(uLightGrid, pixel, worldPosition)].y;
         if (lightCount == 0u)
         {
             return dimmedLit;

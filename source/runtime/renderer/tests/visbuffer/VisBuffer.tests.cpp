@@ -9,7 +9,7 @@
 #include "commands/CommandTypes.hpp"
 #include "console/IConsoleManager.hpp"
 #include "console/IConsoleVariable.hpp"
-#include "containers/arrays/Vector.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "core/ClearValueBinding.hpp"
 #include "core/ResourceEnums.hpp"
 #include "deferred/DeferredRenderer.hpp"
@@ -17,6 +17,7 @@
 #include "device/RHIGlobals.hpp"
 #include "execution/RDGHost.hpp"
 #include "geometry/Meshlet.hpp"
+#include "lighting/lightgrid/LightGrid.hpp"
 #include "memory/Memory.hpp"
 #include "pipeline/BlendStateDesc.hpp"
 #include "pipeline/ComputePipelineState.hpp"    // IWYU pragma: keep
@@ -1083,12 +1084,38 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     constexpr gp::UInt32 kExtent = 64u;
     constexpr gp::UInt32 kTilesPerAxis = kExtent / kVisShadeTileSize;
     constexpr gp::UInt32 kMaxTilesPerBin = kTilesPerAxis * kTilesPerAxis;
-    const gp::UInt32 zeroLightGrid[4u * 4u * 64u]{};
+    // One white directional light of 2 lux travelling -Z (onto the quads), no local lights: every froxel is empty.
+    GpuLight sunLight{};
+    sunLight.type = GpuLightType::Directional;
+    sunLight.direction[0] = 0.0f;
+    sunLight.direction[1] = 0.0f;
+    sunLight.direction[2] = -1.0f;
+    sunLight.color[0] = 2.0f;
+    sunLight.color[1] = 2.0f;
+    sunLight.color[2] = 2.0f;
+    gp::Float32 gridViewProj[16]{};
+    makeVisTestViewProj(gridViewProj);
+    const LightGridParams lightGridParams =
+        makeLightGridParams(kExtent, kExtent, 0.1f, 100.0f, gridViewProj, RasterLightCounts{ 1u, 0u });
+    const gp::UInt32 gridCellEntries = lightGridParams.lights[3] + 1u;
+    const gp::Vector<gp::UInt32> zeroCells(static_cast<gp::USize>(gridCellEntries) * 2u, 0u);
+    const gp::UInt32 zeroIndex = 0u;
     const rhi::resource::BufferRef lightGridBuf = createVisTestBuffer(
-        "ShadeLightGrid",
-        sizeof(zeroLightGrid),
-        sizeof(gp::UInt32),
-        zeroLightGrid,
+        "ShadeLightGridCells",
+        gridCellEntries * 8u,
+        8u,
+        zeroCells.data(),
+        kStructBda,
+        rhi::sync::ResourceAccess::SRVCompute
+    );
+    const rhi::resource::BufferRef lightIndicesBuf = createVisTestBuffer(
+        "ShadeLightGridIndices", 4u, 4u, &zeroIndex, kStructBda, rhi::sync::ResourceAccess::SRVCompute
+    );
+    const rhi::resource::BufferRef lightsBuf = createVisTestBuffer(
+        "ShadeRasterLights",
+        sizeof(GpuLight),
+        sizeof(GpuLight),
+        &sunLight,
         kStructBda,
         rhi::sync::ResourceAccess::SRVCompute
     );
@@ -1154,8 +1181,9 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     const rhi::view::ShaderResourceViewRef visClusterSrv =
         makeStructSrv(visClusterBuf.get(), sizeof(VisibleCluster), 2u);
     const rhi::view::ShaderResourceViewRef matSrv = makeStructSrv(matBuf.get(), sizeof(GpuMaterial), 2u);
-    const rhi::view::ShaderResourceViewRef lightGridSrv =
-        makeStructSrv(lightGridBuf.get(), sizeof(gp::UInt32), 4u * 4u * 64u);
+    const rhi::view::ShaderResourceViewRef lightGridSrv = makeStructSrv(lightGridBuf.get(), 8u, gridCellEntries);
+    const rhi::view::ShaderResourceViewRef lightIndicesSrv = makeStructSrv(lightIndicesBuf.get(), 4u, 1u);
+    const rhi::view::ShaderResourceViewRef lightsSrv = makeStructSrv(lightsBuf.get(), sizeof(GpuLight), 1u);
     const rhi::view::ShaderResourceViewRef worklistSrv =
         makeStructSrv(tileWorklistBuf.get(), sizeof(gp::UInt32), kVisShadingModelCount * kMaxTilesPerBin);
     const rhi::view::UnorderedAccessViewRef indirectUav =
@@ -1327,15 +1355,13 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
         gp::Float32 cascadeSplits[4]{};
         gp::Float32 shadowParams[4]{};
         gp::Float32 cameraPosition[4]{};
-        gp::Float32 sunDirection[4]{};
-        gp::UInt32 grid[4]{};
+        gp::UInt32 targetSize[4]{};
         gp::UInt32 shadeParams[4]{};
         GeometryPoolAddresses geometryPool{};
-        gp::Float32 lightPositionRadius[32][4]{};
-        gp::Float32 lightColorIntensity[32][4]{};
+        LightGridParams lightGrid{};
     };
 
-    static_assert(sizeof(VisShadeTestGlobals) == 1728u);
+    static_assert(sizeof(VisShadeTestGlobals) == 752u);
 
     VisShadeTestGlobals globals{};
     gp::memory::copyMemory(globals.viewProjection, viewProj, sizeof(globals.viewProjection));
@@ -1349,12 +1375,9 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     globals.shadowParams[0] = 0.0f;     // Shadows disabled
     globals.shadowParams[3] = 1.0f;
     globals.cameraPosition[3] = 1.0f;   // ambientIntensity
-    globals.sunDirection[2] = 1.0f;     // Sun facing +Z directly onto the quads
-    globals.sunDirection[3] = 2.0f;     // Sun intensity
-    globals.grid[0] = 0u;
-    globals.grid[1] = 4u;
-    globals.grid[2] = kExtent;
-    globals.grid[3] = kExtent;
+    globals.targetSize[0] = kExtent;
+    globals.targetSize[1] = kExtent;
+    globals.lightGrid = lightGridParams;
     globals.shadeParams[1] = kMaxTilesPerBin;
     globals.geometryPool.arenas[static_cast<gp::UInt32>(GeometryArena::Position)] = posBuf->getDeviceAddress();
     globals.geometryPool.arenas[static_cast<gp::UInt32>(GeometryArena::TangentFrame)] = tanBuf->getDeviceAddress();
@@ -1391,6 +1414,8 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
         cp.setUAVParameter(20u, aovRoughMetalUav.get());
         cp.setUAVParameter(21u, aovLinearDepthUav.get());
         cp.setUAVParameter(22u, aovMotionUav.get());
+        cp.setShaderResourceViewParameter(26u, lightIndicesSrv.get());
+        cp.setShaderResourceViewParameter(27u, lightsSrv.get());
         cmdList.setBatchedShaderParameters(shadeCS.get(), cp);
         cmdList.dispatchIndirectComputeShader(tileIndirectBuf.get(), bin * 12u);
     }

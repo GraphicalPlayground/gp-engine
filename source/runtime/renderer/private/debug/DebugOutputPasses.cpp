@@ -50,6 +50,7 @@ struct BufferVisualizationGlobals
     gp::Float32 cameraPosition[4];
     gp::Float32 params[4];
     gp::UInt32 mode[4];
+    LightGridParams lightGrid;
 };
 
 /// @brief `$Globals` of `DebugInspect.hlsl`.
@@ -66,7 +67,7 @@ struct BufferVisualizationPassData
     ShaderAssetHandle pixelShader{};
     gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
     RDGTextureHandle textures[5]{};
-    RDGSRVHandle lightGrid{};
+    RDGSRVHandle lightGridCells{};
     RDGTextureHandle ssao{};
     RDGTextureHandle velocity{};
     RDGTextureHandle bloom{};
@@ -234,9 +235,8 @@ void DeferredRenderer::addOutputPasses(
     const RDGTextureHandle(&shadowCascades)[kShadowCascadeCount] = shadows.cascades;
 
     const LightingData& lighting = builder.getBlackboard().get<LightingData>();
-    const RDGBufferHandle lightGrid = lighting.lightGrid;
+    const LightGridData& lightGrid = lighting.lightGrid;
     const RDGTextureHandle ssaoBlurred = lighting.ssao;
-    const gp::UInt32 gridElementCount = lighting.lightGridElementCount;
 
     const PostProcessData& post = builder.getBlackboard().get<PostProcessData>();
     const RDGTextureHandle sceneColorTAA = post.sceneColorTAA;
@@ -457,7 +457,7 @@ void DeferredRenderer::addOutputPasses(
         globals.params[3] = tonemapData.globals.params[3];
         globals.mode[0] =
             static_cast<gp::UInt32>(view->visualization) - static_cast<gp::UInt32>(BufferVisualization::Overview);
-        globals.mode[1] = getTileCount(width);
+        globals.lightGrid = lightGrid.params;
         globals.mode[2] = width;
         globals.mode[3] = height;
         static_cast<void>(builder.addPass<BufferVisualizationPassData>(
@@ -468,12 +468,11 @@ void DeferredRenderer::addOutputPasses(
              visGbufferB,
              visGbufferC,
              sceneDepth,
-             lightGrid,
+             &lightGrid,
              ssaoBlurred,
              velocityBuffer,
              bloomHalf,
              &shadowCascades,
-             gridElementCount,
              visBufferInput,
              &culling,
              output,
@@ -486,9 +485,9 @@ void DeferredRenderer::addOutputPasses(
                 static_cast<void>(passBuilder.readTexture(textures[i], ResourceAccess::SRVGraphicsPixel));
                 passData.textures[i] = textures[i];
             }
-            static_cast<void>(passBuilder.readBuffer(lightGrid, ResourceAccess::SRVGraphicsPixel));
-            passData.lightGrid = passBuilder.createSRV(
-                lightGrid, makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), gridElementCount)
+            static_cast<void>(passBuilder.readBuffer(lightGrid.cells, ResourceAccess::SRVGraphicsPixel));
+            passData.lightGridCells = passBuilder.createSRV(
+                lightGrid.cells, makeStructuredBufferSRVDesc(sizeof(gp::UInt32) * 2u, lightGrid.getCellEntryCount())
             );
             static_cast<void>(passBuilder.readTexture(ssaoBlurred, ResourceAccess::SRVGraphicsPixel));
             static_cast<void>(passBuilder.readTexture(velocityBuffer, ResourceAccess::SRVGraphicsPixel));
@@ -548,7 +547,7 @@ void DeferredRenderer::addOutputPasses(
             {
                 params.setShaderTexture(1u + i, ctx.resources.getTexture(passData.textures[i]));
             }
-            params.setShaderResourceViewParameter(6u, ctx.resources.getSRV(passData.lightGrid));
+            params.setShaderResourceViewParameter(6u, ctx.resources.getSRV(passData.lightGridCells));
             params.setShaderTexture(7u, ctx.resources.getTexture(passData.ssao));
             params.setShaderTexture(8u, ctx.resources.getTexture(passData.velocity));
             params.setShaderTexture(9u, ctx.resources.getTexture(passData.bloom));

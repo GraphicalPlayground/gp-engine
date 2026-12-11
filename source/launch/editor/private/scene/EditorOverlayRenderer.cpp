@@ -10,7 +10,7 @@
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "core/ClearValueBinding.hpp"
-#include "deferred/RenderFrameInputs.hpp"
+#include "deferred/RenderFrameInputs.hpp"   // IWYU pragma: keep
 #include "device/DynamicRHI.hpp"
 #include "EditorLog.hpp"
 #include "execution/RDGHost.hpp"
@@ -137,7 +137,7 @@ struct GizmoPassData
     gp::UInt32 height{ 0u };
     gp::UInt32 markerCount{ 0u };
     gp::UInt32 handleCount{ 0u };
-    GizmoDrawCommand markers[gp::renderer::kMaxSceneLights]{};
+    GizmoDrawCommand markers[EditorOverlayRenderer::kMaxLightMarkers]{};
     GizmoDrawCommand handles[EditorOverlayRenderer::kMaxHandleDraws]{};
 };
 
@@ -436,7 +436,7 @@ void EditorOverlayRenderer::addGizmoPass(
     gizmoData.height = static_cast<gp::UInt32>(targetNode->desc.extent.y);
     for (const gp::renderer::GpuLight& light: lights)
     {
-        if (gizmoData.markerCount == gp::renderer::kMaxSceneLights)
+        if (gizmoData.markerCount == EditorOverlayRenderer::kMaxLightMarkers)
         {
             break;
         }

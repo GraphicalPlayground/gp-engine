@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 // Scalable GPU Light Tree, Vose Alias Table & Emissive Geometry Table (RND-1401):
-//   - Mirrors `LightTree.hpp` and `GpuLight.hpp` byte-for-byte (std430).
+//   - Mirrors `LightTree.hpp` byte-for-byte (std430); `GpuLight` comes from `LightEvaluation.hlsli`.
 //   - Provides:
 //     * `sampleLightAliasTable(...)`: O(1) unbiased discrete emitter draw with exact PMF.
 //     * `sampleLightCdfBinarySearch(...)`: O(log N) unbiased draw from a GPU-built normalized CDF.
@@ -13,28 +13,10 @@
 #ifndef GP_LIGHT_TREE_HLSLI
 #define GP_LIGHT_TREE_HLSLI
 
-static const uint kLightTypeDirectional = 0u;
-static const uint kLightTypePoint       = 1u;
-static const uint kLightTypeSpot        = 2u;
-static const uint kLightTypeArea        = 3u;
+#include "/Engine/RenderCore/lighting/LightEvaluation.hlsli"   // `GpuLight`, `kLightType*`.
 
 static const uint kLightEmitterEmissiveBit = 0x80000000u;
 static const uint kLightEmitterIndexMask   = 0x7FFFFFFFu;
-
-/// Analytic GPU light (64 bytes, mirrors `gp::renderer::GpuLight`).
-struct GpuLight
-{
-    float3 position;
-    float  range;
-    float3 direction;
-    float  spotCosOuter;
-    float3 color;
-    float  spotCosInner;
-    uint   type;
-    uint   shadowIndex;
-    uint   flags;
-    uint   reserved;
-};
 
 /// World-space emissive triangle (64 bytes, mirrors `gp::renderer::EmissiveTriangle`).
 struct EmissiveTriangle

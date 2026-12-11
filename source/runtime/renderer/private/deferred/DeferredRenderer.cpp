@@ -32,7 +32,7 @@
 #include "scene/RayTracingSceneManager.hpp"
 #include "scene/RenderScene.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
-#include <cmath>
+#include <cmath>   // IWYU pragma: keep
 
 namespace gp::renderer::deferred
 {
@@ -112,7 +112,7 @@ void invertColumnMajor(const gp::Float32 (&matrix)[16], gp::Float32 (&outInverse
 }
 
 /// @brief Resolves the host's frame inputs into the view the passes shade.
-/// @details The sun is the scene's first directional light; the first `kMaxSceneLights` point lights are shaded.
+/// @details The sun is the scene's first directional light (the one `LightGrid` packs first and shadows).
 /// @param[in] inputs Host inputs with a scene and resources.
 /// @param[in] gpuScene The renderer's GPU Scene.
 /// @param[out] outView View to fill.
@@ -141,29 +141,19 @@ void resolveShadedView(const RenderFrameInputs& inputs, const GpuScene& gpuScene
     outView.debugInspectTexture = view.debugInspectTexture;
     outView.selectedInstance = view.selectedInstance;
 
-    bool hasSun = false;
+    // Raster shading reads every light (with the sun's full RGB) from the light buffer; the view keeps only the sun
+    // direction and its brightest channel for the procedural sky and the path tracer's sun term.
     outView.analyticLights = inputs.scene->getLights();
     for (const GpuLight& light: outView.analyticLights)
     {
-        if (light.type == GpuLightType::Directional && !hasSun)
+        if (light.type == GpuLightType::Directional)
         {
-            hasSun = true;
             for (gp::UInt32 axis = 0u; axis < 3u; ++axis)
             {
                 outView.sunDirection[axis] = -light.direction[axis];
             }
-            // shortcut: the sun's tint is dropped (the lighting pass takes one intensity); pass the color once
-            //           `DeferredLighting.hlsl` takes one.
-            const gp::Float32 maxRG = (light.color[0] > light.color[1]) ? light.color[0] : light.color[1];
-            outView.sunIntensity = (maxRG > light.color[2]) ? maxRG : light.color[2];
-        }
-        else if (light.type == GpuLightType::Point && outView.lightCount < kMaxSceneLights)
-        {
-            ShadedPointLight& pointLight = outView.lights[outView.lightCount++];
-            gp::memory::copyMemory(pointLight.position, light.position, sizeof(pointLight.position));
-            pointLight.radius = light.range;
-            gp::memory::copyMemory(pointLight.color, light.color, sizeof(pointLight.color));
-            pointLight.intensity = 1.0f;   // `GpuLight::color` is already scaled by the intensity.
+            outView.sunIntensity = gp::math::max(light.color[0], light.color[1], light.color[2]);
+            break;
         }
     }
     outView.scene = inputs.scene;
@@ -596,7 +586,9 @@ bool DeferredRenderer::ensurePipelines() noexcept
     }
     m_buildHzbPipeline = cache.registerComputePipeline(m_settings.shaders.buildHzbCS);
     m_skyIBLPipeline = cache.registerComputePipeline(m_settings.shaders.skyIBLCS);
-    m_lightCullPipeline = cache.registerComputePipeline(m_settings.shaders.lightCullCS);
+    m_lightGridCountPipeline = cache.registerComputePipeline(m_settings.shaders.lightGridCountCS);
+    m_lightGridPrefixSumPipeline = cache.registerComputePipeline(m_settings.shaders.lightGridPrefixSumCS);
+    m_lightGridScatterPipeline = cache.registerComputePipeline(m_settings.shaders.lightGridScatterCS);
     m_ssaoPipeline = cache.registerComputePipeline(m_settings.shaders.ssaoCS);
     m_ssaoBlurPipeline = cache.registerComputePipeline(m_settings.shaders.ssaoBlurCS);
     m_lightingPipeline = cache.registerComputePipeline(m_settings.shaders.lightingCS);
@@ -675,7 +667,9 @@ bool DeferredRenderer::ensurePipelines() noexcept
                                              m_clusterDagTraversePipeline,
                                              m_buildHzbPipeline,
                                              m_skyIBLPipeline,
-                                             m_lightCullPipeline,
+                                             m_lightGridCountPipeline,
+                                             m_lightGridPrefixSumPipeline,
+                                             m_lightGridScatterPipeline,
                                              m_ssaoPipeline,
                                              m_ssaoBlurPipeline,
                                              m_lightingPipeline,
@@ -772,7 +766,9 @@ void DeferredRenderer::releasePipelines() noexcept
         static_cast<void>(cache.unregisterPipeline(m_clusterDagTraversePipeline));
         static_cast<void>(cache.unregisterPipeline(m_buildHzbPipeline));
         static_cast<void>(cache.unregisterPipeline(m_skyIBLPipeline));
-        static_cast<void>(cache.unregisterPipeline(m_lightCullPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_lightGridCountPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_lightGridPrefixSumPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_lightGridScatterPipeline));
         static_cast<void>(cache.unregisterPipeline(m_ssaoPipeline));
         static_cast<void>(cache.unregisterPipeline(m_ssaoBlurPipeline));
         static_cast<void>(cache.unregisterPipeline(m_lightingPipeline));
@@ -825,7 +821,9 @@ void DeferredRenderer::releasePipelines() noexcept
     m_clusterDagTraversePipeline = PipelineHandle{};
     m_buildHzbPipeline = PipelineHandle{};
     m_skyIBLPipeline = PipelineHandle{};
-    m_lightCullPipeline = PipelineHandle{};
+    m_lightGridCountPipeline = PipelineHandle{};
+    m_lightGridPrefixSumPipeline = PipelineHandle{};
+    m_lightGridScatterPipeline = PipelineHandle{};
     m_ssaoPipeline = PipelineHandle{};
     m_ssaoBlurPipeline = PipelineHandle{};
     m_lightingPipeline = PipelineHandle{};

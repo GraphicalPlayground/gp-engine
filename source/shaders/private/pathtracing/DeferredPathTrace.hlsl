@@ -144,10 +144,9 @@ float3 livePtEvaluateDirect(
                 Li = light.color / max(rawDistSq, 0.16f);
                 if (light.type == kLightTypeSpot)
                 {
-                    const float cosTheta = dot(-L, normalize(light.direction));
-                    const float atten =
-                        saturate((cosTheta - light.spotCosOuter) / max(light.spotCosInner - light.spotCosOuter, 1e-4f));
-                    Li *= atten * atten;
+                    Li *= computeSpotConeFalloff(
+                        dot(-L, normalize(light.direction)), light.spotCosOuter, light.spotCosInner
+                    );
                 }
             }
             const float NoL = dot(N, L);

@@ -6,7 +6,7 @@
 /// @brief Geometry stage: depth pre-pass, 4-MRT G-buffer, and screen-space velocity, all drawn from the indirect
 ///        arguments of GPU culling. Publishes `SceneTextures`.
 /// @details The G-buffer and velocity passes test depth with `Equal` against the pre-pass (zero overdraw) and only
-///          read it, so they overlap the async compute passes that sample depth (`LightCull`, `SSAO`, `BuildHZB`).
+///          read it, so they overlap the async compute passes that sample depth (`SSAO`, `BuildHZB`).
 
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandList.hpp"

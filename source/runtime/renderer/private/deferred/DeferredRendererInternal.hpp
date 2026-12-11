@@ -68,11 +68,8 @@ inline constexpr gp::UInt32 kDisoccludedCountSlot = 1u + DeferredRenderer::kShad
 /// @brief Total `UInt32` entries in `IndirectDrawCounts` (main view + 4 shadow cascades + Pass 2 disoccluded).
 inline constexpr gp::UInt32 kIndirectCountSlotCount = kDisoccludedCountSlot + 1u;
 
-/// @brief Screen tile edge, in pixels, of the light culling grid (`GP_LIGHT_TILE_SIZE`).
-inline constexpr gp::UInt32 kLightTileSize = 16u;
-
-/// @brief `UInt32` slots per tile: slot 0 holds the count, the rest light indices (`GP_MAX_LIGHTS_PER_TILE`).
-inline constexpr gp::UInt32 kMaxLightsPerTile = 64u;
+/// @brief Thread-group edge, in pixels, of the full-screen lighting and histogram dispatches (`GP_SCREEN_TILE_SIZE`).
+inline constexpr gp::UInt32 kScreenTileSize = 16u;
 
 /// @brief Formats of the four G-buffer targets, in MRT order (A: albedo, B: normal, C: metallic/roughness/AO, D:
 /// emissive).
@@ -104,15 +101,6 @@ struct PassResources
     RuntimePSOCache* pipelines{ nullptr };
 };
 
-/// @brief One point light as the lighting passes pack it.
-struct ShadedPointLight
-{
-    gp::Float32 position[3]{};                  ///< World-space position.
-    gp::Float32 radius{ 1.0f };                 ///< Distance at which the contribution reaches zero.
-    gp::Float32 color[3]{ 1.0f, 1.0f, 1.0f };   ///< Linear RGB color.
-    gp::Float32 intensity{ 1.0f };              ///< Scale of `color`.
-};
-
 /// @brief The frame's camera, sun, point lights and scene, resolved once from `RenderFrameInputs` by `addFrameSetup`.
 /// @details Lives on the blackboard, so pass data can keep a pointer to it for the whole frame. Matrices are
 ///          column-major, depth `[0, 1]`, unjittered.
@@ -130,16 +118,14 @@ struct ShadedView
     gp::Float32 deltaTime{ 1.0f / 60.0f };     ///< Frame delta time in seconds.
     gp::UInt32 frameIndex{ 0u };               ///< Monotonic frame counter (TAA jitter sequence).
     gp::Float32 cameraPosition[3]{};           ///< World-space camera position.
-    gp::Float32 sunDirection[3]{ 0.0f, 1.0f, 0.0f };   ///< Unit direction toward the sun.
-    gp::Float32 sunIntensity{ 0.0f };                  ///< Sun illuminance scale (0: no directional light).
-    gp::Float32 ambientIntensity{ 1.0f };              ///< Hemispherical ambient scale.
-    bool isWireframe{ false };                         ///< Wireframe geometry passes.
+    gp::Float32 sunDirection[3]{ 0.0f, 1.0f, 0.0f };   ///< Unit direction toward the first directional light.
+    gp::Float32 sunIntensity{ 0.0f };       ///< Its brightest channel, for the sky and path tracer (0: none).
+    gp::Float32 ambientIntensity{ 1.0f };   ///< Hemispherical ambient scale.
+    bool isWireframe{ false };              ///< Wireframe geometry passes.
     BufferVisualization visualization{ BufferVisualization::Off };   ///< Buffer shown instead of the lit image.
     gp::Float32 visualizationDepthRange{ 15.0f };   ///< Eye distance the depth visualization maps to black.
     gp::Name debugInspectTexture{};                 ///< RDG texture shown fullscreen (none: disabled).
     RenderInstanceHandle selectedInstance{};        ///< Instance outlined by `SelectionOutline` (invalid: none).
-    ShadedPointLight lights[kMaxSceneLights]{};     ///< Legacy capped point-light mirror for inline `$Globals`.
-    gp::UInt32 lightCount{ 0u };                    ///< Valid entries of `lights` (<= `kMaxSceneLights`).
     gp::ConstVectorView<GpuLight>
         analyticLights{};   ///< Unbounded view of all scene analytic lights (directional/point/spot/area).
     const RenderScene* scene{ nullptr };              ///< Instances (mirrored into `gpuScene` by `addCullingPasses`).
@@ -424,10 +410,10 @@ struct CullingData
     return (pixels + groupSize - 1u) / groupSize;
 }
 
-/// @brief Returns the number of tiles covering `pixels`.
+/// @brief Returns the number of `kScreenTileSize` tiles covering `pixels`.
 [[nodiscard]] constexpr gp::UInt32 getTileCount(const gp::UInt32 pixels) noexcept
 {
-    return getGroupCount(pixels, kLightTileSize);
+    return getGroupCount(pixels, kScreenTileSize);
 }
 
 /// @brief Returns the power-of-two Hi-Z pyramid mip-0 extent for `pixels`.

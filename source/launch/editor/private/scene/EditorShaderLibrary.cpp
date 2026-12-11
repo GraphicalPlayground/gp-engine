@@ -192,7 +192,11 @@ bool EditorShaderLibrary::initialize(
     shaders.velocityVS = compileAndRegister("deferred/Velocity.hlsl", "mainVS", ShaderFrequency::Vertex);
     shaders.velocityPS = compileAndRegister("deferred/Velocity.hlsl", "mainPS", ShaderFrequency::Pixel);
     shaders.skyIBLCS = compileAndRegister("lighting/SkyIBL.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.lightCullCS = compileAndRegister("lighting/LightCull.hlsl", "mainCS", ShaderFrequency::Compute);
+    shaders.lightGridCountCS = compileAndRegister("lighting/LightGridBuild.hlsl", "countCS", ShaderFrequency::Compute);
+    shaders.lightGridPrefixSumCS =
+        compileAndRegister("lighting/LightGridBuild.hlsl", "prefixSumCS", ShaderFrequency::Compute);
+    shaders.lightGridScatterCS =
+        compileAndRegister("lighting/LightGridBuild.hlsl", "scatterCS", ShaderFrequency::Compute);
     shaders.ssaoCS = compileAndRegister("postprocess/SSAO.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.ssaoBlurCS = compileAndRegister("postprocess/SSAOBlur.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.lightingCS = compileAndRegister("lighting/DeferredLighting.hlsl", "mainCS", ShaderFrequency::Compute);

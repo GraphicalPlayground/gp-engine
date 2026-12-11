@@ -124,8 +124,7 @@ void spawnSceneEntities(
 
         if (source.lightIndex >= 0 && static_cast<USize>(source.lightIndex) < scene.lights.size())
         {
-            // shortcut: spot cones and physical units are not mapped (the light component has neither); the
-            //           intensity is passed as-is.
+            // Units match one to one: candela (point/spot) or lux (directional) is what the shaders expect.
             const asset::SceneLight& sourceLight = scene.lights[static_cast<USize>(source.lightIndex)];
             LightComponent light{};
             light.type = sourceLight.type == asset::SceneLightType::Directional ? renderer::GpuLightType::Directional
@@ -136,6 +135,8 @@ void spawnSceneEntities(
             light.color[2] = sourceLight.color[2];
             light.intensity = sourceLight.intensity;
             light.range = sourceLight.range > 0.0f ? sourceLight.range : light.range;   // 0 is infinite.
+            light.spotCosInner = sourceLight.innerConeCos;
+            light.spotCosOuter = sourceLight.outerConeCos;
             world.add(entity, light);
         }
 

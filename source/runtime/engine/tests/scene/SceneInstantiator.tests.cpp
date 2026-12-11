@@ -83,4 +83,36 @@ TEST(SceneInstantiatorTest, MissingSceneSpawnsNothing)
     EXPECT_FALSE(bridge.getTexture(asset::kInvalidAssetId).isValid());
 }
 
+TEST(SceneInstantiatorTest, SpotLightKeepsItsConesRangeAndPhysicalIntensity)
+{
+    asset::SceneEntity rows[1]{};
+    rows[0].lightIndex = 0;
+    asset::SceneLight lights[1]{};
+    lights[0].type = asset::SceneLightType::Spot;
+    lights[0].color[0] = 0.5f;
+    lights[0].intensity = 800.0f;   // Candela.
+    lights[0].range = 12.0f;
+    lights[0].innerConeCos = 0.95f;
+    lights[0].outerConeCos = 0.85f;
+
+    asset::SceneBlobView scene{};
+    scene.entities = gp::ConstVectorView<asset::SceneEntity>(rows);
+    scene.lights = gp::ConstVectorView<asset::SceneLight>(lights);
+
+    ecs::World world{};
+    RenderAssetBridge bridge(nullptr);
+    gp::Vector<ecs::Entity> entities{};
+    spawnSceneEntities(scene, bridge, world, entities);
+    ASSERT_EQ(entities.size(), 1u);
+
+    const LightComponent* const light = world.get<LightComponent>(entities[0]);
+    ASSERT_NE(light, nullptr);
+    EXPECT_EQ(light->type, renderer::GpuLightType::Spot);
+    EXPECT_FLOAT_EQ(light->color[0], 0.5f);
+    EXPECT_FLOAT_EQ(light->intensity, 800.0f);
+    EXPECT_FLOAT_EQ(light->range, 12.0f);
+    EXPECT_FLOAT_EQ(light->spotCosInner, 0.95f);
+    EXPECT_FLOAT_EQ(light->spotCosOuter, 0.85f);
+}
+
 }   // namespace gp::engine::tests
