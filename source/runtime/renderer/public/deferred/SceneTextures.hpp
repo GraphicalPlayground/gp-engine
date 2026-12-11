@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "../lighting/lightgrid/LightGrid.hpp"
 #include "builder/RDGBlackboard.hpp"
 #include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
@@ -67,6 +68,40 @@ struct ShadowData
     gp::UInt32 mapSize{ 0u };
 };
 
+/// @brief Raster light buffer and froxel light grid, built once per view by the lighting stage.
+/// @details Layout and lookups in `LightGridCommon.hlsli` (CPU twin `lighting/lightgrid/LightGrid.hpp`).
+struct LightGridData
+{
+    /// @brief `GpuLight` structured buffer: directional lights first, then the point and spot lights the grid lists.
+    gp::rdg::RDGBufferHandle lights{};
+
+    /// @brief Elements of `lights` (at least 1, so the view is never empty).
+    gp::UInt32 lightCapacity{ 1u };
+
+    /// @brief `uint2 { firstIndex, count }` per cell, then one header entry `{ requested, stored }`.
+    gp::rdg::RDGBufferHandle cells{};
+
+    /// @brief Light indices of every cell (`UInt32`).
+    gp::rdg::RDGBufferHandle indices{};
+
+    /// @brief Grid layout uploaded to every reader's `$Globals`.
+    LightGridParams params{};
+
+    /// @brief Returns the element count of `cells`.
+    /// @return One entry per cell plus the header.
+    [[nodiscard]] constexpr gp::UInt32 getCellEntryCount() const noexcept
+    {
+        return params.lights[3] + 1u;
+    }
+
+    /// @brief Returns the element count of `indices`.
+    /// @return The index capacity (at least 1).
+    [[nodiscard]] constexpr gp::UInt32 getIndexCapacity() const noexcept
+    {
+        return params.lights[2] > 0u ? params.lights[2] : 1u;
+    }
+};
+
 /// @brief Lit HDR scene and its lighting inputs, published by the lighting stage.
 struct LightingData
 {
@@ -81,11 +116,8 @@ struct LightingData
     /// @brief Procedural sky and prefiltered IBL octahedral atlas.
     gp::rdg::RDGTextureHandle skyIBL{};
 
-    /// @brief Tiled light list (`UInt32` structured buffer; slot 0 of each tile holds its count).
-    gp::rdg::RDGBufferHandle lightGrid{};
-
-    /// @brief Element count of `lightGrid`.
-    gp::UInt32 lightGridElementCount{ 0u };
+    /// @brief Raster lights and the froxel grid that lists them per cell.
+    LightGridData lightGrid{};
 };
 
 /// @brief Post-processing outputs consumed by the final output stage (tonemap, visualization, inspect).
