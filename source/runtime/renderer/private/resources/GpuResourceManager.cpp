@@ -8,9 +8,11 @@
 #include "commands/CommandListImmediate.hpp"
 #include "memory/Memory.hpp"
 #include "RDGBase.hpp"
+#include "resources/MeshUploadValidation.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "resources/TextureInitializer.hpp"
 #include "sync/SyncEnums.hpp"
+#include "views/ViewDesc.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
 #include <utility>
 
@@ -30,92 +32,6 @@ template <typename InElementType>
     return gp::ConstVectorView<UInt8>(
         reinterpret_cast<const UInt8*>(view.data()), view.size() * static_cast<gp::USize>(sizeof(InElementType))
     );
-}
-
-/// @brief Returns true if `first + count <= limit`, without overflow.
-[[nodiscard]] constexpr bool isRangeInside(const UInt32 first, const UInt32 count, const UInt32 limit) noexcept
-{
-    return static_cast<UInt64>(first) + count <= limit;
-}
-
-/// @brief Checks every size and range of a cooked mesh against its own header (trust boundary).
-/// @param[in] desc Mesh to check.
-/// @return True if every view matches `desc.layout` and every LOD and section lies inside the mesh.
-[[nodiscard]] bool isValidMeshUpload(const MeshUploadDesc& desc) noexcept
-{
-    const rendercore::MeshLayoutHeader& layout = desc.layout;
-    if (layout.vertexCount == 0u || layout.lodCount == 0u ||
-        (layout.streams & rendercore::VertexStreamMask::Position) == rendercore::VertexStreamMask::None ||
-        (layout.indexFormat != rendercore::IndexFormat::UInt16 &&
-         layout.indexFormat != rendercore::IndexFormat::UInt32))
-    {
-        return false;
-    }
-
-    for (UInt32 s = 0u; s < rendercore::kVertexStreamCount; ++s)
-    {
-        const rendercore::VertexStream stream = static_cast<rendercore::VertexStream>(s);
-        const bool isPresent =
-            (layout.streams & rendercore::toVertexStreamMask(stream)) != rendercore::VertexStreamMask::None;
-        const UInt64 expected =
-            isPresent ? static_cast<UInt64>(layout.vertexCount) * rendercore::getVertexStreamStride(stream) : 0u;
-        if (desc.vertexStreams[s].size() != expected)
-        {
-            return false;
-        }
-    }
-
-    if (desc.indices.size() !=
-            static_cast<UInt64>(layout.indexCount) * rendercore::getIndexStride(layout.indexFormat) ||
-        desc.lods.size() != layout.lodCount || desc.sections.size() != layout.sectionCount ||
-        desc.meshlets.size() != layout.meshletCount || desc.meshletBounds.size() != layout.meshletCount ||
-        desc.meshletVertices.size() != layout.meshletVertexCount ||
-        desc.meshletTriangles.size() != layout.meshletTriangleByteCount)
-    {
-        return false;
-    }
-
-    // shortcut: index and meshlet remap values are not scanned against their LOD's vertex count; a bad value reads a
-    //           neighbor mesh's vertices (still inside the pool buffer). Scan here if cooked files ever come untrusted.
-    for (const rendercore::MeshLod& lod: desc.lods)
-    {
-        if (!isRangeInside(lod.firstVertex, lod.vertexCount, layout.vertexCount) ||
-            !isRangeInside(lod.firstIndex, lod.indexCount, layout.indexCount) ||
-            !isRangeInside(lod.firstMeshlet, lod.meshletCount, layout.meshletCount) ||
-            !isRangeInside(lod.firstSection, lod.sectionCount, layout.sectionCount))
-        {
-            return false;
-        }
-    }
-    for (const rendercore::MeshSection& section: desc.sections)
-    {
-        if (!isRangeInside(section.firstIndex, section.indexCount, layout.indexCount) ||
-            !isRangeInside(section.firstMeshlet, section.meshletCount, layout.meshletCount))
-        {
-            return false;
-        }
-    }
-
-    const bool hasAnyDagField = desc.dagHeader.nodeCount > 0u || desc.dagHeader.groupCount > 0u ||
-                                desc.dagHeader.clusterCount > 0u || !desc.dagNodes.isEmpty() ||
-                                !desc.dagGroups.isEmpty() || !desc.dagClusters.isEmpty() ||
-                                !desc.dagClusterBounds.isEmpty() || !desc.dagClusterSourceGroups.isEmpty() ||
-                                !desc.dagClusterVertices.isEmpty() || !desc.dagClusterTriangles.isEmpty();
-    if (hasAnyDagField)
-    {
-        if (desc.dagHeader.nodeCount == 0u || desc.dagHeader.groupCount == 0u || desc.dagHeader.clusterCount == 0u ||
-            desc.dagHeader.rootNodeIndex >= desc.dagHeader.nodeCount ||
-            desc.dagHeader.rootGroupIndex >= desc.dagHeader.groupCount ||
-            desc.dagNodes.size() != desc.dagHeader.nodeCount || desc.dagGroups.size() != desc.dagHeader.groupCount ||
-            desc.dagClusters.size() != desc.dagHeader.clusterCount ||
-            desc.dagClusterBounds.size() != desc.dagHeader.clusterCount ||
-            desc.dagClusterSourceGroups.size() != desc.dagHeader.clusterCount ||
-            (!desc.dagClusterPageFixups.isEmpty() && desc.dagClusterPageFixups.size() != desc.dagHeader.clusterCount))
-        {
-            return false;
-        }
-    }
-    return true;
 }
 
 /// @brief Rebased Cluster DAG arrays ready to upload into global `GeometryPool` arenas.
@@ -328,7 +244,7 @@ GpuResourceManager::~GpuResourceManager() noexcept = default;
 
 MeshHandle GpuResourceManager::createMesh(const MeshUploadDesc& desc) noexcept
 {
-    if (!isValidMeshUpload(desc))
+    if (validateMeshUploadLayout(desc) != MeshUploadError::None)
     {
         return MeshHandle::invalid();
     }
@@ -466,8 +382,6 @@ TextureHandle GpuResourceManager::createTexture(const TextureUploadDesc& desc) n
         return TextureHandle::invalid();
     }
 
-    // shortcut: mips not provided yet hold undefined texels until streamed in; clamp `MinLod` to the first resident
-    //           mip once streaming lands.
     for (UInt32 mip = 0u; mip < layout.mipCount; ++mip)
     {
         if (desc.mips[mip].size() != 0u)
@@ -480,12 +394,11 @@ TextureHandle GpuResourceManager::createTexture(const TextureUploadDesc& desc) n
         }
     }
     flushUploads();
-    rhi::resource::Texture* const rawTexture = texture.texture.get();
     const bool isResident = (texture.minResidentMip != kInvalidMipIndex);
     const TextureHandle handle = m_textures.insert(std::move(texture));
     if (handle.isValid() && isResident)
     {
-        static_cast<void>(m_bindlessTable.registerTexture(handle, rawTexture));
+        updateResidentView(handle, *m_textures.get(handle));
     }
     return handle;
 }
@@ -505,10 +418,7 @@ bool GpuResourceManager::uploadTextureMip(
     if (mipIndex < texture->minResidentMip)
     {
         texture->minResidentMip = mipIndex;
-    }
-    if (!m_bindlessTable.isRegistered(handle))
-    {
-        static_cast<void>(m_bindlessTable.registerTexture(handle, texture->texture.get()));
+        updateResidentView(handle, *texture);
     }
     return true;
 }
@@ -542,7 +452,7 @@ UploadTicket GpuResourceManager::populateMesh(
 ) noexcept
 {
     GpuMesh* const mesh = m_meshes.get(handle);
-    if (mesh == nullptr || handle == m_emptyMesh || !isValidMeshUpload(desc))
+    if (mesh == nullptr || handle == m_emptyMesh || validateMeshUploadLayout(desc) != MeshUploadError::None)
     {
         return kInvalidUploadTicket;
     }
@@ -777,10 +687,7 @@ UploadTicket GpuResourceManager::populateTexture(
     if (texture->texture.isValid())
     {
         m_bindlessTable.unregisterTexture(handle);
-        PendingRelease pending{};
-        pending.retireFrame = m_frameIndex + rdg::kMaxFramesInFlight;
-        pending.texture = std::move(texture->texture);
-        m_pendingReleases.pushBack(std::move(pending));
+        deferTextureRelease(*texture);
     }
 
     texture->layout = layout;
@@ -830,10 +737,7 @@ void GpuResourceManager::release(const TextureHandle handle) noexcept
         return;
     }
     m_bindlessTable.unregisterTexture(handle);
-    PendingRelease pending{};
-    pending.retireFrame = m_frameIndex + rdg::kMaxFramesInFlight;
-    pending.texture = std::move(texture->texture);
-    m_pendingReleases.pushBack(std::move(pending));
+    deferTextureRelease(*texture);
     static_cast<void>(m_textures.erase(handle));
 }
 
@@ -911,9 +815,9 @@ void GpuResourceManager::setTextureMinResidentMip(const TextureHandle handle, co
     if (minResidentMip < texture->minResidentMip)
     {
         texture->minResidentMip = minResidentMip;
-        if (!m_bindlessTable.isRegistered(handle) && texture->texture.isValid())
+        if (texture->texture.isValid())
         {
-            static_cast<void>(m_bindlessTable.registerTexture(handle, texture->texture.get()));
+            updateResidentView(handle, *texture);
         }
     }
 }
@@ -1093,6 +997,42 @@ UInt32 GpuResourceManager::allocateMaterialSlot() noexcept
         return slot;
     }
     return m_nextMaterialSlot++;
+}
+
+void GpuResourceManager::updateResidentView(const TextureHandle handle, GpuTexture& texture) noexcept
+{
+    rhi::resource::Texture* const rhiTexture = texture.texture.get();
+    const UInt32 residentMipCount = texture.layout.mipCount - texture.minResidentMip;
+    const rhi::view::ViewDesc viewDesc =
+        rhi::view::ViewDesc::createTextureSRV()
+            .setDimensionFromTexture(rhiTexture)
+            .setMipRange(static_cast<UInt8>(texture.minResidentMip), static_cast<UInt8>(residentMipCount))
+            .asViewDesc();
+    rhi::view::ShaderResourceViewRef view =
+        rhi::command::getImmediateCommandList().createShaderResourceView(rhiTexture, viewDesc);
+    if (!view.isValid())
+    {
+        return;   // Keep sampling through the previous (coarser, still valid) view.
+    }
+
+    if (texture.residentView.isValid())
+    {
+        PendingRelease pending{};
+        pending.retireFrame = m_frameIndex + rdg::kMaxFramesInFlight;
+        pending.view = std::move(texture.residentView);
+        m_pendingReleases.pushBack(std::move(pending));
+    }
+    texture.residentView = std::move(view);
+    static_cast<void>(m_bindlessTable.registerTexture(handle, texture.residentView.get()));
+}
+
+void GpuResourceManager::deferTextureRelease(GpuTexture& texture) noexcept
+{
+    PendingRelease pending{};
+    pending.retireFrame = m_frameIndex + rdg::kMaxFramesInFlight;
+    pending.texture = std::move(texture.texture);
+    pending.view = std::move(texture.residentView);
+    m_pendingReleases.pushBack(std::move(pending));
 }
 
 bool GpuResourceManager::isFallbackTexture(const TextureHandle handle) const noexcept

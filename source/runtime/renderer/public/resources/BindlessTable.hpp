@@ -14,10 +14,10 @@ namespace gp::rhi::pipeline
 class SamplerState;
 }   // namespace gp::rhi::pipeline
 
-namespace gp::rhi::resource
+namespace gp::rhi::view
 {
-class Texture;
-}   // namespace gp::rhi::resource
+class ShaderResourceView;
+}   // namespace gp::rhi::view
 
 namespace gp::renderer
 {
@@ -37,8 +37,9 @@ inline constexpr UInt32 kInvalidBindlessIndex = 0xFFFFFFFFu;
 /// @brief Renderer-side table mapping generational `TextureHandle`s to global bindless descriptor heap indices.
 /// @details Bridges `GpuResourceManager`'s generational handles to the RHI bindless descriptor heap (set 5, binding 1
 ///          for sampled 2D textures):
-///          - **Live & resident textures** map directly to their `rhi::resource::Texture::getDefaultBindlessHandle()`
-///            heap slot on bindless-capable backends (Vulkan 1.2+ `descriptor_indexing`).
+///          - **Live & resident textures** map directly to the heap slot of the shader resource view the renderer
+///            registered for them (`rhi::view::View::getBindlessHandle()`) on bindless-capable backends (Vulkan 1.2+
+///            `descriptor_indexing`). That view covers only the resident mips, which clamps sampling to them.
 ///          - **Invalid, stale, or non-resident handles** (e.g. async placeholders whose mip tail has not retired yet)
 ///            resolve transparently to the requested `FallbackTexture`'s bindless slot.
 ///          - **Non-bindless backends (NullRHI):** assigns deterministic synthetic slot indices with frame-deferred
@@ -62,12 +63,15 @@ public:
     BindlessTable& operator=(BindlessTable&&) = delete;
 
     /// @brief Registers or updates the bindless index for a live, resident `TextureHandle`.
-    /// @details Reads `texture->getDefaultBindlessHandle()` on bindless-capable backends. When the backend does not
-    ///          expose bindless descriptors (such as `NullRHI`), allocates a deterministic synthetic slot index.
+    /// @details Reads `view->getBindlessHandle()` on bindless-capable backends. When the backend does not expose
+    ///          bindless descriptors (such as `NullRHI`), allocates a deterministic synthetic slot index. Registering a
+    ///          handle again (for example with a view over more resident mips) replaces its index and bumps the
+    ///          revision.
+    /// @note The table does not own `view`: the caller keeps it alive while the index can be read by the GPU.
     /// @param[in] handle Live texture handle to register.
-    /// @param[in] texture Backing RHI texture; must be non-null.
-    /// @return Assigned bindless heap index, or `kInvalidBindlessIndex` if `handle` is invalid or `texture` is null.
-    UInt32 registerTexture(const TextureHandle handle, const rhi::resource::Texture* const texture) noexcept;
+    /// @param[in] view Shader resource view the shaders sample through this handle; must be non-null.
+    /// @return Assigned bindless heap index, or `kInvalidBindlessIndex` if `handle` is invalid or `view` is null.
+    UInt32 registerTexture(const TextureHandle handle, const rhi::view::ShaderResourceView* const view) noexcept;
 
     /// @brief Unregisters a texture handle so subsequent lookups fall back to `FallbackTexture`.
     /// @details Any synthetic slot assigned on non-bindless backends is deferred by `rdg::kMaxFramesInFlight` frames

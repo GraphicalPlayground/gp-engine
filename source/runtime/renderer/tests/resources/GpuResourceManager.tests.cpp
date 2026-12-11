@@ -5,6 +5,8 @@
 #include "resources/GpuResourceManager.hpp"
 #include "../support/RendererTestRHI.hpp"
 #include "RDGBase.hpp"
+#include "views/ShaderResourceView.hpp"
+#include "views/ViewDesc.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
 #include <gtest/gtest.h>
 
@@ -265,9 +267,114 @@ TEST_F(GpuResourceManagerTest, TexturesValidateStreamMipsAndReleaseDeferred)
 
         manager.release(handle);
         EXPECT_EQ(manager.getTexture(handle, FallbackTexture::Black), manager.getTexture({}, FallbackTexture::Black));
+        EXPECT_EQ(
+            manager.getPendingReleaseCount(), 2u
+        );   // The texture, plus the mip-2 view retired by the mip-0 upload.
+        advanceFrames(manager, rdg::kMaxFramesInFlight);
+        EXPECT_EQ(manager.getPendingReleaseCount(), 0u);
+    }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
+TEST_F(GpuResourceManagerTest, BindlessViewCoversOnlyResidentMipsAndFollowsStreaming)
+{
+    {
+        GpuResourceManager manager(makeTestPoolDesc());
+
+        UInt8 mip0[4u * 4u * 4u]{};
+        UInt8 mip1[2u * 2u * 4u]{};
+        UInt8 mip2[4u]{};
+        const gp::ConstVectorView<UInt8> mips[3]{ {}, {}, gp::ConstVectorView<UInt8>(mip2, sizeof(mip2)) };
+        TextureUploadDesc desc{};
+        desc.debugName = "Clamped";
+        desc.layout.width = 4u;
+        desc.layout.height = 4u;
+        desc.layout.format = math::PixelFormat::R8G8B8A8_UNorm;
+        desc.layout.mipCount = 3u;
+        desc.mips = gp::ConstVectorView<gp::ConstVectorView<UInt8>>(mips, 3u);
+
+        const TextureHandle handle = manager.createTexture(desc);
+        ASSERT_TRUE(handle.isValid());
+        rhi::resource::Texture* const texture = manager.getTexture(handle, FallbackTexture::White);
+        ASSERT_NE(texture, nullptr);
+        const auto expectedView = [texture](const UInt8 firstMip) -> rhi::view::ViewDesc
+        {
+            return rhi::view::ViewDesc::createTextureSRV()
+                .setDimensionFromTexture(texture)
+                .setMipRange(firstMip, static_cast<UInt8>(3u - firstMip))
+                .asViewDesc();
+        };
+
+        // Only mip 2 holds texels: the sampled view must not reach mips 0 and 1.
+        const GpuTexture* record = manager.getTextureRecord(handle);
+        ASSERT_NE(record, nullptr);
+        ASSERT_TRUE(record->residentView.isValid());
+        EXPECT_TRUE(record->residentView->getDesc() == expectedView(2u));
+        EXPECT_TRUE(manager.getBindlessTable().isRegistered(handle));
+
+        // Streaming a finer mip swaps the view, bumps the table revision, and retires the old view.
+        const UInt64 revision = manager.getMaterialTableRevision();
+        EXPECT_TRUE(manager.uploadTextureMip(handle, 1u, gp::ConstVectorView<UInt8>(mip1, sizeof(mip1))));
+        record = manager.getTextureRecord(handle);
+        EXPECT_TRUE(record->residentView->getDesc() == expectedView(1u));
+        EXPECT_GT(manager.getMaterialTableRevision(), revision);
+        EXPECT_EQ(manager.getPendingReleaseCount(), 1u);
+
+        // Re-uploading an already resident mip keeps the view.
+        const rhi::view::ShaderResourceView* const viewBefore = record->residentView.get();
+        EXPECT_TRUE(manager.uploadTextureMip(handle, 2u, gp::ConstVectorView<UInt8>(mip2, sizeof(mip2))));
+        EXPECT_EQ(manager.getTextureRecord(handle)->residentView.get(), viewBefore);
+
+        // The residency hook widens the view the same way.
+        EXPECT_TRUE(manager.uploadTextureMip(handle, 0u, gp::ConstVectorView<UInt8>(mip0, sizeof(mip0))));
+        EXPECT_TRUE(manager.getTextureRecord(handle)->residentView->getDesc() == expectedView(0u));
+        EXPECT_EQ(manager.getPendingReleaseCount(), 2u);
+
+        advanceFrames(manager, rdg::kMaxFramesInFlight);
+        EXPECT_EQ(manager.getPendingReleaseCount(), 0u);
+
+        // Release unregisters the handle and defers texture and view together.
+        manager.release(handle);
+        EXPECT_FALSE(manager.getBindlessTable().isRegistered(handle));
         EXPECT_EQ(manager.getPendingReleaseCount(), 1u);
         advanceFrames(manager, rdg::kMaxFramesInFlight);
         EXPECT_EQ(manager.getPendingReleaseCount(), 0u);
+    }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
+TEST_F(GpuResourceManagerTest, SetTextureMinResidentMipOnlyWidensTheView)
+{
+    {
+        GpuResourceManager manager(makeTestPoolDesc());
+
+        const gp::ConstVectorView<UInt8> mips[2]{};
+        TextureUploadDesc desc{};
+        desc.debugName = "Hooked";
+        desc.layout.width = 2u;
+        desc.layout.height = 2u;
+        desc.layout.format = math::PixelFormat::R8G8B8A8_UNorm;
+        desc.layout.mipCount = 2u;
+        desc.mips = gp::ConstVectorView<gp::ConstVectorView<UInt8>>(mips, 2u);
+
+        const TextureHandle handle = manager.createTexture(desc);
+        ASSERT_TRUE(handle.isValid());
+        EXPECT_FALSE(manager.getTextureRecord(handle)->residentView.isValid());   // Nothing resident yet.
+
+        manager.setTextureMinResidentMip(handle, 1u);
+        const rhi::view::ShaderResourceView* const coarse = manager.getTextureRecord(handle)->residentView.get();
+        ASSERT_NE(coarse, nullptr);
+        EXPECT_TRUE(manager.getBindlessTable().isRegistered(handle));
+
+        manager.setTextureMinResidentMip(handle, 1u);   // Same mip: no new view.
+        EXPECT_EQ(manager.getTextureRecord(handle)->residentView.get(), coarse);
+
+        manager.setTextureMinResidentMip(handle, 0u);
+        EXPECT_NE(manager.getTextureRecord(handle)->residentView.get(), coarse);
+        EXPECT_EQ(manager.getPendingReleaseCount(), 1u);                  // The coarse view waits for in-flight frames.
+
+        manager.setTextureMinResidentMip(TextureHandle::invalid(), 0u);   // Stale handle: no-op.
+        EXPECT_EQ(manager.getPendingReleaseCount(), 1u);
     }
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
 }

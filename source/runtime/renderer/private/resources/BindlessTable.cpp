@@ -6,15 +6,16 @@
 #include "device/RHIGlobals.hpp"
 #include "pipeline/SamplerState.hpp"
 #include "RDGBase.hpp"
-#include "resources/Texture.hpp"
 #include "views/DescriptorHandle.hpp"
+#include "views/ShaderResourceView.hpp"
 
 namespace gp::renderer
 {
 
-UInt32 BindlessTable::registerTexture(const TextureHandle handle, const rhi::resource::Texture* const texture) noexcept
+UInt32
+    BindlessTable::registerTexture(const TextureHandle handle, const rhi::view::ShaderResourceView* const view) noexcept
 {
-    if (!handle.isValid() || texture == nullptr)
+    if (!handle.isValid() || view == nullptr)
     {
         return kInvalidBindlessIndex;
     }
@@ -22,7 +23,7 @@ UInt32 BindlessTable::registerTexture(const TextureHandle handle, const rhi::res
     UInt32 bindlessIndex = kInvalidBindlessIndex;
     bool isSynthetic = false;
 
-    const rhi::view::DescriptorHandle descriptorHandle = texture->getDefaultBindlessHandle();
+    const rhi::view::DescriptorHandle descriptorHandle = view->getBindlessHandle();
     if (descriptorHandle.isValid())
     {
         bindlessIndex = descriptorHandle.getIndex();
