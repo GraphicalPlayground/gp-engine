@@ -7,7 +7,7 @@
 // raw SPIR-V, and checks every struct's stride and every member's offset and size against `sizeof` / `offsetof`.
 // Constants that have no reflection (strides, enum values, limits) are checked by `#error` in the probe itself.
 
-#include "containers/arrays/Vector.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "containers/strings/String.hpp"
 #include "DxcCompiler.hpp"
 #include "FileSystemIncludeResolver.hpp"
@@ -551,6 +551,20 @@ TEST(RenderCoreReflectionTest, NanitePhase3And4ShadersCompileToValidSpirv)
     ));
     EXPECT_TRUE(compileEngineShader(
         "debug/BufferVisualization.hlsl", "mainPS", ShaderFrequency::Pixel, ShaderModel::SM_6_0, nullptr
+    ));
+    // Froxel light grid build and its consumers (raster shading reads the grid; the path tracer shares GpuLight).
+    const char* const lightGridEntries[3] = { "countCS", "prefixSumCS", "scatterCS" };
+    for (const char* const entry: lightGridEntries)
+    {
+        EXPECT_TRUE(compileEngineShader(
+            "lighting/LightGridBuild.hlsl", entry, ShaderFrequency::Compute, ShaderModel::SM_6_0, nullptr
+        ));
+    }
+    EXPECT_TRUE(compileEngineShader(
+        "lighting/DeferredLighting.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_0, nullptr
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "pathtracing/DeferredPathTrace.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr
     ));
 }
 
