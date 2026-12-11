@@ -7,6 +7,7 @@
 #include "CoreMinimal.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
 #include "maths/vector/Vector3.hpp"
+#include "Renderer.hpp"
 
 namespace gp::renderer
 {
@@ -30,7 +31,7 @@ inline constexpr UInt32 kDirectionalShadowCascadeCount = 4u;
 /// @param[in] shadowMaxDistance World distance the cascades cover.
 /// @param[out] outCascadeViewProjection Receives the light view-projection of each cascade.
 /// @param[out] outCascadeSplits Receives the view-space far distance of each cascade.
-void computeShadowCascades(
+GP_RENDERER_API void computeShadowCascades(
     const math::Matrix4x4F& inverseViewProjection,
     Float32 nearPlane,
     Float32 farPlane,
