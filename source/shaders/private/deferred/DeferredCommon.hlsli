@@ -6,14 +6,8 @@
 
 #pragma once
 
-// Screen tile edge (pixels) of the light grid; also the thread-group edge of the cull and lighting dispatches.
-#define GP_LIGHT_TILE_SIZE 16
-
-// `UInt32` slots per tile in the light grid: slot 0 holds the count, the rest hold light indices.
-#define GP_MAX_LIGHTS_PER_TILE 64
-
-// Point lights the host can upload per frame (they ride in `$Globals`, no buffer upload needed).
-#define GP_MAX_SCENE_LIGHTS 32
+// Thread-group edge (pixels) of the full-screen lighting dispatches and the luminance histogram tiles.
+#define GP_SCREEN_TILE_SIZE 16
 
 // Directional shadow cascades rendered per frame.
 #define GP_SHADOW_CASCADE_COUNT 4
@@ -103,14 +97,6 @@ float3 reconstructWorldPositionAt(float2 framebufferPos, float2 targetSize, floa
 float linearizeReverseZDepth(float depth, float nearPlane, float farPlane)
 {
     return (nearPlane * farPlane) / max(nearPlane + depth * (farPlane - nearPlane), 1e-6f);
-}
-
-// Smooth inverse-square falloff that reaches exactly zero at `radius`, so culling by radius never pops.
-float computeDistanceAttenuation(float distanceSquared, float radius)
-{
-    const float ratio = distanceSquared / (radius * radius);
-    const float window = saturate(1.0f - ratio * ratio);
-    return (window * window) / max(distanceSquared, 0.0001f);
 }
 
 // Fitted ACES filmic curve: soft shoulder, slight toe, saturated highlights desaturate gracefully.

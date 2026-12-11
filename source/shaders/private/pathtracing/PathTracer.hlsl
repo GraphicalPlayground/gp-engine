@@ -169,10 +169,9 @@ float3 ptEvaluateNee(
             Li = light.color / max(rawDistSq, 0.16f);
             if (light.type == kLightTypeSpot)
             {
-                const float cosTheta = dot(-L, normalize(light.direction));
-                const float spotAtten =
-                    saturate((cosTheta - light.spotCosOuter) / max(light.spotCosInner - light.spotCosOuter, 1e-4f));
-                Li *= spotAtten * spotAtten;
+                Li *= computeSpotConeFalloff(
+                    dot(-L, normalize(light.direction)), light.spotCosOuter, light.spotCosInner
+                );
             }
             lightSolidAnglePdf = ls.pdf;
         }

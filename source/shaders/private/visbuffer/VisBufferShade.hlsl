@@ -10,6 +10,7 @@
 // `SceneColorHDR`, matching the legacy `GBuffer` + `DeferredLighting` PBR pipeline while eliminating the 4-MRT GBuffer.
 
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
+#include "/Engine/Shaders/private/lighting/LightGridCommon.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisBufferResolve.hlsli"
 
 struct VisibleCluster
@@ -28,12 +29,10 @@ float4x4 uCascadeViewProj[GP_SHADOW_CASCADE_COUNT];
 float4 uCascadeSplits;      // x, y, z, w: world-space far distance of cascades 0..3 from the camera.
 float4 uShadowParams;       // x: shadow map texel size (1 / size), y: normal bias, z: depth bias, w: IBL quadrant texels.
 float4 uCameraPosition;     // xyz: eye, w: ambient intensity.
-float4 uSunDirection;       // xyz: direction toward the sun (normalized), w: illuminance.
-uint4 uGrid;                // x: light count, y: light tiles along X, z: target width, w: target height.
+uint4 uTargetSize;          // xy: target width and height in pixels.
 uint4 uShadeParams;         // x: active VisShadingModel bin, y: maxTilesPerBin, zw: unused.
 GeometryPoolBda uGeometryPool;
-float4 uLightPosRadius[GP_MAX_SCENE_LIGHTS];
-float4 uLightColorIntensity[GP_MAX_SCENE_LIGHTS];
+LightGridParams uLightGrid;
 
 [[vk::binding(1)]] Texture2D<uint> gVisibilityBuffer;
 [[vk::binding(2)]] StructuredBuffer<VisibleCluster> gVisibleClusters;
@@ -42,7 +41,7 @@ float4 uLightColorIntensity[GP_MAX_SCENE_LIGHTS];
 [[vk::binding(5)]] StructuredBuffer<SceneInstanceData> gInstanceData;
 [[vk::binding(6)]] StructuredBuffer<GpuMaterial> gMaterialTable;
 [[vk::binding(7)]] StructuredBuffer<uint> gTileWorklists;
-[[vk::binding(8)]] StructuredBuffer<uint> gLightGrid;
+[[vk::binding(8)]] StructuredBuffer<uint2> gLightGridCells;
 [[vk::binding(9)]] Texture2D<float> gShadowCascade0;
 [[vk::binding(10)]] Texture2D<float> gShadowCascade1;
 [[vk::binding(11)]] Texture2D<float> gShadowCascade2;
@@ -60,6 +59,8 @@ float4 uLightColorIntensity[GP_MAX_SCENE_LIGHTS];
 [[vk::binding(23)]] ByteAddressBuffer gGeometryPagePool;
 [[vk::binding(24)]] StructuredBuffer<ClusterPageFixupEntry> gClusterPageFixups;
 [[vk::binding(25)]] StructuredBuffer<PageResidencyEntry> gPageResidencyTable;
+[[vk::binding(26)]] StructuredBuffer<uint> gLightGridIndices;
+[[vk::binding(27)]] StructuredBuffer<GpuLight> gLights;
 [[vk::binding(1, 5)]] Texture2D gBindlessTextures[];
 
 float4 sampleBindlessGrad(uint slot, float2 uv, float2 ddxUv, float2 ddyUv)
@@ -234,12 +235,12 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const uint2 tileCoord = unpackVisTileCoord(packedTile);
     const uint2 pixel = tileCoord * GP_VIS_SHADE_TILE_SIZE + gtid.xy;
 
-    if (any(pixel >= uGrid.zw))
+    if (any(pixel >= uTargetSize.xy))
     {
         return;
     }
 
-    const float2 targetSize = float2(uGrid.zw);
+    const float2 targetSize = float2(uTargetSize.xy);
     const uint visId = gVisibilityBuffer.Load(int3(pixel, 0));
 
     // Sky bin: shade only empty/sky pixels.
@@ -346,28 +347,23 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const float cameraDist = length(toEye);
     const float3 V = toEye / max(cameraDist, 0.0001f);
 
-    // Directional sun with 4-cascade 3x3 PCF shadow maps.
-    const float sunShadow = evaluateSunShadow(worldPos, N, cameraDist);
-    float3 color = evaluateBRDF(
-        N, V, uSunDirection.xyz, albedo, metallic, roughness, float3(1.0f, 0.96f, 0.90f) * uSunDirection.w * sunShadow
-    );
-
-    // Tiled point lights (16x16 light-cull grid).
-    const uint2 lightTile = pixel / GP_LIGHT_TILE_SIZE;
-    const uint tileBase = (lightTile.y * uGrid.y + lightTile.x) * GP_MAX_LIGHTS_PER_TILE;
-    const uint tileLightCount = min(gLightGrid[tileBase], min(uGrid.x, GP_MAX_LIGHTS_PER_TILE - 1u));
-    for (uint slot = 0u; slot < tileLightCount; ++slot)
+    // Directional lights light every pixel; the first one is the sun and the only one with shadow maps.
+    float3 color = float3(0.0f, 0.0f, 0.0f);
+    for (uint lightIndex = 0u; lightIndex < uLightGrid.lights.x; ++lightIndex)
     {
-        const uint lightIndex = gLightGrid[tileBase + 1u + slot];
-        const float4 positionRadius = uLightPosRadius[lightIndex];
-        const float3 toLight = positionRadius.xyz - worldPos;
-        const float distanceSquared = dot(toLight, toLight);
-        const float attenuation = computeDistanceAttenuation(distanceSquared, positionRadius.w);
-        if (attenuation > 0.0f)
+        const LightRadiance lightSample = evaluateLightRadiance(gLights[lightIndex], worldPos);
+        const float shadow = (lightIndex == 0u) ? evaluateSunShadow(worldPos, N, cameraDist) : 1.0f;
+        color += evaluateBRDF(N, V, lightSample.L, albedo, metallic, roughness, lightSample.irradiance * shadow);
+    }
+
+    // Point and spot lights listed by the froxel holding this pixel.
+    const uint2 cellRange = gLightGridCells[computeLightGridCellIndexAtPixel(uLightGrid, pixel, worldPos)];
+    for (uint slot = 0u; slot < cellRange.y; ++slot)
+    {
+        const LightRadiance lightSample = evaluateLightRadiance(gLights[gLightGridIndices[cellRange.x + slot]], worldPos);
+        if (any(lightSample.irradiance > 0.0f))
         {
-            const float4 colorIntensity = uLightColorIntensity[lightIndex];
-            const float3 L = toLight * rsqrt(max(distanceSquared, 0.0001f));
-            color += evaluateBRDF(N, V, L, albedo, metallic, roughness, colorIntensity.rgb * colorIntensity.w * attenuation);
+            color += evaluateBRDF(N, V, lightSample.L, albedo, metallic, roughness, lightSample.irradiance);
         }
     }
 

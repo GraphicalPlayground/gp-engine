@@ -2,33 +2,33 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-// Deferred lighting (compute). One thread per pixel, one 16x16 group per light-grid tile, so every thread of a group
-// walks the same tile light list (coherent loads, no divergence across the list).
+// Deferred lighting (compute). One thread per pixel in 16x16 groups; each pixel walks the light list of the froxel
+// that holds it (`LightGridCommon.hlsli`), and a 64x64 px grid tile keeps neighboring threads on the same list.
 //
 // Shading model: metallic-roughness PBR.
 //   specular = D_GGX * V_SmithGGXCorrelated * F_Schlick   (Cook-Torrance, with the 1 / (4 NoL NoV) folded into V)
 //   diffuse  = (1 - F) * (1 - metallic) * albedo / pi    (Lambert)
-// Lights: directional sun with 4-cascade 3x3 PCF shadow maps, tiled point lights, and prefiltered SkyIBL modulated by
-//         SSAO and roughness-dependent specular occlusion.
+// Lights: every directional light (the first, the sun, with 4-cascade 3x3 PCF shadow maps), froxel-culled point and
+//         spot lights (`LightEvaluation.hlsli`), and prefiltered SkyIBL modulated by SSAO and roughness-dependent
+//         specular occlusion.
 
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
+#include "/Engine/Shaders/private/lighting/LightGridCommon.hlsli"
 
 float4x4 uInvViewProj;
 float4x4 uCascadeViewProj[GP_SHADOW_CASCADE_COUNT];
 float4 uCascadeSplits;      // x, y, z, w: world-space far distance of cascades 0..3 from the camera.
 float4 uShadowParams;       // x: shadow map texel size (1 / size), y: normal bias, z: depth bias, w: IBL quadrant texels.
 float4 uCameraPosition;     // xyz: eye, w: ambient intensity.
-float4 uSunDirection;       // xyz: direction toward the sun (normalized), w: illuminance.
-uint4 uGrid;                // x: light count, y: tiles along X, z: target width, w: target height.
-float4 uLightPosRadius[GP_MAX_SCENE_LIGHTS];
-float4 uLightColorIntensity[GP_MAX_SCENE_LIGHTS];
+uint4 uTargetSize;          // xy: target width and height in pixels.
+LightGridParams uLightGrid;
 
 [[vk::binding(1)]] Texture2D<float4> gGBufferA;
 [[vk::binding(2)]] Texture2D<float4> gGBufferB;
 [[vk::binding(3)]] Texture2D<float4> gGBufferC;
 [[vk::binding(4)]] Texture2D<float4> gGBufferD;
 [[vk::binding(5)]] Texture2D<float> gSceneDepth;
-[[vk::binding(6)]] StructuredBuffer<uint> gLightGrid;
+[[vk::binding(6)]] StructuredBuffer<uint2> gLightGridCells;
 [[vk::binding(7)]] Texture2D<float> gShadowCascade0;
 [[vk::binding(8)]] Texture2D<float> gShadowCascade1;
 [[vk::binding(9)]] Texture2D<float> gShadowCascade2;
@@ -37,6 +37,8 @@ float4 uLightColorIntensity[GP_MAX_SCENE_LIGHTS];
 [[vk::binding(12)]] Texture2D<float4> gSkyIBL;
 [[vk::binding(13)]] SamplerState gLinearClampSampler;
 [[vk::binding(14)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gSceneColor;
+[[vk::binding(15)]] StructuredBuffer<uint> gLightGridIndices;
+[[vk::binding(16)]] StructuredBuffer<GpuLight> gLights;
 
 float distributionGGX(float NoH, float alpha)
 {
@@ -204,16 +206,16 @@ float3 evaluateBRDF(float3 N, float3 V, float3 L, float3 albedo, float metallic,
     return (diffuse + specular) * lightColor * NoL;
 }
 
-[numthreads(GP_LIGHT_TILE_SIZE, GP_LIGHT_TILE_SIZE, 1)]
-void mainCS(uint3 groupId : SV_GroupID, uint3 dispatchId : SV_DispatchThreadID)
+[numthreads(GP_SCREEN_TILE_SIZE, GP_SCREEN_TILE_SIZE, 1)]
+void mainCS(uint3 dispatchId : SV_DispatchThreadID)
 {
     const uint2 pixel = dispatchId.xy;
-    if (any(pixel >= uGrid.zw))
+    if (any(pixel >= uTargetSize.xy))
     {
         return;
     }
 
-    const float2 targetSize = float2(uGrid.zw);
+    const float2 targetSize = float2(uTargetSize.xy);
     const float depth = gSceneDepth.Load(int3(pixel, 0));
     if (depth <= 0.0f)
     {
@@ -242,27 +244,23 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 dispatchId : SV_DispatchThreadID)
     const float cameraDist = length(toEye);
     const float3 V = toEye / max(cameraDist, 0.0001f);
 
-    // Directional sun with 4-cascade 3x3 PCF shadow maps.
-    const float sunShadow = evaluateSunShadow(worldPos, N, cameraDist);
-    float3 color = evaluateBRDF(
-        N, V, uSunDirection.xyz, albedo, metallic, roughness, float3(1.0f, 0.96f, 0.90f) * uSunDirection.w * sunShadow
-    );
-
-    // Tiled point lights.
-    const uint tileBase = (groupId.y * uGrid.y + groupId.x) * GP_MAX_LIGHTS_PER_TILE;
-    const uint tileLightCount = min(gLightGrid[tileBase], min(uGrid.x, GP_MAX_LIGHTS_PER_TILE - 1u));
-    for (uint slot = 0u; slot < tileLightCount; ++slot)
+    // Directional lights light every pixel; the first one is the sun and the only one with shadow maps.
+    float3 color = float3(0.0f, 0.0f, 0.0f);
+    for (uint lightIndex = 0u; lightIndex < uLightGrid.lights.x; ++lightIndex)
     {
-        const uint lightIndex = gLightGrid[tileBase + 1u + slot];
-        const float4 positionRadius = uLightPosRadius[lightIndex];
-        const float3 toLight = positionRadius.xyz - worldPos;
-        const float distanceSquared = dot(toLight, toLight);
-        const float attenuation = computeDistanceAttenuation(distanceSquared, positionRadius.w);
-        if (attenuation > 0.0f)
+        const LightRadiance lightSample = evaluateLightRadiance(gLights[lightIndex], worldPos);
+        const float shadow = (lightIndex == 0u) ? evaluateSunShadow(worldPos, N, cameraDist) : 1.0f;
+        color += evaluateBRDF(N, V, lightSample.L, albedo, metallic, roughness, lightSample.irradiance * shadow);
+    }
+
+    // Point and spot lights listed by the froxel holding this pixel.
+    const uint2 cellRange = gLightGridCells[computeLightGridCellIndexAtPixel(uLightGrid, pixel, worldPos)];
+    for (uint slot = 0u; slot < cellRange.y; ++slot)
+    {
+        const LightRadiance lightSample = evaluateLightRadiance(gLights[gLightGridIndices[cellRange.x + slot]], worldPos);
+        if (any(lightSample.irradiance > 0.0f))
         {
-            const float4 colorIntensity = uLightColorIntensity[lightIndex];
-            const float3 L = toLight * rsqrt(max(distanceSquared, 0.0001f));
-            color += evaluateBRDF(N, V, L, albedo, metallic, roughness, colorIntensity.rgb * colorIntensity.w * attenuation);
+            color += evaluateBRDF(N, V, lightSample.L, albedo, metallic, roughness, lightSample.irradiance);
         }
     }
 
