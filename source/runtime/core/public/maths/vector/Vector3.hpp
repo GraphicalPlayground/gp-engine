@@ -983,6 +983,13 @@ template <concepts::IsFloatingPoint T>
     return Vector3<T>::clamp(value, minVec, maxVec);
 }
 
+/// @brief Single-precision 3D vector, the renderer-facing default (mirrors `Matrix4x4F`).
+/// @note Distinct from the register-resident `gp::simd::Vector4F`; always qualify one or the other.
+using Vector3F = Vector3<gp::Float32>;
+
+/// @brief Double-precision 3D vector, for large-world and offline (cooker) computations.
+using Vector3D = Vector3<gp::Float64>;
+
 }   // namespace gp::math
 
 /// @brief Component-wise addition of a scalar bias to a vector, with the scalar on the left-hand side of the operator.
