@@ -5,8 +5,8 @@
 #include "../support/RendererTestRHI.hpp"
 #include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
-#include "containers/arrays/Vector.hpp"
-#include "core/ClearValueBinding.hpp"   // IWYU pragma: keep
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
+#include "core/ClearValueBinding.hpp"     // IWYU pragma: keep
 #include "device/DynamicRHI.hpp"
 #include "geometry/Meshlet.hpp"
 #include "memory/Memory.hpp"
@@ -160,6 +160,40 @@ TEST(VSMTest, ClipmapSnappingAndStaticCachingYieldZeroRedrawsWhenStill)
     pool.processRequestedPages(gp::ConstVectorView<VsmPageCoord>(pressurePages.data(), pressurePages.size()));
     EXPECT_GT(pool.getStats().evictionsThisFrame, 0u);
     EXPECT_EQ(pool.getStats().allocatedPhysicalPages, 32u);
+}
+
+TEST(VSMTest, DirectionalClipmapProjectionMatchesThePreRefactorGolden)
+{
+    // Values the hand-rolled basis + column-major projection produced before P2.2 (`[column * 4 + row]` layout).
+    constexpr Float32 kGoldenViewProj[16] = {
+        -0.0133983269f,  -0.00649648998f, 0.00059188623f,   0.0f, 0.0f, 0.00920336042f, 0.00157836324f, 0.0f,
+        -0.00803899672f, 0.0108274827f,   -0.000986477011f, 0.0f, 0.0f, 0.0781249925f,  0.490234375f,   1.0f
+    };
+    constexpr Float32 kGoldenCenterExtent[4] = { 3.59410548f, 1.09553456f, -5.99017525f, 64.0f };
+    const VsmProjectionData proj = buildDirectionalClipmapProjection(
+        math::Vector3F{ 0.3f, 0.8f, -0.5f }, math::Vector3F{ 3.0f, 2.0f, -6.0f }, 2u, 16.0f, 3u
+    );
+    for (UInt32 i = 0u; i < 16u; ++i)
+    {
+        EXPECT_NEAR(proj.viewProj[i], kGoldenViewProj[i], 1.0e-5f) << "float " << i;
+    }
+    for (UInt32 i = 0u; i < 4u; ++i)
+    {
+        EXPECT_NEAR(proj.worldCenterExtent[i], kGoldenCenterExtent[i], 1.0e-4f) << "float " << i;
+    }
+    EXPECT_EQ(proj.pageTableOffset, 3u * kVsmPagesPerMap);
+    EXPECT_EQ(proj.clipmapLevel, 2u);
+    EXPECT_EQ(proj.lightType, VsmLightType::DirectionalClipmap);
+
+    // A zero sun falls back to `+Y`; level and extent clamp to their minimums.
+    constexpr Float32 kGoldenZeroSun[16] = { -0.25f, 0.0f,  0.0f, 0.0f, 0.0f,  0.0f, 0.03125f, 0.0f,
+                                             0.0f,   0.25f, 0.0f, 0.0f, 0.75f, 1.5f, 0.4375f,  1.0f };
+    const VsmProjectionData zeroSun =
+        buildDirectionalClipmapProjection(math::Vector3F{ 0.0f }, math::Vector3F{ 3.0f, 2.0f, -6.0f }, 0u, 0.0f, 0u);
+    for (UInt32 i = 0u; i < 16u; ++i)
+    {
+        EXPECT_NEAR(zeroSun.viewProj[i], kGoldenZeroSun[i], 1.0e-6f) << "float " << i;
+    }
 }
 
 TEST(VSMTest, GpuPageMarkingAndDirtyOnlyMicropolygonShadowRasterOnVulkan)
