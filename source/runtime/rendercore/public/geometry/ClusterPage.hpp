@@ -137,6 +137,8 @@ public:
 }
 
 /// @brief Validates internal layout consistency of a `ClusterPageHeader`.
+/// @details Every size is computed in 64 bits, so hostile counts (for example `clusterCount = 0x10000000`) cannot
+///          wrap a 32-bit product into a small, falsely valid section size.
 /// @param[in] header Page header to check.
 /// @param[in] maxAllowedBytes Upper bound on `header.payloadBytes` (clamped to `kClusterPageMaxBytes`).
 /// @return True iff all section offsets are aligned, non-overlapping, and fit within `header.payloadBytes`.
@@ -153,53 +155,31 @@ public:
     {
         return false;
     }
-    const UInt32 clusterTableBytes = header.clusterCount * static_cast<UInt32>(sizeof(Meshlet));
-    const UInt32 boundsTableBytes = header.clusterCount * static_cast<UInt32>(sizeof(MeshletBounds));
-    const UInt32 quantTableBytes = header.clusterCount * static_cast<UInt32>(sizeof(ClusterPositionQuantization));
-    const UInt32 positionStreamBytes = header.vertexCount * static_cast<UInt32>(sizeof(QuantizedClusterPosition));
+    const UInt64 clusterCount = header.clusterCount;
+    const UInt64 vertexCount = header.vertexCount;
+    const UInt64 clusterTableEnd = static_cast<UInt64>(header.clusterTableOffset) + clusterCount * sizeof(Meshlet);
+    const UInt64 boundsTableEnd = static_cast<UInt64>(header.boundsTableOffset) + clusterCount * sizeof(MeshletBounds);
+    const UInt64 quantTableEnd =
+        static_cast<UInt64>(header.quantTableOffset) + clusterCount * sizeof(ClusterPositionQuantization);
+    const UInt64 positionStreamEnd =
+        static_cast<UInt64>(header.positionStreamOffset) + vertexCount * sizeof(QuantizedClusterPosition);
+    const UInt64 triangleStreamEnd = static_cast<UInt64>(header.triangleStreamOffset) + header.triangleBytes;
 
-    if (header.clusterTableOffset < sizeof(ClusterPageHeader))
-    {
-        return false;
-    }
-    if (header.boundsTableOffset < header.clusterTableOffset + clusterTableBytes)
-    {
-        return false;
-    }
-    if (header.quantTableOffset < header.boundsTableOffset + boundsTableBytes)
-    {
-        return false;
-    }
-    if (header.positionStreamOffset < header.quantTableOffset + quantTableBytes)
-    {
-        return false;
-    }
-    if (header.triangleStreamOffset < header.positionStreamOffset + positionStreamBytes)
-    {
-        return false;
-    }
-    if (header.triangleStreamOffset + header.triangleBytes > header.payloadBytes)
+    if (header.clusterTableOffset < sizeof(ClusterPageHeader) || header.boundsTableOffset < clusterTableEnd ||
+        header.quantTableOffset < boundsTableEnd || header.positionStreamOffset < quantTableEnd ||
+        header.triangleStreamOffset < positionStreamEnd || triangleStreamEnd > header.payloadBytes)
     {
         return false;
     }
     if ((static_cast<UInt32>(header.flags) & static_cast<UInt32>(ClusterPageFlags::HasAttributes)) != 0u)
     {
-        const UInt32 uvScaleBiasBytes = header.clusterCount * static_cast<UInt32>(sizeof(UVScaleBias));
-        const UInt32 tangentStreamBytes = header.vertexCount * static_cast<UInt32>(sizeof(VertexTangentFrame));
-        const UInt32 uv0StreamBytes = header.vertexCount * static_cast<UInt32>(sizeof(VertexUV));
-        if (header.uvScaleBiasTableOffset < header.triangleStreamOffset + header.triangleBytes)
-        {
-            return false;
-        }
-        if (header.tangentStreamOffset < header.uvScaleBiasTableOffset + uvScaleBiasBytes)
-        {
-            return false;
-        }
-        if (header.uv0StreamOffset < header.tangentStreamOffset + tangentStreamBytes)
-        {
-            return false;
-        }
-        if (header.uv0StreamOffset + uv0StreamBytes > header.payloadBytes)
+        const UInt64 uvScaleBiasEnd =
+            static_cast<UInt64>(header.uvScaleBiasTableOffset) + clusterCount * sizeof(UVScaleBias);
+        const UInt64 tangentStreamEnd =
+            static_cast<UInt64>(header.tangentStreamOffset) + vertexCount * sizeof(VertexTangentFrame);
+        const UInt64 uv0StreamEnd = static_cast<UInt64>(header.uv0StreamOffset) + vertexCount * sizeof(VertexUV);
+        if (header.uvScaleBiasTableOffset < triangleStreamEnd || header.tangentStreamOffset < uvScaleBiasEnd ||
+            header.uv0StreamOffset < tangentStreamEnd || uv0StreamEnd > header.payloadBytes)
         {
             return false;
         }
