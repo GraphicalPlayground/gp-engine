@@ -122,7 +122,10 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     const gp::rdg::RDGPassHandle buildHzb = findPass(builder, "BuildHZB");
     const gp::rdg::RDGPassHandle gbuffer = findPass(builder, "GBuffer");
     const gp::rdg::RDGPassHandle velocity = findPass(builder, "Velocity");
-    const gp::rdg::RDGPassHandle lightCull = findPass(builder, "LightCull");
+    const gp::rdg::RDGPassHandle rasterLights = findPass(builder, "RasterLights");
+    const gp::rdg::RDGPassHandle gridCount = findPass(builder, "LightGridCount");
+    const gp::rdg::RDGPassHandle gridPrefixSum = findPass(builder, "LightGridPrefixSum");
+    const gp::rdg::RDGPassHandle gridScatter = findPass(builder, "LightGridScatter");
     const gp::rdg::RDGPassHandle ssao = findPass(builder, "SSAO");
     const gp::rdg::RDGPassHandle ssaoBlur = findPass(builder, "SSAOBlur");
     const gp::rdg::RDGPassHandle lighting = findPass(builder, "DeferredLighting");
@@ -138,7 +141,8 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     ASSERT_TRUE(depthPrePass2.isValid() && buildHzb.isValid());
     ASSERT_TRUE(shadow0.isValid() && shadow1.isValid() && shadow2.isValid() && shadow3.isValid());
     ASSERT_TRUE(skyIBL.isValid() && depthPrePass.isValid() && gbuffer.isValid() && velocity.isValid());
-    ASSERT_TRUE(lightCull.isValid() && ssao.isValid() && ssaoBlur.isValid() && lighting.isValid());
+    ASSERT_TRUE(rasterLights.isValid() && gridCount.isValid() && gridPrefixSum.isValid() && gridScatter.isValid());
+    ASSERT_TRUE(ssao.isValid() && ssaoBlur.isValid() && lighting.isValid());
     ASSERT_TRUE(taa.isValid() && histClear.isValid() && hist.isValid() && autoExposure.isValid());
     ASSERT_TRUE(bloomDown.isValid() && bloomUp.isValid() && tonemap.isValid());
 
@@ -192,18 +196,27 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     EXPECT_TRUE(builder.getPassDependents(velocity).contains(taa.getIndex()));
     EXPECT_TRUE(builder.getPassDependents(lighting).contains(taa.getIndex()));
 
-    // Feature 3: Async SkyIBL + SSAO -> SSAOBlur feed DeferredLighting; LightCull overlaps GBuffer.
+    // Feature 3: Async SkyIBL + SSAO -> SSAOBlur feed DeferredLighting; the froxel light grid overlaps GBuffer.
     EXPECT_NE(builder.getPassNode(skyIBL)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
-    EXPECT_NE(builder.getPassNode(lightCull)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
+    for (const gp::rdg::RDGPassHandle gridPass: { gridCount, gridPrefixSum, gridScatter })
+    {
+        EXPECT_NE(
+            builder.getPassNode(gridPass)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None
+        );
+    }
     EXPECT_NE(builder.getPassNode(ssao)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
     EXPECT_NE(builder.getPassNode(ssaoBlur)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
-    EXPECT_FALSE(builder.getPassDependents(gbuffer).contains(lightCull.getIndex()));
-    EXPECT_FALSE(builder.getPassDependents(lightCull).contains(gbuffer.getIndex()));
+    EXPECT_FALSE(builder.getPassDependents(gbuffer).contains(gridCount.getIndex()));
+    EXPECT_FALSE(builder.getPassDependents(gridScatter).contains(gbuffer.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(rasterLights).contains(gridCount.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(gridCount).contains(gridPrefixSum.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(gridPrefixSum).contains(gridScatter.getIndex()));
     EXPECT_TRUE(builder.getPassDependents(skyIBL).contains(lighting.getIndex()));
     EXPECT_TRUE(builder.getPassDependents(ssao).contains(ssaoBlur.getIndex()));
     EXPECT_TRUE(builder.getPassDependents(ssaoBlur).contains(lighting.getIndex()));
     EXPECT_TRUE(builder.getPassDependents(gbuffer).contains(lighting.getIndex()));
-    EXPECT_TRUE(builder.getPassDependents(lightCull).contains(lighting.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(gridScatter).contains(lighting.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(rasterLights).contains(lighting.getIndex()));
 
     // Feature 4: Async histogram + auto-exposure overlap graphics bloom; all join into Tonemap.
     EXPECT_NE(builder.getPassNode(histClear)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
