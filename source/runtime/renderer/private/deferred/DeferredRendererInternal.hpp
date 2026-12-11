@@ -368,7 +368,7 @@ struct CullingData
     /// @brief Compacted `VisibleCluster` slot indices for Pass 2 disoccluded SW clusters (`NG-402`).
     RDGBufferHandle disoccludedSwClusterIndices{};
 
-    /// @brief Indirect compute dispatch args `{ pass1Count, 1, 1, pass2Count, 1, 1 }` for `MicropolyRaster` (`NG-402`).
+    /// @brief `MicropolyRaster` dispatch records `{ groupsX, groupsY, 1, count }` of Pass 1 and Pass 2 (`NG-402`).
     RDGBufferHandle swIndirectArgs{};
 
     /// @brief Allocated capacity of `visibleClusters`, `clusterIndirectArgs`, and `pass1OccludedClusters`.

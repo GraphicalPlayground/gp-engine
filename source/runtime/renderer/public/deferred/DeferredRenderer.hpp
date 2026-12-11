@@ -45,7 +45,7 @@ struct ClusterDagLiveStats
 public:
     ClusterDagTraverseStats traverse{};   ///< GPU atomic counters (`nodesVisited`, `nodesPrunedByError`, etc.).
     gp::UInt32 hwClusters{ 0u };          ///< Total hardware-rasterized clusters (`gClusterIndirectCounts[0]`).
-    gp::UInt32 swClusters{ 0u };          ///< Total software-rasterized micropolygon clusters (`gSwIndirectArgs[0]`).
+    gp::UInt32 swClusters{ 0u };          ///< Pass 1 SW cluster appends, overflow included (`gSwIndirectArgs[3]`).
     bool isActive{ false };   ///< True when continuous Cluster DAG traversal ran on the last readback frame.
 };
 
