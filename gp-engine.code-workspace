@@ -295,6 +295,7 @@
       "execution": "powershell",
       "support": "layout",
       "culling": "review",
+      "lightgrid": "app",
       "deferred": "batch",
       "lighting": "skills",
       "pathtracing": "claude",
