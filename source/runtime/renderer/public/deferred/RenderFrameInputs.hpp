@@ -6,18 +6,13 @@
 
 #include "../scene/RenderView.hpp"
 #include "builder/RDGBlackboard.hpp"
-#include "CoreMinimal.hpp"
+#include "CoreMinimal.hpp"   // IWYU pragma: keep
 
 namespace gp::renderer
 {
 
 class GpuResourceManager;
 class RenderScene;
-
-/// @brief Point lights the deferred renderer shades per frame (`GP_MAX_SCENE_LIGHTS` in `DeferredCommon.hlsli`); the
-///        scene's other point lights are ignored.
-/// @details The lights ride in the passes' `$Globals`, so the cap keeps the uniform block small and needs no upload.
-inline constexpr gp::UInt32 kMaxSceneLights = 32u;
 
 /// @brief What a host hands the renderer each frame (ADR-0064 R2): the persistent scene, the resources it references,
 ///        and one camera.
