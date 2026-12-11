@@ -6,6 +6,7 @@
 
 #include "CoreMinimal.hpp"
 #include "EngineForward.hpp"
+#include "maths/matrix/Matrix4x4.hpp"
 #include "query/Query.hpp"
 
 namespace gp::renderer
@@ -40,9 +41,9 @@ public:
     bool update(const Float32 aspectRatio, renderer::RenderView& outView) noexcept;
 
 private:
-    ecs::Query m_cameras;                   //<! `CameraComponent` + `WorldTransform`.
-    Float32 m_prevClipFromWorld[16]{};      //<! Last update's clip-from-world, column-major.
-    bool m_hasPrevClipFromWorld{ false };   //<! False before the first update with a camera.
+    ecs::Query m_cameras;                     //<! `CameraComponent` + `WorldTransform`.
+    math::Matrix4x4F m_prevClipFromWorld{};   //<! Last update's clip-from-world.
+    bool m_hasPrevClipFromWorld{ false };     //<! False before the first update with a camera.
 };
 
 }   // namespace gp::engine

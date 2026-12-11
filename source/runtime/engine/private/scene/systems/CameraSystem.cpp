@@ -5,7 +5,6 @@
 #include "scene/systems/CameraSystem.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
 #include "maths/vector/Vector3.hpp"
-#include "memory/Memory.hpp"
 #include "query/ChunkView.hpp"
 #include "query/QueryDesc.hpp"
 #include "scene/components/CameraComponent.hpp"
@@ -15,20 +14,6 @@
 
 namespace gp::engine
 {
-
-namespace
-{
-
-/// @brief Copies a row-major matrix into the column-major layout `RenderView` stores.
-/// @param[in] matrix Source.
-/// @param[out] outColumnMajor Destination.
-void copyToColumnMajor(const math::Matrix4x4F& matrix, Float32 (&outColumnMajor)[16]) noexcept
-{
-    const math::Matrix4x4F transposed = matrix.transposed();
-    gp::memory::copyMemory(outColumnMajor, transposed.data(), sizeof(outColumnMajor));
-}
-
-}   // namespace
 
 CameraSystem::CameraSystem(ecs::World& world) noexcept
     : m_cameras(world.query<ecs::With<const CameraComponent, const WorldTransform>>())
@@ -63,11 +48,11 @@ bool CameraSystem::update(const Float32 aspectRatio, renderer::RenderView& outVi
         camera->verticalFovRadians, aspectRatio, camera->nearPlane, camera->farPlane
     );
 
-    copyToColumnMajor(viewFromWorld, outView.viewFromWorld);
-    copyToColumnMajor(clipFromView, outView.clipFromView);
-    gp::memory::copyMemory(outView.prevClipFromWorld, m_prevClipFromWorld, sizeof(outView.prevClipFromWorld));
+    outView.viewFromWorld = viewFromWorld;
+    outView.clipFromView = clipFromView;
+    outView.prevClipFromWorld = m_prevClipFromWorld;
     outView.hasPrevClipFromWorld = m_hasPrevClipFromWorld;
-    copyToColumnMajor(clipFromView * viewFromWorld, m_prevClipFromWorld);
+    m_prevClipFromWorld = clipFromView * viewFromWorld;
     m_hasPrevClipFromWorld = true;
     outView.cameraPosition[0] = eye.x;
     outView.cameraPosition[1] = eye.y;
