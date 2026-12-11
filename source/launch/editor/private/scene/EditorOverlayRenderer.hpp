@@ -75,7 +75,10 @@ public:
     /// @brief Maximum number of transform-gizmo handle draws `addGizmoPass()` accepts per frame.
     static constexpr gp::UInt32 kMaxHandleDraws = 16u;
 
-    /// @brief Declares the `EditorGizmos` raster pass: one unlit cube per point light (the first `kMaxSceneLights`),
+    /// @brief Maximum number of point-light marker cubes `addGizmoPass()` draws per frame.
+    static constexpr gp::UInt32 kMaxLightMarkers = 32u;
+
+    /// @brief Declares the `EditorGizmos` raster pass: one unlit cube per point light (the first `kMaxLightMarkers`),
     ///        then the transform-gizmo handles over everything.
     /// @param[in,out] builder Graph of the current frame.
     /// @param[in] colorTarget Tonemapped scene color (loaded, drawn over).

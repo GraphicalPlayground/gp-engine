@@ -66,7 +66,7 @@ public:
     }
 
     /// @brief Returns the deferred renderer's shader set.
-    /// @return Registry handles of `DepthPrePass`, `GBuffer`, `LightCull`, `DeferredLighting` and `Tonemap`.
+    /// @return Registry handles of `DepthPrePass`, `GBuffer`, `LightGridBuild`, `DeferredLighting` and `Tonemap`.
     [[nodiscard]] const gp::renderer::DeferredRendererShaders& getDeferredShaders() const noexcept
     {
         return m_deferredShaders;
