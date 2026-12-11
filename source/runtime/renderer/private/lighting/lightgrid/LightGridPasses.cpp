@@ -194,9 +194,8 @@ LightGridData addLightGridPasses(
     }
     else
     {
-        const gp::Float32 identity[16] = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
-                                           0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f };
-        globals.grid = makeLightGridParams(inputs.width, inputs.height, 0.1f, 1000.0f, identity, counts);
+        globals.grid =
+            makeLightGridParams(inputs.width, inputs.height, 0.1f, 1000.0f, math::Matrix4x4F::identity(), counts);
     }
 
     LightGridData grid{};

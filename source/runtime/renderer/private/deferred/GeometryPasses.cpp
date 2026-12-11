@@ -13,7 +13,7 @@
 #include "core/ClearValueBinding.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
 #include "device/RHIGlobals.hpp"
-#include "memory/Memory.hpp"
+#include "memory/Memory.hpp"            // IWYU pragma: keep
 #include "pipeline/PipelineEnums.hpp"   // IWYU pragma: keep
 #include "resources/GpuResourceManager.hpp"
 #include "resources/RDGResourceResolver.hpp"
@@ -147,7 +147,7 @@ void addSwRasterPass(
     SwRasterPassData initData{};
     initData.resources = passResources;
     initData.view = shadedView;
-    gp::memory::copyMemory(initData.params.viewProj, viewData.jitteredViewProj, sizeof(initData.params.viewProj));
+    rendercore::toGpuColumnMajor(viewData.jitteredViewProj, initData.params.viewProj);
     initData.params.rasterParams[0] = width;
     initData.params.rasterParams[1] = height;
     initData.params.rasterParams[2] = 0u;   // Match `DeferredRenderer` `RasterizerCullMode::None`.
@@ -637,7 +637,7 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
         cmdList.setGraphicsPipelineState(pipeline, 0u, true);
 
         SceneViewGlobals globals{};
-        gp::memory::copyMemory(globals.viewProj, data.viewProjection, sizeof(globals.viewProj));
+        rendercore::toGpuColumnMajor(data.viewProjection, globals.viewProj);
         gp::rhi::shader::BatchedShaderParameters& meshParams = cmdList.getScratchShaderParameters();
         meshParams.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
         setClusterGeometryParameters(meshParams, ctx, data.geometry, false, true, data.isVisBuffer);
@@ -678,7 +678,7 @@ void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassDat
     cmdList.setGraphicsPipelineState(pipeline, 0u, true);
 
     SceneViewGlobals globals{};
-    gp::memory::copyMemory(globals.viewProj, data.viewProjection, sizeof(globals.viewProj));
+    rendercore::toGpuColumnMajor(data.viewProjection, globals.viewProj);
     gp::rhi::shader::BatchedShaderParameters& vertexParams = cmdList.getScratchShaderParameters();
     vertexParams.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
     if (data.useClusterPath)
@@ -839,8 +839,8 @@ void DeferredRenderer::addGeometryPasses(
     const gp::UInt32 width = viewData.width;
     const gp::UInt32 height = viewData.height;
     const gp::UInt32 fill = viewData.fill;
-    const gp::Float32(&jitteredVP)[16] = viewData.jitteredViewProj;
-    const gp::Float32(&prevUnjitteredVP)[16] = viewData.prevUnjitteredViewProj;
+    const math::Matrix4x4F& jitteredVP = viewData.jitteredViewProj;
+    const math::Matrix4x4F& prevUnjitteredVP = viewData.prevUnjitteredViewProj;
     const CullingData& culling = builder.getBlackboard().get<CullingData>();
     const bool useClusterPath =
         settings.enableClusterRasterization && (culling.allInstancesHaveMeshlets || culling.useClusterDag) &&
@@ -956,7 +956,7 @@ void DeferredRenderer::addGeometryPasses(
     GeometryPassData depthPassData{};
     depthPassData.resources = passResources;
     depthPassData.view = shadedView;
-    gp::memory::copyMemory(depthPassData.viewProjection, jitteredVP, sizeof(depthPassData.viewProjection));
+    depthPassData.viewProjection = jitteredVP;
     if (useVisBuffer)
     {
         depthPassData.pipeline =
@@ -1292,18 +1292,12 @@ void DeferredRenderer::addGeometryPasses(
         velocityData.resources = passResources;
         velocityData.view = shadedView;
         VelocityViewGlobals& velocityGlobals = velocityData.globals;
-        gp::memory::copyMemory(velocityGlobals.jitteredViewProj, jitteredVP, sizeof(velocityGlobals.jitteredViewProj));
+        rendercore::toGpuColumnMajor(jitteredVP, velocityGlobals.jitteredViewProj);
         if (shadedView != nullptr)
         {
-            gp::memory::copyMemory(
-                velocityGlobals.currUnjitteredViewProj,
-                shadedView->viewProjection,
-                sizeof(velocityGlobals.currUnjitteredViewProj)
-            );
+            rendercore::toGpuColumnMajor(shadedView->viewProjection, velocityGlobals.currUnjitteredViewProj);
         }
-        gp::memory::copyMemory(
-            velocityGlobals.prevUnjitteredViewProj, prevUnjitteredVP, sizeof(velocityGlobals.prevUnjitteredViewProj)
-        );
+        rendercore::toGpuColumnMajor(prevUnjitteredVP, velocityGlobals.prevUnjitteredViewProj);
         velocityData.pipeline = useMeshShader ? renderer.m_meshVelocityPipelines[fill]
                                               : (useClusterPath ? renderer.m_clusterVelocityPipelines[fill]
                                                                 : renderer.m_velocityPipelines[fill]);

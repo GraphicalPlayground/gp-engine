@@ -216,8 +216,8 @@ void DeferredRenderer::addOutputPasses(
     const bool hasDebugInspectRequest = viewData.hasDebugInspectRequest;
     const gp::UInt32 width = viewData.width;
     const gp::UInt32 height = viewData.height;
-    const gp::Float32(&invJitteredVP)[16] = viewData.invJitteredViewProj;
-    const gp::Float32(&cascadeVP)[kShadowCascadeCount][16] = viewData.cascadeViewProj;
+    const math::Matrix4x4F& invJitteredVP = viewData.invJitteredViewProj;
+    const math::Matrix4x4F(&cascadeVP)[kShadowCascadeCount] = viewData.cascadeViewProj;
     const gp::Float32(&cascadeSplits)[4] = viewData.cascadeSplits;
 
     SceneTextures& sceneTextures = builder.getBlackboard().get<SceneTextures>();
@@ -442,8 +442,8 @@ void DeferredRenderer::addOutputPasses(
         visualizationData.pixelShader = settings.shaders.bufferVisualizationPS;
         visualizationData.linearClampSampler = renderer.m_clampLinearSampler.get();
         BufferVisualizationGlobals& globals = visualizationData.globals;
-        gp::memory::copyMemory(globals.inverseViewProjection, invJitteredVP, sizeof(globals.inverseViewProjection));
-        gp::memory::copyMemory(globals.cascadeViewProj, cascadeVP, sizeof(globals.cascadeViewProj));
+        rendercore::toGpuColumnMajor(invJitteredVP, globals.inverseViewProjection);
+        rendercore::toGpuColumnMajor(cascadeVP, globals.cascadeViewProj);
         gp::memory::copyMemory(globals.cascadeSplits, cascadeSplits, sizeof(globals.cascadeSplits));
         globals.shadowParams[0] = settings.enableShadows ? (1.0f / static_cast<gp::Float32>(shadowMapSize)) : 0.0f;
         globals.shadowParams[1] = 0.015f;

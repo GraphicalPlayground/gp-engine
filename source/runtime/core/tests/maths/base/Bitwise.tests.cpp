@@ -189,4 +189,86 @@ TEST(BitwiseTest, CountLeadingZerosCoversAllUnsignedWidthsAndZero)
     static_assert(countLeadingZeros<UInt16>(0x0001u) == 15u);
 }
 
+TEST(BitwiseTest, Morton2DInterleavesXIntoEvenAndYIntoOddBits)
+{
+    EXPECT_EQ(morton2D(0u, 0u), 0u);
+    EXPECT_EQ(morton2D(1u, 0u), 0x1u);
+    EXPECT_EQ(morton2D(0u, 1u), 0x2u);
+    EXPECT_EQ(morton2D(3u, 3u), 0xFu);
+    EXPECT_EQ(morton2D(5u, 0u), 0x11u);
+    EXPECT_EQ(morton2D(0xFFFFu, 0u), 0x55555555u);
+    EXPECT_EQ(morton2D(0u, 0xFFFFu), 0xAAAAAAAAu);
+    EXPECT_EQ(morton2D(0xFFFFu, 0xFFFFu), 0xFFFFFFFFu);
+
+    // Bits above the 16-bit coordinate range are discarded, never folded into the neighbor axis.
+    EXPECT_EQ(morton2D(0x10000u, 0x10000u), 0u);
+
+    static_assert(morton2D(2u, 1u) == 0x6u);
+}
+
+TEST(BitwiseTest, Morton3DInterleavesXYZIntoEveryThirdBit)
+{
+    EXPECT_EQ(morton3D(0u, 0u, 0u), 0u);
+    EXPECT_EQ(morton3D(1u, 0u, 0u), 0x1u);
+    EXPECT_EQ(morton3D(0u, 1u, 0u), 0x2u);
+    EXPECT_EQ(morton3D(0u, 0u, 1u), 0x4u);
+    EXPECT_EQ(morton3D(1u, 1u, 1u), 0x7u);
+    EXPECT_EQ(morton3D(2u, 0u, 0u), 0x8u);
+    EXPECT_EQ(morton3D(5u, 0u, 0u), 0x41u);
+    EXPECT_EQ(morton3D(0x3FFu, 0u, 0u), 0x09249249u);
+    EXPECT_EQ(morton3D(0x3FFu, 0x3FFu, 0x3FFu), 0x3FFFFFFFu);
+
+    // Bits above the 10-bit coordinate range are discarded; bits 30 and 31 stay clear.
+    EXPECT_EQ(morton3D(0x400u, 0x400u, 0x400u), 0u);
+    EXPECT_EQ(morton3D(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu), 0x3FFFFFFFu);
+
+    static_assert(morton3D(1u, 2u, 3u) == 0x35u);
+}
+
+TEST(BitwiseTest, DecodeMorton2DRoundTripsEveryCoordinatePattern)
+{
+    const UInt32 samples[] = { 0u, 1u, 2u, 0x5Au, 0x1234u, 0x8000u, 0xFFFEu, 0xFFFFu };
+    for (const UInt32 x: samples)
+    {
+        for (const UInt32 y: samples)
+        {
+            UInt32 decodedX = 0xDEADu;
+            UInt32 decodedY = 0xDEADu;
+            decodeMorton2D(morton2D(x, y), decodedX, decodedY);
+            EXPECT_EQ(decodedX, x) << "x=" << x << " y=" << y;
+            EXPECT_EQ(decodedY, y) << "x=" << x << " y=" << y;
+        }
+    }
+}
+
+TEST(BitwiseTest, DecodeMorton3DRoundTripsEveryCoordinatePattern)
+{
+    const UInt32 samples[] = { 0u, 1u, 2u, 0x55u, 0x123u, 0x200u, 0x3FEu, 0x3FFu };
+    for (const UInt32 x: samples)
+    {
+        for (const UInt32 y: samples)
+        {
+            for (const UInt32 z: samples)
+            {
+                UInt32 decodedX = 0xDEADu;
+                UInt32 decodedY = 0xDEADu;
+                UInt32 decodedZ = 0xDEADu;
+                decodeMorton3D(morton3D(x, y, z), decodedX, decodedY, decodedZ);
+                EXPECT_EQ(decodedX, x) << "x=" << x << " y=" << y << " z=" << z;
+                EXPECT_EQ(decodedY, y) << "x=" << x << " y=" << y << " z=" << z;
+                EXPECT_EQ(decodedZ, z) << "x=" << x << " y=" << y << " z=" << z;
+            }
+        }
+    }
+
+    // The two unused top bits never leak into a coordinate.
+    UInt32 decodedX = 0u;
+    UInt32 decodedY = 0u;
+    UInt32 decodedZ = 0u;
+    decodeMorton3D(0xC0000000u, decodedX, decodedY, decodedZ);
+    EXPECT_EQ(decodedX, 0u);
+    EXPECT_EQ(decodedY, 0u);
+    EXPECT_EQ(decodedZ, 0u);
+}
+
 }   // namespace gp::math::tests

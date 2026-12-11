@@ -10,15 +10,18 @@
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
 #include "deferred/DeferredRenderer.hpp"
 #include "deferred/RenderFrameInputs.hpp"
-#include "deferred/SceneTextures.hpp"       // IWYU pragma: keep
+#include "deferred/SceneTextures.hpp"   // IWYU pragma: keep
+#include "maths/matrix/Matrix4x4.hpp"
 #include "pipeline/SamplerState.hpp"
 #include "resources/BufferCreateDesc.hpp"   // IWYU pragma: keep
 #include "resources/TextureCreateDesc.hpp"
 #include "RHIPixelFormat.hpp"
 #include "scene/GpuLight.hpp"
+#include "scene/GpuMatrixPacking.hpp"   // IWYU pragma: keep
 #include "scene/GpuScene.hpp"
 #include "shaders/RuntimePSOCache.hpp"
 #include "shaders/RuntimeShaderRegistry.hpp"
+#include "shadows/ShadowCascades.hpp"
 #include "views/ViewDesc.hpp"
 #include "virtualgeometry/ClusterDagDispatchSchedule.hpp"
 
@@ -102,22 +105,23 @@ struct PassResources
 };
 
 /// @brief The frame's camera, sun, point lights and scene, resolved once from `RenderFrameInputs` by `addFrameSetup`.
-/// @details Lives on the blackboard, so pass data can keep a pointer to it for the whole frame. Matrices are
-///          column-major, depth `[0, 1]`, unjittered.
+/// @details Lives on the blackboard, so pass data can keep a pointer to it for the whole frame. Matrices use the
+///          column-vector convention (`clip = M * p`), Reverse-Z depth `[0, 1]`, unjittered; passes convert them with
+///          `rendercore::toGpuColumnMajor` only when they fill a GPU struct.
 struct ShadedView
 {
     GP_RDG_BLACKBOARD_STRUCT(ShadedView);
 
-    gp::Float32 viewProjection[16]{};          ///< `clipFromView * viewFromWorld`.
-    gp::Float32 inverseViewProjection[16]{};   ///< Inverse of `viewProjection`.
-    gp::Float32 prevViewProjection[16]{};      ///< Last frame's `viewProjection` (valid when `hasPrevViewProjection`).
-    bool hasPrevViewProjection{ false };       ///< False on the first frame and on camera cuts.
-    gp::Float32 nearPlane{ 0.1f };             ///< Camera near plane.
-    gp::Float32 farPlane{ 100.0f };            ///< Camera far plane.
-    gp::Float32 tanHalfFov{ 0.57735f };        ///< Tangent of half vertical FOV for screen-space LOD projection.
-    gp::Float32 deltaTime{ 1.0f / 60.0f };     ///< Frame delta time in seconds.
-    gp::UInt32 frameIndex{ 0u };               ///< Monotonic frame counter (TAA jitter sequence).
-    gp::Float32 cameraPosition[3]{};           ///< World-space camera position.
+    math::Matrix4x4F viewProjection{};          ///< `clipFromView * viewFromWorld`.
+    math::Matrix4x4F inverseViewProjection{};   ///< Inverse of `viewProjection`.
+    math::Matrix4x4F prevViewProjection{};      ///< Last frame's `viewProjection` (valid when `hasPrevViewProjection`).
+    bool hasPrevViewProjection{ false };        ///< False on the first frame and on camera cuts.
+    gp::Float32 nearPlane{ 0.1f };              ///< Camera near plane.
+    gp::Float32 farPlane{ 100.0f };             ///< Camera far plane.
+    gp::Float32 tanHalfFov{ 0.57735f };         ///< Tangent of half vertical FOV for screen-space LOD projection.
+    gp::Float32 deltaTime{ 1.0f / 60.0f };      ///< Frame delta time in seconds.
+    gp::UInt32 frameIndex{ 0u };                ///< Monotonic frame counter (TAA jitter sequence).
+    gp::Float32 cameraPosition[3]{};            ///< World-space camera position.
     gp::Float32 sunDirection[3]{ 0.0f, 1.0f, 0.0f };   ///< Unit direction toward the first directional light.
     gp::Float32 sunIntensity{ 0.0f };       ///< Its brightest channel, for the sky and path tracer (0: none).
     gp::Float32 ambientIntensity{ 1.0f };   ///< Hemispherical ambient scale.
@@ -173,7 +177,7 @@ struct GeometryPassData
 {
     PassResources resources{};
     const ShadedView* view{ nullptr };
-    gp::Float32 viewProjection[16]{};
+    math::Matrix4x4F viewProjection{};
     PipelineHandle pipeline{};
     ShaderAssetHandle vertexShader{};
     ShaderAssetHandle pixelShader{};
@@ -241,19 +245,19 @@ struct DeferredViewData
     bool useSwRaster{ false };
 
     /// @brief Jittered view-projection of the raster passes.
-    gp::Float32 jitteredViewProj[16]{};
+    math::Matrix4x4F jitteredViewProj{};
 
     /// @brief Inverse of `jitteredViewProj`.
-    gp::Float32 invJitteredViewProj[16]{};
+    math::Matrix4x4F invJitteredViewProj{};
 
     /// @brief Unjittered inverse view-projection (TAA sky reprojection).
-    gp::Float32 unjitteredInvViewProj[16]{};
+    math::Matrix4x4F unjitteredInvViewProj{};
 
     /// @brief Previous frame's unjittered view-projection (current when there is none).
-    gp::Float32 prevUnjitteredViewProj[16]{};
+    math::Matrix4x4F prevUnjitteredViewProj{};
 
     /// @brief Light view-projection of each shadow cascade (also used by GPU culling, which runs before the shadows).
-    gp::Float32 cascadeViewProj[DeferredRenderer::kShadowCascadeCount][16]{};
+    math::Matrix4x4F cascadeViewProj[DeferredRenderer::kShadowCascadeCount]{};
 
     /// @brief View-space far distance of each cascade.
     gp::Float32 cascadeSplits[4]{};
@@ -424,37 +428,10 @@ struct CullingData
     return computeHzbExtent(pixels);
 }
 
-/// @brief Column-major 4x4 product `lhs * rhs`.
-/// @param[in] lhs Left matrix.
-/// @param[in] rhs Right matrix.
-/// @param[out] outResult Product; must not alias the inputs.
-void multiplyColumnMajor(
-    const gp::Float32 (&lhs)[16], const gp::Float32 (&rhs)[16], gp::Float32 (&outResult)[16]
-) noexcept;
-
-/// @brief Transforms a 3D point `(x, y, z, 1)` by column-major 4x4 `matrix` with perspective divide.
-/// @param[in] matrix Column-major transform.
-/// @param[in] x Point x.
-/// @param[in] y Point y.
-/// @param[in] z Point z.
-/// @param[out] outPoint Transformed point after the divide.
-void transformPointPerspective(
-    const gp::Float32 (&matrix)[16], gp::Float32 x, gp::Float32 y, gp::Float32 z, gp::Float32 (&outPoint)[3]
-) noexcept;
-
-/// @brief Computes four texel-snapped directional shadow cascade view-projection matrices from the camera frustum.
-/// @param[in] view Camera and sun.
-/// @param[in] shadowMapSize Cascade edge in texels (texel snapping).
-/// @param[in] shadowMaxDistance World distance covered by the cascades.
-/// @param[out] outCascadeVP Light view-projection per cascade.
-/// @param[out] outCascadeSplits View-space far distance per cascade.
-void computeShadowCascades(
-    const ShadedView& view,
-    gp::UInt32 shadowMapSize,
-    gp::Float32 shadowMaxDistance,
-    gp::Float32 (&outCascadeVP)[DeferredRenderer::kShadowCascadeCount][16],
-    gp::Float32 (&outCascadeSplits)[4]
-) noexcept;
+static_assert(
+    DeferredRenderer::kShadowCascadeCount == kDirectionalShadowCascadeCount,
+    "computeShadowCascades() fills exactly the renderer's cascades."
+);
 
 /// @brief Records the indirect draws of a scene-geometry pass (shadow cascade, depth pre-pass, or G-buffer).
 /// @param[in] ctx Execution context of the pass.

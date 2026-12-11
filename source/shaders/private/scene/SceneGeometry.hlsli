@@ -6,6 +6,10 @@
 // view-projection (`SceneViewGlobals` in `GeometryPasses.cpp`, `-Zpc`); everything per draw comes from the GPU Scene, and
 // every vertex attribute is pulled from the split streams (`SceneDrawData.hlsli`).
 // Only `materialIndex` rides to the pixel stage; pixel stages read `gMaterialTable[input.materialIndex]` directly.
+// Matrix convention (`rendercore/public/scene/GpuMatrixPacking.hpp`, the only upload path): the CPU uploads every
+// `float4x4` through `toGpuColumnMajor`, so under `-Zpc` the HLSL matrix equals the CPU `Matrix4x4F` and `mul(M, v)`
+// is the CPU `M * v`. Object transforms arrive as `PackedTransform3x4` rows (`toPackedTransform`) read by
+// `transformPoint` / `transformVector`, which do not depend on the packing flag.
 
 #pragma once
 

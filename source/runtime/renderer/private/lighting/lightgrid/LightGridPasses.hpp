@@ -29,11 +29,11 @@ public:
 struct LightGridViewInputs
 {
 public:
-    const ShadedView* view{ nullptr };   ///< View to light; null records the passes as no-ops (headless).
-    gp::Float32 viewProjection[16]{};    ///< Shading view-projection, column-major (the one depth was drawn with).
-    gp::Float32 inverseViewProjection[16]{};   ///< Its inverse, column-major.
-    gp::UInt32 width{ 1u };                    ///< Render width in pixels.
-    gp::UInt32 height{ 1u };                   ///< Render height in pixels.
+    const ShadedView* view{ nullptr };          ///< View to light; null records the passes as no-ops (headless).
+    math::Matrix4x4F viewProjection{};          ///< Shading view-projection (the one depth was drawn with).
+    math::Matrix4x4F inverseViewProjection{};   ///< Its inverse.
+    gp::UInt32 width{ 1u };                     ///< Render width in pixels.
+    gp::UInt32 height{ 1u };                    ///< Render height in pixels.
 };
 
 /// @brief Shader views a shading pass binds to read the raster lights through the grid.

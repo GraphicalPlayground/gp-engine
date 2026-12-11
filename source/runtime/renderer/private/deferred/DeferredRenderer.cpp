@@ -76,41 +76,6 @@ gp::console::AutoConsoleVariable<bool> g_cvarUseSwRaster(
     return r;
 }
 
-/// @brief Builds a column-major 2D NDC translation matrix for sub-pixel TAA jitter.
-void makeJitterMatrix(const gp::Float32 ndcOffsetX, const gp::Float32 ndcOffsetY, gp::Float32 (&outMatrix)[16]) noexcept
-{
-    gp::memory::setMemory(outMatrix, 0, sizeof(outMatrix));
-    outMatrix[0] = 1.0f;
-    outMatrix[5] = 1.0f;
-    outMatrix[10] = 1.0f;
-    outMatrix[12] = ndcOffsetX;
-    outMatrix[13] = ndcOffsetY;
-    outMatrix[15] = 1.0f;
-}
-
-/// @brief Inverts a column-major 4x4 matrix.
-/// @param[in] matrix Matrix to invert.
-/// @param[out] outInverse Its inverse (identity when singular).
-void invertColumnMajor(const gp::Float32 (&matrix)[16], gp::Float32 (&outInverse)[16]) noexcept
-{
-    gp::math::Matrix4x4F rowMajor{};
-    for (gp::UInt32 row = 0u; row < 4u; ++row)
-    {
-        for (gp::UInt32 column = 0u; column < 4u; ++column)
-        {
-            rowMajor(row, column) = matrix[column * 4u + row];
-        }
-    }
-    const gp::math::Matrix4x4F inverse = rowMajor.inversed();
-    for (gp::UInt32 row = 0u; row < 4u; ++row)
-    {
-        for (gp::UInt32 column = 0u; column < 4u; ++column)
-        {
-            outInverse[column * 4u + row] = inverse(row, column);
-        }
-    }
-}
-
 /// @brief Resolves the host's frame inputs into the view the passes shade.
 /// @details The sun is the scene's first directional light (the one `LightGrid` packs first and shadows).
 /// @param[in] inputs Host inputs with a scene and resources.
@@ -119,17 +84,13 @@ void invertColumnMajor(const gp::Float32 (&matrix)[16], gp::Float32 (&outInverse
 void resolveShadedView(const RenderFrameInputs& inputs, const GpuScene& gpuScene, ShadedView& outView) noexcept
 {
     const RenderView& view = inputs.view;
-    multiplyColumnMajor(view.clipFromView, view.viewFromWorld, outView.viewProjection);
-    invertColumnMajor(outView.viewProjection, outView.inverseViewProjection);
-    gp::memory::copyMemory(
-        outView.prevViewProjection,
-        view.hasPrevClipFromWorld ? view.prevClipFromWorld : outView.viewProjection,
-        sizeof(outView.prevViewProjection)
-    );
+    outView.viewProjection = view.clipFromView * view.viewFromWorld;
+    outView.inverseViewProjection = outView.viewProjection.inversed();
+    outView.prevViewProjection = view.hasPrevClipFromWorld ? view.prevClipFromWorld : outView.viewProjection;
     outView.hasPrevViewProjection = view.hasPrevClipFromWorld;
     outView.nearPlane = view.nearPlane;
     outView.farPlane = view.farPlane;
-    const gp::Float32 projY = gp::math::abs(view.clipFromView[5]);
+    const gp::Float32 projY = gp::math::abs(view.clipFromView.m11);
     outView.tanHalfFov = (projY > 1e-4f) ? (1.0f / projY) : 0.57735f;
     outView.deltaTime = view.deltaTime;
     outView.frameIndex = view.frameIndex;
@@ -162,43 +123,6 @@ void resolveShadedView(const RenderFrameInputs& inputs, const GpuScene& gpuScene
 }
 
 }   // namespace
-
-void multiplyColumnMajor(
-    const gp::Float32 (&lhs)[16], const gp::Float32 (&rhs)[16], gp::Float32 (&outResult)[16]
-) noexcept
-{
-    for (gp::UInt32 column = 0u; column < 4u; ++column)
-    {
-        for (gp::UInt32 row = 0u; row < 4u; ++row)
-        {
-            gp::Float32 sum = 0.0f;
-            for (gp::UInt32 k = 0u; k < 4u; ++k)
-            {
-                sum += lhs[k * 4u + row] * rhs[column * 4u + k];
-            }
-            outResult[column * 4u + row] = sum;
-        }
-    }
-}
-
-/// @brief Transforms a 3D point `(x, y, z, 1)` by column-major 4x4 `matrix` with perspective divide.
-void transformPointPerspective(
-    const gp::Float32 (&matrix)[16],
-    const gp::Float32 x,
-    const gp::Float32 y,
-    const gp::Float32 z,
-    gp::Float32 (&outPoint)[3]
-) noexcept
-{
-    const gp::Float32 rx = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
-    const gp::Float32 ry = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
-    const gp::Float32 rz = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
-    const gp::Float32 rw = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
-    const gp::Float32 invW = (gp::math::abs(rw) > 1e-6f) ? (1.0f / rw) : 1.0f;
-    outPoint[0] = rx * invW;
-    outPoint[1] = ry * invW;
-    outPoint[2] = rz * invW;
-}
 
 [[nodiscard]] gp::rhi::view::ViewDesc makeTexture2DUAVDesc() noexcept
 {
@@ -899,9 +823,7 @@ void DeferredRenderer::addFrameSetup(
         {
             if (!renderer.m_hasFrozenCullCamera)
             {
-                gp::memory::copyMemory(
-                    renderer.m_frozenCullViewProj, view->viewProjection, sizeof(renderer.m_frozenCullViewProj)
-                );
+                renderer.m_frozenCullViewProj = view->viewProjection;
                 gp::memory::copyMemory(
                     renderer.m_frozenCullCameraPos, view->cameraPosition, sizeof(renderer.m_frozenCullCameraPos)
                 );
@@ -947,15 +869,9 @@ void DeferredRenderer::addFrameSetup(
     const bool useCameraJitter = viewData.useCameraJitter;
 
     // Camera jitter for TAA (Halton 2,3 over 16 frames) and cascade matrices.
-    gp::Float32(&jitteredVP)[16] = viewData.jitteredViewProj;
-    gp::Float32(&invJitteredVP)[16] = viewData.invJitteredViewProj;
-    gp::Float32(&unjitteredInvVP)[16] = viewData.unjitteredInvViewProj;
-    gp::Float32(&prevUnjitteredVP)[16] = viewData.prevUnjitteredViewProj;
-    gp::Float32(&cascadeVP)[kShadowCascadeCount][16] = viewData.cascadeViewProj;
-    gp::Float32(&cascadeSplits)[4] = viewData.cascadeSplits;
     if (shadedView != nullptr)
     {
-        gp::memory::copyMemory(unjitteredInvVP, shadedView->inverseViewProjection, sizeof(unjitteredInvVP));
+        viewData.unjitteredInvViewProj = shadedView->inverseViewProjection;
         if (useCameraJitter)
         {
             const gp::UInt32 sampleIdx = (shadedView->frameIndex % 16u) + 1u;
@@ -964,29 +880,34 @@ void DeferredRenderer::addFrameSetup(
             const gp::Float32 ndcX = (2.0f * jx) / static_cast<gp::Float32>(width);
             const gp::Float32 ndcY = (2.0f * jy) / static_cast<gp::Float32>(height);
 
-            gp::Float32 jitterMat[16]{};
-            gp::Float32 invJitterMat[16]{};
-            makeJitterMatrix(ndcX, ndcY, jitterMat);
-            makeJitterMatrix(-ndcX, -ndcY, invJitterMat);
-            multiplyColumnMajor(jitterMat, shadedView->viewProjection, jitteredVP);
-            multiplyColumnMajor(shadedView->inverseViewProjection, invJitterMat, invJitteredVP);
+            // The jitter is a sub-pixel NDC translation applied after the projection.
+            viewData.jitteredViewProj =
+                gp::math::Matrix4x4F::translation(ndcX, ndcY, 0.0f) * shadedView->viewProjection;
+            viewData.invJitteredViewProj =
+                shadedView->inverseViewProjection * gp::math::Matrix4x4F::translation(-ndcX, -ndcY, 0.0f);
         }
         else
         {
-            gp::memory::copyMemory(jitteredVP, shadedView->viewProjection, sizeof(jitteredVP));
-            gp::memory::copyMemory(invJitteredVP, shadedView->inverseViewProjection, sizeof(invJitteredVP));
+            viewData.jitteredViewProj = shadedView->viewProjection;
+            viewData.invJitteredViewProj = shadedView->inverseViewProjection;
         }
 
-        if (shadedView->hasPrevViewProjection)
-        {
-            gp::memory::copyMemory(prevUnjitteredVP, shadedView->prevViewProjection, sizeof(prevUnjitteredVP));
-        }
-        else
-        {
-            gp::memory::copyMemory(prevUnjitteredVP, shadedView->viewProjection, sizeof(prevUnjitteredVP));
-        }
+        viewData.prevUnjitteredViewProj =
+            shadedView->hasPrevViewProjection ? shadedView->prevViewProjection : shadedView->viewProjection;
 
-        computeShadowCascades(*shadedView, shadowMapSize, settings.shadowMaxDistance, cascadeVP, cascadeSplits);
+        const gp::math::Vector3F sunDirection{ shadedView->sunDirection[0],
+                                               shadedView->sunDirection[1],
+                                               shadedView->sunDirection[2] };
+        computeShadowCascades(
+            shadedView->inverseViewProjection,
+            shadedView->nearPlane,
+            shadedView->farPlane,
+            sunDirection,
+            shadowMapSize,
+            settings.shadowMaxDistance,
+            viewData.cascadeViewProj,
+            viewData.cascadeSplits
+        );
     }
 }
 

@@ -5,10 +5,12 @@
 #include "lighting/lightgrid/LightGrid.hpp"
 #include "../../support/ComputeTestBuffers.hpp"
 #include "../../support/RendererTestRHI.hpp"
-#include "containers/arrays/Vector.hpp"        // IWYU pragma: keep
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "maths/base/Arithmetic.hpp"
+#include "maths/matrix/Matrix4x4.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
 #include "scene/GpuLight.hpp"
+#include "scene/GpuMatrixPacking.hpp"
 #include "shaders/ShaderParameters.hpp"
 #include <gtest/gtest.h>
 
@@ -23,29 +25,24 @@ constexpr gp::Float32 kTestFar = 100.0f;
 constexpr gp::UInt32 kTestExtent = 256u;   // 4 x 4 tiles x 32 slices = 512 cells.
 
 /// @brief Builds a right-handed Reverse-Z view-projection (90 degree FOV, square) at the origin looking along `-Z`.
-/// @param[out] outViewProjection Receives the column-major view-projection.
-/// @param[out] outInverse Receives its inverse.
-void makeTestViewProjection(gp::Float32 (&outViewProjection)[16], gp::Float32 (&outInverse)[16]) noexcept
+/// @param[out] outViewProjection Receives the view-projection: `clip = (x, y, a * z + b, -z)`.
+/// @param[out] outInverse Receives its inverse: `world = (cx, cy, -cw, (cz + a * cw) / b)`.
+void makeTestViewProjection(math::Matrix4x4F& outViewProjection, math::Matrix4x4F& outInverse) noexcept
 {
     const gp::Float32 a = kTestNear / (kTestFar - kTestNear);
     const gp::Float32 b = (kTestNear * kTestFar) / (kTestFar - kTestNear);
-    for (gp::UInt32 i = 0u; i < 16u; ++i)
-    {
-        outViewProjection[i] = 0.0f;
-        outInverse[i] = 0.0f;
-    }
-    // clip = (x, y, a * z + b, -z).
-    outViewProjection[0] = 1.0f;
-    outViewProjection[5] = 1.0f;
-    outViewProjection[10] = a;
-    outViewProjection[11] = -1.0f;
-    outViewProjection[14] = b;
-    // world = (cx, cy, -cw, (cz + a * cw) / b).
-    outInverse[0] = 1.0f;
-    outInverse[5] = 1.0f;
-    outInverse[11] = 1.0f / b;
-    outInverse[14] = -1.0f;
-    outInverse[15] = a / b;
+    outViewProjection = math::Matrix4x4F::zero();
+    outViewProjection.m00 = 1.0f;
+    outViewProjection.m11 = 1.0f;
+    outViewProjection.m22 = a;
+    outViewProjection.m23 = b;
+    outViewProjection.m32 = -1.0f;
+    outInverse = math::Matrix4x4F::zero();
+    outInverse.m00 = 1.0f;
+    outInverse.m11 = 1.0f;
+    outInverse.m23 = -1.0f;
+    outInverse.m32 = 1.0f / b;
+    outInverse.m33 = a / b;
 }
 
 /// @brief Returns a light of `type` with a recognizable `range` tag.
@@ -264,8 +261,8 @@ void makeTestGrid(
     outLights.resize(countRasterLights(sceneView).getTotal());
     const RasterLightCounts counts =
         packRasterLights(sceneView, gp::VectorView<GpuLight>(outLights.data(), outLights.size()));
-    gp::Float32 viewProjection[16]{};
-    gp::Float32 inverse[16]{};
+    math::Matrix4x4F viewProjection{};
+    math::Matrix4x4F inverse{};
     makeTestViewProjection(viewProjection, inverse);
     const gp::Float32 eye[3] = { 0.0f, 0.0f, 0.0f };
     outParams = makeLightGridParams(kTestExtent, kTestExtent, kTestNear, kTestFar, viewProjection, counts);
@@ -344,8 +341,8 @@ TEST(LightGridTest, IndexCapacityIsTheAverageBudgetPerCell)
 
 TEST(LightGridTest, MakeParamsPacksDepthRowTilesSlicesAndLights)
 {
-    gp::Float32 viewProjection[16]{};
-    gp::Float32 inverse[16]{};
+    math::Matrix4x4F viewProjection{};
+    math::Matrix4x4F inverse{};
     makeTestViewProjection(viewProjection, inverse);
     const LightGridParams params =
         makeLightGridParams(130u, 64u, kTestNear, kTestFar, viewProjection, RasterLightCounts{ 2u, 7u });
@@ -369,8 +366,8 @@ TEST(LightGridTest, MakeParamsPacksDepthRowTilesSlicesAndLights)
 
 TEST(LightGridTest, MakeParamsKeepsADegenerateDepthRangeFinite)
 {
-    gp::Float32 viewProjection[16]{};
-    gp::Float32 inverse[16]{};
+    math::Matrix4x4F viewProjection{};
+    math::Matrix4x4F inverse{};
     makeTestViewProjection(viewProjection, inverse);
     const LightGridParams params = makeLightGridParams(64u, 64u, 0.0f, 0.0f, viewProjection, RasterLightCounts{});
     EXPECT_GT(params.zParams[2], 0.0f);
@@ -380,14 +377,16 @@ TEST(LightGridTest, MakeParamsKeepsADegenerateDepthRangeFinite)
 
 TEST(LightGridTest, MakeFrustumCopiesMatrixEyeAndTargetSize)
 {
-    gp::Float32 viewProjection[16]{};
-    gp::Float32 inverse[16]{};
+    math::Matrix4x4F viewProjection{};
+    math::Matrix4x4F inverse{};
     makeTestViewProjection(viewProjection, inverse);
     const gp::Float32 eye[3] = { 1.0f, 2.0f, 3.0f };
     const LightGridFrustum frustum = makeLightGridFrustum(inverse, eye, 320u, 200u);
+    gp::Float32 expectedColumnMajor[16]{};
+    rendercore::toGpuColumnMajor(inverse, expectedColumnMajor);
     for (gp::UInt32 i = 0u; i < 16u; ++i)
     {
-        EXPECT_FLOAT_EQ(frustum.inverseViewProjection[i], inverse[i]);
+        EXPECT_FLOAT_EQ(frustum.inverseViewProjection[i], expectedColumnMajor[i]);
     }
     EXPECT_FLOAT_EQ(frustum.cameraPosition[0], 1.0f);
     EXPECT_FLOAT_EQ(frustum.cameraPosition[1], 2.0f);

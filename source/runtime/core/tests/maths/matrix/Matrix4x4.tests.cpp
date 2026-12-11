@@ -4,6 +4,7 @@
 
 #include "maths/matrix/Matrix4x4.hpp"
 #include "maths/base/Constants.hpp"
+#include "maths/geometry/primitives/Frustum.hpp"
 #include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
 
@@ -327,6 +328,120 @@ TYPED_TEST(Matrix4x4TypedTest, OrthographicRH)
     EXPECT_NEAR(f.x, T(-1.0), this->kEps);
     EXPECT_NEAR(f.y, T(-1.0), this->kEps);
     EXPECT_NEAR(f.z, T(1.0), this->kEps);
+}
+
+TYPED_TEST(Matrix4x4TypedTest, OrthographicReverseZLH)
+{
+    using T = TypeParam;
+    const T nearZ = T(0.5);
+    const T farZ = T(100.0);
+    const Matrix4x4<T> o = Matrix4x4<T>::orthographicReverseZLH(T(20.0), T(10.0), nearZ, farZ);
+    const Vector3<T> n = o.transformPoint(Vector3<T>{ T(10.0), T(5.0), nearZ });
+    const Vector3<T> f = o.transformPoint(Vector3<T>{ T(-10.0), T(-5.0), farZ });
+    EXPECT_NEAR(n.x, T(1.0), this->kEps);
+    EXPECT_NEAR(n.y, T(1.0), this->kEps);
+    EXPECT_NEAR(n.z, T(1.0), this->kEps);
+    EXPECT_NEAR(f.x, T(-1.0), this->kEps);
+    EXPECT_NEAR(f.y, T(-1.0), this->kEps);
+    EXPECT_NEAR(f.z, T(0.0), this->kEps);
+}
+
+TYPED_TEST(Matrix4x4TypedTest, OrthographicReverseZRH)
+{
+    using T = TypeParam;
+    const T nearZ = T(0.5);
+    const T farZ = T(100.0);
+    const Matrix4x4<T> o = Matrix4x4<T>::orthographicReverseZRH(T(20.0), T(10.0), nearZ, farZ);
+    const Vector3<T> n = o.transformPoint(Vector3<T>{ T(10.0), T(5.0), -nearZ });
+    const Vector3<T> f = o.transformPoint(Vector3<T>{ T(-10.0), T(-5.0), -farZ });
+    EXPECT_NEAR(n.x, T(1.0), this->kEps);
+    EXPECT_NEAR(n.y, T(1.0), this->kEps);
+    EXPECT_NEAR(n.z, T(1.0), this->kEps);
+    EXPECT_NEAR(f.x, T(-1.0), this->kEps);
+    EXPECT_NEAR(f.y, T(-1.0), this->kEps);
+    EXPECT_NEAR(f.z, T(0.0), this->kEps);
+}
+
+TYPED_TEST(Matrix4x4TypedTest, OrthographicOffCenterReverseZLH)
+{
+    using T = TypeParam;
+    const T nearZ = T(1.0);
+    const T farZ = T(9.0);
+    const Matrix4x4<T> o = Matrix4x4<T>::orthographicOffCenterReverseZLH(T(2.0), T(6.0), T(-1.0), T(3.0), nearZ, farZ);
+    const Vector3<T> minCorner = o.transformPoint(Vector3<T>{ T(2.0), T(-1.0), nearZ });
+    const Vector3<T> maxCorner = o.transformPoint(Vector3<T>{ T(6.0), T(3.0), farZ });
+    const Vector3<T> center = o.transformPoint(Vector3<T>{ T(4.0), T(1.0), T(5.0) });
+    EXPECT_NEAR(minCorner.x, T(-1.0), this->kEps);
+    EXPECT_NEAR(minCorner.y, T(-1.0), this->kEps);
+    EXPECT_NEAR(minCorner.z, T(1.0), this->kEps);
+    EXPECT_NEAR(maxCorner.x, T(1.0), this->kEps);
+    EXPECT_NEAR(maxCorner.y, T(1.0), this->kEps);
+    EXPECT_NEAR(maxCorner.z, T(0.0), this->kEps);
+    EXPECT_NEAR(center.x, T(0.0), this->kEps);
+    EXPECT_NEAR(center.y, T(0.0), this->kEps);
+    EXPECT_NEAR(center.z, T(0.5), this->kEps);
+}
+
+TYPED_TEST(Matrix4x4TypedTest, OrthographicOffCenterReverseZRH)
+{
+    using T = TypeParam;
+    const T nearZ = T(1.0);
+    const T farZ = T(9.0);
+    const Matrix4x4<T> o = Matrix4x4<T>::orthographicOffCenterReverseZRH(T(2.0), T(6.0), T(-1.0), T(3.0), nearZ, farZ);
+    const Vector3<T> minCorner = o.transformPoint(Vector3<T>{ T(2.0), T(-1.0), -nearZ });
+    const Vector3<T> maxCorner = o.transformPoint(Vector3<T>{ T(6.0), T(3.0), -farZ });
+    const Vector3<T> center = o.transformPoint(Vector3<T>{ T(4.0), T(1.0), T(-5.0) });
+    EXPECT_NEAR(minCorner.x, T(-1.0), this->kEps);
+    EXPECT_NEAR(minCorner.y, T(-1.0), this->kEps);
+    EXPECT_NEAR(minCorner.z, T(1.0), this->kEps);
+    EXPECT_NEAR(maxCorner.x, T(1.0), this->kEps);
+    EXPECT_NEAR(maxCorner.y, T(1.0), this->kEps);
+    EXPECT_NEAR(maxCorner.z, T(0.0), this->kEps);
+    EXPECT_NEAR(center.x, T(0.0), this->kEps);
+    EXPECT_NEAR(center.y, T(0.0), this->kEps);
+    EXPECT_NEAR(center.z, T(0.5), this->kEps);
+}
+
+TYPED_TEST(Matrix4x4TypedTest, OrthographicReverseZIsTheSymmetricOffCenterCase)
+{
+    using T = TypeParam;
+    EXPECT_TRUE(
+        Matrix4x4<T>::orthographicReverseZLH(T(8.0), T(4.0), T(0.1), T(50.0))
+            .isNearlyEqual(
+                Matrix4x4<T>::orthographicOffCenterReverseZLH(T(-4.0), T(4.0), T(-2.0), T(2.0), T(0.1), T(50.0)),
+                this->kEps
+            )
+    );
+    EXPECT_TRUE(
+        Matrix4x4<T>::orthographicReverseZRH(T(8.0), T(4.0), T(0.1), T(50.0))
+            .isNearlyEqual(
+                Matrix4x4<T>::orthographicOffCenterReverseZRH(T(-4.0), T(4.0), T(-2.0), T(2.0), T(0.1), T(50.0)),
+                this->kEps
+            )
+    );
+}
+
+/// @brief The Reverse-Z orthographic projections feed `Frustum::fromViewProjection` (row-vector SIMD convention, hence
+///        the transpose): near and far planes must keep the volume between them on their inward side.
+TEST(Matrix4x4Test, OrthographicReverseZBuildsAFrustumWithInwardNearAndFarPlanes)
+{
+    constexpr gp::Float32 kNear = 1.0f;
+    constexpr gp::Float32 kFar = 9.0f;
+    constexpr gp::Float32 kStep = 0.01f;
+
+    const Frustum lh =
+        Frustum::fromViewProjection(Matrix4x4F::orthographicReverseZLH(4.0f, 4.0f, kNear, kFar).transposed().toSimd());
+    EXPECT_GT(lh.getPlane(FrustumPlane::Near).signedDistance(Vector3F{ 0.0f, 0.0f, kNear + kStep }), 0.0f);
+    EXPECT_LT(lh.getPlane(FrustumPlane::Near).signedDistance(Vector3F{ 0.0f, 0.0f, kNear - kStep }), 0.0f);
+    EXPECT_GT(lh.getPlane(FrustumPlane::Far).signedDistance(Vector3F{ 0.0f, 0.0f, kFar - kStep }), 0.0f);
+    EXPECT_LT(lh.getPlane(FrustumPlane::Far).signedDistance(Vector3F{ 0.0f, 0.0f, kFar + kStep }), 0.0f);
+
+    const Frustum rh =
+        Frustum::fromViewProjection(Matrix4x4F::orthographicReverseZRH(4.0f, 4.0f, kNear, kFar).transposed().toSimd());
+    EXPECT_GT(rh.getPlane(FrustumPlane::Near).signedDistance(Vector3F{ 0.0f, 0.0f, -(kNear + kStep) }), 0.0f);
+    EXPECT_LT(rh.getPlane(FrustumPlane::Near).signedDistance(Vector3F{ 0.0f, 0.0f, -(kNear - kStep) }), 0.0f);
+    EXPECT_GT(rh.getPlane(FrustumPlane::Far).signedDistance(Vector3F{ 0.0f, 0.0f, -(kFar - kStep) }), 0.0f);
+    EXPECT_LT(rh.getPlane(FrustumPlane::Far).signedDistance(Vector3F{ 0.0f, 0.0f, -(kFar + kStep) }), 0.0f);
 }
 
 TYPED_TEST(Matrix4x4TypedTest, DataPointer)

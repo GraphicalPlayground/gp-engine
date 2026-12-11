@@ -9,8 +9,9 @@
 #include "memory/Memory.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/GpuResourceManager.hpp"
+#include "scene/GpuMatrixPacking.hpp"
 #include "scene/RenderScene.hpp"
-#include <cmath>
+#include <cmath>   // IWYU pragma: keep
 
 namespace gp::renderer
 {
@@ -22,22 +23,6 @@ namespace
 constexpr const char* kBufferNames[static_cast<UInt32>(GpuSceneBuffer::Count)] = {
     "GpuSceneBounds", "GpuSceneWorldFromLocal", "GpuScenePrevWorldFromLocal", "GpuSceneInstanceData"
 };
-
-/// @brief Copies a row-major affine transform into the GPU row layout.
-/// @param[in] matrix Object-to-world transform.
-/// @return The same rows.
-[[nodiscard]] rendercore::PackedTransform3x4 packTransform(const math::Matrix3x4F& matrix) noexcept
-{
-    rendercore::PackedTransform3x4 packed{};
-    for (UInt32 row = 0u; row < 3u; ++row)
-    {
-        for (UInt32 column = 0u; column < 4u; ++column)
-        {
-            packed.rows[row][column] = matrix(row, column);
-        }
-    }
-    return packed;
-}
 
 /// @brief Returns the number of LOD-0 draw sections emitted for one `RenderScene` instance (always at least `1`).
 /// @param[in] scene Source render scene.
@@ -88,8 +73,8 @@ void packInstanceSection(
     outDraw.bounds[1] = center.y;
     outDraw.bounds[2] = center.z;
     outDraw.bounds[3] = mesh.layout.bounds.sphereRadius * maxScale;
-    outDraw.worldFromLocal = packTransform(world);
-    outDraw.prevWorldFromLocal = packTransform(scene.getPrevWorldFromLocal()[instanceIndex]);
+    outDraw.worldFromLocal = rendercore::toPackedTransform(world);
+    outDraw.prevWorldFromLocal = rendercore::toPackedTransform(scene.getPrevWorldFromLocal()[instanceIndex]);
 
     GpuSceneInstanceData& instanceData = outDraw.instanceData;
     instanceData = GpuSceneInstanceData{};

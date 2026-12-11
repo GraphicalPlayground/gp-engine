@@ -281,6 +281,54 @@ public:
     /// @return Right-handed orthographic projection matrix.
     [[nodiscard]] static constexpr Matrix4x4<T> orthographicRH(T width, T height, T nearZ, T farZ) noexcept;
 
+    /// @brief Builds a left-handed Reversed-Z orthographic projection matrix (`nearZ -> 1`, `farZ -> 0`).
+    /// @details Centered form of `orthographicOffCenterReverseZLH()` with `[-width/2, width/2] x [-height/2,
+    /// height/2]`.
+    ///          Reversed-Z spends float precision near the far plane where depth values cluster, and matches the
+    ///          `GreaterEqual` depth test the scene passes already use for perspective views.
+    /// @param[in] width View volume width.
+    /// @param[in] height View volume height.
+    /// @param[in] nearZ Near clip plane depth (view-space `+Z`).
+    /// @param[in] farZ Far clip plane depth (view-space `+Z`); must differ from `nearZ`.
+    /// @return Left-handed Reversed-Z orthographic projection matrix.
+    [[nodiscard]] static constexpr Matrix4x4<T> orthographicReverseZLH(T width, T height, T nearZ, T farZ) noexcept;
+
+    /// @brief Builds a right-handed Reversed-Z orthographic projection matrix (`-nearZ -> 1`, `-farZ -> 0`).
+    /// @details Centered form of `orthographicOffCenterReverseZRH()`.
+    /// @param[in] width View volume width.
+    /// @param[in] height View volume height.
+    /// @param[in] nearZ Positive distance to the near clip plane (view-space `-Z`).
+    /// @param[in] farZ Positive distance to the far clip plane (view-space `-Z`); must differ from `nearZ`.
+    /// @return Right-handed Reversed-Z orthographic projection matrix.
+    [[nodiscard]] static constexpr Matrix4x4<T> orthographicReverseZRH(T width, T height, T nearZ, T farZ) noexcept;
+
+    /// @brief Builds a left-handed off-center Reversed-Z orthographic projection matrix (`nearZ -> 1`, `farZ -> 0`).
+    /// @details Maps `[left, right] -> [-1, 1]`, `[bottom, top] -> [-1, 1]`, and `z' = (z - farZ) / (nearZ - farZ)`.
+    ///          The off-center form lets a shadow clipmap snap its window to texel-aligned bounds without rebuilding
+    ///          the light view matrix.
+    /// @param[in] left View-space X mapped to clip `-1`.
+    /// @param[in] right View-space X mapped to clip `+1`; must differ from `left`.
+    /// @param[in] bottom View-space Y mapped to clip `-1`.
+    /// @param[in] top View-space Y mapped to clip `+1`; must differ from `bottom`.
+    /// @param[in] nearZ Near clip plane depth (view-space `+Z`).
+    /// @param[in] farZ Far clip plane depth (view-space `+Z`); must differ from `nearZ`.
+    /// @return Left-handed off-center Reversed-Z orthographic projection matrix.
+    [[nodiscard]] static constexpr Matrix4x4<T>
+        orthographicOffCenterReverseZLH(T left, T right, T bottom, T top, T nearZ, T farZ) noexcept;
+
+    /// @brief Builds a right-handed off-center Reversed-Z orthographic projection matrix (`-nearZ -> 1`, `-farZ -> 0`).
+    /// @details Same X/Y mapping as the left-handed form; the view looks down `-Z`, so `z' = (-z - farZ) / (nearZ -
+    ///          farZ)`.
+    /// @param[in] left View-space X mapped to clip `-1`.
+    /// @param[in] right View-space X mapped to clip `+1`; must differ from `left`.
+    /// @param[in] bottom View-space Y mapped to clip `-1`.
+    /// @param[in] top View-space Y mapped to clip `+1`; must differ from `bottom`.
+    /// @param[in] nearZ Positive distance to the near clip plane (view-space `-Z`).
+    /// @param[in] farZ Positive distance to the far clip plane (view-space `-Z`); must differ from `nearZ`.
+    /// @return Right-handed off-center Reversed-Z orthographic projection matrix.
+    [[nodiscard]] static constexpr Matrix4x4<T>
+        orthographicOffCenterReverseZRH(T left, T right, T bottom, T top, T nearZ, T farZ) noexcept;
+
     /// @brief Returns a pointer to the first element in contiguous row-major storage.
     /// @return Mutable pointer to `m00`.
     [[nodiscard]] constexpr T* data() noexcept;

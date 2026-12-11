@@ -18,6 +18,7 @@
 #include "execution/RDGHost.hpp"
 #include "geometry/Meshlet.hpp"
 #include "lighting/lightgrid/LightGrid.hpp"
+#include "maths/matrix/Matrix4x4.hpp"
 #include "memory/Memory.hpp"
 #include "pipeline/BlendStateDesc.hpp"
 #include "pipeline/ComputePipelineState.hpp"    // IWYU pragma: keep
@@ -1093,8 +1094,8 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     sunLight.color[0] = 2.0f;
     sunLight.color[1] = 2.0f;
     sunLight.color[2] = 2.0f;
-    gp::Float32 gridViewProj[16]{};
-    makeVisTestViewProj(gridViewProj);
+    // Same camera as `makeVisTestViewProj` (90 degree FOV, square); the grid only reads its view-depth row.
+    const math::Matrix4x4F gridViewProj = math::Matrix4x4F::perspectiveReverseZRH(1.57079633f, 1.0f, 0.1f, 100.0f);
     const LightGridParams lightGridParams =
         makeLightGridParams(kExtent, kExtent, 0.1f, 100.0f, gridViewProj, RasterLightCounts{ 1u, 0u });
     const gp::UInt32 gridCellEntries = lightGridParams.lights[3] + 1u;

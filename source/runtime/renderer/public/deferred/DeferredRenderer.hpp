@@ -12,6 +12,7 @@
 #include "culling/HzbPyramid.hpp"
 #include "deferred/SceneTextures.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
+#include "maths/matrix/Matrix4x4.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "memory/pointers/UniquePtr.hpp"
 #include "pipeline/BlendState.hpp"             // IWYU pragma: keep
@@ -660,7 +661,7 @@ private:
         const deferred::DeferredViewData& viewData,
         const deferred::CullingData& culling,
         gp::UInt32 cascadeIndex,
-        const gp::Float32 (&cascadeViewProj)[16],
+        const gp::math::Matrix4x4F& cascadeViewProj,
         gp::rdg::RDGBufferHandle& outVisibleClusters,
         gp::rdg::RDGBufferHandle& outIndirectArgs,
         gp::rdg::RDGBufferHandle& outIndirectCounts
@@ -871,14 +872,14 @@ private:
     gp::UInt32 m_ptAccumFrameCount{ 0u };
 
     /// @brief Previous unjittered view-projection matrix used to detect camera motion for Reference Mode resets.
-    gp::Float32 m_ptLastViewProj[16]{};
+    gp::math::Matrix4x4F m_ptLastViewProj{};
 
     /// @brief Cached FNV-1a hash of scene lights to trigger `LightTreeManager` re-upload when lights add/move/change.
     gp::UInt64 m_ptLastLightsHash{ 0u };
 
     /// @brief Frozen culling camera state (captured when `settings.freezeCulling` transitions from false to true).
     bool m_hasFrozenCullCamera{ false };
-    gp::Float32 m_frozenCullViewProj[16]{};
+    gp::math::Matrix4x4F m_frozenCullViewProj{};
     gp::Float32 m_frozenCullCameraPos[3]{};
     gp::Float32 m_frozenTanHalfFov{ 0.57735f };
 

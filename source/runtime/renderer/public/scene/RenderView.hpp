@@ -6,6 +6,7 @@
 
 #include "containers/strings/Name.hpp"
 #include "CoreMinimal.hpp"
+#include "maths/matrix/Matrix4x4.hpp"
 #include "scene/RenderSceneTypes.hpp"
 
 namespace gp::renderer
@@ -87,18 +88,18 @@ enum class ExposureMode : gp::UInt8
 
 /// @brief One camera's per-frame view of a `RenderScene`: a plain value the host fills each frame (ADR-0064 R2).
 /// @details Holds no scene data, so one `RenderScene` can be drawn from several views (editor viewports, shadow
-///          views, captures). Matrices are column-major, Reverse-Z depth (`1.0` near, `0.0` far), like every matrix the
-///          renderer consumes.
+///          views, captures). Matrices use the column-vector convention (`clip = M * p`) and Reverse-Z depth (`1.0`
+///          near, `0.0` far); the renderer converts them to the GPU layout itself, so hosts never see it.
 struct RenderView
 {
     /// @brief World-to-view matrix.
-    gp::Float32 viewFromWorld[16]{};
+    gp::math::Matrix4x4F viewFromWorld{ gp::math::Matrix4x4F::identity() };
 
     /// @brief View-to-clip projection, **unjittered** (the renderer applies `jitter` itself).
-    gp::Float32 clipFromView[16]{};
+    gp::math::Matrix4x4F clipFromView{ gp::math::Matrix4x4F::identity() };
 
     /// @brief Previous frame's unjittered `clipFromView * viewFromWorld`, for temporal reprojection.
-    gp::Float32 prevClipFromWorld[16]{};
+    gp::math::Matrix4x4F prevClipFromWorld{ gp::math::Matrix4x4F::identity() };
 
     /// @brief True when `prevClipFromWorld` is valid (false on the first frame and on camera cuts).
     bool hasPrevClipFromWorld{ false };

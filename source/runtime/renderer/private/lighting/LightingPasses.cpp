@@ -124,7 +124,7 @@ struct LivePathTracePassData
 {
     PassResources resources{};
     const ShadedView* view{ nullptr };
-    gp::Float32 invViewProj[16]{};
+    math::Matrix4x4F invViewProj{};
     PipelineHandle pipeline{};
     ShaderAssetHandle computeShader{};
     gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
@@ -188,11 +188,11 @@ struct VisShadePassData
 {
     PassResources resources{};
     const ShadedView* view{ nullptr };
-    gp::Float32 viewProjection[16]{};
-    gp::Float32 inverseViewProjection[16]{};
-    gp::Float32 currUnjitteredViewProj[16]{};
-    gp::Float32 prevUnjitteredViewProj[16]{};
-    gp::Float32 cascadeViewProj[DeferredRenderer::kShadowCascadeCount][16]{};
+    math::Matrix4x4F viewProjection{};
+    math::Matrix4x4F inverseViewProjection{};
+    math::Matrix4x4F currUnjitteredViewProj{};
+    math::Matrix4x4F prevUnjitteredViewProj{};
+    math::Matrix4x4F cascadeViewProj[DeferredRenderer::kShadowCascadeCount]{};
     gp::Float32 cascadeSplits[4]{};
     gp::Float32 shadowTexelSize{ 0.0f };
     PipelineHandle pipeline{};
@@ -259,8 +259,8 @@ struct LightingPassData
 {
     PassResources resources{};
     const ShadedView* view{ nullptr };
-    gp::Float32 inverseViewProjection[16]{};
-    gp::Float32 cascadeViewProj[DeferredRenderer::kShadowCascadeCount][16]{};
+    math::Matrix4x4F inverseViewProjection{};
+    math::Matrix4x4F cascadeViewProj[DeferredRenderer::kShadowCascadeCount]{};
     gp::Float32 cascadeSplits[4]{};
     gp::Float32 shadowTexelSize{ 0.0f };
     PipelineHandle pipeline{};
@@ -298,10 +298,10 @@ void DeferredRenderer::addLightingPasses(
     const ShadedView* const shadedView = viewData.view;
     const gp::UInt32 width = viewData.width;
     const gp::UInt32 height = viewData.height;
-    const gp::Float32(&jitteredVP)[16] = viewData.jitteredViewProj;
-    const gp::Float32(&invJitteredVP)[16] = viewData.invJitteredViewProj;
-    const gp::Float32(&prevUnjitteredVP)[16] = viewData.prevUnjitteredViewProj;
-    const gp::Float32(&cascadeVP)[kShadowCascadeCount][16] = viewData.cascadeViewProj;
+    const math::Matrix4x4F& jitteredVP = viewData.jitteredViewProj;
+    const math::Matrix4x4F& invJitteredVP = viewData.invJitteredViewProj;
+    const math::Matrix4x4F& prevUnjitteredVP = viewData.prevUnjitteredViewProj;
+    const math::Matrix4x4F(&cascadeVP)[kShadowCascadeCount] = viewData.cascadeViewProj;
     const gp::Float32(&cascadeSplits)[4] = viewData.cascadeSplits;
 
     const SceneTextures& sceneTextures = builder.getBlackboard().get<SceneTextures>();
@@ -336,8 +336,8 @@ void DeferredRenderer::addLightingPasses(
     gridShaders.scatterShader = settings.shaders.lightGridScatterCS;
     LightGridViewInputs gridInputs{};
     gridInputs.view = shadedView;
-    gp::memory::copyMemory(gridInputs.viewProjection, jitteredVP, sizeof(gridInputs.viewProjection));
-    gp::memory::copyMemory(gridInputs.inverseViewProjection, invJitteredVP, sizeof(gridInputs.inverseViewProjection));
+    gridInputs.viewProjection = jitteredVP;
+    gridInputs.inverseViewProjection = invJitteredVP;
     gridInputs.width = width;
     gridInputs.height = height;
     const LightGridData lightGrid =
@@ -424,10 +424,8 @@ void DeferredRenderer::addLightingPasses(
         passData.computeShader = settings.shaders.ssaoCS;
         passData.sceneDepth = sceneDepth;
         passData.output = passBuilder.createUAV(ssaoRaw, makeTexture2DUAVDesc());
-        gp::memory::copyMemory(passData.globals.viewProjection, jitteredVP, sizeof(passData.globals.viewProjection));
-        gp::memory::copyMemory(
-            passData.globals.inverseViewProjection, invJitteredVP, sizeof(passData.globals.inverseViewProjection)
-        );
+        rendercore::toGpuColumnMajor(jitteredVP, passData.globals.viewProjection);
+        rendercore::toGpuColumnMajor(invJitteredVP, passData.globals.inverseViewProjection);
         passData.globals.params[0] = static_cast<gp::Float32>(width);
         passData.globals.params[1] = static_cast<gp::Float32>(height);
         passData.globals.params[2] = settings.ssaoRadius;
@@ -753,19 +751,13 @@ void DeferredRenderer::addLightingPasses(
 
             passData.resources = passResources;
             passData.view = shadedView;
-            gp::memory::copyMemory(passData.viewProjection, jitteredVP, sizeof(passData.viewProjection));
-            gp::memory::copyMemory(
-                passData.inverseViewProjection, invJitteredVP, sizeof(passData.inverseViewProjection)
-            );
+            passData.viewProjection = jitteredVP;
+            passData.inverseViewProjection = invJitteredVP;
             if (shadedView != nullptr)
             {
-                gp::memory::copyMemory(
-                    passData.currUnjitteredViewProj, shadedView->viewProjection, sizeof(passData.currUnjitteredViewProj)
-                );
+                passData.currUnjitteredViewProj = shadedView->viewProjection;
             }
-            gp::memory::copyMemory(
-                passData.prevUnjitteredViewProj, prevUnjitteredVP, sizeof(passData.prevUnjitteredViewProj)
-            );
+            passData.prevUnjitteredViewProj = prevUnjitteredVP;
             gp::memory::copyMemory(passData.cascadeViewProj, cascadeVP, sizeof(passData.cascadeViewProj));
             gp::memory::copyMemory(passData.cascadeSplits, cascadeSplits, sizeof(passData.cascadeSplits));
             passData.shadowTexelSize = settings.enableShadows ? (1.0f / static_cast<gp::Float32>(shadowMapSize)) : 0.0f;
@@ -837,17 +829,11 @@ void DeferredRenderer::addLightingPasses(
 
             const ShadedView& activeView = *passData.view;
             VisShadeGlobals globals{};
-            gp::memory::copyMemory(globals.viewProjection, passData.viewProjection, sizeof(globals.viewProjection));
-            gp::memory::copyMemory(
-                globals.inverseViewProjection, passData.inverseViewProjection, sizeof(globals.inverseViewProjection)
-            );
-            gp::memory::copyMemory(
-                globals.currUnjitteredViewProj, passData.currUnjitteredViewProj, sizeof(globals.currUnjitteredViewProj)
-            );
-            gp::memory::copyMemory(
-                globals.prevUnjitteredViewProj, passData.prevUnjitteredViewProj, sizeof(globals.prevUnjitteredViewProj)
-            );
-            gp::memory::copyMemory(globals.cascadeViewProj, passData.cascadeViewProj, sizeof(globals.cascadeViewProj));
+            rendercore::toGpuColumnMajor(passData.viewProjection, globals.viewProjection);
+            rendercore::toGpuColumnMajor(passData.inverseViewProjection, globals.inverseViewProjection);
+            rendercore::toGpuColumnMajor(passData.currUnjitteredViewProj, globals.currUnjitteredViewProj);
+            rendercore::toGpuColumnMajor(passData.prevUnjitteredViewProj, globals.prevUnjitteredViewProj);
+            rendercore::toGpuColumnMajor(passData.cascadeViewProj, globals.cascadeViewProj);
             gp::memory::copyMemory(globals.cascadeSplits, passData.cascadeSplits, sizeof(globals.cascadeSplits));
             globals.shadowParams[0] = passData.shadowTexelSize;
             globals.shadowParams[1] = 0.015f;
@@ -956,9 +942,7 @@ void DeferredRenderer::addLightingPasses(
 
             passData.resources = passResources;
             passData.view = shadedView;
-            gp::memory::copyMemory(
-                passData.inverseViewProjection, invJitteredVP, sizeof(passData.inverseViewProjection)
-            );
+            passData.inverseViewProjection = invJitteredVP;
             gp::memory::copyMemory(passData.cascadeViewProj, cascadeVP, sizeof(passData.cascadeViewProj));
             gp::memory::copyMemory(passData.cascadeSplits, cascadeSplits, sizeof(passData.cascadeSplits));
             passData.shadowTexelSize = settings.enableShadows ? (1.0f / static_cast<gp::Float32>(shadowMapSize)) : 0.0f;
@@ -995,10 +979,8 @@ void DeferredRenderer::addLightingPasses(
 
             const ShadedView& activeView = *passData.view;
             LightingGlobals globals{};
-            gp::memory::copyMemory(
-                globals.inverseViewProjection, passData.inverseViewProjection, sizeof(globals.inverseViewProjection)
-            );
-            gp::memory::copyMemory(globals.cascadeViewProj, passData.cascadeViewProj, sizeof(globals.cascadeViewProj));
+            rendercore::toGpuColumnMajor(passData.inverseViewProjection, globals.inverseViewProjection);
+            rendercore::toGpuColumnMajor(passData.cascadeViewProj, globals.cascadeViewProj);
             gp::memory::copyMemory(globals.cascadeSplits, passData.cascadeSplits, sizeof(globals.cascadeSplits));
             globals.shadowParams[0] = passData.shadowTexelSize;
             globals.shadowParams[1] = 0.015f;
@@ -1109,14 +1091,9 @@ void DeferredRenderer::addLightingPasses(
             }
 
             // Reset progressive accumulation whenever camera view-projection or scene lights change.
-            if (lightsChanged ||
-                gp::memory::compareMemory(
-                    renderer.m_ptLastViewProj, shadedView->viewProjection, sizeof(renderer.m_ptLastViewProj)
-                ) != 0)
+            if (lightsChanged || renderer.m_ptLastViewProj != shadedView->viewProjection)
             {
-                gp::memory::copyMemory(
-                    renderer.m_ptLastViewProj, shadedView->viewProjection, sizeof(renderer.m_ptLastViewProj)
-                );
+                renderer.m_ptLastViewProj = shadedView->viewProjection;
                 renderer.m_ptAccumFrameCount = 0u;
             }
             else
@@ -1246,9 +1223,7 @@ void DeferredRenderer::addLightingPasses(
 
                     passData.resources = viewData.resources;
                     passData.view = shadedView;
-                    gp::memory::copyMemory(
-                        passData.invViewProj, viewData.invJitteredViewProj, sizeof(passData.invViewProj)
-                    );
+                    passData.invViewProj = viewData.invJitteredViewProj;
                     passData.pipeline = renderer.m_pathTraceLivePipeline;
                     passData.computeShader = settings.shaders.pathTraceLiveCS;
                     passData.linearClampSampler = renderer.m_clampLinearSampler.get();
@@ -1324,7 +1299,7 @@ void DeferredRenderer::addLightingPasses(
 
                     const ShadedView& activeView = *passData.view;
                     LivePathTraceGlobals globals{};
-                    gp::memory::copyMemory(globals.invViewProj, passData.invViewProj, sizeof(globals.invViewProj));
+                    rendercore::toGpuColumnMajor(passData.invViewProj, globals.invViewProj);
                     gp::memory::copyMemory(
                         globals.cameraPosition, activeView.cameraPosition, sizeof(activeView.cameraPosition)
                     );

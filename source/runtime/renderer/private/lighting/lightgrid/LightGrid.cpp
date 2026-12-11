@@ -4,6 +4,7 @@
 
 #include "lighting/lightgrid/LightGrid.hpp"
 #include "maths/base/Arithmetic.hpp"
+#include "scene/GpuMatrixPacking.hpp"
 #include <cmath>
 
 namespace gp::renderer
@@ -79,7 +80,7 @@ LightGridParams makeLightGridParams(
     const UInt32 height,
     const Float32 nearPlane,
     const Float32 farPlane,
-    const Float32 (&viewProjection)[16],
+    const math::Matrix4x4F& viewProjection,
     const RasterLightCounts counts
 ) noexcept
 {
@@ -88,10 +89,10 @@ LightGridParams makeLightGridParams(
     const Float32 sliceScale = static_cast<Float32>(kLightGridSliceCount) / std::log2(safeFar / safeNear);
 
     LightGridParams params{};
-    for (UInt32 column = 0u; column < 4u; ++column)
-    {
-        params.depthRow[column] = viewProjection[column * 4u + 3u];
-    }
+    params.depthRow[0] = viewProjection.m30;
+    params.depthRow[1] = viewProjection.m31;
+    params.depthRow[2] = viewProjection.m32;
+    params.depthRow[3] = viewProjection.m33;
     params.gridSize[0] = gp::math::divideAndRoundUp(width, kLightGridTileSize);
     params.gridSize[1] = gp::math::divideAndRoundUp(height, kLightGridTileSize);
     params.gridSize[2] = kLightGridSliceCount;
@@ -109,17 +110,14 @@ LightGridParams makeLightGridParams(
 }
 
 LightGridFrustum makeLightGridFrustum(
-    const Float32 (&inverseViewProjection)[16],
+    const math::Matrix4x4F& inverseViewProjection,
     const Float32 (&cameraPosition)[3],
     const UInt32 width,
     const UInt32 height
 ) noexcept
 {
     LightGridFrustum frustum{};
-    for (UInt32 i = 0u; i < 16u; ++i)
-    {
-        frustum.inverseViewProjection[i] = inverseViewProjection[i];
-    }
+    rendercore::toGpuColumnMajor(inverseViewProjection, frustum.inverseViewProjection);
     for (UInt32 axis = 0u; axis < 3u; ++axis)
     {
         frustum.cameraPosition[axis] = cameraPosition[axis];
