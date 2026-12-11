@@ -7,6 +7,7 @@
 #include "ClusterPageCooker.hpp"
 #include "containers/maps/Map.hpp"
 #include "format/AssetBlobValidation.hpp"
+#include "geometry/ClusterPageValidation.hpp"
 #include "geometry/VertexPacking.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "memory/Memory.hpp"
@@ -366,6 +367,68 @@ TEST(ClusterPagesTest, SerializesAndRoundTripsThroughGpmsClusterPagesChunk)
         ASSERT_EQ(dir.byteSize, pages.pages[p].bytes.size());
         EXPECT_EQ(gp::memory::compareMemory(rangedPtr, pages.pages[p].bytes.data(), dir.byteSize), 0);
     }
+}
+
+TEST(ClusterPagesTest, CookedChunkPassesTheRuntimeTrustBoundaryAndCorruptionIsRejected)
+{
+    gp::Vector<rendercore::VertexPosition> positions;
+    gp::Vector<UInt32> indices;
+    makeWeldedIcosphere(3u, positions, indices);
+
+    ClusterDagData dag{};
+    ASSERT_TRUE(buildClusterDag(
+        gp::ConstVectorView<rendercore::VertexPosition>(positions.data(), positions.size()),
+        gp::ConstVectorView<UInt32>(indices.data(), indices.size()),
+        gp::ConstVectorView<UInt32>{},
+        ClusterDagCookSettings{},
+        dag
+    ));
+    ClusterPageCookSettings pageSettings{};
+    pageSettings.maxPageBytes = 4u * 1024u;
+    ClusterPagesData pages{};
+    ASSERT_TRUE(buildClusterPages(
+        dag, gp::ConstVectorView<rendercore::VertexPosition>(positions.data(), positions.size()), pageSettings, pages
+    ));
+    AssetBlobWriter writer(asset::AssetType::Mesh, 1202u, 0x1202u, 1u);
+    ASSERT_TRUE(writeClusterPagesChunk(pages, writer));
+    const gp::Vector<UInt8> blobBytes = writer.finish();
+    asset::AssetBlobView view{};
+    ASSERT_EQ(asset::validateAssetBlob(blobBytes, asset::AssetType::Mesh, view), asset::AssetBlobError::None);
+    const gp::ConstVectorView<UInt8> chunkView = view.getRawChunkBytes(asset::ChunkType::ClusterPages);
+    ClusterPagesData decoded{};
+    ASSERT_TRUE(deserializeClusterPages(chunkView, decoded));
+    const gp::ConstVectorView<rendercore::ClusterPageDirectoryEntry> directory(
+        decoded.directory.data(), decoded.directory.size()
+    );
+    const gp::ConstVectorView<rendercore::ClusterPageFixupEntry> fixups(decoded.fixups.data(), decoded.fixups.size());
+
+    // What the cooker writes is what the runtime accepts: tables and every page payload.
+    EXPECT_TRUE(rendercore::isValidClusterPageTables(decoded.header, directory, fixups, chunkView.size()));
+    for (UInt32 p = 0u; p < decoded.header.pageCount; ++p)
+    {
+        const rendercore::ClusterPageDirectoryEntry& dir = decoded.directory[p];
+        EXPECT_TRUE(
+            rendercore::isValidClusterPage(
+                dir, chunkView.slice(static_cast<USize>(decoded.header.pagesByteOffset) + dir.byteOffset, dir.byteSize)
+            )
+        ) << "page "
+          << p;
+    }
+
+    // A truncated chunk cuts the last page short.
+    EXPECT_FALSE(rendercore::isValidClusterPageTables(decoded.header, directory, fixups, chunkView.size() - 1u));
+
+    // A local triangle index past its cluster's vertices makes the page invalid.
+    const UInt32 lastPage = decoded.header.pageCount - 1u;
+    gp::Vector<UInt8> corruptPage = pages.pages[lastPage].bytes;
+    rendercore::ClusterPageHeader pageHeader{};
+    gp::memory::copyMemory(&pageHeader, corruptPage.data(), sizeof(pageHeader));
+    corruptPage[pageHeader.triangleStreamOffset] = 0xFFu;
+    EXPECT_FALSE(
+        rendercore::isValidClusterPage(
+            decoded.directory[lastPage], gp::ConstVectorView<UInt8>(corruptPage.data(), corruptPage.size())
+        )
+    );
 }
 
 TEST(ClusterPagesTest, DependencyListsHoldEveryParentPageAndEverySiblingPartPage)
