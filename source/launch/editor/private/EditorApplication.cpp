@@ -32,6 +32,7 @@
 #include "scene/components/TransformComponents.hpp"
 #include "scene/CookedScene.hpp"
 #include "scene/EntityPicker.hpp"
+#include "scene/GpuMatrixPacking.hpp"
 #include "vfs/VirtualFileSystem.hpp"
 #include "window/IWindow.hpp"
 #include "world/World.hpp"
@@ -381,19 +382,7 @@ void EditorApplication::buildSceneView(const gp::Float32 deltaSeconds) noexcept
     const engine::RenderInstanceLink* const selectedInstance =
         world.get<engine::RenderInstanceLink>(m_ui.getSelectedEntity());
     view.selectedInstance = (selectedInstance != nullptr) ? selectedInstance->handle : renderer::RenderInstanceHandle{};
-    // Both matrices are column-major: column c of the product is `clipFromView * column c of viewFromWorld`.
-    for (gp::UInt32 column = 0u; column < 4u; ++column)
-    {
-        for (gp::UInt32 row = 0u; row < 4u; ++row)
-        {
-            gp::Float32 sum = 0.0f;
-            for (gp::UInt32 k = 0u; k < 4u; ++k)
-            {
-                sum += view.clipFromView[k * 4u + row] * view.viewFromWorld[column * 4u + k];
-            }
-            m_viewProjection[column * 4u + row] = sum;
-        }
-    }
+    rendercore::toGpuColumnMajor(view.clipFromView * view.viewFromWorld, m_viewProjection);
 }
 
 void EditorApplication::onBuildRDG(
