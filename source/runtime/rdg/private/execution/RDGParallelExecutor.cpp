@@ -12,10 +12,12 @@
 #include "diagnostics/Breadcrumbs.hpp"
 #include "execution/RDGWorkerCommandPool.hpp"
 #include "profiling/Profiler.hpp"
+#include "resources/RDGResourceResolver.hpp"
 #include "sync/Transition.hpp"
 #include "threading/jobs/JobSystem.hpp"
 #include "threading/roles/ScopedThreadRole.hpp"
 #include "threading/roles/ThreadRoleEnums.hpp"
+#include "validation/RDGDebugModes.hpp"
 
 namespace gp::rdg
 {
@@ -143,7 +145,6 @@ void recordPassRange(
     const gp::UInt32 endOrder
 ) noexcept
 {
-    const RDGPassExecutionContext execContext{ .cmdList = cmdList, .resources = resolver, .jobContext = jobContext };
     const RDGSplitTransition* const splits = graph.splitTransitions;
     rhi::sync::RenderQuery* const* const timestamps = graph.passTimestampQueries;
     gp::UInt32 nextSplitEnd = findFirstSplitEnd(graph, beginOrder);
@@ -161,6 +162,10 @@ void recordPassRange(
         }
 
         RDGPassNode& pass = passes[graph.passOrder[orderIndex]];
+        const RDGResourceResolver passResolver = resolver.forPass(pass);
+        const RDGPassExecutionContext execContext{ .cmdList = cmdList,
+                                                   .resources = passResolver,
+                                                   .jobContext = jobContext };
         {
             const rhi::command::CommandListScopedPipeline passScope(cmdList, pass.pipeline);
             recordTransition(cmdList, pass.prologueTransition);
@@ -255,7 +260,7 @@ bool recordPassesInParallel(
     gp::memory::IAllocator& arena
 ) noexcept
 {
-    if (jobSystem == nullptr || g_cvarRDGParallelExecute.getValueOnAnyThread() == 0)
+    if (jobSystem == nullptr || g_cvarRDGParallelExecute.getValueOnAnyThread() == 0 || isSerializedExecutionEnabled())
     {
         return false;
     }

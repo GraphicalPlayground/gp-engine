@@ -12,6 +12,8 @@
 #include "resources/RDGResourceResolver.hpp"
 #include "sync/Transition.hpp"   // IWYU pragma: keep
 #include "threading/jobs/JobSystem.hpp"
+#include "validation/RDGDebugModes.hpp"
+#include "validation/RDGValidation.hpp"
 
 namespace gp::rdg
 {
@@ -19,32 +21,49 @@ namespace gp::rdg
 rhi::resource::Texture* RDGResourceResolver::getTexture(const RDGTextureHandle texture) const noexcept
 {
     const RDGTextureNode* const node = m_builder->getTextureNode(texture);
-    return (node != nullptr) ? node->physicalTexture : nullptr;
+    return (node != nullptr && isAccessAllowed(RDGResourceKind::Texture, texture.getIndex())) ? node->physicalTexture
+                                                                                              : nullptr;
 }
 
 rhi::resource::Buffer* RDGResourceResolver::getBuffer(const RDGBufferHandle buffer) const noexcept
 {
     const RDGBufferNode* const node = m_builder->getBufferNode(buffer);
-    return (node != nullptr) ? node->physicalBuffer : nullptr;
+    return (node != nullptr && isAccessAllowed(RDGResourceKind::Buffer, buffer.getIndex())) ? node->physicalBuffer
+                                                                                            : nullptr;
 }
 
 rhi::resource::RayTracingAccelerationStructure*
     RDGResourceResolver::getAccelStruct(const RDGAccelStructHandle accelStruct) const noexcept
 {
     const RDGAccelStructNode* const node = m_builder->getAccelStructNode(accelStruct);
-    return (node != nullptr) ? node->physicalAccelStruct : nullptr;
+    return (node != nullptr && isAccessAllowed(RDGResourceKind::AccelStruct, accelStruct.getIndex()))
+               ? node->physicalAccelStruct
+               : nullptr;
 }
 
 rhi::view::ShaderResourceView* RDGResourceResolver::getSRV(const RDGSRVHandle srv) const noexcept
 {
     const RDGViewNode* const node = m_builder->getViewNode(srv);
-    return (node != nullptr) ? node->physicalSRV : nullptr;
+    return (node != nullptr && isAccessAllowed(node->parentKind, node->parentIndex)) ? node->physicalSRV : nullptr;
 }
 
 rhi::view::UnorderedAccessView* RDGResourceResolver::getUAV(const RDGUAVHandle uav) const noexcept
 {
     const RDGViewNode* const node = m_builder->getViewNode(uav);
-    return (node != nullptr) ? node->physicalUAV : nullptr;
+    return (node != nullptr && isAccessAllowed(node->parentKind, node->parentIndex)) ? node->physicalUAV : nullptr;
+}
+
+bool RDGResourceResolver::isAccessAllowed(
+    const RDGResourceKind resourceKind, const gp::UInt32 resourceIndex
+) const noexcept
+{
+#if GP_ENABLE_RDG_VALIDATION
+    return m_pass == nullptr || checkResourceDeclaredByPass(*m_builder, *m_pass, resourceKind, resourceIndex);
+#else
+    static_cast<void>(resourceKind);
+    static_cast<void>(resourceIndex);
+    return true;
+#endif
 }
 
 bool RDGBuilder::execute(rhi::command::CommandListImmediate& cmdList, gp::thread::JobSystem* const jobSystem) noexcept
@@ -71,10 +90,20 @@ bool RDGBuilder::execute(rhi::command::CommandListImmediate& cmdList, gp::thread
     }
     if (!recordedInParallel)
     {
+        // FlushGPU records one pass at a time and waits for the GPU after each, so a fault stops at its pass.
         const gp::thread::JobContext jobContext{};
-        recordPassRange(
-            cmdList, m_passes.data, m_compiledGraph, resolver, jobContext, 0u, m_compiledGraph.livePassCount
-        );
+        const gp::UInt32 liveCount = m_compiledGraph.livePassCount;
+        const bool isFlushingEachPass = isDebugFlushGpuEnabled();
+        const gp::UInt32 step = isFlushingEachPass ? 1u : liveCount;
+        for (gp::UInt32 order = 0u; order < liveCount; order += step)
+        {
+            const gp::UInt32 endOrder = (liveCount - order > step) ? order + step : liveCount;
+            recordPassRange(cmdList, m_passes.data, m_compiledGraph, resolver, jobContext, order, endOrder);
+            if (isFlushingEachPass)
+            {
+                cmdList.blockUntilGPUIdle();
+            }
+        }
     }
     endSplitsBeforeEpilogue(cmdList, m_compiledGraph);
     releaseRecordedSplits(m_compiledGraph);

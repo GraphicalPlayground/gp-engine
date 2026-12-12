@@ -49,7 +49,8 @@ struct RDGRecordingBatch
 
 /// @brief Records the live passes `[beginOrder, endOrder)` into `cmdList`, with their split barrier halves.
 /// @details For each pass: end the splits due before it, record its prologue, open/close its render pass (honoring
-///          merges), run its execute callback, begin the splits due after it, destroy its payload. Touches only state
+///          merges), run its execute callback through a resolver gated to that pass (`RDGResourceResolver::forPass`),
+///          begin the splits due after it, destroy its payload. Touches only state
 ///          owned by the passes and splits of the range, so disjoint ranges may record concurrently.
 /// @note Split transition pointers are left set; `releaseRecordedSplits()` clears them once every range is recorded.
 GP_RDG_API void recordPassRange(
@@ -72,8 +73,10 @@ GP_RDG_API void endSplitsBeforeEpilogue(rhi::command::CommandList& cmdList, cons
 GP_RDG_API void releaseRecordedSplits(RDGCompiledGraph& graph) noexcept;
 
 /// @brief Records every live pass on `jobSystem` workers into pooled deferred lists and submits them in order.
-/// @details Requires `r.RDG.ParallelExecute`, a job system, and at least two batches; otherwise records nothing
-///          and returns false so the caller records serially. Each batch runs as one `parallelFor` item under
+/// @details Requires `r.RDG.ParallelExecute`, a job system, no serialized debug mode
+/// (`isSerializedExecutionEnabled()`),
+///          and at least two batches; otherwise records nothing and returns false so the caller records serially.
+///          Each batch runs as one `parallelFor` item under
 ///          `ThreadRole::ParallelRender`; `parallelFor` returns once every batch is recorded (the calling thread helps
 ///          as worker slot 0). The lists are then submitted through `cmdList` in batch order, so the GPU sees
 ///          exactly the serial command stream.
