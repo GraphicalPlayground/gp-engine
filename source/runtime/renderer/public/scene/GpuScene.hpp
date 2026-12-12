@@ -217,12 +217,12 @@ public:
 
     /// @brief Copies the packed `ClusterDagInstanceRecord` list into `outRecords` and clears the dirty flag.
     /// @param[out] outRecords Receives `getDagInstanceCount()` records.
-    void writeDagInstances(ClusterDagInstanceRecord* outRecords) noexcept;
+    void writeDagInstances(rendercore::ClusterDagInstanceRecord* outRecords) noexcept;
 
     /// @brief Returns the CPU mirror of one Cluster DAG instance record.
     /// @param[in] index Record index, below `getDagInstanceCount()`.
     /// @return Packed `ClusterDagInstanceRecord`.
-    [[nodiscard]] const ClusterDagInstanceRecord& getDagInstance(const UInt32 index) const noexcept;
+    [[nodiscard]] const rendercore::ClusterDagInstanceRecord& getDagInstance(const UInt32 index) const noexcept;
 
     /// @brief Returns the persistent GPU buffer storing `StructuredBuffer<ClusterDagInstanceRecord>`.
     /// @return The buffer, or null before `initialize`.
@@ -326,8 +326,8 @@ private:
     gp::Vector<GpuSceneInstance> m_instances{};
     gp::Vector<InstanceDrawRange> m_instanceDrawRanges{};
     gp::Vector<UInt32> m_activeLods{};
-    gp::Vector<ClusterDagInstanceRecord> m_dagInstances{};
-    gp::Vector<ClusterDagInstanceRecord> m_dagInstancesScratch{};
+    gp::Vector<rendercore::ClusterDagInstanceRecord> m_dagInstances{};
+    gp::Vector<rendercore::ClusterDagInstanceRecord> m_dagInstancesScratch{};
     GpuSceneLodStats m_lodStats{};
     gp::Vector<RenderSceneRange> m_dirtyRangesScratch{};
     gp::BitArray<> m_dirtyInstances{};

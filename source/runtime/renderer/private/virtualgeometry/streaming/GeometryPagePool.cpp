@@ -24,7 +24,8 @@ GeometryPagePool::GeometryPagePool(const PagePoolDesc& desc) noexcept
     }
 
     const UInt64 pageBufferBytes = static_cast<UInt64>(desc.maxPhysicalPages) * desc.pageSlotBytes;
-    const UInt64 residencyBufferBytes = static_cast<UInt64>(desc.maxVirtualPages) * sizeof(PageResidencyEntry);
+    const UInt64 residencyBufferBytes =
+        static_cast<UInt64>(desc.maxVirtualPages) * sizeof(rendercore::PageResidencyEntry);
     if (pageBufferBytes > gp::NumericLimits<UInt32>::max() || residencyBufferBytes > gp::NumericLimits<UInt32>::max())
     {
         return;
@@ -48,7 +49,7 @@ GeometryPagePool::GeometryPagePool(const PagePoolDesc& desc) noexcept
         rhi::resource::BufferCreateDesc::createStructured(
             "GeometryPagePool.ResidencyTable",
             static_cast<UInt32>(residencyBufferBytes),
-            static_cast<UInt32>(sizeof(PageResidencyEntry))
+            static_cast<UInt32>(sizeof(rendercore::PageResidencyEntry))
         )
             .addUsage(commonFlags)
             .setInitialState(rhi::sync::ResourceAccess::SRVCompute | rhi::sync::ResourceAccess::SRVGraphicsNonPixel)
@@ -110,7 +111,7 @@ bool GeometryPagePool::registerMeshPages(const UInt32 pageCount, VirtualPageRang
     for (UInt32 i = 0u; i < pageCount; ++i)
     {
         const UInt32 vpId = alloc.offset + i;
-        m_residencyCpu[vpId] = PageResidencyEntry{};
+        m_residencyCpu[vpId] = rendercore::PageResidencyEntry{};
         markResidencyDirty(vpId);
     }
     return true;
@@ -148,7 +149,7 @@ bool GeometryPagePool::allocatePage(
     PageEvictionRecord* const outEvicted
 ) noexcept
 {
-    outPhysicalSlot = kInvalidPhysicalPageSlot;
+    outPhysicalSlot = rendercore::kInvalidPhysicalPageSlot;
     if (outEvicted != nullptr)
     {
         *outEvicted = PageEvictionRecord{};
@@ -159,9 +160,9 @@ bool GeometryPagePool::allocatePage(
     }
 
     // Already resident or pending upload: promote in LRU and update pin state if requested.
-    PageResidencyEntry& existing = m_residencyCpu[virtualPageId];
-    if (((existing.flags & (PageResidencyFlags::Resident | PageResidencyFlags::PendingUpload)) !=
-         PageResidencyFlags::None) &&
+    rendercore::PageResidencyEntry& existing = m_residencyCpu[virtualPageId];
+    if (((existing.flags & (rendercore::PageResidencyFlags::Resident |
+                            rendercore::PageResidencyFlags::PendingUpload)) != rendercore::PageResidencyFlags::None) &&
         existing.physicalSlot < m_maxPhysicalPages)
     {
         const UInt32 slotIdx = existing.physicalSlot;
@@ -172,7 +173,7 @@ bool GeometryPagePool::allocatePage(
             lruRemove(slotIdx);
             slot.pinned = true;
             ++m_pinnedPhysicalPages;
-            existing.flags |= PageResidencyFlags::Pinned;
+            existing.flags |= rendercore::PageResidencyFlags::Pinned;
             markResidencyDirty(virtualPageId);
         }
         else
@@ -184,7 +185,7 @@ bool GeometryPagePool::allocatePage(
     }
 
     // Acquire a physical slot from the free list, or evict the LRU non-pinned tail under VRAM pressure.
-    UInt32 slotIdx = kInvalidPhysicalPageSlot;
+    UInt32 slotIdx = rendercore::kInvalidPhysicalPageSlot;
     if (!m_freeSlots.isEmpty())
     {
         slotIdx = m_freeSlots[m_freeSlots.size() - 1u];
@@ -193,7 +194,7 @@ bool GeometryPagePool::allocatePage(
     }
     else
     {
-        if (m_lruTail == kInvalidPhysicalPageSlot)
+        if (m_lruTail == rendercore::kInvalidPhysicalPageSlot)
         {
             // Every physical slot is pinned (root pages exhausted VRAM budget).
             return false;
@@ -217,7 +218,7 @@ bool GeometryPagePool::allocatePage(
         }
         if (victimVpId < m_maxVirtualPages)
         {
-            m_residencyCpu[victimVpId] = PageResidencyEntry{};
+            m_residencyCpu[victimVpId] = rendercore::PageResidencyEntry{};
             markResidencyDirty(victimVpId);
         }
         ++m_evictionCount;
@@ -227,8 +228,8 @@ bool GeometryPagePool::allocatePage(
     slot.virtualPageId = virtualPageId;
     slot.key = key;
     slot.lastUsedFrame = frameIndex;
-    slot.lruPrev = kInvalidPhysicalPageSlot;
-    slot.lruNext = kInvalidPhysicalPageSlot;
+    slot.lruPrev = rendercore::kInvalidPhysicalPageSlot;
+    slot.lruNext = rendercore::kInvalidPhysicalPageSlot;
     slot.residentDependentCount = 0u;
     slot.inUse = true;
     slot.pinned = pinned;
@@ -242,11 +243,12 @@ bool GeometryPagePool::allocatePage(
         lruPushFront(slotIdx);
     }
 
-    PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
+    rendercore::PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
     entry.physicalSlot = slotIdx;
     entry.byteOffset = slotIdx * m_pageSlotBytes;
     entry.byteSize = 0u;
-    entry.flags = PageResidencyFlags::Resident | (pinned ? PageResidencyFlags::Pinned : PageResidencyFlags::None);
+    entry.flags = rendercore::PageResidencyFlags::Resident |
+                  (pinned ? rendercore::PageResidencyFlags::Pinned : rendercore::PageResidencyFlags::None);
     markResidencyDirty(virtualPageId);
 
     outPhysicalSlot = slotIdx;
@@ -259,8 +261,8 @@ void GeometryPagePool::touchPage(const UInt32 virtualPageId, const UInt64 frameI
     {
         return;
     }
-    const PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
-    if ((entry.flags & PageResidencyFlags::Resident) == PageResidencyFlags::None ||
+    const rendercore::PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
+    if ((entry.flags & rendercore::PageResidencyFlags::Resident) == rendercore::PageResidencyFlags::None ||
         entry.physicalSlot >= m_maxPhysicalPages)
     {
         return;
@@ -275,14 +277,15 @@ void GeometryPagePool::markPagePendingUpload(const UInt32 virtualPageId) noexcep
     {
         return;
     }
-    PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
+    rendercore::PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
     if (entry.physicalSlot >= m_maxPhysicalPages)
     {
         return;
     }
     // Exclude in-flight DMA upload slots from LRU eviction until `markPageUploadComplete` retires them.
     lruRemove(entry.physicalSlot);
-    entry.flags = (entry.flags & ~PageResidencyFlags::Resident) | PageResidencyFlags::PendingUpload;
+    entry.flags =
+        (entry.flags & ~rendercore::PageResidencyFlags::Resident) | rendercore::PageResidencyFlags::PendingUpload;
     markResidencyDirty(virtualPageId);
 }
 
@@ -292,13 +295,14 @@ void GeometryPagePool::markPageUploadComplete(const UInt32 virtualPageId, const 
     {
         return;
     }
-    PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
+    rendercore::PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
     if (entry.physicalSlot >= m_maxPhysicalPages)
     {
         return;
     }
     entry.byteSize = byteSize;
-    entry.flags = (entry.flags & ~PageResidencyFlags::PendingUpload) | PageResidencyFlags::Resident;
+    entry.flags =
+        (entry.flags & ~rendercore::PageResidencyFlags::PendingUpload) | rendercore::PageResidencyFlags::Resident;
     lruRelink(entry.physicalSlot);
     markResidencyDirty(virtualPageId);
 }
@@ -349,9 +353,9 @@ void GeometryPagePool::freePage(const UInt32 virtualPageId) noexcept
     {
         return;
     }
-    PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
-    if (((entry.flags & (PageResidencyFlags::Resident | PageResidencyFlags::PendingUpload)) ==
-         PageResidencyFlags::None) ||
+    rendercore::PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
+    if (((entry.flags & (rendercore::PageResidencyFlags::Resident | rendercore::PageResidencyFlags::PendingUpload)) ==
+         rendercore::PageResidencyFlags::None) ||
         entry.physicalSlot >= m_maxPhysicalPages)
     {
         return;
@@ -378,7 +382,7 @@ void GeometryPagePool::freePage(const UInt32 virtualPageId) noexcept
         --m_usedPhysicalPages;
     }
 
-    entry = PageResidencyEntry{};
+    entry = rendercore::PageResidencyEntry{};
     markResidencyDirty(virtualPageId);
 }
 
@@ -431,8 +435,8 @@ bool GeometryPagePool::syncResidencyTableToGpu() noexcept
 
     const UInt32 first = m_dirtyMinVirtualPage;
     const UInt32 count = (m_dirtyMaxVirtualPage - first) + 1u;
-    const UInt32 byteOffset = first * static_cast<UInt32>(sizeof(PageResidencyEntry));
-    const UInt32 byteSize = count * static_cast<UInt32>(sizeof(PageResidencyEntry));
+    const UInt32 byteOffset = first * static_cast<UInt32>(sizeof(rendercore::PageResidencyEntry));
+    const UInt32 byteSize = count * static_cast<UInt32>(sizeof(rendercore::PageResidencyEntry));
 
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
     void* const mapped =
@@ -444,7 +448,7 @@ bool GeometryPagePool::syncResidencyTableToGpu() noexcept
     gp::memory::copyMemory(mapped, m_residencyCpu.data() + first, byteSize);
     cmdList.unlockBuffer(m_residencyBuffer.get());
 
-    m_dirtyMinVirtualPage = kInvalidVirtualPageId;
+    m_dirtyMinVirtualPage = rendercore::kInvalidVirtualPageId;
     m_dirtyMaxVirtualPage = 0u;
     return true;
 }
@@ -469,9 +473,9 @@ UInt64 GeometryPagePool::getResidencyBufferDeviceAddress() const noexcept
     return m_residencyBuffer.isValid() ? m_residencyBuffer->getDeviceAddress() : 0u;
 }
 
-PageResidencyEntry GeometryPagePool::getResidencyEntry(const UInt32 virtualPageId) const noexcept
+rendercore::PageResidencyEntry GeometryPagePool::getResidencyEntry(const UInt32 virtualPageId) const noexcept
 {
-    return (virtualPageId < m_residencyCpu.size()) ? m_residencyCpu[virtualPageId] : PageResidencyEntry{};
+    return (virtualPageId < m_residencyCpu.size()) ? m_residencyCpu[virtualPageId] : rendercore::PageResidencyEntry{};
 }
 
 bool GeometryPagePool::isPageResident(const UInt32 virtualPageId) const noexcept
@@ -480,14 +484,14 @@ bool GeometryPagePool::isPageResident(const UInt32 virtualPageId) const noexcept
     {
         return false;
     }
-    const PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
-    return ((entry.flags & PageResidencyFlags::Resident) != PageResidencyFlags::None) &&
+    const rendercore::PageResidencyEntry& entry = m_residencyCpu[virtualPageId];
+    return ((entry.flags & rendercore::PageResidencyFlags::Resident) != rendercore::PageResidencyFlags::None) &&
            (entry.physicalSlot < m_maxPhysicalPages);
 }
 
 bool GeometryPagePool::isResidencyDirty() const noexcept
 {
-    return m_dirtyMinVirtualPage != kInvalidVirtualPageId;
+    return m_dirtyMinVirtualPage != rendercore::kInvalidVirtualPageId;
 }
 
 PagePoolStats GeometryPagePool::getStats() const noexcept
@@ -514,7 +518,8 @@ void GeometryPagePool::lruRelink(const UInt32 slotIdx) noexcept
     {
         return;
     }
-    if ((m_residencyCpu[slot.virtualPageId].flags & PageResidencyFlags::PendingUpload) != PageResidencyFlags::None)
+    if ((m_residencyCpu[slot.virtualPageId].flags & rendercore::PageResidencyFlags::PendingUpload) !=
+        rendercore::PageResidencyFlags::None)
     {
         return;
     }
@@ -524,9 +529,9 @@ void GeometryPagePool::lruRelink(const UInt32 slotIdx) noexcept
 void GeometryPagePool::lruPushFront(const UInt32 slotIdx) noexcept
 {
     PhysicalSlot& node = m_slots[slotIdx];
-    node.lruPrev = kInvalidPhysicalPageSlot;
+    node.lruPrev = rendercore::kInvalidPhysicalPageSlot;
     node.lruNext = m_lruHead;
-    if (m_lruHead != kInvalidPhysicalPageSlot)
+    if (m_lruHead != rendercore::kInvalidPhysicalPageSlot)
     {
         m_slots[m_lruHead].lruPrev = slotIdx;
     }
@@ -543,7 +548,7 @@ void GeometryPagePool::lruRemove(const UInt32 slotIdx) noexcept
     const UInt32 prev = node.lruPrev;
     const UInt32 next = node.lruNext;
 
-    if (prev != kInvalidPhysicalPageSlot)
+    if (prev != rendercore::kInvalidPhysicalPageSlot)
     {
         m_slots[prev].lruNext = next;
     }
@@ -552,7 +557,7 @@ void GeometryPagePool::lruRemove(const UInt32 slotIdx) noexcept
         m_lruHead = next;
     }
 
-    if (next != kInvalidPhysicalPageSlot)
+    if (next != rendercore::kInvalidPhysicalPageSlot)
     {
         m_slots[next].lruPrev = prev;
     }
@@ -561,13 +566,13 @@ void GeometryPagePool::lruRemove(const UInt32 slotIdx) noexcept
         m_lruTail = prev;
     }
 
-    node.lruPrev = kInvalidPhysicalPageSlot;
-    node.lruNext = kInvalidPhysicalPageSlot;
+    node.lruPrev = rendercore::kInvalidPhysicalPageSlot;
+    node.lruNext = rendercore::kInvalidPhysicalPageSlot;
 }
 
 void GeometryPagePool::markResidencyDirty(const UInt32 virtualPageId) noexcept
 {
-    if (m_dirtyMinVirtualPage == kInvalidVirtualPageId)
+    if (m_dirtyMinVirtualPage == rendercore::kInvalidVirtualPageId)
     {
         m_dirtyMinVirtualPage = virtualPageId;
         m_dirtyMaxVirtualPage = virtualPageId;

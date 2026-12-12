@@ -93,7 +93,7 @@ private:
     /// @brief Dependency tables and group state of one registered mesh (local page and group indices).
     struct MeshDependencies
     {
-        UInt32 baseVirtualPageId{ kInvalidVirtualPageId };
+        UInt32 baseVirtualPageId{ rendercore::kInvalidVirtualPageId };
         UInt32 pageCount{ 0u };
         gp::Vector<rendercore::ClusterPageDependencyRange> ranges{};   ///< Empty when the mesh has no dependencies.
         gp::Vector<UInt32> dependencyVirtualPages{};   ///< `PageDependencyDesc::pages` rebased to virtual IDs.

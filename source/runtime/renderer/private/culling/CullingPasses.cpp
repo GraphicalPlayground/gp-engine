@@ -421,8 +421,8 @@ void DeferredRenderer::addCullingPasses(
         "VisibleClusters",
         gp::rhi::resource::BufferCreateDesc::create(
             "VisibleClusters",
-            maxVisibleClusters * static_cast<gp::UInt32>(sizeof(VisibleCluster)),
-            static_cast<gp::UInt32>(sizeof(VisibleCluster)),
+            maxVisibleClusters * static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)),
+            static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)),
             kStructuredRW
         )
     );
@@ -789,11 +789,12 @@ void DeferredRenderer::addCullingPasses(
                 gp::rhi::resource::Buffer* const dagBuffer = ctx.resources.getBuffer(passData.dagInstances);
                 if (dagBuffer != nullptr)
                 {
-                    ClusterDagInstanceRecord* const dagRecords =
-                        static_cast<ClusterDagInstanceRecord*>(ctx.cmdList.lockBuffer(
+                    rendercore::ClusterDagInstanceRecord* const dagRecords =
+                        static_cast<rendercore::ClusterDagInstanceRecord*>(ctx.cmdList.lockBuffer(
                             dagBuffer,
                             0u,
-                            passData.dagInstanceCount * static_cast<gp::UInt32>(sizeof(ClusterDagInstanceRecord)),
+                            passData.dagInstanceCount *
+                                static_cast<gp::UInt32>(sizeof(rendercore::ClusterDagInstanceRecord)),
                             gp::rhi::resource::ResourceLockMode::WriteOnly
                         ));
                     if (dagRecords != nullptr)
@@ -1128,8 +1129,8 @@ void DeferredRenderer::addCullingPasses(
                 "PageResidencyFallback",
                 gp::rhi::resource::BufferCreateDesc::createStructured(
                     "PageResidencyFallback",
-                    static_cast<gp::UInt32>(sizeof(PageResidencyEntry)),
-                    static_cast<gp::UInt32>(sizeof(PageResidencyEntry))
+                    static_cast<gp::UInt32>(sizeof(rendercore::PageResidencyEntry)),
+                    static_cast<gp::UInt32>(sizeof(rendercore::PageResidencyEntry))
                 )
                     .addUsage(gp::rhi::resource::BufferUsageFlags::ShaderResource)
             );
@@ -1350,7 +1351,7 @@ void DeferredRenderer::addCullingPasses(
         );
         passData.visibleClusters = passBuilder.createUAV(
             culling.visibleClusters,
-            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), maxVisibleClusters)
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), maxVisibleClusters)
         );
         passData.clusterIndirectArgs = passBuilder.createUAV(
             culling.clusterIndirectArgs, makeStructuredBufferUAVDesc(kClusterIndirectStride, maxVisibleClusters)
@@ -1984,7 +1985,9 @@ void DeferredRenderer::addClusterCullPass2(
         );
         passData.visibleClusters = passBuilder.createUAV(
             culling.visibleClusters,
-            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
+            makeStructuredBufferUAVDesc(
+                static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+            )
         );
         passData.clusterIndirectArgs = passBuilder.createUAV(
             culling.clusterIndirectArgs, makeStructuredBufferUAVDesc(kClusterIndirectStride, culling.maxVisibleClusters)
@@ -2157,8 +2160,8 @@ void DeferredRenderer::addClusterDagShadowViewPass(
         "ShadowDagVisibleClusters",
         gp::rhi::resource::BufferCreateDesc::create(
             "ShadowDagVisibleClusters",
-            maxClusters * static_cast<gp::UInt32>(sizeof(VisibleCluster)),
-            static_cast<gp::UInt32>(sizeof(VisibleCluster)),
+            maxClusters * static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)),
+            static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)),
             kStructuredRW
         )
     );

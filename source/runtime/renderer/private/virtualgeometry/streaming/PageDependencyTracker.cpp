@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "virtualgeometry/streaming/PageDependencyTracker.hpp"
-#include "containers/arrays/Vector.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "maths/base/Arithmetic.hpp"
 
 namespace gp::renderer
@@ -11,7 +11,7 @@ namespace gp::renderer
 
 PageDependencyTracker::PageDependencyTracker(const UInt32 maxVirtualPages) noexcept
 {
-    m_pageMeshBase.resize(maxVirtualPages, kInvalidVirtualPageId);
+    m_pageMeshBase.resize(maxVirtualPages, rendercore::kInvalidVirtualPageId);
 }
 
 bool PageDependencyTracker::registerMesh(const VirtualPageRange& range, const PageDependencyDesc& desc) noexcept
@@ -110,7 +110,7 @@ void PageDependencyTracker::unregisterMesh(const VirtualPageRange& range) noexce
     }
     for (UInt32 p = 0u; p < range.pageCount; ++p)
     {
-        m_pageMeshBase[range.baseVirtualPageId + p] = kInvalidVirtualPageId;
+        m_pageMeshBase[range.baseVirtualPageId + p] = rendercore::kInvalidVirtualPageId;
     }
 }
 
@@ -197,7 +197,7 @@ const PageDependencyTracker::MeshDependencies*
     PageDependencyTracker::findMesh(const UInt32 virtualPageId, UInt32& outLocalPage) const noexcept
 {
     outLocalPage = 0u;
-    if (virtualPageId >= m_pageMeshBase.size() || m_pageMeshBase[virtualPageId] == kInvalidVirtualPageId)
+    if (virtualPageId >= m_pageMeshBase.size() || m_pageMeshBase[virtualPageId] == rendercore::kInvalidVirtualPageId)
     {
         return nullptr;
     }

@@ -9,35 +9,21 @@
 #include "core/ResourceForward.hpp"          // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "geometry/ClusterPage.hpp"
+#include "geometry/ClusterPageResidency.hpp"   // IWYU pragma: export
 #include "memory/allocators/OffsetAllocator.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "memory/pointers/UniquePtr.hpp"
 #include "Renderer.hpp"
 #include "resources/Buffer.hpp"   // `BufferRef` needs the complete type.
-#include "templates/Enums.hpp"
-#include <cstddef>
+#include "templates/Enums.hpp"    // IWYU pragma: keep
+#include <cstddef>                // IWYU pragma: keep
 #include <type_traits>
 
 namespace gp::renderer
 {
 
-/// @brief Sentinel physical slot index indicating a virtual page is not resident in the GPU page pool.
-inline constexpr UInt32 kInvalidPhysicalPageSlot = 0xFFFFFFFFu;
-
-/// @brief Sentinel virtual page ID indicating an unallocated or invalid page table entry.
-inline constexpr UInt32 kInvalidVirtualPageId = 0xFFFFFFFFu;
-
 /// @brief Minimum configurable fixed slot size for `GeometryPagePool` (4 KiB; production uses 64-128 KiB).
 inline constexpr UInt32 kMinPagePoolSlotBytes = 4u * 1024u;
-
-/// @brief Bitmask flags for `PageResidencyEntry::flags`.
-enum class PageResidencyFlags : UInt32
-{
-    None = 0u,                  ///< Not resident.
-    Resident = 1u << 0u,        ///< Physical page slot is allocated and valid for GPU reads.
-    Pinned = 1u << 1u,          ///< Root page pinned in VRAM (immune to LRU eviction).
-    PendingUpload = 1u << 2u,   ///< Slot reserved while async transfer upload is still in flight.
-};
 
 /// @brief Unique logical identifier for one page of a virtualized mesh (`meshId`, `localPageIndex`).
 struct PageKey
@@ -49,27 +35,12 @@ public:
     [[nodiscard]] constexpr bool operator==(const PageKey& other) const noexcept = default;
 };
 
-/// @brief One entry of the GPU Page Residency Table (`16` bytes, one `uint4` load per virtual page).
-/// @details Indexed by `virtualPageId`. When `Resident` is set, `byteOffset` points directly into the
-/// `GeometryPagePool`
-///          GPU byte-address buffer (`physicalSlot * pageSlotBytes`). When clear, `physicalSlot` is
-///          `kInvalidPhysicalPageSlot` so GPU DAG traversal falls back to the resident parent LOD and records a
-///          streaming feedback request (`RND-1203`).
-struct PageResidencyEntry
-{
-public:
-    UInt32 physicalSlot{ kInvalidPhysicalPageSlot };   ///< Physical slot `[0 .. maxPhysicalPages - 1]`, or invalid.
-    UInt32 byteOffset{ 0u };   ///< Byte offset in `PagePool` buffer (`physicalSlot * slotBytes`).
-    UInt32 byteSize{ 0u };     ///< Valid payload bytes written into the slot (`<= slotBytes`).
-    PageResidencyFlags flags{ PageResidencyFlags::None };   ///< `Resident` / `Pinned` / `PendingUpload` bitmask.
-};
-
 /// @brief Virtual page range allocated for a mesh in the `GeometryPagePool` residency table.
 struct VirtualPageRange
 {
 public:
-    UInt32 baseVirtualPageId{ kInvalidVirtualPageId };   ///< First virtual page ID in the residency table.
-    UInt32 pageCount{ 0u };                              ///< Number of contiguous virtual pages registered.
+    UInt32 baseVirtualPageId{ rendercore::kInvalidVirtualPageId };   ///< First virtual page ID in the residency table.
+    UInt32 pageCount{ 0u };                                          ///< Number of contiguous virtual pages registered.
     memory::OffsetAllocation allocation{};   ///< Internal `OffsetAllocator` handle for `unregisterMeshPages`.
 
     /// @brief Returns true when this range holds live virtual page table entries.
@@ -83,9 +54,9 @@ public:
 struct PageEvictionRecord
 {
 public:
-    UInt32 virtualPageId{ kInvalidVirtualPageId };     ///< Evicted virtual page ID (now marked non-resident).
-    UInt32 physicalSlot{ kInvalidPhysicalPageSlot };   ///< Physical slot reclaimed and reassigned.
-    PageKey key{};                                     ///< Logical `(meshId, localPageIndex)` of the evicted page.
+    UInt32 virtualPageId{ rendercore::kInvalidVirtualPageId };   ///< Evicted virtual page ID (now marked non-resident).
+    UInt32 physicalSlot{ rendercore::kInvalidPhysicalPageSlot };   ///< Physical slot reclaimed and reassigned.
+    PageKey key{};   ///< Logical `(meshId, localPageIndex)` of the evicted page.
 };
 
 /// @brief Creation parameters for `GeometryPagePool`.
@@ -245,7 +216,7 @@ public:
     [[nodiscard]] UInt64 getResidencyBufferDeviceAddress() const noexcept;
 
     /// @brief Returns the CPU mirror of `PageResidencyEntry` for `virtualPageId` (default invalid if out of range).
-    [[nodiscard]] PageResidencyEntry getResidencyEntry(UInt32 virtualPageId) const noexcept;
+    [[nodiscard]] rendercore::PageResidencyEntry getResidencyEntry(UInt32 virtualPageId) const noexcept;
 
     /// @brief Reports whether `virtualPageId` is currently resident in a physical slot.
     [[nodiscard]] bool isPageResident(UInt32 virtualPageId) const noexcept;
@@ -260,11 +231,11 @@ private:
     /// @brief Per-physical-slot metadata and intrusive LRU links.
     struct PhysicalSlot
     {
-        UInt32 virtualPageId{ kInvalidVirtualPageId };
+        UInt32 virtualPageId{ rendercore::kInvalidVirtualPageId };
         PageKey key{};
         UInt64 lastUsedFrame{ 0u };
-        UInt32 lruPrev{ kInvalidPhysicalPageSlot };
-        UInt32 lruNext{ kInvalidPhysicalPageSlot };
+        UInt32 lruPrev{ rendercore::kInvalidPhysicalPageSlot };
+        UInt32 lruNext{ rendercore::kInvalidPhysicalPageSlot };
         UInt32 residentDependentCount{ 0u };
         bool inUse{ false };
         bool pinned{ false };
@@ -294,29 +265,22 @@ private:
 
     gp::Vector<PhysicalSlot> m_slots{};
     gp::Vector<UInt32> m_freeSlots{};
-    gp::Vector<PageResidencyEntry> m_residencyCpu{};
+    gp::Vector<rendercore::PageResidencyEntry> m_residencyCpu{};
 
-    UInt32 m_lruHead{ kInvalidPhysicalPageSlot };
-    UInt32 m_lruTail{ kInvalidPhysicalPageSlot };
+    UInt32 m_lruHead{ rendercore::kInvalidPhysicalPageSlot };
+    UInt32 m_lruTail{ rendercore::kInvalidPhysicalPageSlot };
 
     UInt32 m_usedPhysicalPages{ 0u };
     UInt32 m_pinnedPhysicalPages{ 0u };
     UInt32 m_registeredVirtualPages{ 0u };
     UInt32 m_evictionCount{ 0u };
 
-    UInt32 m_dirtyMinVirtualPage{ kInvalidVirtualPageId };
+    UInt32 m_dirtyMinVirtualPage{ rendercore::kInvalidVirtualPageId };
     UInt32 m_dirtyMaxVirtualPage{ 0u };
 };
 
 static_assert(sizeof(PageKey) == 8u);
 static_assert(std::is_trivially_copyable_v<PageKey>);
-static_assert(sizeof(PageResidencyEntry) == 16u);
-static_assert(std::is_trivially_copyable_v<PageResidencyEntry>);
-static_assert(offsetof(PageResidencyEntry, physicalSlot) == 0u);
-static_assert(offsetof(PageResidencyEntry, byteOffset) == 4u);
-static_assert(offsetof(PageResidencyEntry, byteSize) == 8u);
-static_assert(offsetof(PageResidencyEntry, flags) == 12u);
 
 }   // namespace gp::renderer
 
-GP_ENABLE_ENUM_BITWISE_OPERATIONS(gp::renderer::PageResidencyFlags);

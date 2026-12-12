@@ -12,12 +12,12 @@
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandList.hpp"
 #include "commands/CommandTypes.hpp"
-#include "resources/GpuResourceManager.hpp"
+#include "resources/GpuResourceManager.hpp"   // IWYU pragma: keep
 #include "resources/RDGResourceResolver.hpp"
-#include "resources/Texture.hpp"
+#include "resources/Texture.hpp"              // IWYU pragma: keep
 #include "shaders/ComputeShader.hpp"
 #include "shaders/ShaderParameters.hpp"
-#include "virtualgeometry/streaming/PageStreamingManager.hpp"
+#include "virtualgeometry/streaming/PageStreamingManager.hpp"   // IWYU pragma: keep
 
 namespace gp::renderer::deferred
 {
@@ -25,7 +25,7 @@ namespace gp::renderer::deferred
 namespace
 {
 
-constexpr gp::UInt32 kQueueItemStride = static_cast<gp::UInt32>(sizeof(ClusterDagQueueItem));
+constexpr gp::UInt32 kQueueItemStride = static_cast<gp::UInt32>(sizeof(rendercore::ClusterDagQueueItem));
 constexpr gp::UInt32 kUintStride = static_cast<gp::UInt32>(sizeof(gp::UInt32));
 constexpr gp::UInt32 kQueueArgsBytes = kClusterDagQueueArgsUintCount * kUintStride;
 constexpr gp::UInt32 kClusterIndirectStride = static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndirectParameters));
@@ -328,7 +328,9 @@ void addTraverseDispatchPass(
         );
         passData.visibleClusters = passBuilder.createUAV(
             culling.visibleClusters,
-            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
+            makeStructuredBufferUAVDesc(
+                static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+            )
         );
         passData.clusterIndirectArgs = passBuilder.createUAV(
             culling.clusterIndirectArgs, makeStructuredBufferUAVDesc(kClusterIndirectStride, culling.maxVisibleClusters)
@@ -358,7 +360,7 @@ void addTraverseDispatchPass(
         passData.pageResidencyTable = passBuilder.createSRV(
             culling.pageResidencyTable,
             makeStructuredBufferSRVDesc(
-                static_cast<gp::UInt32>(sizeof(PageResidencyEntry)), culling.pageResidencyCapacity
+                static_cast<gp::UInt32>(sizeof(rendercore::PageResidencyEntry)), culling.pageResidencyCapacity
             )
         );
         passData.pageFeedbackRing = passBuilder.createUAV(
@@ -371,7 +373,8 @@ void addTraverseDispatchPass(
         passData.dagInstances = passBuilder.createSRV(
             culling.dagInstances,
             makeStructuredBufferSRVDesc(
-                static_cast<gp::UInt32>(sizeof(ClusterDagInstanceRecord)), gp::math::max(culling.dagInstanceCount, 1u)
+                static_cast<gp::UInt32>(sizeof(rendercore::ClusterDagInstanceRecord)),
+                gp::math::max(culling.dagInstanceCount, 1u)
             )
         );
     },
