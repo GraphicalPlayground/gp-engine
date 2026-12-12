@@ -250,11 +250,13 @@ private:
     /// @param[in,out] rendererSettings Live deferred renderer settings edited in place (may be `nullptr`).
     /// @param[in] lodStats Live Virtualized Geometry LOD telemetry (may be `nullptr`).
     /// @param[in] dagStats Live continuous Cluster DAG GPU traversal telemetry (may be `nullptr`).
+    /// @param[in] resources GPU resource manager whose geometry page pool usage is shown (may be `nullptr`).
     void drawScenePanel(
         SandboxScene& scene,
         gp::renderer::DeferredRendererSettings* rendererSettings,
         const gp::renderer::GpuSceneLodStats* lodStats,
-        const gp::renderer::ClusterDagLiveStats* dagStats
+        const gp::renderer::ClusterDagLiveStats* dagStats,
+        const gp::renderer::GpuResourceManager* resources
     ) noexcept;
 
     /// @brief Draws the Details panel for the entity currently selected in the Outliner.
