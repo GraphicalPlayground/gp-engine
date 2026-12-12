@@ -9,20 +9,21 @@
 ///          graph and re-imports the previous one, rotated here before any pass reads it.
 
 #include "builder/RDGBuilder.hpp"
-#include "commands/CommandList.hpp"
+#include "commands/CommandList.hpp"   // IWYU pragma: keep
+#include "deferred/ClearingComputePass.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
 #include "dispatch/RDGComputePass.hpp"
 #include "execution/RDGHost.hpp"
-#include "maths/vector/Vector4.hpp"
-#include "memory/Memory.hpp"   // IWYU pragma: keep
+#include "maths/vector/Vector4.hpp"            // IWYU pragma: keep
+#include "memory/Memory.hpp"                   // IWYU pragma: keep
 #include "resources/RDGResourcePool.hpp"
-#include "resources/RDGResourceResolver.hpp"
-#include "shaders/ComputeShader.hpp"
-#include "shaders/RDGShaderBindingTable.hpp"
+#include "resources/RDGResourceResolver.hpp"   // IWYU pragma: keep
+#include "shaders/ComputeShader.hpp"           // IWYU pragma: keep
+#include "shaders/RDGShaderBindingTable.hpp"   // IWYU pragma: keep
 #include "shaders/RDGShaderParameterMacros.hpp"
-#include "shaders/RuntimePSOCache.hpp"
-#include "shaders/RuntimeShaderRegistry.hpp"
-#include "shaders/ShaderParameters.hpp"   // IWYU pragma: keep
+#include "shaders/RuntimePSOCache.hpp"         // IWYU pragma: keep
+#include "shaders/RuntimeShaderRegistry.hpp"   // IWYU pragma: keep
+#include "shaders/ShaderParameters.hpp"        // IWYU pragma: keep
 #include "transfer/RDGClearPasses.hpp"
 
 namespace gp::renderer::deferred
@@ -100,69 +101,6 @@ GP_TEXTURE(gSource)
 GP_SAMPLER(gLinearClampSampler)
 GP_UAV_TEXTURE(gOutput)
 GP_END_SHADER_PARAMS()
-
-/// @brief Pass data of the TAA resolve pass.
-struct TAAPassData
-{
-    TAAParams params{};
-    gp::rdg::RDGComputeShader shader{};
-    gp::rdg::RDGGroupCount groupCount{};
-    bool hasView{ false };
-};
-
-/// @brief Adds the TAA resolve: a compute pass that clears its output to opaque black when it cannot dispatch.
-/// @details Unlike `addComputePass()`, which leaves an undispatchable pass empty, TAA always produces the color every
-///          later pass reads, so a missing view or shader still yields a defined image.
-/// @param[in,out] builder Graph the pass is added to.
-/// @param[in] params Shader parameters.
-/// @param[in] shader Compute shader reference.
-/// @param[in] groupCount Thread group grid.
-/// @param[in] hasView False when no view is rendered this frame.
-void addTAAPass(
-    gp::rdg::RDGBuilder& builder,
-    const TAAParams& params,
-    const gp::rdg::RDGComputeShader& shader,
-    const gp::rdg::RDGGroupCount groupCount,
-    const bool hasView
-) noexcept
-{
-    const gp::rdg::RDGShaderBindingTable* const bindings = gp::rdg::detail::findComputeBindings(shader);
-    // Without a view the pass only clears its output, so the inputs it would bind may be null.
-    const gp::rdg::RDGNullParameterPolicy nullPolicy =
-        hasView ? gp::rdg::RDGNullParameterPolicy::Reject : gp::rdg::RDGNullParameterPolicy::Skip;
-    static_cast<void>(builder.addPass<TAAPassData>(
-        "TAA",
-        RDGPassFlags::Compute,
-        [&params, &shader, groupCount, hasView, bindings, nullPolicy](
-            RDGPassBuilder& passBuilder, TAAPassData& passData
-        ) -> void
-    {
-        passData.params = params;
-        passData.shader = shader;
-        passData.groupCount = groupCount;
-        passData.hasView = hasView;
-        static_cast<void>(passBuilder.declareShaderParameters(params, bindings, nullPolicy));
-    },
-        [](const RDGPassExecutionContext& ctx, const TAAPassData& passData) -> void
-    {
-        const gp::rdg::RDGComputeShader& shader = passData.shader;
-        const bool canDispatch = passData.hasView &&
-                                 shader.pipelines->resolveComputePipeline(shader.pipeline) != nullptr &&
-                                 shader.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(shader.shader) != nullptr;
-        if (!canDispatch)
-        {
-            ctx.cmdList.clearUAVFloat(
-                ctx.resources.getUAV(passData.params.gOutputColor),
-                gp::math::Vector4<gp::Float32>(0.0f, 0.0f, 0.0f, 1.0f)
-            );
-            return;
-        }
-        gp::rdg::detail::executeComputePass(
-            ctx, shader, passData.groupCount, TAAParams::getShaderParameterTable(), &passData.params
-        );
-    }
-    ));
-}
 
 }   // namespace
 
@@ -332,13 +270,10 @@ void DeferredRenderer::addPostProcessPasses(
         const gp::rdg::RDGComputeShader taaShader{
             passResources.shaders, passResources.pipelines, settings.shaders.taaCS, renderer.m_taaPipeline
         };
-        addTAAPass(
-            builder,
-            taa,
-            taaShader,
-            gp::rdg::RDGGroupCount{ getGroupCount(width, 8u), getGroupCount(height, 8u), 1u },
-            shadedView != nullptr
-        );
+        const gp::rdg::RDGGroupCount taaGroups{ (shadedView != nullptr) ? getGroupCount(width, 8u) : 0u,
+                                                getGroupCount(height, 8u),
+                                                1u };
+        static_cast<void>(addClearingComputePass(builder, "TAA", taa, taaShader, taaGroups, &TAAParams::gOutputColor));
     }
 
     // 7. Wave 6-8: Auto-Exposure Histogram (Async Compute) || Bloom (Graphics Compute)
