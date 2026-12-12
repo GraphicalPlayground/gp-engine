@@ -6,9 +6,12 @@
 #include "geometry/ClusterDag.hpp"
 #include "geometry/ClusterPage.hpp"
 #include "geometry/ClusterPageDependencies.hpp"
+#include "geometry/ClusterPageFeedback.hpp"
+#include "geometry/ClusterPageResidency.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "geometry/Meshlet.hpp"
 #include "geometry/VertexStreams.hpp"
+#include "geometry/VisibleCluster.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::rendercore::tests
@@ -468,6 +471,67 @@ TEST(LayoutsClusterPageTest, ClusterPageStructsGoldenBytesAndValidation)
     depRange.partCount = 1u;
 
     GoldenBytes().u32(9u).u16(2u).u16(1u).expectMatches(depRange);
+}
+
+TEST(LayoutsVisibleClusterTest, GoldenBytes)
+{
+    const VisibleCluster cluster{ 7u, 0x01020304u, 42u, kVisibleClusterFlagSwRaster | 0x0003u };
+
+    GoldenBytes().u32(7u).u32(0x01020304u).u32(42u).u32(0x00010003u).expectMatches(cluster);
+}
+
+TEST(LayoutsVisibleClusterTest, RuntimeFlagsSitAboveMeshletFlags)
+{
+    // Low 16 bits carry the cooked `MeshletFlags`; every runtime field must stay clear of them and of each other.
+    constexpr UInt32 kMeshletFlagsMask = 0xFFFFu;
+    const UInt32 lodBits = kVisibleClusterLodMask << kVisibleClusterLodShift;
+
+    EXPECT_EQ(kVisibleClusterFlagSwRaster & kMeshletFlagsMask, 0u);
+    EXPECT_EQ(kVisibleClusterFlagPaged & kMeshletFlagsMask, 0u);
+    EXPECT_EQ(lodBits & kMeshletFlagsMask, 0u);
+    EXPECT_EQ(kVisibleClusterFlagSwRaster & kVisibleClusterFlagPaged, 0u);
+    EXPECT_EQ(lodBits & (kVisibleClusterFlagSwRaster | kVisibleClusterFlagPaged), 0u);
+    EXPECT_EQ(lodBits, 0x00F00000u);
+}
+
+TEST(LayoutsPageResidencyTest, DefaultEntryIsNotResident)
+{
+    const PageResidencyEntry entry{};
+
+    EXPECT_EQ(entry.physicalSlot, kInvalidPhysicalPageSlot);
+    EXPECT_EQ(entry.flags, PageResidencyFlags::None);
+}
+
+TEST(LayoutsPageResidencyTest, GoldenBytes)
+{
+    PageResidencyEntry entry{};
+    entry.physicalSlot = 3u;
+    entry.byteOffset = 3u * 65536u;
+    entry.byteSize = 1000u;
+    entry.flags = PageResidencyFlags::Resident | PageResidencyFlags::Pinned;
+
+    GoldenBytes().u32(3u).u32(3u * 65536u).u32(1000u).u32(0x3u).expectMatches(entry);
+}
+
+TEST(LayoutsPageFeedbackTest, DefaultEntryRequestsNoPage)
+{
+    const PageFeedbackEntry entry{};
+
+    EXPECT_EQ(entry.virtualPageId, kInvalidVirtualPageId);
+    EXPECT_EQ(entry.priority, 0u);
+}
+
+TEST(LayoutsPageFeedbackTest, GoldenBytes)
+{
+    GoldenBytes().u32(11u).u32(256u).expectMatches(PageFeedbackEntry{ 11u, 256u });
+
+    PageFeedbackHeader header{};
+    header.requestCount = 5u;
+    header.capacity = 64u;
+    header.droppedCount = 1u;
+    header.dedupMaskWordCount = 2u;
+
+    GoldenBytes().u32(5u).u32(64u).u32(1u).u32(2u).expectMatches(header);
 }
 
 }   // namespace gp::rendercore::tests
