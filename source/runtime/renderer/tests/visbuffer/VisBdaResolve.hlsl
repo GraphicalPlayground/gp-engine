@@ -6,15 +6,8 @@
 // `VisBufferResolve.hlsli` (BDA triangle fetch + analytic derivatives) and samples a mip-colored texture with
 // `SampleGrad()`. The test compares the selected mip against `HwMipRef.hlsl`'s hardware `Sample()`.
 
+#include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisBufferResolve.hlsli"
-
-struct VisibleCluster
-{
-    uint instanceIndex;
-    uint meshletIndex;
-    uint materialIndex;
-    uint flags;
-};
 
 float4x4 uViewProj;
 GeometryPoolBda uGeometryPool;
