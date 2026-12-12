@@ -10,6 +10,7 @@
 #include "memory/Memory.hpp"        // IWYU pragma: keep
 #include "resources/Buffer.hpp"
 #include "resources/Texture.hpp"
+#include "validation/RDGClobber.hpp"
 #include <new>   // IWYU pragma: keep
 
 namespace gp::rdg
@@ -85,7 +86,15 @@ RDGTextureHandle RDGBuilder::createTexture(const gp::Name name, const rhi::resou
     node->desc = desc;
     node->handle = RDGTextureHandle::make(m_textures.count - 1u, m_graphEpoch);
     node->lifetime = RDGResourceLifetime::Transient;
-    return node->handle;
+    const RDGTextureHandle handle = node->handle;
+#if GP_ENABLE_RDG_VALIDATION
+    // Inside a setup callback no pass can be added; those transients stay unclobbered.
+    if (m_recordingPass == nullptr && isClobberResourcesEnabled())
+    {
+        static_cast<void>(addClobberPasses(*this, handle));
+    }
+#endif
+    return handle;
 }
 
 RDGBufferHandle RDGBuilder::createBuffer(const gp::Name name, const rhi::resource::BufferDesc& desc) noexcept
@@ -100,7 +109,14 @@ RDGBufferHandle RDGBuilder::createBuffer(const gp::Name name, const rhi::resourc
     node->desc = desc;
     node->handle = RDGBufferHandle::make(m_buffers.count - 1u, m_graphEpoch);
     node->lifetime = RDGResourceLifetime::Transient;
-    return node->handle;
+    const RDGBufferHandle handle = node->handle;
+#if GP_ENABLE_RDG_VALIDATION
+    if (m_recordingPass == nullptr && isClobberResourcesEnabled())
+    {
+        static_cast<void>(addClobberPasses(*this, handle));
+    }
+#endif
+    return handle;
 }
 
 RDGTextureHandle RDGBuilder::importExternalTexture(

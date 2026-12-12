@@ -15,14 +15,14 @@ RDGWorkerCommandPool::RDGWorkerCommandPool(const gp::UInt32 workerSlotCount) noe
                                                                      : workerSlotCount
       )
 {
-    m_slots = gp::makeUnique<WorkerSlot[]>(static_cast<gp::USize>(kFramesInFlight) * m_workerSlotCount);
+    m_slots = gp::makeUnique<WorkerSlot[]>(static_cast<gp::USize>(kMaxFramesInFlight) * m_workerSlotCount);
 }
 
 RDGWorkerCommandPool::~RDGWorkerCommandPool() noexcept = default;
 
 void RDGWorkerCommandPool::beginFrame(const gp::UInt64 frameIndex) noexcept
 {
-    m_frameRow = static_cast<gp::UInt32>(frameIndex % kFramesInFlight);
+    m_frameRow = static_cast<gp::UInt32>(frameIndex % kMaxFramesInFlight);
     for (gp::UInt32 worker = 0u; worker < m_workerSlotCount; ++worker)
     {
         WorkerSlot& slot = getSlot(worker);
@@ -66,7 +66,7 @@ gp::UInt32 RDGWorkerCommandPool::getAcquiredCount(const gp::UInt32 workerIndex) 
 gp::UInt32 RDGWorkerCommandPool::getCreatedCount() const noexcept
 {
     gp::UInt32 count = 0u;
-    for (gp::UInt32 i = 0u; i < kFramesInFlight * m_workerSlotCount; ++i)
+    for (gp::UInt32 i = 0u; i < kMaxFramesInFlight * m_workerSlotCount; ++i)
     {
         count += static_cast<gp::UInt32>(m_slots[i].lists.size());
     }

@@ -66,9 +66,6 @@ struct RDGHostDesc
 class GP_RDG_API RDGHost final
 {
 public:
-    /// @brief Number of frame arenas recycled round-robin.
-    static constexpr gp::UInt32 kMaxFramesInFlight = 3u;
-
     /// @brief Page size of the arena `PagePool`.
     static constexpr gp::USize kArenaPageSize = 64u * 1024u;
 

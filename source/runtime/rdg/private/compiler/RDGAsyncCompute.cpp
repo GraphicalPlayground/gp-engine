@@ -6,6 +6,7 @@
 #include "console/AutoConsoleVariable.hpp"
 #include "device/RHIGlobals.hpp"
 #include "sync/SyncEnums.hpp"
+#include "validation/RDGDebugModes.hpp"
 
 namespace gp::rdg
 {
@@ -24,7 +25,8 @@ gp::console::AutoConsoleVariable<gp::Int32> g_cvarRDGAsyncCompute(
 
 bool isAsyncComputeEnabled() noexcept
 {
-    return rhi::getRHIGlobals().supportsAsyncCompute && g_cvarRDGAsyncCompute.getValueOnAnyThread() != 0;
+    return rhi::getRHIGlobals().supportsAsyncCompute && g_cvarRDGAsyncCompute.getValueOnAnyThread() != 0 &&
+           !isSerializedExecutionEnabled();
 }
 
 rhi::sync::PipelineStage resolvePassPipeline(const RDGPassFlags flags, const bool isAsyncEnabled) noexcept

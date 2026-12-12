@@ -16,22 +16,19 @@ namespace gp::rdg
 {
 
 /// @brief Per-worker pools of deferred `rhi::command::CommandList`s for parallel pass recording.
-/// @details The pool is a `kFramesInFlight x workerSlotCount` grid of slots. A job reads its
+/// @details The pool is a `kMaxFramesInFlight x workerSlotCount` grid of slots. A job reads its
 ///          `JobContext::workerIndex` and takes the next free list from its own slot in the current frame's row, so
 ///          no two threads ever touch the same slot: no lock, no atomic, and each slot sits on its own cache line so
 ///          neighbouring workers do not false-share the `used` counter they bump.
 ///
-///          Lists are never freed during play. `beginFrame()` selects row `frameIndex % kFramesInFlight` and resets the
-///          lists it handed out three frames earlier, by which point that frame's recording has been submitted. A list
-///          therefore keeps its packet pages and scratch allocators warm across frames.
+///          Lists are never freed during play. `beginFrame()` selects row `frameIndex % kMaxFramesInFlight` and
+///          resets the lists it handed out three frames earlier, by which point that frame's recording has been
+///          submitted. A list therefore keeps its packet pages and scratch allocators warm across frames.
 /// @note Not thread-safe across slots by design: `acquire()` for slot `w` must only run on worker `w`, which the job
 ///       system guarantees for `getCurrentJobContext().workerIndex`. `beginFrame()` runs single-threaded.
 class GP_RDG_API RDGWorkerCommandPool final
 {
 public:
-    /// @brief Number of frame rows recycled round-robin.
-    static constexpr gp::UInt32 kFramesInFlight = 3u;
-
     /// @brief Creates an empty pool for `workerSlotCount` job-system slots (`JobSystem::getTotalWorkerSlotCount()`).
     /// @param[in] workerSlotCount Worker slot count, clamped to `[1, kMaxJobSystemWorkerSlots]`.
     explicit RDGWorkerCommandPool(gp::UInt32 workerSlotCount) noexcept;
@@ -42,7 +39,7 @@ public:
     RDGWorkerCommandPool(const RDGWorkerCommandPool&) = delete;
     RDGWorkerCommandPool& operator=(const RDGWorkerCommandPool&) = delete;
 
-    /// @brief Selects the row for `frameIndex` and resets every list it handed out `kFramesInFlight` frames ago.
+    /// @brief Selects the row for `frameIndex` and resets every list it handed out `kMaxFramesInFlight` frames ago.
     /// @param[in] frameIndex Monotonically increasing frame counter.
     void beginFrame(gp::UInt64 frameIndex) noexcept;
 

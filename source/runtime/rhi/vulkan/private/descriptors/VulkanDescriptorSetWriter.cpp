@@ -134,7 +134,7 @@ gp::UInt32 VulkanDescriptorSetWriter::setupDescriptorWrites(
             write.pNext = accelerationStructureWrites++;
             break;
         default:
-            GP_CHECKF(false, "Unsupported descriptor type {}.", static_cast<gp::UInt32>(type));
+            GP_CHECKF(false, "Unsupported descriptor type %u.", static_cast<gp::UInt32>(type));
             break;
         }
     }
@@ -365,14 +365,19 @@ bool VulkanDescriptorSetWriter::writeBuffer(
     const gp::UInt32 dynamicOffset
 ) noexcept
 {
-    GP_CHECK(descriptorIndex < m_numWrites);
+    GP_CHECKF(
+        descriptorIndex < m_numWrites,
+        "Buffer descriptor %u is outside the %u writes of this set.",
+        descriptorIndex,
+        m_numWrites
+    );
     const VkWriteDescriptorSet& write = m_writeDescriptors[descriptorIndex];
     if (expectedType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
     {
         GP_CHECKF(
             (write.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) ||
                 (write.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC),
-            "Descriptor type mismatch at index {}: wrote {}, binding expects {}.",
+            "Descriptor type mismatch at index %u: wrote %u, binding expects %u.",
             descriptorIndex,
             static_cast<gp::UInt32>(expectedType),
             static_cast<gp::UInt32>(write.descriptorType)
@@ -382,7 +387,7 @@ bool VulkanDescriptorSetWriter::writeBuffer(
     {
         GP_CHECKF(
             write.descriptorType == expectedType,
-            "Descriptor type mismatch at index {}: wrote {}, binding expects {}.",
+            "Descriptor type mismatch at index %u: wrote %u, binding expects %u.",
             descriptorIndex,
             static_cast<gp::UInt32>(expectedType),
             static_cast<gp::UInt32>(write.descriptorType)
@@ -447,7 +452,7 @@ bool VulkanDescriptorSetWriter::writeTextureView(
         GP_CHECKF(
             (write.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) ||
                 (write.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
-            "Descriptor type mismatch at index {}: wrote {}, binding expects {}.",
+            "Descriptor type mismatch at index %u: wrote %u, binding expects %u.",
             descriptorIndex,
             static_cast<gp::UInt32>(expectedType),
             static_cast<gp::UInt32>(write.descriptorType)
@@ -458,7 +463,7 @@ bool VulkanDescriptorSetWriter::writeTextureView(
     {
         GP_CHECKF(
             write.descriptorType == expectedType,
-            "Descriptor type mismatch at index {}: wrote {}, binding expects {}.",
+            "Descriptor type mismatch at index %u: wrote %u, binding expects %u.",
             descriptorIndex,
             static_cast<gp::UInt32>(expectedType),
             static_cast<gp::UInt32>(write.descriptorType)
@@ -503,7 +508,7 @@ bool VulkanDescriptorSetWriter::writeBufferView(
     VkWriteDescriptorSet& write = m_writeDescriptors[descriptorIndex];
     GP_CHECKF(
         write.descriptorType == expectedType,
-        "Descriptor type mismatch at index {}: wrote {}, binding expects {}.",
+        "Descriptor type mismatch at index %u: wrote %u, binding expects %u.",
         descriptorIndex,
         static_cast<gp::UInt32>(expectedType),
         static_cast<gp::UInt32>(write.descriptorType)

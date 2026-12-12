@@ -382,6 +382,7 @@ TEST(RestirTest, ReStirDiReducesVarianceOver1SppUnderComplexManyLightSceneOnVulk
         cmdList.setComputePipelineState(diInitPSO.get());
         {
             rhi::shader::BatchedShaderParameters& b = cmdList.getScratchShaderParameters();
+            // Slots are packed per entry point (`$Globals` at 0, then the declared bindings it uses, in order).
             b.setShaderParameter(0u, 0u, sizeof(params), &params);
             b.setShaderResourceViewParameter(1u, currSurfSrv.get());
             b.setShaderResourceViewParameter(2u, prevSurfSrv.get());
@@ -390,7 +391,6 @@ TEST(RestirTest, ReStirDiReducesVarianceOver1SppUnderComplexManyLightSceneOnVulk
             b.setShaderResourceViewParameter(5u, aliasSrv.get());
             b.setShaderResourceViewParameter(6u, resASrv.get());
             b.setUAVParameter(7u, resBUav.get());
-            b.setUAVParameter(8u, outRadUav.get());
             cmdList.setBatchedShaderParameters(diInitCS.get(), b);
             cmdList.dispatchComputeShader(kW / 8u, kH / 8u, 1u);
         }
@@ -411,15 +411,14 @@ TEST(RestirTest, ReStirDiReducesVarianceOver1SppUnderComplexManyLightSceneOnVulk
         cmdList.setComputePipelineState(diSpatialPSO.get());
         {
             rhi::shader::BatchedShaderParameters& b = cmdList.getScratchShaderParameters();
+            // Slots are packed per entry point (`$Globals` at 0, then the declared bindings it uses, in order).
             b.setShaderParameter(0u, 0u, sizeof(params), &params);
             b.setShaderResourceViewParameter(1u, currSurfSrv.get());
-            b.setShaderResourceViewParameter(2u, prevSurfSrv.get());
-            b.setShaderResourceViewParameter(3u, lightSrv.get());
-            b.setShaderResourceViewParameter(4u, emissiveSrv.get());
-            b.setShaderResourceViewParameter(5u, aliasSrv.get());
-            b.setShaderResourceViewParameter(6u, resBSrv.get());
-            b.setUAVParameter(7u, resAUav.get());
-            b.setUAVParameter(8u, outRadUav.get());
+            b.setShaderResourceViewParameter(2u, lightSrv.get());
+            b.setShaderResourceViewParameter(3u, emissiveSrv.get());
+            b.setShaderResourceViewParameter(4u, resBSrv.get());
+            b.setUAVParameter(5u, resAUav.get());
+            b.setUAVParameter(6u, outRadUav.get());
             cmdList.setBatchedShaderParameters(diSpatialCS.get(), b);
             cmdList.dispatchComputeShader(kW / 8u, kH / 8u, 1u);
         }
@@ -817,6 +816,7 @@ TEST(RestirTest, ReStirGiConvergesIndirectColorBleedingWithLowerVarianceThan1Spp
         cmdList.setComputePipelineState(giInitPSO.get());
         {
             rhi::shader::BatchedShaderParameters& b = cmdList.getScratchShaderParameters();
+            // Slots are packed per entry point (`$Globals` at 0, then the declared bindings it uses, in order).
             b.setShaderParameter(0u, 0u, sizeof(params), &params);
             b.setShaderResourceViewParameter(1u, surfSrv.get());
             b.setShaderResourceViewParameter(2u, surfSrv.get());
@@ -828,7 +828,6 @@ TEST(RestirTest, ReStirGiConvergesIndirectColorBleedingWithLowerVarianceThan1Spp
             b.setShaderResourceViewParameter(8u, aliasSrv.get());
             b.setShaderResourceViewParameter(9u, giASrv.get());
             b.setUAVParameter(10u, giBUav.get());
-            b.setUAVParameter(11u, outRadUav.get());
             cmdList.setBatchedShaderParameters(giInitCS.get(), b);
             cmdList.dispatchComputeShader(kW / 8u, kH / 8u, 1u);
         }
@@ -847,18 +846,12 @@ TEST(RestirTest, ReStirGiConvergesIndirectColorBleedingWithLowerVarianceThan1Spp
         cmdList.setComputePipelineState(giSpatialPSO.get());
         {
             rhi::shader::BatchedShaderParameters& b = cmdList.getScratchShaderParameters();
+            // Slots are packed per entry point (`$Globals` at 0, then the declared bindings it uses, in order).
             b.setShaderParameter(0u, 0u, sizeof(params), &params);
             b.setShaderResourceViewParameter(1u, surfSrv.get());
-            b.setShaderResourceViewParameter(2u, surfSrv.get());
-            b.setShaderResourceViewParameter(3u, instSrv.get());
-            b.setShaderResourceViewParameter(4u, worldSrv.get());
-            b.setShaderResourceViewParameter(5u, matSrv.get());
-            b.setShaderResourceViewParameter(6u, lightSrv.get());
-            b.setShaderResourceViewParameter(7u, emissiveSrv.get());
-            b.setShaderResourceViewParameter(8u, aliasSrv.get());
-            b.setShaderResourceViewParameter(9u, giBSrv.get());
-            b.setUAVParameter(10u, giAUav.get());
-            b.setUAVParameter(11u, outRadUav.get());
+            b.setShaderResourceViewParameter(2u, giBSrv.get());
+            b.setUAVParameter(3u, giAUav.get());
+            b.setUAVParameter(4u, outRadUav.get());
             cmdList.setBatchedShaderParameters(giSpatialCS.get(), b);
             cmdList.dispatchComputeShader(kW / 8u, kH / 8u, 1u);
         }

@@ -69,8 +69,8 @@ TEST(RDGWorkerCommandPoolTest, ParallelWorkersRecordIntoDisjointLists)
 TEST(RDGWorkerCommandPoolTest, RecyclesEachFrameRowAfterThreeFramesInFlight)
 {
     RDGWorkerCommandPool pool(2u);
-    rhi::command::CommandList* perFrame[RDGWorkerCommandPool::kFramesInFlight]{};
-    for (gp::UInt32 frame = 0u; frame < RDGWorkerCommandPool::kFramesInFlight; ++frame)
+    rhi::command::CommandList* perFrame[kMaxFramesInFlight]{};
+    for (gp::UInt32 frame = 0u; frame < kMaxFramesInFlight; ++frame)
     {
         pool.beginFrame(frame);
         rhi::command::CommandList& cmdList = pool.acquire(1u);
@@ -84,12 +84,12 @@ TEST(RDGWorkerCommandPoolTest, RecyclesEachFrameRowAfterThreeFramesInFlight)
     EXPECT_EQ(perFrame[1]->getNumCommands(), 1u);
 
     // Frame 3 reuses frame 0's row: same list, reset, and nothing new is created.
-    pool.beginFrame(RDGWorkerCommandPool::kFramesInFlight);
+    pool.beginFrame(kMaxFramesInFlight);
     EXPECT_EQ(pool.getAcquiredCount(1u), 0u);
     rhi::command::CommandList& recycled = pool.acquire(1u);
     EXPECT_EQ(&recycled, perFrame[0]);
     EXPECT_FALSE(recycled.hasCommands());
-    EXPECT_EQ(pool.getCreatedCount(), RDGWorkerCommandPool::kFramesInFlight);
+    EXPECT_EQ(pool.getCreatedCount(), kMaxFramesInFlight);
     EXPECT_EQ(perFrame[1]->getNumCommands(), 1u) << "Only the recycled row is reset.";
 }
 

@@ -62,10 +62,12 @@ struct GeometryPoolDesc
     ///        `ClusterPageFixup` are ignored: all follow `Meshlet`.
     /// @details `MeshletTriangle` counts 4-byte units (`kMeshletTriangleAlignment`). Sized for large AAA scenes
     ///          (e.g. BistroExterior ~2.9M verts / ~8.5M indices + LODs + DAGs): 8M vertices for
-    ///          Position/Tangent/UV0/UV1, 2M Color, 16M Index16, 16M Index32, 1M meshlets (discrete + DAG), 16M meshlet
+    ///          Position/Tangent/UV0/UV1, 2M Color, 16M Index16, 16M Index32, 1M meshlets (discrete + DAG), 32M meshlet
     ///          vertices, 64 MiB meshlet triangles, 256K DAG nodes, and 256K DAG groups.
+    /// @note Meshlet vertices outgrow the vertex count: meshlets repeat shared vertices and the DAG adds every LOD
+    ///       level. Bistro needs ~17.9M, past the old 16M.
     UInt32 capacities[kGeometryArenaCount]{ 1u << 23u, 1u << 23u, 1u << 23u, 1u << 23u, 1u << 21u, 0u,
-                                            1u << 24u, 1u << 24u, 1u << 20u, 0u,        1u << 24u, 1u << 24u,
+                                            1u << 24u, 1u << 24u, 1u << 20u, 0u,        1u << 25u, 1u << 24u,
                                             1u << 18u, 1u << 18u, 0u,        0u };
 
     /// @brief Most live meshes per arena (`OffsetAllocator` node budget).
