@@ -83,10 +83,11 @@ protected:
     virtual void SetUp() override
     {
         ASSERT_TRUE(m_rhi.initialize(rhi::kNullRHIModuleName));
-        const rdg::ShaderAssetHandle cull = m_shaders.registerShader(rhi::shader::ShaderFrequency::Compute, {}, {});
-        const rdg::ShaderAssetHandle material = m_shaders.registerShader(rhi::shader::ShaderFrequency::Compute, {}, {});
-        const rdg::ShaderAssetHandle visVS = m_shaders.registerShader(rhi::shader::ShaderFrequency::Vertex, {}, {});
-        const rdg::ShaderAssetHandle visPS = m_shaders.registerShader(rhi::shader::ShaderFrequency::Pixel, {}, {});
+        const rdg::ShaderAssetHandle cull = m_shaders.registerShader(rhi::shader::ShaderFrequency::Compute, {}, {}, {});
+        const rdg::ShaderAssetHandle material =
+            m_shaders.registerShader(rhi::shader::ShaderFrequency::Compute, {}, {}, {});
+        const rdg::ShaderAssetHandle visVS = m_shaders.registerShader(rhi::shader::ShaderFrequency::Vertex, {}, {}, {});
+        const rdg::ShaderAssetHandle visPS = m_shaders.registerShader(rhi::shader::ShaderFrequency::Pixel, {}, {}, {});
         m_cullPipeline = m_pipelines.registerComputePipeline(cull);
         m_materialPipeline = m_pipelines.registerComputePipeline(material);
         m_visBufferPipeline = m_pipelines.registerGraphicsPipeline({}, visVS, visPS);
