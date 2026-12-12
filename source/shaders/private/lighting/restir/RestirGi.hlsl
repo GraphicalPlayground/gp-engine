@@ -138,7 +138,8 @@ void mainGiInitialTemporalCS(uint3 tid : SV_DispatchThreadID)
 
     if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT && cosPdf > 1e-7f)
     {
-        const uint instId = q.CommittedInstanceID();
+        // The BLAS holds one geometry per LOD 0 section, and each section owns the next draw slot.
+        const uint instId = q.CommittedInstanceID() + q.CommittedGeometryIndex();
         const uint primId = q.CommittedPrimitiveIndex();
         const float2 bary = q.CommittedTriangleBarycentrics();
 
