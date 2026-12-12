@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "containers/arrays/Vector.hpp"
+#include "containers/arrays/Vector.hpp"        // IWYU pragma: keep
 #include "CoreMinimal.hpp"                     // IWYU pragma: keep
 #include "maths/vector/Vector3.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
@@ -50,11 +50,11 @@ public:
 struct ClusterDagGpuRunResult
 {
 public:
-    gp::Vector<VisibleCluster> visible{};   ///< Emitted clusters.
-    ClusterDagTraverseStats stats{};        ///< Traversal counters.
-    gp::UInt32 occludedNodes{ 0u };         ///< Nodes queued for pass 2.
-    gp::UInt32 hwCount{ 0u };               ///< Clusters routed to the hardware rasterizer.
-    gp::UInt32 swCount{ 0u };               ///< Clusters routed to the software rasterizer.
+    gp::Vector<rendercore::VisibleCluster> visible{};   ///< Emitted clusters.
+    ClusterDagTraverseStats stats{};                    ///< Traversal counters.
+    gp::UInt32 occludedNodes{ 0u };                     ///< Nodes queued for pass 2.
+    gp::UInt32 hwCount{ 0u };                           ///< Clusters routed to the hardware rasterizer.
+    gp::UInt32 swCount{ 0u };                           ///< Clusters routed to the software rasterizer.
 };
 
 /// @brief Creates a GPU buffer filled with `data` (or zeros) and transitions it to `finalAccess`.

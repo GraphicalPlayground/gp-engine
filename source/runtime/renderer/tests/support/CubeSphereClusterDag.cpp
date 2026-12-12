@@ -525,11 +525,11 @@ gp::UInt32 deepenCubeSphereDagBvh(ProceduralCubeSphereDag& dag, const gp::UInt32
     return rootIndex;
 }
 
-gp::Vector<VisibleCluster>
-    filterVisibleClusters(const gp::Vector<VisibleCluster>& visibleClusters, const gp::UInt32 instanceIndex)
+gp::Vector<rendercore::VisibleCluster>
+    filterVisibleClusters(const gp::Vector<rendercore::VisibleCluster>& visibleClusters, const gp::UInt32 instanceIndex)
 {
-    gp::Vector<VisibleCluster> filtered{};
-    for (const VisibleCluster& cluster: visibleClusters)
+    gp::Vector<rendercore::VisibleCluster> filtered{};
+    for (const rendercore::VisibleCluster& cluster: visibleClusters)
     {
         if (cluster.instanceIndex == instanceIndex)
         {
@@ -540,10 +540,12 @@ gp::Vector<VisibleCluster>
 }
 
 /// @brief Counts open/unmatched undirected edges (incidence != 2) across GPU-emitted `VisibleCluster`s.
-gp::UInt32 countBoundaryCracks(const ProceduralCubeSphereDag& dag, const gp::Vector<VisibleCluster>& visibleClusters)
+gp::UInt32 countBoundaryCracks(
+    const ProceduralCubeSphereDag& dag, const gp::Vector<rendercore::VisibleCluster>& visibleClusters
+)
 {
     gp::Vector<gp::UInt64> edges{};
-    for (const VisibleCluster& vc: visibleClusters)
+    for (const rendercore::VisibleCluster& vc: visibleClusters)
     {
         const rendercore::Meshlet& m = dag.clusters[vc.meshletIndex];
         for (gp::UInt32 t = 0u; t < m.triangleCount; ++t)
