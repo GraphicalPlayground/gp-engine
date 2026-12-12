@@ -52,7 +52,8 @@ namespace
 ShaderAssetHandle RuntimeShaderRegistry::registerShader(
     const rhi::shader::ShaderFrequency frequency,
     const gp::ConstVectorView<gp::UInt8> bytecode,
-    const rhi::shader::ShaderHash& hash
+    const rhi::shader::ShaderHash& hash,
+    const RDGShaderBindingTable& bindings
 ) noexcept
 {
     rhi::shader::ShaderRef shader = createShader(frequency, bytecode, hash);
@@ -60,11 +61,14 @@ ShaderAssetHandle RuntimeShaderRegistry::registerShader(
     {
         return ShaderAssetHandle::invalid();
     }
-    return m_shaders.emplace(ShaderSlot{ std::move(shader), 1u });
+    return m_shaders.emplace(ShaderSlot{ std::move(shader), bindings, 1u });
 }
 
 bool RuntimeShaderRegistry::replaceShader(
-    const ShaderAssetHandle handle, const gp::ConstVectorView<gp::UInt8> bytecode, const rhi::shader::ShaderHash& hash
+    const ShaderAssetHandle handle,
+    const gp::ConstVectorView<gp::UInt8> bytecode,
+    const rhi::shader::ShaderHash& hash,
+    const RDGShaderBindingTable& bindings
 ) noexcept
 {
     ShaderSlot* const slot = m_shaders.get(handle);
@@ -79,6 +83,7 @@ bool RuntimeShaderRegistry::replaceShader(
     }
     // Dropping the old reference queues the shader for deferred deletion; frames in flight keep using it safely.
     slot->shader = std::move(replacement);
+    slot->bindings = bindings;
     ++slot->generation;
     return true;
 }
@@ -97,6 +102,12 @@ rhi::shader::Shader* RuntimeShaderRegistry::getShader(const ShaderAssetHandle ha
 {
     const ShaderSlot* const slot = m_shaders.get(handle);
     return slot != nullptr ? slot->shader.get() : nullptr;
+}
+
+const RDGShaderBindingTable* RuntimeShaderRegistry::getBindingTable(const ShaderAssetHandle handle) const noexcept
+{
+    const ShaderSlot* const slot = m_shaders.get(handle);
+    return slot != nullptr ? &slot->bindings : nullptr;
 }
 
 gp::UInt32 RuntimeShaderRegistry::getGeneration(const ShaderAssetHandle handle) const noexcept
