@@ -7,14 +7,19 @@
 // raw SPIR-V, and checks every struct's stride and every member's offset and size against `sizeof` / `offsetof`.
 // Constants that have no reflection (strides, enum values, limits) are checked by `#error` in the probe itself.
 
+#include "commands/CommandTypes.hpp"
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "containers/strings/String.hpp"
+#include "culling/CullingTypes.hpp"
 #include "DxcCompiler.hpp"
 #include "FileSystemIncludeResolver.hpp"
 #include "geometry/ClusterDag.hpp"
+#include "geometry/ClusterPageFeedback.hpp"
+#include "geometry/ClusterPageResidency.hpp"
 #include "geometry/MeshLayout.hpp"
 #include "geometry/Meshlet.hpp"
 #include "geometry/VertexStreams.hpp"
+#include "geometry/VisibleCluster.hpp"
 #include "platforms/base/system/FileSystem.hpp"
 #include "platforms/base/system/Paths.hpp"
 #include "scene/PackedTransform.hpp"
@@ -58,6 +63,8 @@ struct ExpectedConstant
 /// @brief Every mirrored struct. Members the HLSL side merges into one `uint` are spelled out by hand.
 gp::Vector<ExpectedLayout> getExpectedLayouts()
 {
+    using rendercore::ClusterDagInstanceRecord;
+    using rendercore::ClusterDagQueueItem;
     using rendercore::ClusterGroup;
     using rendercore::ClusterHierarchyNode;
     using rendercore::ClusterPositionQuantization;
@@ -67,7 +74,13 @@ gp::Vector<ExpectedLayout> getExpectedLayouts()
     using rendercore::MeshLod;
     using rendercore::MeshSection;
     using rendercore::MeshStreamTable;
+    using rendercore::PageFeedbackEntry;
+    using rendercore::PageFeedbackHeader;
+    using rendercore::PageResidencyEntry;
     using rendercore::QuantizedClusterPosition;
+    using rendercore::VisibleCluster;
+    using rhi::command::DrawIndexedIndirectParameters;
+    using rhi::command::DrawIndirectParameters;
 
     return {
         ExpectedLayout{
@@ -81,13 +94,13 @@ gp::Vector<ExpectedLayout> getExpectedLayouts()
                        sizeof(Meshlet::vertexCount) + sizeof(Meshlet::triangleCount) + sizeof(Meshlet::flags)
                        ) },
                        GP_MEMBER(Meshlet, materialSlot) }                                                                                                       },
-        ExpectedLayout{   "gMeshletBounds",
+        ExpectedLayout{       "gMeshletBounds",
                        sizeof(MeshletBounds),
                        { GP_MEMBER(MeshletBounds, center),
                        GP_MEMBER(MeshletBounds, radius),
                        GP_MEMBER(MeshletBounds, coneAxis),
                        GP_MEMBER(MeshletBounds, coneCutoff) }                                                                                                   },
-        ExpectedLayout{      "gMeshBounds",
+        ExpectedLayout{          "gMeshBounds",
                        sizeof(MeshBounds),
                        { GP_MEMBER(MeshBounds, center),
                        GP_MEMBER(MeshBounds, sphereRadius),
@@ -106,7 +119,7 @@ gp::Vector<ExpectedLayout> getExpectedLayouts()
                        static_cast<UInt32>(offsetof(MeshLod, firstSection)),
                        static_cast<UInt32>(sizeof(MeshLod::firstSection) + sizeof(MeshLod::sectionCount)) },
                        GP_MEMBER(MeshLod, geometricError) }                                                                                                     },
-        ExpectedLayout{    "gMeshSections",
+        ExpectedLayout{        "gMeshSections",
                        sizeof(MeshSection),
                        { GP_MEMBER(MeshSection, uv0ScaleBias),
                        GP_MEMBER(MeshSection, uv1ScaleBias),
@@ -157,6 +170,49 @@ gp::Vector<ExpectedLayout> getExpectedLayouts()
                        { GP_MEMBER(ClusterPositionQuantization, origin), GP_MEMBER(ClusterPositionQuantization, stepSize) }                                     },
         ExpectedLayout{
                        "gClusterPos",       sizeof(QuantizedClusterPosition),                                    { GP_MEMBER(QuantizedClusterPosition, packed) } },
+        ExpectedLayout{     "gVisibleClusters",
+                       sizeof(VisibleCluster),
+                       { GP_MEMBER(VisibleCluster, instanceIndex),
+                       GP_MEMBER(VisibleCluster, meshletIndex),
+                       GP_MEMBER(VisibleCluster, materialIndex),
+                       GP_MEMBER(VisibleCluster, flags) }                                                                                                       },
+        ExpectedLayout{        "gDagInstances",
+                       sizeof(ClusterDagInstanceRecord),
+                       { GP_MEMBER(ClusterDagInstanceRecord, instanceIndex),
+                       GP_MEMBER(ClusterDagInstanceRecord, rootNodeIndex),
+                       GP_MEMBER(ClusterDagInstanceRecord, materialIndex),
+                       GP_MEMBER(ClusterDagInstanceRecord, reserved) }                                                                                          },
+        ExpectedLayout{
+                       "gDagQueue",            sizeof(ClusterDagQueueItem),
+                       { GP_MEMBER(ClusterDagQueueItem, dagInstanceIndex), GP_MEMBER(ClusterDagQueueItem, nodeIndex) }                                          },
+        ExpectedLayout{ "gPageFeedbackHeaders",
+                       sizeof(PageFeedbackHeader),
+                       { GP_MEMBER(PageFeedbackHeader, requestCount),
+                       GP_MEMBER(PageFeedbackHeader, capacity),
+                       GP_MEMBER(PageFeedbackHeader, droppedCount),
+                       GP_MEMBER(PageFeedbackHeader, dedupMaskWordCount) }                                                                                      },
+        ExpectedLayout{ "gPageFeedbackEntries",
+                       sizeof(PageFeedbackEntry),
+                       { GP_MEMBER(PageFeedbackEntry, virtualPageId), GP_MEMBER(PageFeedbackEntry, priority) }                                                  },
+        ExpectedLayout{       "gPageResidency",
+                       sizeof(PageResidencyEntry),
+                       { GP_MEMBER(PageResidencyEntry, physicalSlot),
+                       GP_MEMBER(PageResidencyEntry, byteOffset),
+                       GP_MEMBER(PageResidencyEntry, byteSize),
+                       GP_MEMBER(PageResidencyEntry, flags) }                                                                                                   },
+        ExpectedLayout{            "gDrawArgs",
+                       sizeof(DrawIndirectParameters),
+                       { GP_MEMBER(DrawIndirectParameters, vertexCountPerInstance),
+                       GP_MEMBER(DrawIndirectParameters, instanceCount),
+                       GP_MEMBER(DrawIndirectParameters, startVertexLocation),
+                       GP_MEMBER(DrawIndirectParameters, startInstanceLocation) }                                                                               },
+        ExpectedLayout{     "gDrawIndexedArgs",
+                       sizeof(DrawIndexedIndirectParameters),
+                       { GP_MEMBER(DrawIndexedIndirectParameters, indexCountPerInstance),
+                       GP_MEMBER(DrawIndexedIndirectParameters, instanceCount),
+                       GP_MEMBER(DrawIndexedIndirectParameters, startIndexLocation),
+                       GP_MEMBER(DrawIndexedIndirectParameters, baseVertexLocation),
+                       GP_MEMBER(DrawIndexedIndirectParameters, startInstanceLocation) }                                                                        },
     };
 }
 
@@ -170,47 +226,74 @@ gp::Vector<ExpectedConstant> getExpectedConstants()
     using rendercore::VertexStream;
 
     return {
-        {          "GP_VERTEX_STREAM_POSITION",                      static_cast<UInt32>(VertexStream::Position) },
-        {     "GP_VERTEX_STREAM_TANGENT_FRAME",                  static_cast<UInt32>(VertexStream::TangentFrame) },
-        {               "GP_VERTEX_STREAM_UV0",                           static_cast<UInt32>(VertexStream::UV0) },
-        {               "GP_VERTEX_STREAM_UV1",                           static_cast<UInt32>(VertexStream::UV1) },
-        {             "GP_VERTEX_STREAM_COLOR",                         static_cast<UInt32>(VertexStream::Color) },
-        {              "GP_VERTEX_STREAM_SKIN",                          static_cast<UInt32>(VertexStream::Skin) },
-        {             "GP_VERTEX_STREAM_COUNT",                                   rendercore::kVertexStreamCount },
-        {          "GP_VERTEX_POSITION_STRIDE",                    getVertexStreamStride(VertexStream::Position) },
-        {     "GP_VERTEX_TANGENT_FRAME_STRIDE",                getVertexStreamStride(VertexStream::TangentFrame) },
-        {                "GP_VERTEX_UV_STRIDE",                         getVertexStreamStride(VertexStream::UV0) },
-        {             "GP_VERTEX_COLOR_STRIDE",                       getVertexStreamStride(VertexStream::Color) },
-        {              "GP_VERTEX_SKIN_STRIDE",                        getVertexStreamStride(VertexStream::Skin) },
-        {             "GP_INDEX_FORMAT_UINT16",                         static_cast<UInt32>(IndexFormat::UInt16) },
-        {             "GP_INDEX_FORMAT_UINT32",                         static_cast<UInt32>(IndexFormat::UInt32) },
-        {            "GP_MAX_MESHLET_VERTICES",                                  rendercore::kMaxMeshletVertices },
-        {           "GP_MAX_MESHLET_TRIANGLES",                                 rendercore::kMaxMeshletTriangles },
-        {         "GP_MESHLET_TRIANGLE_STRIDE",                               rendercore::kMeshletTriangleStride },
-        {               "GP_MESHLET_FLAG_NONE",              static_cast<UInt32>(rendercore::MeshletFlags::None) },
-        {       "GP_MESHLET_FLAG_ALPHA_MASKED",       static_cast<UInt32>(rendercore::MeshletFlags::AlphaMasked) },
-        {       "GP_MESHLET_FLAG_DOUBLE_SIDED",       static_cast<UInt32>(rendercore::MeshletFlags::DoubleSided) },
-        {       "GP_MESHLET_FLAG_LEAF_CLUSTER",       static_cast<UInt32>(rendercore::MeshletFlags::LeafCluster) },
-        {       "GP_MESHLET_FLAG_HAS_BOUNDARY",       static_cast<UInt32>(rendercore::MeshletFlags::HasBoundary) },
-        {          "GP_MAX_CLUSTERS_PER_GROUP",                                 rendercore::kMaxClustersPerGroup },
-        { "GP_CLUSTER_HIERARCHY_BRANCH_FACTOR",                     rendercore::kClusterHierarchyBranchingFactor },
-        {          "GP_CLUSTER_NODE_FLAG_NONE", static_cast<UInt32>(rendercore::ClusterHierarchyNodeFlags::None) },
-        {          "GP_CLUSTER_NODE_FLAG_LEAF", static_cast<UInt32>(rendercore::ClusterHierarchyNodeFlags::Leaf) },
-        {              "GP_CLUSTER_POS_BITS_X",                                     rendercore::kClusterPosBitsX },
-        {              "GP_CLUSTER_POS_BITS_Y",                                     rendercore::kClusterPosBitsY },
-        {              "GP_CLUSTER_POS_BITS_Z",                                     rendercore::kClusterPosBitsZ },
-        {             "GP_CLUSTER_POS_SHIFT_Y",                                    rendercore::kClusterPosShiftY },
-        {             "GP_CLUSTER_POS_SHIFT_Z",                                    rendercore::kClusterPosShiftZ },
-        {               "GP_CLUSTER_POS_MAX_X",                                      rendercore::kClusterPosMaxX },
-        {               "GP_CLUSTER_POS_MAX_Y",                                      rendercore::kClusterPosMaxY },
-        {               "GP_CLUSTER_POS_MAX_Z",                                      rendercore::kClusterPosMaxZ },
+        { "GP_VERTEX_STREAM_POSITION", static_cast<UInt32>(VertexStream::Position) },
+        { "GP_VERTEX_STREAM_TANGENT_FRAME", static_cast<UInt32>(VertexStream::TangentFrame) },
+        { "GP_VERTEX_STREAM_UV0", static_cast<UInt32>(VertexStream::UV0) },
+        { "GP_VERTEX_STREAM_UV1", static_cast<UInt32>(VertexStream::UV1) },
+        { "GP_VERTEX_STREAM_COLOR", static_cast<UInt32>(VertexStream::Color) },
+        { "GP_VERTEX_STREAM_SKIN", static_cast<UInt32>(VertexStream::Skin) },
+        { "GP_VERTEX_STREAM_COUNT", rendercore::kVertexStreamCount },
+        { "GP_VERTEX_POSITION_STRIDE", getVertexStreamStride(VertexStream::Position) },
+        { "GP_VERTEX_TANGENT_FRAME_STRIDE", getVertexStreamStride(VertexStream::TangentFrame) },
+        { "GP_VERTEX_UV_STRIDE", getVertexStreamStride(VertexStream::UV0) },
+        { "GP_VERTEX_COLOR_STRIDE", getVertexStreamStride(VertexStream::Color) },
+        { "GP_VERTEX_SKIN_STRIDE", getVertexStreamStride(VertexStream::Skin) },
+        { "GP_INDEX_FORMAT_UINT16", static_cast<UInt32>(IndexFormat::UInt16) },
+        { "GP_INDEX_FORMAT_UINT32", static_cast<UInt32>(IndexFormat::UInt32) },
+        { "GP_MAX_MESHLET_VERTICES", rendercore::kMaxMeshletVertices },
+        { "GP_MAX_MESHLET_TRIANGLES", rendercore::kMaxMeshletTriangles },
+        { "GP_MESHLET_TRIANGLE_STRIDE", rendercore::kMeshletTriangleStride },
+        { "GP_MESHLET_FLAG_NONE", static_cast<UInt32>(rendercore::MeshletFlags::None) },
+        { "GP_MESHLET_FLAG_ALPHA_MASKED", static_cast<UInt32>(rendercore::MeshletFlags::AlphaMasked) },
+        { "GP_MESHLET_FLAG_DOUBLE_SIDED", static_cast<UInt32>(rendercore::MeshletFlags::DoubleSided) },
+        { "GP_MESHLET_FLAG_LEAF_CLUSTER", static_cast<UInt32>(rendercore::MeshletFlags::LeafCluster) },
+        { "GP_MESHLET_FLAG_HAS_BOUNDARY", static_cast<UInt32>(rendercore::MeshletFlags::HasBoundary) },
+        { "GP_MAX_CLUSTERS_PER_GROUP", rendercore::kMaxClustersPerGroup },
+        { "GP_CLUSTER_HIERARCHY_BRANCH_FACTOR", rendercore::kClusterHierarchyBranchingFactor },
+        { "GP_CLUSTER_NODE_FLAG_NONE", static_cast<UInt32>(rendercore::ClusterHierarchyNodeFlags::None) },
+        { "GP_CLUSTER_NODE_FLAG_LEAF", static_cast<UInt32>(rendercore::ClusterHierarchyNodeFlags::Leaf) },
+        { "GP_CLUSTER_POS_BITS_X", rendercore::kClusterPosBitsX },
+        { "GP_CLUSTER_POS_BITS_Y", rendercore::kClusterPosBitsY },
+        { "GP_CLUSTER_POS_BITS_Z", rendercore::kClusterPosBitsZ },
+        { "GP_CLUSTER_POS_SHIFT_Y", rendercore::kClusterPosShiftY },
+        { "GP_CLUSTER_POS_SHIFT_Z", rendercore::kClusterPosShiftZ },
+        { "GP_CLUSTER_POS_MAX_X", rendercore::kClusterPosMaxX },
+        { "GP_CLUSTER_POS_MAX_Y", rendercore::kClusterPosMaxY },
+        { "GP_CLUSTER_POS_MAX_Z", rendercore::kClusterPosMaxZ },
+        { "GP_VISIBLE_CLUSTER_FLAG_SW_RASTER", rendercore::kVisibleClusterFlagSwRaster },
+        { "GP_VISIBLE_CLUSTER_FLAG_PAGED", rendercore::kVisibleClusterFlagPaged },
+        { "GP_VISIBLE_CLUSTER_LOD_SHIFT", rendercore::kVisibleClusterLodShift },
+        { "GP_VISIBLE_CLUSTER_LOD_MASK", rendercore::kVisibleClusterLodMask },
+        { "GP_PAGE_RESIDENCY_INVALID_SLOT", rendercore::kInvalidPhysicalPageSlot },
+        { "GP_PAGE_RESIDENCY_FLAG_NONE", static_cast<UInt32>(rendercore::PageResidencyFlags::None) },
+        { "GP_PAGE_RESIDENCY_FLAG_RESIDENT", static_cast<UInt32>(rendercore::PageResidencyFlags::Resident) },
+        { "GP_PAGE_RESIDENCY_FLAG_PINNED", static_cast<UInt32>(rendercore::PageResidencyFlags::Pinned) },
+        { "GP_PAGE_RESIDENCY_FLAG_PENDING_UPLOAD", static_cast<UInt32>(rendercore::PageResidencyFlags::PendingUpload) },
+        { "GP_PAGE_FEEDBACK_HEADER_BYTES", static_cast<UInt32>(sizeof(rendercore::PageFeedbackHeader)) },
+        { "GP_PAGE_FEEDBACK_ENTRY_BYTES", static_cast<UInt32>(sizeof(rendercore::PageFeedbackEntry)) },
+        { "GP_PAGE_FEEDBACK_REQUEST_COUNT_OFFSET",
+         static_cast<UInt32>(offsetof(rendercore::PageFeedbackHeader, requestCount)) },
+        { "GP_PAGE_FEEDBACK_CAPACITY_OFFSET", static_cast<UInt32>(offsetof(rendercore::PageFeedbackHeader, capacity)) },
+        { "GP_PAGE_FEEDBACK_DROPPED_COUNT_OFFSET",
+         static_cast<UInt32>(offsetof(rendercore::PageFeedbackHeader, droppedCount)) },
+        { "GP_PAGE_FEEDBACK_MASK_WORD_COUNT_OFFSET",
+         static_cast<UInt32>(offsetof(rendercore::PageFeedbackHeader, dedupMaskWordCount)) },
     };
 }
 
 /// @brief Builds the compute probe: constant checks, then one `StructuredBuffer` per mirrored struct, all read.
 gp::String buildProbeSource()
 {
-    gp::String source = "#include \"/Engine/RenderCore/RenderCoreLayouts.hlsli\"\n";
+    // Every shared header is included so the probe also proves they compile together without redefinitions.
+    gp::String source = "#include \"/Engine/RenderCore/RenderCoreLayouts.hlsli\"\n"
+                        "#include \"/Engine/RenderCore/culling/CullingCommon.hlsli\"\n"
+                        "#include \"/Engine/RenderCore/culling/CullingTypes.hlsli\"\n"
+                        "#include \"/Engine/RenderCore/culling/DrawIndirectArgs.hlsli\"\n"
+                        "#include \"/Engine/RenderCore/geometry/ClusterCommon.hlsli\"\n"
+                        "#include \"/Engine/RenderCore/geometry/ClusterPageFeedback.hlsli\"\n"
+                        "#include \"/Engine/RenderCore/lighting/BRDF.hlsli\"\n"
+                        "#include \"/Engine/RenderCore/lighting/ShadowSampling.hlsli\"\n"
+                        "#include \"/Engine/RenderCore/lighting/SkyLighting.hlsli\"\n";
     for (const ExpectedConstant& constant: getExpectedConstants())
     {
         const gp::String value = gp::String::fromInt(constant.value);
@@ -228,6 +311,14 @@ gp::String buildProbeSource()
               "StructuredBuffer<ClusterHierarchyNode> gClusterNodes;\n"
               "StructuredBuffer<ClusterPositionQuantization> gClusterQuant;\n"
               "StructuredBuffer<QuantizedClusterPosition> gClusterPos;\n"
+              "StructuredBuffer<VisibleCluster> gVisibleClusters;\n"
+              "StructuredBuffer<ClusterDagInstanceRecord> gDagInstances;\n"
+              "StructuredBuffer<ClusterDagQueueItem> gDagQueue;\n"
+              "StructuredBuffer<PageFeedbackHeader> gPageFeedbackHeaders;\n"
+              "StructuredBuffer<PageFeedbackEntry> gPageFeedbackEntries;\n"
+              "StructuredBuffer<PageResidencyEntry> gPageResidency;\n"
+              "StructuredBuffer<DrawIndirectArgs> gDrawArgs;\n"
+              "StructuredBuffer<DrawIndexedIndirectArgs> gDrawIndexedArgs;\n"
               "RWByteAddressBuffer gSink;\n"
               "[numthreads(1, 1, 1)]\n"
               "void mainCS()\n"
@@ -240,6 +331,10 @@ gp::String buildProbeSource()
               "    sum += getClusterNodeChildCount(gClusterNodes[0]) + getClusterNodeFlags(gClusterNodes[0]);\n"
               "    sum += asuint(computeProjectedClusterError(gClusterGroups[0].clusterError, 10.0f, 500.0f));\n"
               "    sum += asuint(decodeQuantizedClusterPosition(gClusterPos[0].packed, gClusterQuant[0]).x);\n"
+              "    sum += gVisibleClusters[0].flags + gDagInstances[0].reserved + gDagQueue[0].nodeIndex;\n"
+              "    sum += gPageFeedbackHeaders[0].dedupMaskWordCount + gPageFeedbackEntries[0].priority;\n"
+              "    sum += gPageResidency[0].flags + gDrawArgs[0].startInstanceLocation;\n"
+              "    sum += gDrawIndexedArgs[0].startInstanceLocation;\n"
               "    gSink.Store(0, sum);\n"
               "}\n";
     return source;
@@ -455,7 +550,7 @@ TEST(RenderCoreReflectionTest, BdaHelpersCompileToSpirv14PlusWithPhysicalStorage
     EXPECT_TRUE(hasPhysicalStorageBuffer);
 }
 
-TEST(RenderCoreReflectionTest, NanitePhase3And4ShadersCompileToValidSpirv)
+TEST(RenderCoreReflectionTest, VirtualGeometryShadersCompileToValidSpirv)
 {
     gp::String renderCoreDir{};
     ASSERT_TRUE(findRenderCoreShaderDirectory(renderCoreDir));
@@ -565,6 +660,38 @@ TEST(RenderCoreReflectionTest, NanitePhase3And4ShadersCompileToValidSpirv)
     ));
     EXPECT_TRUE(compileEngineShader(
         "pathtracing/DeferredPathTrace.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr
+    ));
+
+    // Every other consumer of the shared culling, cluster and lighting headers (`/Engine/RenderCore/...`).
+    EXPECT_TRUE(compileEngineShader(
+        "culling/InstanceCull.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_0, nullptr
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "virtualgeometry/ClusterCull.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_0, nullptr
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "virtualgeometry/ClusterGeometry.hlsl", "mainVS", ShaderFrequency::Vertex, ShaderModel::SM_6_0, nullptr
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "virtualgeometry/ClusterGeometry.hlsl", "mainMS", ShaderFrequency::Mesh, ShaderModel::SM_6_5, nullptr
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "virtualgeometry/ClusterVelocity.hlsl", "mainVS", ShaderFrequency::Vertex, ShaderModel::SM_6_0, nullptr
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "virtualgeometry/ClusterVelocity.hlsl", "mainMS", ShaderFrequency::Mesh, ShaderModel::SM_6_5, nullptr
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "visbuffer/VisBufferTileClassify.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr
+    ));
+    EXPECT_TRUE(
+        compileEngineShader("lighting/SkyIBL.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_0, nullptr)
+    );
+    EXPECT_TRUE(compileEngineShader(
+        "editor/SelectionOutline.hlsl", "mainPS", ShaderFrequency::Pixel, ShaderModel::SM_6_0, nullptr
+    ));
+    EXPECT_TRUE(compileEngineShader(
+        "editor/SelectionOutline.hlsl", "resolvePS", ShaderFrequency::Pixel, ShaderModel::SM_6_0, nullptr
     ));
 }
 
