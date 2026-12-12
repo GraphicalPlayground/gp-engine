@@ -74,6 +74,7 @@ class RDGDebugDumper;
 class RDGModule;
 class RuntimeShaderRegistry;
 class RuntimePSOCache;
+class RDGShaderBindingTable;
 class IRenderFeatureModule;
 class IShaderReloadBridge;
 
