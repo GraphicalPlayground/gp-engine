@@ -11,18 +11,18 @@
 ///          with `NeverCull`. It completes `SceneTextures::sceneColor` for callbacks registered after the renderer.
 
 #include "builder/RDGBuilder.hpp"
-#include "commands/CommandList.hpp"
+#include "commands/CommandList.hpp"   // IWYU pragma: keep
 #include "core/ClearValueBinding.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
+#include "deferred/FullscreenDraw.hpp"
 #include "execution/RDGHost.hpp"
 #include "memory/Memory.hpp"
 #include "resources/GeometryPool.hpp"
 #include "resources/RDGResourcePool.hpp"
-#include "resources/RDGResourceResolver.hpp"
+#include "resources/RDGResourceResolver.hpp"   // IWYU pragma: keep
 #include "scene/GpuScene.hpp"
 #include "scene/RenderScene.hpp"
-#include "shaders/PixelShader.hpp"
-#include "shaders/ShaderParameters.hpp"
+#include "shaders/RDGShaderParameterMacros.hpp"
 #include "virtualgeometry/streaming/GeometryPagePool.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
 #include <cmath>
@@ -59,40 +59,39 @@ struct DebugInspectGlobals
     gp::Float32 params[4];
 };
 
-/// @brief Pass data of the buffer visualization pass.
-struct BufferVisualizationPassData
-{
-    PassResources resources{};
-    PipelineHandle pipeline{};
-    ShaderAssetHandle pixelShader{};
-    gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
-    RDGTextureHandle textures[5]{};
-    RDGSRVHandle lightGridCells{};
-    RDGTextureHandle ssao{};
-    RDGTextureHandle velocity{};
-    RDGTextureHandle bloom{};
-    RDGTextureHandle shadowCascades[DeferredRenderer::kShadowCascadeCount]{};
-    RDGTextureHandle visibilityBuffer{};
-    RDGSRVHandle visibleClusters{};
-    RDGSRVHandle clusterPageFixups{};
-    RDGSRVHandle pageResidencyTable{};
-    BufferVisualizationGlobals globals{};
-};
+static_assert(DeferredRenderer::kShadowCascadeCount == 4u, "BufferVisualization.hlsl declares four cascade textures.");
 
-/// @brief Pass data of the tonemap pass.
-struct TonemapPassData
-{
-    PassResources resources{};
-    PipelineHandle pipeline{};
-    ShaderAssetHandle pixelShader{};
-    gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
-    RDGTextureHandle sceneColorHDR{};
-    RDGTextureHandle bloom{};
-    RDGSRVHandle exposure{};
-    TonemapGlobals globals{};
-    gp::UInt32 outputWidth{ 0u };
-    gp::UInt32 outputHeight{ 0u };
-};
+/// @brief Shader parameters of `BufferVisualization.hlsl`.
+GP_BEGIN_SHADER_PARAMS(BufferVisualizationParams)
+GP_CONSTANTS(BufferVisualizationGlobals, globals)
+GP_TEXTURE(gSceneColorHDR)
+GP_TEXTURE(gGBufferA)
+GP_TEXTURE(gGBufferB)
+GP_TEXTURE(gGBufferC)
+GP_TEXTURE(gSceneDepth)
+GP_SRV_BUFFER(gLightGridCells)
+GP_TEXTURE(gSSAO)
+GP_TEXTURE(gVelocity)
+GP_TEXTURE(gBloom)
+GP_TEXTURE(gShadowCascade0)
+GP_TEXTURE(gShadowCascade1)
+GP_TEXTURE(gShadowCascade2)
+GP_TEXTURE(gShadowCascade3)
+GP_SAMPLER(gLinearClampSampler)
+GP_TEXTURE(gVisibilityBuffer)
+GP_SRV_BUFFER(gVisibleClusters)
+GP_SRV_BUFFER(gClusterPageFixups)
+GP_SRV_BUFFER(gPageResidencyTable)
+GP_END_SHADER_PARAMS()
+
+/// @brief Shader parameters of `Tonemap.hlsl`.
+GP_BEGIN_SHADER_PARAMS(TonemapParams)
+GP_CONSTANTS(TonemapGlobals, globals)
+GP_TEXTURE(gSceneColorHDR)
+GP_TEXTURE(gBloom)
+GP_SAMPLER(gLinearClampSampler)
+GP_SRV_BUFFER(gExposure)
+GP_END_SHADER_PARAMS()
 
 /// @brief `$Globals` of `SelectionOutline.hlsl`.
 struct SelectionOutlineGlobals
@@ -102,77 +101,28 @@ struct SelectionOutlineGlobals
     gp::UInt32 selection[4];
 };
 
-/// @brief Pass data of the selection mask resolve and selection outline passes (`SelectionOutline.hlsl`).
-struct SelectionOutlinePassData
-{
-    PassResources resources{};
-    PipelineHandle pipeline{};
-    ShaderAssetHandle pixelShader{};
-    gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
-    RDGTextureHandle visibilityBuffer{};
-    RDGSRVHandle visibleClusters{};
-    RDGTextureHandle velocity{};
-    RDGTextureHandle selectionMask{};
-    SelectionOutlineGlobals globals{};
-    gp::UInt32 outputWidth{ 0u };
-    gp::UInt32 outputHeight{ 0u };
-};
+/// @brief Shader parameters of `SelectionOutline.hlsl` (`resolvePS` binds all of them, `mainPS` the mask and sampler).
+GP_BEGIN_SHADER_PARAMS(SelectionOutlineParams)
+GP_CONSTANTS(SelectionOutlineGlobals, globals)
+GP_TEXTURE(gSelectionMask)
+GP_SAMPLER(gLinearClampSampler)
+GP_TEXTURE(gVisibilityBuffer)
+GP_SRV_BUFFER(gVisibleClusters)
+GP_TEXTURE(gVelocity)
+GP_END_SHADER_PARAMS()
 
 /// @brief Weight of the current frame in the temporal selection mask (TAA's own blend factor).
 constexpr gp::Float32 kSelectionMaskBlend = 0.1f;
 
-/// @brief Records one fullscreen `SelectionOutline.hlsl` draw (resolve or outline: unused bindings stay null).
-/// @param[in] ctx Pass execution context.
-/// @param[in] passData Pass snapshot.
-void recordSelectionOutlineDraw(const RDGPassExecutionContext& ctx, const SelectionOutlinePassData& passData) noexcept
-{
-    gp::rhi::pipeline::GraphicsPipelineState* const pipeline =
-        passData.resources.pipelines->resolveGraphicsPipeline(passData.pipeline);
-    gp::rhi::shader::PixelShader* const pixelShader =
-        passData.resources.shaders->getShaderAs<gp::rhi::shader::PixelShader>(passData.pixelShader);
-    if (pipeline == nullptr || pixelShader == nullptr)
-    {
-        return;
-    }
-
-    ctx.cmdList.setViewport(
-        0.0f,
-        0.0f,
-        0.0f,
-        static_cast<gp::Float32>(passData.outputWidth),
-        static_cast<gp::Float32>(passData.outputHeight),
-        1.0f
-    );
-    ctx.cmdList.setGraphicsPipelineState(pipeline, 0u, true);
-    gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-    params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.globals)), &passData.globals);
-    params.setShaderTexture(1u, ctx.resources.getTexture(passData.selectionMask));
-    params.setShaderSampler(2u, passData.linearClampSampler);
-    if (passData.visibilityBuffer.isValid())
-    {
-        params.setShaderTexture(3u, ctx.resources.getTexture(passData.visibilityBuffer));
-        params.setShaderResourceViewParameter(4u, ctx.resources.getSRV(passData.visibleClusters));
-        params.setShaderTexture(5u, ctx.resources.getTexture(passData.velocity));
-    }
-    ctx.cmdList.setBatchedShaderParameters(pixelShader, params);
-    ctx.cmdList.drawPrimitive(0u, 1u, 1u);
-}
-
 /// @brief Display-referred (sRGB-encoded) selection outline color: amber-yellow.
 constexpr gp::Float32 kSelectionOutlineColor[3] = { 1.0f, 0.75f, 0.05f };
 
-/// @brief Pass data of the live RDG texture inspector pass.
-struct DebugInspectPassData
-{
-    PassResources resources{};
-    PipelineHandle pipeline{};
-    ShaderAssetHandle pixelShader{};
-    gp::rhi::pipeline::SamplerState* pointClampSampler{ nullptr };
-    RDGTextureHandle inspectTexture{};
-    DebugInspectGlobals globals{};
-    gp::UInt32 outputWidth{ 0u };
-    gp::UInt32 outputHeight{ 0u };
-};
+/// @brief Shader parameters of `DebugInspect.hlsl`.
+GP_BEGIN_SHADER_PARAMS(DebugInspectParams)
+GP_CONSTANTS(DebugInspectGlobals, globals)
+GP_TEXTURE(gInspectTexture)
+GP_SAMPLER(gPointClampSampler)
+GP_END_SHADER_PARAMS()
 
 /// @brief Selects the `DebugInspect.hlsl` visualization mode matching `format`.
 [[nodiscard]] gp::Float32 selectDebugInspectMode(const gp::rhi::PixelFormat format) noexcept
@@ -257,12 +207,10 @@ void DeferredRenderer::addOutputPasses(
               )
             : target;
 
-    TonemapPassData tonemapData{};
-    tonemapData.resources = passResources;
-    tonemapData.sceneColorHDR = sceneColorTAA;
-    tonemapData.bloom = bloomHalf;
-    tonemapData.pixelShader = settings.shaders.tonemapPS;
-    tonemapData.linearClampSampler = renderer.m_clampLinearSampler.get();
+    // Every output draw shares the pipeline built for the output format; each pass picks its pixel shader.
+    FullscreenDraw outputDraw{};
+    outputDraw.resources = passResources;
+    TonemapGlobals tonemapGlobals{};
 
     RDGTextureHandle debugInspectTarget{};
     gp::Float32 debugInspectMode = 0.0f;
@@ -289,79 +237,37 @@ void DeferredRenderer::addOutputPasses(
         const ShaderAssetHandle outputShader = isInspectingTexture ? settings.shaders.debugInspectPS
                                                : isVisualizing     ? settings.shaders.bufferVisualizationPS
                                                                    : settings.shaders.tonemapPS;
-        tonemapData.pipeline = renderer.findOrRegisterOutputPipeline(outputDesc.format, outputDesc.flags, outputShader);
-        tonemapData.outputWidth = static_cast<gp::UInt32>(outputDesc.extent.x);
-        tonemapData.outputHeight = static_cast<gp::UInt32>(outputDesc.extent.y);
-        const gp::Float32 outW =
-            static_cast<gp::Float32>((tonemapData.outputWidth > 0u) ? tonemapData.outputWidth : 1u);
+        outputDraw.pipeline = renderer.findOrRegisterOutputPipeline(outputDesc.format, outputDesc.flags, outputShader);
+        outputDraw.outputWidth = static_cast<gp::UInt32>(outputDesc.extent.x);
+        outputDraw.outputHeight = static_cast<gp::UInt32>(outputDesc.extent.y);
+        const gp::Float32 outW = static_cast<gp::Float32>((outputDraw.outputWidth > 0u) ? outputDraw.outputWidth : 1u);
         const gp::Float32 outH =
-            static_cast<gp::Float32>((tonemapData.outputHeight > 0u) ? tonemapData.outputHeight : 1u);
-        tonemapData.globals.params[0] = static_cast<gp::Float32>(width) / outW;
-        tonemapData.globals.params[1] = static_cast<gp::Float32>(height) / outH;
-        tonemapData.globals.params[2] = settings.exposure;
-        tonemapData.globals.params[3] =
+            static_cast<gp::Float32>((outputDraw.outputHeight > 0u) ? outputDraw.outputHeight : 1u);
+        tonemapGlobals.params[0] = static_cast<gp::Float32>(width) / outW;
+        tonemapGlobals.params[1] = static_cast<gp::Float32>(height) / outH;
+        tonemapGlobals.params[2] = settings.exposure;
+        tonemapGlobals.params[3] =
             ((outputDesc.flags & TextureCreateFlags::SRGB) != TextureCreateFlags::None) ? 0.0f : 1.0f;
-        tonemapData.globals.postParams[0] = settings.enableBloom ? settings.bloomIntensity : 0.0f;
-        tonemapData.globals.postParams[1] = settings.enableAutoExposure ? 1.0f : 0.0f;
-        tonemapData.globals.postParams[2] = 1.0f / outW;
-        tonemapData.globals.postParams[3] = 1.0f / outH;
+        tonemapGlobals.postParams[0] = settings.enableBloom ? settings.bloomIntensity : 0.0f;
+        tonemapGlobals.postParams[1] = settings.enableAutoExposure ? 1.0f : 0.0f;
+        tonemapGlobals.postParams[2] = 1.0f / outW;
+        tonemapGlobals.postParams[3] = 1.0f / outH;
     }
 
-    const bool writesEveryPixel = tonemapData.pipeline.isValid();
+    const bool writesEveryPixel = outputDraw.pipeline.isValid();
     if (isInspectingTexture && writesEveryPixel)
     {
-        DebugInspectPassData inspectData{};
-        inspectData.resources = passResources;
-        inspectData.pipeline = tonemapData.pipeline;
-        inspectData.pixelShader = settings.shaders.debugInspectPS;
-        inspectData.pointClampSampler = renderer.m_clampPointSampler.get();
-        inspectData.inspectTexture = debugInspectTarget;
-        inspectData.outputWidth = tonemapData.outputWidth;
-        inspectData.outputHeight = tonemapData.outputHeight;
-        inspectData.globals.params[0] = tonemapData.globals.postParams[2];
-        inspectData.globals.params[1] = tonemapData.globals.postParams[3];
-        inspectData.globals.params[2] = debugInspectMode;
-        inspectData.globals.params[3] = tonemapData.globals.params[3];
-
-        static_cast<void>(builder.addPass<DebugInspectPassData>(
-            "DebugTextureInspect",
-            RDGPassFlags::Raster,
-            [debugInspectTarget, output, &inspectData](RDGPassBuilder& passBuilder, DebugInspectPassData& passData)
-                -> void
-        {
-            static_cast<void>(passBuilder.readTexture(debugInspectTarget, ResourceAccess::SRVGraphicsPixel));
-            static_cast<void>(passBuilder.writeRenderTarget(
-                0u, output, RenderTargetLoadAction::NoAction, RenderTargetStoreAction::Store
-            ));
-            passData = inspectData;
-        },
-            [](const RDGPassExecutionContext& ctx, const DebugInspectPassData& passData) -> void
-        {
-            gp::rhi::pipeline::GraphicsPipelineState* const pipeline =
-                passData.resources.pipelines->resolveGraphicsPipeline(passData.pipeline);
-            gp::rhi::shader::PixelShader* const pixelShader =
-                passData.resources.shaders->getShaderAs<gp::rhi::shader::PixelShader>(passData.pixelShader);
-            if (pipeline == nullptr || pixelShader == nullptr)
-            {
-                return;
-            }
-
-            ctx.cmdList.setViewport(
-                0.0f,
-                0.0f,
-                0.0f,
-                static_cast<gp::Float32>(passData.outputWidth),
-                static_cast<gp::Float32>(passData.outputHeight),
-                1.0f
-            );
-            ctx.cmdList.setGraphicsPipelineState(pipeline, 0u, true);
-            gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-            params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.globals)), &passData.globals);
-            params.setShaderTexture(1u, ctx.resources.getTexture(passData.inspectTexture));
-            params.setShaderSampler(2u, passData.pointClampSampler);
-            ctx.cmdList.setBatchedShaderParameters(pixelShader, params);
-            ctx.cmdList.drawPrimitive(0u, 1u, 1u);
-        }
+        DebugInspectParams inspect{};
+        inspect.globals.params[0] = tonemapGlobals.postParams[2];
+        inspect.globals.params[1] = tonemapGlobals.postParams[3];
+        inspect.globals.params[2] = debugInspectMode;
+        inspect.globals.params[3] = tonemapGlobals.params[3];
+        inspect.gInspectTexture = debugInspectTarget;
+        inspect.gPointClampSampler = renderer.m_clampPointSampler.get();
+        FullscreenDraw inspectDraw = outputDraw;
+        inspectDraw.pixelShader = settings.shaders.debugInspectPS;
+        static_cast<void>(addFullscreenPass(
+            builder, "DebugTextureInspect", inspectDraw, inspect, output, RenderTargetLoadAction::NoAction
         ));
     }
     else if (isVisualizing && writesEveryPixel)
@@ -436,12 +342,8 @@ void DeferredRenderer::addOutputPasses(
             }
         }
 
-        BufferVisualizationPassData visualizationData{};
-        visualizationData.resources = passResources;
-        visualizationData.pipeline = tonemapData.pipeline;
-        visualizationData.pixelShader = settings.shaders.bufferVisualizationPS;
-        visualizationData.linearClampSampler = renderer.m_clampLinearSampler.get();
-        BufferVisualizationGlobals& globals = visualizationData.globals;
+        BufferVisualizationParams visualization{};
+        BufferVisualizationGlobals& globals = visualization.globals;
         rendercore::toGpuColumnMajor(invJitteredVP, globals.inverseViewProjection);
         rendercore::toGpuColumnMajor(cascadeVP, globals.cascadeViewProj);
         gp::memory::copyMemory(globals.cascadeSplits, cascadeSplits, sizeof(globals.cascadeSplits));
@@ -451,178 +353,88 @@ void DeferredRenderer::addOutputPasses(
         globals.shadowParams[3] = 0.0f;
         gp::memory::copyMemory(globals.cameraPosition, view->cameraPosition, sizeof(globals.cameraPosition));
         globals.cameraPosition[3] = view->visualizationDepthRange;
-        globals.params[0] = static_cast<gp::Float32>(tonemapData.outputWidth);
-        globals.params[1] = static_cast<gp::Float32>(tonemapData.outputHeight);
+        globals.params[0] = static_cast<gp::Float32>(outputDraw.outputWidth);
+        globals.params[1] = static_cast<gp::Float32>(outputDraw.outputHeight);
         globals.params[2] = settings.exposure;
-        globals.params[3] = tonemapData.globals.params[3];
+        globals.params[3] = tonemapGlobals.params[3];
         globals.mode[0] =
             static_cast<gp::UInt32>(view->visualization) - static_cast<gp::UInt32>(BufferVisualization::Overview);
         globals.lightGrid = lightGrid.params;
         globals.mode[2] = width;
         globals.mode[3] = height;
-        static_cast<void>(builder.addPass<BufferVisualizationPassData>(
-            "BufferVisualization",
-            RDGPassFlags::Raster,
-            [sceneColorTAA,
-             visGbufferA,
-             visGbufferB,
-             visGbufferC,
-             sceneDepth,
-             &lightGrid,
-             ssaoBlurred,
-             velocityBuffer,
-             bloomHalf,
-             &shadowCascades,
-             visBufferInput,
-             &culling,
-             output,
-             &visualizationData](RDGPassBuilder& passBuilder, BufferVisualizationPassData& passData) -> void
+        visualization.gSceneColorHDR = sceneColorTAA;
+        visualization.gGBufferA = visGbufferA;
+        visualization.gGBufferB = visGbufferB;
+        visualization.gGBufferC = visGbufferC;
+        visualization.gSceneDepth = sceneDepth;
+        visualization.gLightGridCells = builder.createSRV(
+            lightGrid.cells, makeStructuredBufferSRVDesc(sizeof(gp::UInt32) * 2u, lightGrid.getCellEntryCount())
+        );
+        visualization.gSSAO = ssaoBlurred;
+        visualization.gVelocity = velocityBuffer;
+        visualization.gBloom = bloomHalf;
+        visualization.gShadowCascade0 = shadowCascades[0];
+        visualization.gShadowCascade1 = shadowCascades[1];
+        visualization.gShadowCascade2 = shadowCascades[2];
+        visualization.gShadowCascade3 = shadowCascades[3];
+        visualization.gLinearClampSampler = renderer.m_clampLinearSampler.get();
+        visualization.gVisibilityBuffer = visBufferInput;
+        visualization.gVisibleClusters = builder.createSRV(
+            culling.visibleClusters,
+            makeStructuredBufferSRVDesc(
+                static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+            )
+        );
+        const bool hasPageStreaming = culling.clusterPageFixups.isValid() && culling.pageResidencyTable.isValid();
+        if (hasPageStreaming)
         {
-            passData = visualizationData;
-            const RDGTextureHandle textures[5] = { sceneColorTAA, visGbufferA, visGbufferB, visGbufferC, sceneDepth };
-            for (gp::UInt32 i = 0u; i < 5u; ++i)
-            {
-                static_cast<void>(passBuilder.readTexture(textures[i], ResourceAccess::SRVGraphicsPixel));
-                passData.textures[i] = textures[i];
-            }
-            static_cast<void>(passBuilder.readBuffer(lightGrid.cells, ResourceAccess::SRVGraphicsPixel));
-            passData.lightGridCells = passBuilder.createSRV(
-                lightGrid.cells, makeStructuredBufferSRVDesc(sizeof(gp::UInt32) * 2u, lightGrid.getCellEntryCount())
-            );
-            static_cast<void>(passBuilder.readTexture(ssaoBlurred, ResourceAccess::SRVGraphicsPixel));
-            static_cast<void>(passBuilder.readTexture(velocityBuffer, ResourceAccess::SRVGraphicsPixel));
-            static_cast<void>(passBuilder.readTexture(bloomHalf, ResourceAccess::SRVGraphicsPixel));
-            passData.ssao = ssaoBlurred;
-            passData.velocity = velocityBuffer;
-            passData.bloom = bloomHalf;
-            for (gp::UInt32 c = 0u; c < kShadowCascadeCount; ++c)
-            {
-                static_cast<void>(passBuilder.readTexture(shadowCascades[c], ResourceAccess::SRVGraphicsPixel));
-                passData.shadowCascades[c] = shadowCascades[c];
-            }
-            static_cast<void>(passBuilder.readTexture(visBufferInput, ResourceAccess::SRVGraphicsPixel));
-            passData.visibilityBuffer = visBufferInput;
-            static_cast<void>(passBuilder.readBuffer(culling.visibleClusters, ResourceAccess::SRVGraphicsPixel));
-            passData.visibleClusters = passBuilder.createSRV(
-                culling.visibleClusters,
+            visualization.gClusterPageFixups = builder.createSRV(
+                culling.clusterPageFixups,
                 makeStructuredBufferSRVDesc(
-                    static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+                    GeometryPool::getArenaStride(GeometryArena::ClusterPageFixup), culling.clusterPageFixupCapacity
                 )
             );
-            if (culling.clusterPageFixups.isValid() && culling.pageResidencyTable.isValid())
-            {
-                static_cast<void>(passBuilder.readBuffer(culling.clusterPageFixups, ResourceAccess::SRVGraphicsPixel));
-                static_cast<void>(passBuilder.readBuffer(culling.pageResidencyTable, ResourceAccess::SRVGraphicsPixel));
-                passData.clusterPageFixups = passBuilder.createSRV(
-                    culling.clusterPageFixups,
-                    makeStructuredBufferSRVDesc(
-                        GeometryPool::getArenaStride(GeometryArena::ClusterPageFixup), culling.clusterPageFixupCapacity
-                    )
-                );
-                passData.pageResidencyTable = passBuilder.createSRV(
-                    culling.pageResidencyTable,
-                    makeStructuredBufferSRVDesc(
-                        static_cast<gp::UInt32>(sizeof(rendercore::PageResidencyEntry)), culling.pageResidencyCapacity
-                    )
-                );
-            }
-            static_cast<void>(passBuilder.writeRenderTarget(
-                0u, output, RenderTargetLoadAction::NoAction, RenderTargetStoreAction::Store
-            ));
-        },
-            [](const RDGPassExecutionContext& ctx, const BufferVisualizationPassData& passData) -> void
-        {
-            gp::rhi::pipeline::GraphicsPipelineState* const pipeline =
-                passData.resources.pipelines->resolveGraphicsPipeline(passData.pipeline);
-            gp::rhi::shader::PixelShader* const pixelShader =
-                passData.resources.shaders->getShaderAs<gp::rhi::shader::PixelShader>(passData.pixelShader);
-            if (pipeline == nullptr || pixelShader == nullptr)
-            {
-                return;
-            }
-
-            ctx.cmdList.setViewport(0.0f, 0.0f, 0.0f, passData.globals.params[0], passData.globals.params[1], 1.0f);
-            ctx.cmdList.setGraphicsPipelineState(pipeline, 0u, true);
-            gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-            params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.globals)), &passData.globals);
-            for (gp::UInt32 i = 0u; i < 5u; ++i)
-            {
-                params.setShaderTexture(1u + i, ctx.resources.getTexture(passData.textures[i]));
-            }
-            params.setShaderResourceViewParameter(6u, ctx.resources.getSRV(passData.lightGridCells));
-            params.setShaderTexture(7u, ctx.resources.getTexture(passData.ssao));
-            params.setShaderTexture(8u, ctx.resources.getTexture(passData.velocity));
-            params.setShaderTexture(9u, ctx.resources.getTexture(passData.bloom));
-            for (gp::UInt32 c = 0u; c < kShadowCascadeCount; ++c)
-            {
-                params.setShaderTexture(10u + c, ctx.resources.getTexture(passData.shadowCascades[c]));
-            }
-            params.setShaderSampler(14u, passData.linearClampSampler);
-            params.setShaderTexture(15u, ctx.resources.getTexture(passData.visibilityBuffer));
-            params.setShaderResourceViewParameter(16u, ctx.resources.getSRV(passData.visibleClusters));
-            params.setShaderResourceViewParameter(17u, ctx.resources.getSRV(passData.clusterPageFixups));
-            params.setShaderResourceViewParameter(18u, ctx.resources.getSRV(passData.pageResidencyTable));
-            ctx.cmdList.setBatchedShaderParameters(pixelShader, params);
-            ctx.cmdList.drawPrimitive(0u, 1u, 1u);
+            visualization.gPageResidencyTable = builder.createSRV(
+                culling.pageResidencyTable,
+                makeStructuredBufferSRVDesc(
+                    static_cast<gp::UInt32>(sizeof(rendercore::PageResidencyEntry)), culling.pageResidencyCapacity
+                )
+            );
         }
+        FullscreenDraw visualizationDraw = outputDraw;
+        visualizationDraw.pixelShader = settings.shaders.bufferVisualizationPS;
+        // Without page streaming the two residency views stay unbound, as they always were.
+        static_cast<void>(addFullscreenPass(
+            builder,
+            "BufferVisualization",
+            visualizationDraw,
+            visualization,
+            output,
+            RenderTargetLoadAction::NoAction,
+            RDGPassFlags::None,
+            !hasPageStreaming
         ));
     }
     else
     {
-        static_cast<void>(builder.addPass<TonemapPassData>(
+        TonemapParams tonemap{};
+        tonemap.globals = tonemapGlobals;
+        tonemap.gSceneColorHDR = sceneColorTAA;
+        tonemap.gBloom = bloomHalf;
+        tonemap.gLinearClampSampler = renderer.m_clampLinearSampler.get();
+        tonemap.gExposure = builder.createSRV(
+            exposureBuffer, makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::Float32)), 2u)
+        );
+        FullscreenDraw tonemapDraw = outputDraw;
+        tonemapDraw.pixelShader = settings.shaders.tonemapPS;
+        static_cast<void>(addFullscreenPass(
+            builder,
             "Tonemap",
-            isHeadless ? RDGPassFlags::Raster | RDGPassFlags::NeverCull : RDGPassFlags::Raster,
-            [sceneColorTAA, bloomHalf, exposureBuffer, output, writesEveryPixel, &tonemapData](
-                RDGPassBuilder& passBuilder, TonemapPassData& passData
-            ) -> void
-        {
-            static_cast<void>(passBuilder.readTexture(sceneColorTAA, ResourceAccess::SRVGraphicsPixel));
-            static_cast<void>(passBuilder.readTexture(bloomHalf, ResourceAccess::SRVGraphicsPixel));
-            static_cast<void>(passBuilder.readBuffer(exposureBuffer, ResourceAccess::SRVGraphicsPixel));
-            static_cast<void>(passBuilder.writeRenderTarget(
-                0u,
-                output,
-                writesEveryPixel ? RenderTargetLoadAction::NoAction : RenderTargetLoadAction::Clear,
-                RenderTargetStoreAction::Store
-            ));
-            passData = tonemapData;
-            passData.exposure = passBuilder.createSRV(
-                exposureBuffer, makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::Float32)), 2u)
-            );
-        },
-            [](const RDGPassExecutionContext& ctx, const TonemapPassData& passData) -> void
-        {
-            if (!passData.pipeline.isValid())
-            {
-                return;
-            }
-            gp::rhi::pipeline::GraphicsPipelineState* const pipeline =
-                passData.resources.pipelines->resolveGraphicsPipeline(passData.pipeline);
-            gp::rhi::shader::PixelShader* const pixelShader =
-                passData.resources.shaders->getShaderAs<gp::rhi::shader::PixelShader>(passData.pixelShader);
-            if (pipeline == nullptr || pixelShader == nullptr)
-            {
-                return;
-            }
-
-            ctx.cmdList.setViewport(
-                0.0f,
-                0.0f,
-                0.0f,
-                static_cast<gp::Float32>(passData.outputWidth),
-                static_cast<gp::Float32>(passData.outputHeight),
-                1.0f
-            );
-            ctx.cmdList.setGraphicsPipelineState(pipeline, 0u, true);
-            gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-            params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.globals)), &passData.globals);
-            params.setShaderTexture(1u, ctx.resources.getTexture(passData.sceneColorHDR));
-            params.setShaderTexture(2u, ctx.resources.getTexture(passData.bloom));
-            params.setShaderSampler(3u, passData.linearClampSampler);
-            params.setShaderResourceViewParameter(4u, ctx.resources.getSRV(passData.exposure));
-            ctx.cmdList.setBatchedShaderParameters(pixelShader, params);
-            ctx.cmdList.drawPrimitive(0u, 1u, 1u);
-        }
+            tonemapDraw,
+            tonemap,
+            output,
+            writesEveryPixel ? RenderTargetLoadAction::NoAction : RenderTargetLoadAction::Clear,
+            isHeadless ? RDGPassFlags::NeverCull : RDGPassFlags::None
         ));
     }
 
@@ -689,99 +501,61 @@ void DeferredRenderer::addOutputPasses(
         );
         const bool hasHistory = selectionHistoryPrev.isValid();
 
-        SelectionOutlinePassData resolveData{};
-        resolveData.resources = passResources;
-        resolveData.pipeline = renderer.findOrRegisterOutputPipeline(
+        SelectionOutlineParams resolve{};
+        resolve.globals.params[0] = 1.0f;
+        resolve.globals.params[1] = 1.0f;
+        resolve.globals.params[2] = hasHistory ? 1.0f : 0.0f;
+        resolve.globals.params[3] = kSelectionMaskBlend;
+        resolve.globals.selection[0] = selectionFirstDraw;
+        resolve.globals.selection[1] = selectionDrawCount;
+        resolve.globals.selection[2] = width;
+        resolve.globals.selection[3] = height;
+        // Without a history the shader never samples it: velocity just keeps the descriptor valid.
+        resolve.gSelectionMask = hasHistory ? selectionHistoryPrev : velocityBuffer;
+        resolve.gLinearClampSampler = renderer.m_clampLinearSampler.get();
+        resolve.gVisibilityBuffer = visibilityBuffer;
+        resolve.gVisibleClusters = builder.createSRV(
+            culling.visibleClusters,
+            makeStructuredBufferSRVDesc(
+                static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+            )
+        );
+        resolve.gVelocity = velocityBuffer;
+        FullscreenDraw resolveDraw{};
+        resolveDraw.resources = passResources;
+        resolveDraw.pipeline = renderer.findOrRegisterOutputPipeline(
             gp::rhi::PixelFormat::R8_UNorm, kRenderTarget, settings.shaders.selectionMaskResolvePS
         );
-        resolveData.pixelShader = settings.shaders.selectionMaskResolvePS;
-        resolveData.linearClampSampler = renderer.m_clampLinearSampler.get();
-        resolveData.outputWidth = width;
-        resolveData.outputHeight = height;
-        resolveData.globals.params[0] = 1.0f;
-        resolveData.globals.params[1] = 1.0f;
-        resolveData.globals.params[2] = hasHistory ? 1.0f : 0.0f;
-        resolveData.globals.params[3] = kSelectionMaskBlend;
-        resolveData.globals.selection[0] = selectionFirstDraw;
-        resolveData.globals.selection[1] = selectionDrawCount;
-        resolveData.globals.selection[2] = width;
-        resolveData.globals.selection[3] = height;
-
-        static_cast<void>(builder.addPass<SelectionOutlinePassData>(
-            "SelectionMaskResolve",
-            RDGPassFlags::Raster,
-            [visibilityBuffer, velocityBuffer, selectionHistoryPrev, hasHistory, selectionMask, &culling, &resolveData](
-                RDGPassBuilder& passBuilder, SelectionOutlinePassData& passData
-            ) -> void
-        {
-            passData = resolveData;
-            static_cast<void>(passBuilder.readTexture(visibilityBuffer, ResourceAccess::SRVGraphicsPixel));
-            passData.visibilityBuffer = visibilityBuffer;
-            static_cast<void>(passBuilder.readBuffer(culling.visibleClusters, ResourceAccess::SRVGraphicsPixel));
-            passData.visibleClusters = passBuilder.createSRV(
-                culling.visibleClusters,
-                makeStructuredBufferSRVDesc(
-                    static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
-                )
-            );
-            static_cast<void>(passBuilder.readTexture(velocityBuffer, ResourceAccess::SRVGraphicsPixel));
-            passData.velocity = velocityBuffer;
-            // Without a history the shader never samples it: velocity just keeps the descriptor valid.
-            if (hasHistory)
-            {
-                static_cast<void>(passBuilder.readTexture(selectionHistoryPrev, ResourceAccess::SRVGraphicsPixel));
-            }
-            passData.selectionMask = hasHistory ? selectionHistoryPrev : velocityBuffer;
-            static_cast<void>(passBuilder.writeRenderTarget(
-                0u, selectionMask, RenderTargetLoadAction::NoAction, RenderTargetStoreAction::Store
-            ));
-        },
-            [](const RDGPassExecutionContext& ctx, const SelectionOutlinePassData& passData) -> void
-        {
-            recordSelectionOutlineDraw(ctx, passData);
-        }
+        resolveDraw.pixelShader = settings.shaders.selectionMaskResolvePS;
+        resolveDraw.outputWidth = width;
+        resolveDraw.outputHeight = height;
+        static_cast<void>(addFullscreenPass(
+            builder, "SelectionMaskResolve", resolveDraw, resolve, selectionMask, RenderTargetLoadAction::NoAction
         ));
 
-        SelectionOutlinePassData outlineData{};
-        outlineData.resources = passResources;
-        outlineData.pipeline = renderer.findOrRegisterOutputPipeline(
-            outputNode->desc.format, outputNode->desc.flags, settings.shaders.selectionOutlinePS
-        );
-        outlineData.pixelShader = settings.shaders.selectionOutlinePS;
-        outlineData.linearClampSampler = renderer.m_clampLinearSampler.get();
-        outlineData.outputWidth = tonemapData.outputWidth;
-        outlineData.outputHeight = tonemapData.outputHeight;
+        SelectionOutlineParams outline{};
         // An sRGB target encodes on write: hand it the linear value of the display color.
-        const bool isSRGBTarget = tonemapData.globals.params[3] < 0.5f;
+        const bool isSRGBTarget = tonemapGlobals.params[3] < 0.5f;
         for (gp::UInt32 channel = 0u; channel < 3u; ++channel)
         {
             const gp::Float32 encoded = kSelectionOutlineColor[channel];
-            outlineData.globals.color[channel] = isSRGBTarget ? std::pow(encoded, 2.2f) : encoded;
+            outline.globals.color[channel] = isSRGBTarget ? std::pow(encoded, 2.2f) : encoded;
         }
-        outlineData.globals.color[3] = 1.0f;
-        outlineData.globals.params[0] = tonemapData.globals.params[0];
-        outlineData.globals.params[1] = tonemapData.globals.params[1];
-        outlineData.globals.selection[2] = width;
-        outlineData.globals.selection[3] = height;
-
-        static_cast<void>(builder.addPass<SelectionOutlinePassData>(
-            "SelectionOutline",
-            RDGPassFlags::Raster,
-            [selectionMask, output, &outlineData](RDGPassBuilder& passBuilder, SelectionOutlinePassData& passData)
-                -> void
-        {
-            passData = outlineData;
-            static_cast<void>(passBuilder.readTexture(selectionMask, ResourceAccess::SRVGraphicsPixel));
-            passData.selectionMask = selectionMask;
-            static_cast<void>(
-                passBuilder.writeRenderTarget(0u, output, RenderTargetLoadAction::Load, RenderTargetStoreAction::Store)
-            );
-        },
-            [](const RDGPassExecutionContext& ctx, const SelectionOutlinePassData& passData) -> void
-        {
-            recordSelectionOutlineDraw(ctx, passData);
-        }
-        ));
+        outline.globals.color[3] = 1.0f;
+        outline.globals.params[0] = tonemapGlobals.params[0];
+        outline.globals.params[1] = tonemapGlobals.params[1];
+        outline.globals.selection[2] = width;
+        outline.globals.selection[3] = height;
+        outline.gSelectionMask = selectionMask;
+        outline.gLinearClampSampler = renderer.m_clampLinearSampler.get();
+        FullscreenDraw outlineDraw = outputDraw;
+        outlineDraw.pipeline = renderer.findOrRegisterOutputPipeline(
+            outputNode->desc.format, outputNode->desc.flags, settings.shaders.selectionOutlinePS
+        );
+        outlineDraw.pixelShader = settings.shaders.selectionOutlinePS;
+        static_cast<void>(
+            addFullscreenPass(builder, "SelectionOutline", outlineDraw, outline, output, RenderTargetLoadAction::Load)
+        );
     }
 
     sceneTextures.sceneColor = output;
