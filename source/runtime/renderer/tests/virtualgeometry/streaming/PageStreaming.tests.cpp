@@ -3,8 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "../../support/RendererTestRHI.hpp"
-#include "device/RHIGlobals.hpp"   // IWYU pragma: keep
-#include "geometry/ClusterPage.hpp"
+#include "device/RHIGlobals.hpp"      // IWYU pragma: keep
+#include "geometry/ClusterPage.hpp"   // IWYU pragma: keep
 #include "memory/Memory.hpp"
 #include "resources/GpuUploader.hpp"
 #include "virtualgeometry/streaming/GeometryPagePool.hpp"
@@ -84,20 +84,20 @@ struct FlakyFetchHarness
 
 TEST(PageStreamingTest, FeedbackSlotLayoutIsHeaderThenEntriesThenOneMaskBitPerVirtualPage)
 {
-    static_assert(getPageFeedbackDedupMaskWordCount(0u) == 0u);
-    static_assert(getPageFeedbackDedupMaskWordCount(1u) == 1u);
-    static_assert(getPageFeedbackDedupMaskWordCount(32u) == 1u);
-    static_assert(getPageFeedbackDedupMaskWordCount(33u) == 2u);
-    static_assert(getPageFeedbackDedupMaskByteOffset(0u) == 16u);
-    static_assert(getPageFeedbackDedupMaskByteOffset(10u) == 16u + 10u * 8u);
-    static_assert(getPageFeedbackSlotBytes(10u, 0u) == 16u + 10u * 8u);
-    static_assert(getPageFeedbackSlotBytes(10u, 3u) == 16u + 10u * 8u + 3u * 4u);
+    static_assert(rendercore::getPageFeedbackDedupMaskWordCount(0u) == 0u);
+    static_assert(rendercore::getPageFeedbackDedupMaskWordCount(1u) == 1u);
+    static_assert(rendercore::getPageFeedbackDedupMaskWordCount(32u) == 1u);
+    static_assert(rendercore::getPageFeedbackDedupMaskWordCount(33u) == 2u);
+    static_assert(rendercore::getPageFeedbackDedupMaskByteOffset(0u) == 16u);
+    static_assert(rendercore::getPageFeedbackDedupMaskByteOffset(10u) == 16u + 10u * 8u);
+    static_assert(rendercore::getPageFeedbackSlotBytes(10u, 0u) == 16u + 10u * 8u);
+    static_assert(rendercore::getPageFeedbackSlotBytes(10u, 3u) == 16u + 10u * 8u + 3u * 4u);
 
     // The shader hard-codes the same offsets (`PageRequests.hlsli`).
-    EXPECT_EQ(offsetof(PageFeedbackHeader, requestCount), 0u);
-    EXPECT_EQ(offsetof(PageFeedbackHeader, capacity), 4u);
-    EXPECT_EQ(offsetof(PageFeedbackHeader, droppedCount), 8u);
-    EXPECT_EQ(offsetof(PageFeedbackHeader, dedupMaskWordCount), 12u);
+    EXPECT_EQ(offsetof(rendercore::PageFeedbackHeader, requestCount), 0u);
+    EXPECT_EQ(offsetof(rendercore::PageFeedbackHeader, capacity), 4u);
+    EXPECT_EQ(offsetof(rendercore::PageFeedbackHeader, droppedCount), 8u);
+    EXPECT_EQ(offsetof(rendercore::PageFeedbackHeader, dedupMaskWordCount), 12u);
 }
 
 TEST(PageStreamingTest, DeferredFeedbackRingAvoidsStallAndDeduplicatesRequests)
@@ -137,14 +137,14 @@ TEST(PageStreamingTest, DeferredFeedbackRingAvoidsStallAndDeduplicatesRequests)
     const UInt32 base = range.baseVirtualPageId;
 
     // Submit 5 entries with duplicates on frame 0 (deferred mode: readback happens after `kMaxFramesInFlight` frames).
-    const PageFeedbackEntry dupEntries[5]{
-        PageFeedbackEntry{ base + 1u, 100u },
-        PageFeedbackEntry{ base + 1u, 100u },
-        PageFeedbackEntry{ base + 2u, 200u },
-        PageFeedbackEntry{ base + 3u,  50u },
-        PageFeedbackEntry{ base + 2u, 200u },
+    const rendercore::PageFeedbackEntry dupEntries[5]{
+        rendercore::PageFeedbackEntry{ base + 1u, 100u },
+        rendercore::PageFeedbackEntry{ base + 1u, 100u },
+        rendercore::PageFeedbackEntry{ base + 2u, 200u },
+        rendercore::PageFeedbackEntry{ base + 3u,  50u },
+        rendercore::PageFeedbackEntry{ base + 2u, 200u },
     };
-    ASSERT_TRUE(streaming.submitFeedbackEntries(gp::ConstVectorView<PageFeedbackEntry>(dupEntries, 5u)));
+    ASSERT_TRUE(streaming.submitFeedbackEntries(gp::ConstVectorView<rendercore::PageFeedbackEntry>(dupEntries, 5u)));
 
     // Frames 0 .. kMaxFramesInFlight - 1 must NOT stall/readback slot 0 yet.
     for (UInt32 f = 0u; f < rdg::kMaxFramesInFlight; ++f)
@@ -193,11 +193,11 @@ TEST(PageStreamingTest, FetchFailureRetriesAndThePageStreams)
     const UInt32 target = range.baseVirtualPageId + 1u;
 
     // The GPU keeps asking for the page every frame; the retry must wait for its backoff, then succeed.
-    const PageFeedbackEntry request{ target, 10u };
+    const rendercore::PageFeedbackEntry request{ target, 10u };
     bool isResident = false;
     for (UInt32 frame = 0u; frame < 32u && !isResident; ++frame)
     {
-        ASSERT_TRUE(streaming.submitFeedbackEntries(gp::ConstVectorView<PageFeedbackEntry>(&request, 1u)));
+        ASSERT_TRUE(streaming.submitFeedbackEntries(gp::ConstVectorView<rendercore::PageFeedbackEntry>(&request, 1u)));
         streaming.update(true);
         isResident = pagePool.isPageResident(target);
     }
@@ -241,12 +241,12 @@ TEST(PageStreamingTest, FetchGivesUpAfterMaxAttempts)
 
     VirtualPageRange range{};
     ASSERT_TRUE(streaming.registerMesh(1u, 2u, range));
-    const PageFeedbackEntry request{ range.baseVirtualPageId + 1u, 10u };
+    const rendercore::PageFeedbackEntry request{ range.baseVirtualPageId + 1u, 10u };
 
     // 2 + 4 + 8 + 16 frames of backoff fit well inside 128 frames.
     for (UInt32 frame = 0u; frame < 128u; ++frame)
     {
-        ASSERT_TRUE(streaming.submitFeedbackEntries(gp::ConstVectorView<PageFeedbackEntry>(&request, 1u)));
+        ASSERT_TRUE(streaming.submitFeedbackEntries(gp::ConstVectorView<rendercore::PageFeedbackEntry>(&request, 1u)));
         streaming.update(true);
     }
 
@@ -293,7 +293,7 @@ TEST(PageStreamingTest, InstallOrderIsParentBeforeChild)
         streaming.update(true);
     }
     EXPECT_FALSE(pagePool.isPageResident(base + 2u));
-    EXPECT_EQ(pagePool.getResidencyEntry(base + 2u).flags, PageResidencyFlags::None);
+    EXPECT_EQ(pagePool.getResidencyEntry(base + 2u).flags, rendercore::PageResidencyFlags::None);
     EXPECT_EQ(streaming.getStats().waitingInstallCount, 1u);
 
     streaming.submitDecodedPage(base + 1u, makeDummyPageBytes(1u, 1024u));
@@ -407,7 +407,8 @@ TEST(PageStreamingTest, LiveVulkanTransferQueueUploadAndResidencyPatch)
     streaming.update(true);
     EXPECT_FALSE(pagePool.isPageResident(base + 1u));
     EXPECT_NE(
-        pagePool.getResidencyEntry(base + 1u).flags & PageResidencyFlags::PendingUpload, PageResidencyFlags::None
+        pagePool.getResidencyEntry(base + 1u).flags & rendercore::PageResidencyFlags::PendingUpload,
+        rendercore::PageResidencyFlags::None
     );
 
     for (UInt32 f = 0u; f < rdg::kMaxFramesInFlight; ++f)
