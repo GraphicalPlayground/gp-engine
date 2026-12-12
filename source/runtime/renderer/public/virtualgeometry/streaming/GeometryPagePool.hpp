@@ -66,8 +66,11 @@ public:
     /// @brief Fixed byte size of every physical slot (`[4 KiB, 128 KiB]`, default `128 KiB`).
     UInt32 pageSlotBytes{ rendercore::kClusterPageMaxBytes };
 
-    /// @brief Total physical page slots in VRAM (e.g. `512 * 128 KiB = 64 MiB`).
-    UInt32 maxPhysicalPages{ 512u };
+    /// @brief Total physical page slots in VRAM (`1024 * 128 KiB = 128 MiB`).
+    /// @details Every streamed mesh pins its root page for its whole lifetime, so this must cover the root pages of
+    ///          every multi-page mesh in the scene plus the streamed working set (Bistro: ~310 roots, ~150 requested
+    ///          pages per frame).
+    UInt32 maxPhysicalPages{ 1024u };
 
     /// @brief Total virtual page entries in the GPU Page Residency Table across all registered meshes.
     UInt32 maxVirtualPages{ 16384u };

@@ -72,6 +72,8 @@ void DeferredRenderer::addShadowPasses(
                                       settings.shaders.clusterGeometryVS.isValid() && culling.meshlets.isValid() &&
                                       culling.meshletVertices.isValid() && culling.meshletTriangles.isValid();
 
+    // Every cascade binds the same scene views; only the cluster views differ per cascade.
+    const SceneGeometryViews sceneViews = createSceneGeometryViews(builder, culling, renderer.m_materialSampler.get());
     for (gp::UInt32 c = 0u; c < kShadowCascadeCount; ++c)
     {
         RDGBufferHandle cascadeVisClusters = culling.visibleClusters;
@@ -92,7 +94,6 @@ void DeferredRenderer::addShadowPasses(
         shadowData.vertexShader =
             useClusterDagShadows ? settings.shaders.clusterGeometryVS : settings.shaders.depthPrePassVS;
         shadowData.pixelShader = settings.shaders.depthPrePassPS;
-        shadowData.sampler = renderer.m_materialSampler.get();
         shadowData.indirectArgs = cascadeArgs;
         shadowData.indirectCounts = cascadeCounts;
         shadowData.viewSlot = useClusterDagShadows ? 0u : (1u + c);
@@ -101,18 +102,21 @@ void DeferredRenderer::addShadowPasses(
         shadowData.width = shadowMapSize;
         shadowData.height = shadowMapSize;
         shadowData.useClusterPath = useClusterDagShadows;
+        shadowData.geometry = sceneViews;
+        if (useClusterDagShadows)
+        {
+            CullingData shadowCulling = culling;
+            shadowCulling.visibleClusters = cascadeVisClusters;
+            createClusterGeometryViews(builder, shadowCulling, cascadeArgs, false, shadowData.geometry);
+        }
 
         const RDGTextureHandle cascadeTarget = shadowCascades[c];
         static_cast<void>(builder.addPass<GeometryPassData>(
             kShadowCascadeNames[c],
             RDGPassFlags::Raster,
-            [cascadeTarget,
-             cascadeArgs,
-             cascadeCounts,
-             cascadeVisClusters,
-             useClusterDagShadows,
-             &culling,
-             &shadowData](RDGPassBuilder& passBuilder, GeometryPassData& passData) -> void
+            [cascadeTarget, cascadeArgs, cascadeCounts, &shadowData](
+                RDGPassBuilder& passBuilder, GeometryPassData& passData
+            ) -> void
         {
             static_cast<void>(passBuilder.useIndirectArgsBuffer(cascadeArgs));
             static_cast<void>(passBuilder.useIndirectArgsBuffer(cascadeCounts));
@@ -125,13 +129,7 @@ void DeferredRenderer::addShadowPasses(
                 gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop
             ));
             passData = shadowData;
-            passData.geometry = readSceneGeometry(passBuilder, culling);
-            if (useClusterDagShadows)
-            {
-                CullingData shadowCulling = culling;
-                shadowCulling.visibleClusters = cascadeVisClusters;
-                readClusterGeometryViews(passBuilder, shadowCulling, cascadeArgs, false, passData.geometry);
-            }
+            declareSceneGeometry(passBuilder, passData);
         },
             [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
         {
