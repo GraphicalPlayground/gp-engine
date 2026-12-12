@@ -179,13 +179,13 @@ ClusterDagGpuRunner::ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag, con
 
     // Every instance shares the DAG and an identity transform; distinct draw slots tell their clusters apart.
     const gp::UInt32 instanceCount = config.instanceCount;
-    gp::Vector<ClusterDagInstanceRecord> dagInstances{};
+    gp::Vector<rendercore::ClusterDagInstanceRecord> dagInstances{};
     gp::Vector<rendercore::PackedTransform3x4> transforms{};
     dagInstances.resize(instanceCount);
     transforms.resize(instanceCount);
     for (gp::UInt32 i = 0u; i < instanceCount; ++i)
     {
-        dagInstances[i] = ClusterDagInstanceRecord{ i, config.rootNodeIndex, 0u, 0u };
+        dagInstances[i] = rendercore::ClusterDagInstanceRecord{ i, config.rootNodeIndex, 0u, 0u };
         transforms[i] = rendercore::PackedTransform3x4{};
         transforms[i].rows[0][0] = 1.0f;
         transforms[i].rows[1][1] = 1.0f;
@@ -202,8 +202,8 @@ ClusterDagGpuRunner::ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag, con
     const gp::UInt32 clusterCount = static_cast<gp::UInt32>(dag.clusters.size());
     m_instBuf = createDagBuffer(
         "DagInst",
-        instanceCount * static_cast<gp::UInt32>(sizeof(ClusterDagInstanceRecord)),
-        sizeof(ClusterDagInstanceRecord),
+        instanceCount * static_cast<gp::UInt32>(sizeof(rendercore::ClusterDagInstanceRecord)),
+        sizeof(rendercore::ClusterDagInstanceRecord),
         dagInstances.data(),
         kSrvUsage,
         kSrv
@@ -257,7 +257,7 @@ ClusterDagGpuRunner::ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag, con
         kSrv
     );
 
-    m_instSrv = makeStructuredSrv(m_instBuf.get(), sizeof(ClusterDagInstanceRecord), instanceCount);
+    m_instSrv = makeStructuredSrv(m_instBuf.get(), sizeof(rendercore::ClusterDagInstanceRecord), instanceCount);
     m_xformSrv = makeStructuredSrv(m_xformBuf.get(), sizeof(rendercore::PackedTransform3x4), instanceCount);
     m_nodeSrv = makeStructuredSrv(m_nodeBuf.get(), sizeof(rendercore::ClusterHierarchyNode), nodeCount);
     m_groupSrv = makeStructuredSrv(m_groupBuf.get(), sizeof(rendercore::ClusterGroup), groupCount);
@@ -265,7 +265,7 @@ ClusterDagGpuRunner::ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag, con
     m_boundsSrv = makeStructuredSrv(m_boundsBuf.get(), sizeof(rendercore::MeshletBounds), clusterCount);
     m_srcGrpSrv = makeStructuredSrv(m_srcGrpBuf.get(), sizeof(gp::UInt32), clusterCount);
 
-    const gp::UInt32 itemStride = static_cast<gp::UInt32>(sizeof(ClusterDagQueueItem));
+    const gp::UInt32 itemStride = static_cast<gp::UInt32>(sizeof(rendercore::ClusterDagQueueItem));
     const gp::UInt32 maxVisible = config.visibleCapacity;
     createRwBuffer("DagQueueA", itemStride, config.queueCapacity, m_queueA);
     createRwBuffer("DagQueueB", itemStride, config.queueCapacity, m_queueB);
@@ -276,7 +276,7 @@ ClusterDagGpuRunner::ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag, con
     {
         createRwBuffer("DagLevelArgs", 4u, kClusterDagQueueArgsUintCount, levelArgs);
     }
-    createRwBuffer("DagVisClusters", sizeof(VisibleCluster), maxVisible, m_visClusters);
+    createRwBuffer("DagVisClusters", sizeof(rendercore::VisibleCluster), maxVisible, m_visClusters);
     createRwBuffer("DagVisDrawArgs", sizeof(rhi::command::DrawIndirectParameters), maxVisible, m_visDrawArgs);
     createRwBuffer("DagVisCounts", 4u, kClusterCullCountSlotCount, m_visCounts);
     createRwBuffer("DagStats", 4u, kClusterDagStatsCounterCount, m_stats);
@@ -511,7 +511,7 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
         readBack(
             m_visClusters.buffer.get(),
             outResult.visible.data(),
-            static_cast<gp::UInt32>(outResult.visible.size() * sizeof(VisibleCluster))
+            static_cast<gp::UInt32>(outResult.visible.size() * sizeof(rendercore::VisibleCluster))
         );
     }
 }

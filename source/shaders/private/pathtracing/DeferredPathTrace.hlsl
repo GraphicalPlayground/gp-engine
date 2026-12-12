@@ -8,6 +8,7 @@
 // bindless TLAS (`Set 5, Binding 6`) + `RayHitFetch.hlsli` + `LightTree` Alias Table + directional sun + `SkyIBL`,
 // and applies temporal accumulation (SVGF/ReBLUR or unbiased `r.PathTracing.ReferenceMode` 1/N) into `SceneColorHDR`.
 
+#include "/Engine/RenderCore/lighting/SkyLighting.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/Shaders/private/lighting/LightTree.hlsli"
 #include "/Engine/Shaders/private/pathtracing/PathTracerCommon.hlsli"

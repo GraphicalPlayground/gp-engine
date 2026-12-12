@@ -6,15 +6,8 @@
 // `visbuffer/VisBufferRaster.hlsl` (`mainVS`, non-paged path) and samples a mip-colored texture with hardware `ddx/ddy`,
 // so the analytic derivatives rebuilt by `VisBufferResolve.hlsli` can be compared against real quad derivatives.
 
+#include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
 #include "/Engine/Shaders/private/scene/GpuScene.hlsli"
-
-struct VisibleCluster
-{
-    uint instanceIndex;
-    uint meshletIndex;
-    uint materialIndex;
-    uint flags;
-};
 
 float4x4 uViewProj;
 

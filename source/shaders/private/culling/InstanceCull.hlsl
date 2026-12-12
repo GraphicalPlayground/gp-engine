@@ -17,19 +17,12 @@
 //   `gDisoccludedIndirectArgs` (count slot 5, for `DepthPrePassPass2`) and `gIndirectArgs` view 0 (for `GBuffer` /
 //   `Velocity`), guaranteeing zero popping on sudden disocclusion.
 
+#include "/Engine/RenderCore/culling/CullingCommon.hlsli"
+#include "/Engine/RenderCore/culling/DrawIndirectArgs.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/Shaders/private/scene/GpuScene.hlsli"
 
 static const uint kDisoccludedCountSlot = 1u + GP_SHADOW_CASCADE_COUNT;
-
-struct DrawIndexedIndirectArgs
-{
-    uint indexCountPerInstance;
-    uint instanceCount;
-    uint startIndexLocation;
-    int baseVertexLocation;
-    uint startInstanceLocation;
-};
 
 float4x4 uHzbViewProj;                          // Pass 1: prev unjittered VP; Pass 2: current unjittered VP.
 float4x4 uCascadeViewProj[GP_SHADOW_CASCADE_COUNT];
@@ -47,76 +40,15 @@ float4 uHzbSize;                                // xy: HZB mip-0 width/height, z
 [[vk::binding(8)]] RWStructuredBuffer<uint> gPass1OccludedCount;
 [[vk::binding(9)]] RWStructuredBuffer<DrawIndexedIndirectArgs> gDisoccludedIndirectArgs;
 
-bool isSphereInMainFrustum(float3 center, float radius)
+/// Culling inputs of this dispatch, read from `$Globals` (`CullingCommon.hlsli`).
+CullingViewParams getCullingView()
 {
-    [unroll]
-    for (uint planeIdx = 0u; planeIdx < 6u; ++planeIdx)
-    {
-        const float4 plane = uFrustumPlanes[planeIdx];
-        if (dot(center, plane.xyz) + plane.w < -radius)
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool isSphereOccludedByHZB(float3 center, float radius, float radiusScale)
-{
-    const float r = radius * radiusScale;
-    float2 minNDC = float2(1.0e9f, 1.0e9f);
-    float2 maxNDC = float2(-1.0e9f, -1.0e9f);
-    float maxNDCZ = 0.0f;
-
-    [unroll]
-    for (uint corner = 0u; corner < 8u; ++corner)
-    {
-        const float3 offset = float3(
-            (corner & 1u) != 0u ? r : -r,
-            (corner & 2u) != 0u ? r : -r,
-            (corner & 4u) != 0u ? r : -r
-        );
-        const float4 clip = mul(uHzbViewProj, float4(center + offset, 1.0f));
-        if (clip.w <= 0.001f)
-        {
-            // Straddles or lies behind the camera near plane: never Hi-Z cull.
-            return false;
-        }
-        const float3 ndc = clip.xyz / clip.w;
-        minNDC = min(minNDC, ndc.xy);
-        maxNDC = max(maxNDC, ndc.xy);
-        maxNDCZ = max(maxNDCZ, ndc.z);
-    }
-
-    if (maxNDCZ >= 1.0f)
-    {
-        return false;
-    }
-
-    // Account for Vulkan's negated-height viewport via ndcToUV (flips Y).
-    const float2 uvA = ndcToUV(minNDC);
-    const float2 uvB = ndcToUV(maxNDC);
-    const float2 uvMin = saturate(min(uvA, uvB));
-    const float2 uvMax = saturate(max(uvA, uvB));
-
-    const float2 rectPixels = (uvMax - uvMin) * uHzbSize.xy;
-    const float maxEdge = max(rectPixels.x, rectPixels.y);
-    const float maxMip = uCullParams.w;
-
-    // 4 corner taps at `maxMip` cover at most a 2 * 2^maxMip footprint (full screen for a 1x1-terminated pyramid).
-    if (maxEdge > exp2(maxMip + 1.0f))
-    {
-        return false;
-    }
-
-    const float mip = clamp(ceil(log2(max(maxEdge, 1.0f))), 0.0f, maxMip);
-    const float d00 = gHZB.SampleLevel(gPointClampSampler, float2(uvMin.x, uvMin.y), mip);
-    const float d10 = gHZB.SampleLevel(gPointClampSampler, float2(uvMax.x, uvMin.y), mip);
-    const float d01 = gHZB.SampleLevel(gPointClampSampler, float2(uvMin.x, uvMax.y), mip);
-    const float d11 = gHZB.SampleLevel(gPointClampSampler, float2(uvMax.x, uvMax.y), mip);
-    const float minOccludingDepth = min(min(d00, d10), min(d01, d11));
-
-    return maxNDCZ < (minOccludingDepth - 0.0005f);
+    CullingViewParams view = (CullingViewParams)0;
+    view.hzbViewProj = uHzbViewProj;
+    view.frustumPlanes = uFrustumPlanes;
+    view.hzbSize = uHzbSize.xy;
+    view.hzbMaxMip = uCullParams.w;
+    return view;
 }
 
 bool isSphereInOrthoCascade(float3 center, float radius, float4x4 cascadeViewProj)
@@ -174,7 +106,7 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
 
         const float4 sphere = gInstanceBounds[targetDrawIndex];
         const bool hzbEnabled = (uCullParams.z > 0.5f) && (sphere.w > 0.0f);
-        const bool stillOccluded = hzbEnabled && isSphereOccludedByHZB(sphere.xyz, sphere.w, 1.02f);
+        const bool stillOccluded = hzbEnabled && isSphereOccludedByHZB(getCullingView(), gHZB, gPointClampSampler, sphere.xyz, sphere.w * 1.02f);
         if (!stillOccluded)
         {
             const DrawIndexedIndirectArgs args = makeIndirectArgs(instance, targetDrawIndex);
@@ -214,11 +146,11 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
     bool inFrustum = true;
     if (frustumEnabled)
     {
-        inFrustum = isSphereInMainFrustum(center, radius);
+        inFrustum = isSphereInFrustum(getCullingView(), center, radius);
     }
     if (inFrustum)
     {
-        const bool occludedPrev = hzbEnabled && isSphereOccludedByHZB(center, radius, 1.15f);
+        const bool occludedPrev = hzbEnabled && isSphereOccludedByHZB(getCullingView(), gHZB, gPointClampSampler, center, radius * 1.15f);
         if (occludedPrev)
         {
             uint occludedSlot = 0u;

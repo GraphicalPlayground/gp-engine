@@ -25,6 +25,9 @@
 //       Surviving Pass 2 clusters emit to BOTH `gClusterIndirectArgs` (count slot 0) and `gDisoccludedClusterArgs`
 //       (count slot 1), guaranteeing zero popping on sudden disocclusion.
 
+#include "/Engine/RenderCore/culling/CullingCommon.hlsli"
+#include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
+#include "/Engine/RenderCore/culling/DrawIndirectArgs.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/Shaders/private/scene/GpuScene.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/SwRasterArgs.hlsli"
@@ -40,8 +43,6 @@ static const uint kCullFlagHZB = 1u << 2u;
 static const uint kCullFlagSubpixel = 1u << 3u;
 static const uint kCullFlagSplitSwRaster = 1u << 4u;
 
-static const uint kVisibleClusterFlagSwRaster = 1u << 16u;
-
 static const uint kStatExpanded = 0u;
 static const uint kStatFrustumCulled = 1u;
 static const uint kStatConeCulled = 2u;
@@ -50,31 +51,6 @@ static const uint kStatSubpixelCulled = 4u;
 static const uint kStatVisibleClusters = 5u;
 static const uint kStatVisibleTriangles = 6u;
 static const uint kStatDisoccludedClusters = 7u;
-
-struct DrawIndexedIndirectArgs
-{
-    uint indexCountPerInstance;
-    uint instanceCount;
-    uint startIndexLocation;
-    int baseVertexLocation;
-    uint startInstanceLocation;
-};
-
-struct DrawIndirectArgs
-{
-    uint vertexCountPerInstance;
-    uint instanceCount;
-    uint startVertexLocation;
-    uint startInstanceLocation;
-};
-
-struct VisibleCluster
-{
-    uint instanceIndex;
-    uint meshletIndex;
-    uint materialIndex;
-    uint flags;
-};
 
 struct OccludedClusterRecord
 {
@@ -107,152 +83,18 @@ uint4 uCullFlags;            // x: enableMask, y: hzbMaxMip, z: maxVisibleCluste
 [[vk::binding(16)]] RWStructuredBuffer<uint> gSwClusterIndices;
 [[vk::binding(17)]] RWStructuredBuffer<uint> gSwIndirectArgs;
 
-bool isSphereInFrustum(float3 center, float radius)
+/// Culling inputs of this dispatch, read from `$Globals` (`CullingCommon.hlsli`).
+CullingViewParams getCullingView()
 {
-    [unroll]
-    for (uint planeIdx = 0u; planeIdx < 6u; ++planeIdx)
-    {
-        const float4 plane = uFrustumPlanes[planeIdx];
-        if (dot(center, plane.xyz) + plane.w < -radius)
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool isConeBackfacing(
-    PackedTransform3x4 worldFromLocal,
-    float3 worldCenter,
-    float worldRadius,
-    float3 localConeAxis,
-    float coneCutoff
-)
-{
-    if (coneCutoff >= 0.9999f)
-    {
-        return false;
-    }
-
-    // Cofactor (adjugate) of the upper-left 3x3 handles non-uniform scale accurately for normal directions.
-    const float3 col0 = float3(worldFromLocal.rows[0].x, worldFromLocal.rows[1].x, worldFromLocal.rows[2].x);
-    const float3 col1 = float3(worldFromLocal.rows[0].y, worldFromLocal.rows[1].y, worldFromLocal.rows[2].y);
-    const float3 col2 = float3(worldFromLocal.rows[0].z, worldFromLocal.rows[1].z, worldFromLocal.rows[2].z);
-
-    // Negative determinant mirrors winding; skip cone culling conservatively.
-    const float det = dot(col0, cross(col1, col2));
-    if (det <= 1.0e-6f)
-    {
-        return false;
-    }
-
-    const float3 adjCol0 = cross(col1, col2);
-    const float3 adjCol1 = cross(col2, col0);
-    const float3 adjCol2 = cross(col0, col1);
-    const float3 transformedAxis =
-        adjCol0 * localConeAxis.x + adjCol1 * localConeAxis.y + adjCol2 * localConeAxis.z;
-    const float axisLen = length(transformedAxis);
-    if (axisLen <= 1.0e-6f)
-    {
-        return false;
-    }
-    const float3 worldConeAxis = transformedAxis / axisLen;
-
-    const float3 toCluster = worldCenter - uCameraPosition.xyz;
-    const float viewDist = length(toCluster);
-    if (viewDist <= worldRadius)
-    {
-        return false;
-    }
-
-    return dot(toCluster, worldConeAxis) >= (coneCutoff * viewDist + worldRadius);
-}
-
-bool isSphereSubpixel(float3 center, float radius)
-{
-    float2 minNDC = float2(1.0e9f, 1.0e9f);
-    float2 maxNDC = float2(-1.0e9f, -1.0e9f);
-
-    [unroll]
-    for (uint corner = 0u; corner < 8u; ++corner)
-    {
-        const float3 offset = float3(
-            (corner & 1u) != 0u ? radius : -radius,
-            (corner & 2u) != 0u ? radius : -radius,
-            (corner & 4u) != 0u ? radius : -radius
-        );
-        const float4 clip = mul(uViewProj, float4(center + offset, 1.0f));
-        if (clip.w <= 0.001f)
-        {
-            return false;
-        }
-        const float2 ndc = clip.xy / clip.w;
-        minNDC = min(minNDC, ndc);
-        maxNDC = max(maxNDC, ndc);
-    }
-
-    const float2 uvA = ndcToUV(minNDC);
-    const float2 uvB = ndcToUV(maxNDC);
-    const float2 minPx = min(uvA, uvB) * uViewportSize.xy;
-    const float2 maxPx = max(uvA, uvB) * uViewportSize.xy;
-
-    // Pixel centers lie at (k + 0.5). The AABB covers no pixel center if floor(maxPx - 0.5) < ceil(minPx - 0.5).
-    return any(floor(maxPx - 0.5f) < ceil(minPx - 0.5f));
-}
-
-bool isSphereOccludedByHZB(float3 center, float radius, float radiusScale)
-{
-    const float r = radius * radiusScale;
-    float2 minNDC = float2(1.0e9f, 1.0e9f);
-    float2 maxNDC = float2(-1.0e9f, -1.0e9f);
-    float maxNDCZ = 0.0f;
-
-    [unroll]
-    for (uint corner = 0u; corner < 8u; ++corner)
-    {
-        const float3 offset = float3(
-            (corner & 1u) != 0u ? r : -r,
-            (corner & 2u) != 0u ? r : -r,
-            (corner & 4u) != 0u ? r : -r
-        );
-        const float4 clip = mul(uHzbViewProj, float4(center + offset, 1.0f));
-        if (clip.w <= 0.001f)
-        {
-            return false;
-        }
-        const float3 ndc = clip.xyz / clip.w;
-        minNDC = min(minNDC, ndc.xy);
-        maxNDC = max(maxNDC, ndc.xy);
-        maxNDCZ = max(maxNDCZ, ndc.z);
-    }
-
-    if (maxNDCZ >= 1.0f)
-    {
-        return false;
-    }
-
-    const float2 uvA = ndcToUV(minNDC);
-    const float2 uvB = ndcToUV(maxNDC);
-    const float2 uvMin = saturate(min(uvA, uvB));
-    const float2 uvMax = saturate(max(uvA, uvB));
-
-    const float2 rectPixels = (uvMax - uvMin) * uViewportSize.zw;
-    const float maxEdge = max(rectPixels.x, rectPixels.y);
-    const float maxMip = float(uCullFlags.y);
-
-    if (maxEdge > exp2(maxMip + 1.0f))
-    {
-        return false;
-    }
-
-    const float mip = clamp(ceil(log2(max(maxEdge, 1.0f))), 0.0f, maxMip);
-    const float d00 = gHZB.SampleLevel(gPointClampSampler, float2(uvMin.x, uvMin.y), mip);
-    const float d10 = gHZB.SampleLevel(gPointClampSampler, float2(uvMax.x, uvMin.y), mip);
-    const float d01 = gHZB.SampleLevel(gPointClampSampler, float2(uvMin.x, uvMax.y), mip);
-    const float d11 = gHZB.SampleLevel(gPointClampSampler, float2(uvMax.x, uvMax.y), mip);
-    const float minOccludingDepth = min(min(d00, d10), min(d01, d11));
-
-    return maxNDCZ < (minOccludingDepth - 0.0005f);
+    CullingViewParams view = (CullingViewParams)0;
+    view.viewProj = uViewProj;
+    view.hzbViewProj = uHzbViewProj;
+    view.frustumPlanes = uFrustumPlanes;
+    view.cameraPosition = uCameraPosition.xyz;
+    view.viewportSize = uViewportSize.xy;
+    view.hzbSize = uViewportSize.zw;
+    view.hzbMaxMip = float(uCullFlags.y);
+    return view;
 }
 
 void computeWorldSphere(
@@ -282,7 +124,7 @@ void emitVisibleCluster(
 {
     const uint maxClusters = uCullFlags.z;
     const bool splitSwOnly = ((uCullFlags.x & kCullFlagSplitSwRaster) != 0u) && isSwRaster;
-    const uint packedFlags = meshletFlags | (isSwRaster ? kVisibleClusterFlagSwRaster : 0u);
+    const uint packedFlags = meshletFlags | (isSwRaster ? GP_VISIBLE_CLUSTER_FLAG_SW_RASTER : 0u);
 
     uint outSlot = 0u;
     InterlockedAdd(gClusterStats[kStatVisibleClusters], 1u, outSlot);
@@ -365,7 +207,7 @@ void testAndEmitCluster(
 
     if (hasValidSphere && (enableMask & kCullFlagFrustum) != 0u)
     {
-        if (!isSphereInFrustum(worldCenter, worldRadius))
+        if (!isSphereInFrustum(getCullingView(), worldCenter, worldRadius))
         {
             InterlockedAdd(gClusterStats[kStatFrustumCulled], 1u);
             return;
@@ -375,7 +217,7 @@ void testAndEmitCluster(
     if (hasValidSphere && (enableMask & kCullFlagNormalCone) != 0u &&
         (meshletFlags & GP_MESHLET_FLAG_DOUBLE_SIDED) == 0u)
     {
-        if (isConeBackfacing(worldFromLocal, worldCenter, worldRadius, bounds.coneAxis, bounds.coneCutoff))
+        if (isConeBackfacing(getCullingView(), worldFromLocal, worldCenter, worldRadius, bounds.coneAxis, bounds.coneCutoff))
         {
             InterlockedAdd(gClusterStats[kStatConeCulled], 1u);
             return;
@@ -384,7 +226,7 @@ void testAndEmitCluster(
 
     if (hasValidSphere && (enableMask & kCullFlagSubpixel) != 0u)
     {
-        if (isSphereSubpixel(worldCenter, worldRadius))
+        if (isSphereSubpixel(getCullingView(), worldCenter, worldRadius))
         {
             InterlockedAdd(gClusterStats[kStatSubpixelCulled], 1u);
             return;
@@ -394,7 +236,7 @@ void testAndEmitCluster(
     if (hasValidSphere && (enableMask & kCullFlagHZB) != 0u)
     {
         const float radiusScale = isPass2 ? 1.01f : 1.05f;
-        if (isSphereOccludedByHZB(worldCenter, worldRadius, radiusScale))
+        if (isSphereOccludedByHZB(getCullingView(), gHZB, gPointClampSampler, worldCenter, worldRadius * radiusScale))
         {
             InterlockedAdd(gClusterStats[kStatHzbCulled], 1u);
             if (!isPass2)
@@ -453,7 +295,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dti
         computeWorldSphere(worldFromLocal, bounds, worldCenter, worldRadius);
 
         const bool hzbEnabled = ((uCullFlags.x & kCullFlagHZB) != 0u) && (worldRadius > 0.0f);
-        if (hzbEnabled && isSphereOccludedByHZB(worldCenter, worldRadius, 1.01f))
+        if (hzbEnabled && isSphereOccludedByHZB(getCullingView(), gHZB, gPointClampSampler, worldCenter, worldRadius * 1.01f))
         {
             InterlockedAdd(gClusterStats[kStatHzbCulled], 1u);
             return;

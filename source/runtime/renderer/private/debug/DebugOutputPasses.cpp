@@ -505,7 +505,9 @@ void DeferredRenderer::addOutputPasses(
             static_cast<void>(passBuilder.readBuffer(culling.visibleClusters, ResourceAccess::SRVGraphicsPixel));
             passData.visibleClusters = passBuilder.createSRV(
                 culling.visibleClusters,
-                makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
+                makeStructuredBufferSRVDesc(
+                    static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+                )
             );
             if (culling.clusterPageFixups.isValid() && culling.pageResidencyTable.isValid())
             {
@@ -520,7 +522,7 @@ void DeferredRenderer::addOutputPasses(
                 passData.pageResidencyTable = passBuilder.createSRV(
                     culling.pageResidencyTable,
                     makeStructuredBufferSRVDesc(
-                        static_cast<gp::UInt32>(sizeof(PageResidencyEntry)), culling.pageResidencyCapacity
+                        static_cast<gp::UInt32>(sizeof(rendercore::PageResidencyEntry)), culling.pageResidencyCapacity
                     )
                 );
             }
@@ -718,7 +720,9 @@ void DeferredRenderer::addOutputPasses(
             static_cast<void>(passBuilder.readBuffer(culling.visibleClusters, ResourceAccess::SRVGraphicsPixel));
             passData.visibleClusters = passBuilder.createSRV(
                 culling.visibleClusters,
-                makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
+                makeStructuredBufferSRVDesc(
+                    static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+                )
             );
             static_cast<void>(passBuilder.readTexture(velocityBuffer, ResourceAccess::SRVGraphicsPixel));
             passData.velocity = velocityBuffer;

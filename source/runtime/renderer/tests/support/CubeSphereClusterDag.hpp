@@ -4,8 +4,8 @@
 
 #pragma once
 
-#include "containers/arrays/Vector.hpp"
-#include "CoreMinimal.hpp"   // IWYU pragma: keep
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
+#include "CoreMinimal.hpp"                // IWYU pragma: keep
 #include "geometry/ClusterDag.hpp"
 #include "geometry/Meshlet.hpp"
 #include "maths/vector/Vector3.hpp"
@@ -47,16 +47,17 @@ gp::UInt32 deepenCubeSphereDagBvh(ProceduralCubeSphereDag& dag, gp::UInt32 extra
 /// @param[in] visibleClusters GPU-emitted clusters.
 /// @param[in] instanceIndex Draw slot to keep.
 /// @return The clusters whose `instanceIndex` matches.
-[[nodiscard]] gp::Vector<VisibleCluster>
-    filterVisibleClusters(const gp::Vector<VisibleCluster>& visibleClusters, gp::UInt32 instanceIndex);
+[[nodiscard]] gp::Vector<rendercore::VisibleCluster>
+    filterVisibleClusters(const gp::Vector<rendercore::VisibleCluster>& visibleClusters, gp::UInt32 instanceIndex);
 
 /// @brief Counts undirected edges whose incidence is not 2 across the emitted clusters.
 /// @details Zero means a closed surface: no hole (incidence 1) and no overlapping parent + child (incidence > 2).
 /// @param[in] dag DAG the clusters index into.
 /// @param[in] visibleClusters GPU-emitted clusters.
 /// @return Number of open or over-shared edges (1 if nothing was emitted).
-[[nodiscard]] gp::UInt32
-    countBoundaryCracks(const ProceduralCubeSphereDag& dag, const gp::Vector<VisibleCluster>& visibleClusters);
+[[nodiscard]] gp::UInt32 countBoundaryCracks(
+    const ProceduralCubeSphereDag& dag, const gp::Vector<rendercore::VisibleCluster>& visibleClusters
+);
 
 /// @brief Builds a Reverse-Z right-handed look-at view-projection (60 degree FOV, 1:1) and its 6 inward planes.
 /// @param[in] eye Camera position.

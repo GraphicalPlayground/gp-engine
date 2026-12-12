@@ -613,7 +613,9 @@ void DeferredRenderer::addLightingPasses(
             passData.visibilityBuffer = visibilityBuffer;
             passData.visibleClusters = passBuilder.createSRV(
                 culling.visibleClusters,
-                makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
+                makeStructuredBufferSRVDesc(
+                    static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+                )
             );
             passData.tileIndirectArgs = passBuilder.createUAV(
                 tileIndirectArgs,
@@ -768,7 +770,9 @@ void DeferredRenderer::addLightingPasses(
             passData.visibilityBuffer = visibilityBuffer;
             passData.visibleClusters = passBuilder.createSRV(
                 culling.visibleClusters,
-                makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
+                makeStructuredBufferSRVDesc(
+                    static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+                )
             );
             passData.tileWorklists = passBuilder.createSRV(
                 tileWorklists,
@@ -801,7 +805,7 @@ void DeferredRenderer::addLightingPasses(
                 passData.pageResidencyTable = passBuilder.createSRV(
                     culling.pageResidencyTable,
                     makeStructuredBufferSRVDesc(
-                        static_cast<gp::UInt32>(sizeof(PageResidencyEntry)), culling.pageResidencyCapacity
+                        static_cast<gp::UInt32>(sizeof(rendercore::PageResidencyEntry)), culling.pageResidencyCapacity
                     )
                 );
             }

@@ -23,9 +23,9 @@ const Vec3 kMixedLodEye{ 0.0f, 1.35f, 0.25f };   ///< Leaves on the near pole, c
 constexpr gp::Float32 kMixedLodThreshold = 14.0f;
 
 /// @brief Returns true when `clusters` holds the root cluster.
-[[nodiscard]] bool hasRootCluster(const gp::Vector<VisibleCluster>& clusters) noexcept
+[[nodiscard]] bool hasRootCluster(const gp::Vector<rendercore::VisibleCluster>& clusters) noexcept
 {
-    for (const VisibleCluster& cluster: clusters)
+    for (const rendercore::VisibleCluster& cluster: clusters)
     {
         if (cluster.meshletIndex == kRootClusterIndex)
         {
@@ -81,7 +81,7 @@ TEST(ClusterDagTraversalTest, QueueOverflowFallsBackToRootClusterWithoutHoles)
     EXPECT_EQ(reference.stats.visibleClustersDropped, 0u);
     for (gp::UInt32 i = 0u; i < kInstanceCount; ++i)
     {
-        const gp::Vector<VisibleCluster> clusters = filterVisibleClusters(reference.visible, i);
+        const gp::Vector<rendercore::VisibleCluster> clusters = filterVisibleClusters(reference.visible, i);
         EXPECT_EQ(countBoundaryCracks(dag, clusters), 0u) << "instance " << i;
         EXPECT_FALSE(hasRootCluster(clusters)) << "instance " << i;
     }
@@ -94,7 +94,7 @@ TEST(ClusterDagTraversalTest, QueueOverflowFallsBackToRootClusterWithoutHoles)
     gp::UInt32 fallbackInstances = 0u;
     for (gp::UInt32 i = 0u; i < kInstanceCount; ++i)
     {
-        const gp::Vector<VisibleCluster> clusters = filterVisibleClusters(bounded.visible, i);
+        const gp::Vector<rendercore::VisibleCluster> clusters = filterVisibleClusters(bounded.visible, i);
         const bool hasRoot = hasRootCluster(clusters);
         fallbackInstances += hasRoot ? 1u : 0u;
         EXPECT_TRUE(hasRoot || countBoundaryCracks(dag, clusters) == 0u) << "instance " << i << " has a hole";
@@ -128,7 +128,7 @@ TEST(ClusterDagTraversalTest, BvhDeeperThanMaxDepthEmitsRootClusterOnLastDispatc
     ASSERT_EQ(result.visible.size(), kInstanceCount);
     for (gp::UInt32 i = 0u; i < kInstanceCount; ++i)
     {
-        const gp::Vector<VisibleCluster> clusters = filterVisibleClusters(result.visible, i);
+        const gp::Vector<rendercore::VisibleCluster> clusters = filterVisibleClusters(result.visible, i);
         ASSERT_EQ(clusters.size(), 1u) << "instance " << i;
         EXPECT_EQ(clusters[0u].meshletIndex, kRootClusterIndex) << "instance " << i;
     }

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "CoreMinimal.hpp"
+#include "culling/CullingTypes.hpp"             // IWYU pragma: export
 #include "virtualgeometry/ClusterCulling.hpp"   // IWYU pragma: keep
 #include <type_traits>
 
@@ -26,26 +27,6 @@ inline constexpr UInt32 kClusterDagStatsCounterCount = 14u;
 
 /// @brief Sentinel `clusterSourceGroups[c]` value for LOD 0 leaf clusters (no child group).
 inline constexpr UInt32 kClusterDagLeafSourceGroup = 0xFFFFFFFFu;
-
-/// @brief Per-instance record the traversal reads for every node of that instance (16 bytes, std430).
-struct ClusterDagInstanceRecord
-{
-public:
-    UInt32 instanceIndex{ 0u };   ///< GPU Scene instance slot (`gWorldFromLocal[instanceIndex]`).
-    UInt32 rootNodeIndex{ 0u };   ///< Global index of the instance's root `ClusterHierarchyNode`.
-    UInt32 materialIndex{ 0u };   ///< Base material table index added to `Meshlet::materialSlot`.
-    UInt32 reserved{ 0u };        ///< Low 16 bits: mesh section count (draw slots `instanceIndex + section`).
-};
-
-/// @brief One queued BVH node (`gInQueue` / `gOutQueue` / `gPass1OccludedNodes`, 8 bytes).
-/// @details Everything per-instance (transform slot, material, sections) is read once from `gDagInstances`, so the
-///          queues carry only the two indices that differ per node.
-struct ClusterDagQueueItem
-{
-public:
-    UInt32 dagInstanceIndex{ 0u };   ///< Index into the `ClusterDagInstanceRecord` list.
-    UInt32 nodeIndex{ 0u };          ///< Global `ClusterHierarchyNode` index.
-};
 
 /// @brief GPU atomic statistics written by `ClusterDagTraverse.hlsl` (56 bytes, 14 `UInt32` counters).
 /// @details The page counters come from `PageRequests.hlsli`: `pageRequests - pageDedupHits` pages reached the feedback
@@ -86,15 +67,11 @@ public:
                              ///< (0/1).
 };
 
-static_assert(sizeof(ClusterDagInstanceRecord) == 16u, "ClusterDagInstanceRecord must be 16 bytes.");
-static_assert(sizeof(ClusterDagQueueItem) == 8u, "ClusterDagQueueItem must match ClusterDagQueue.hlsli (8 bytes).");
 static_assert(
     sizeof(ClusterDagTraverseStats) == kClusterDagStatsCounterCount * sizeof(UInt32),
     "ClusterDagTraverseStats must hold exactly kClusterDagStatsCounterCount counters."
 );
 static_assert(sizeof(ClusterDagTraverseParams) == 304u, "ClusterDagTraverseParams must match $Globals (304 bytes).");
-static_assert(std::is_trivially_copyable_v<ClusterDagInstanceRecord>);
-static_assert(std::is_trivially_copyable_v<ClusterDagQueueItem>);
 static_assert(std::is_trivially_copyable_v<ClusterDagTraverseStats>);
 static_assert(std::is_trivially_copyable_v<ClusterDagTraverseParams>);
 

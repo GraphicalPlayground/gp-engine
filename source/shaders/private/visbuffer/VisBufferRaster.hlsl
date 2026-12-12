@@ -11,24 +11,10 @@
 #if defined(GP_VISBUFFER_UNIFIED_64)
 #define GP_VISBUFFER_ENABLE_INT64
 #endif
+#include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
+#include "/Engine/RenderCore/culling/DrawIndirectArgs.hlsli"
 #include "/Engine/Shaders/private/scene/GpuScene.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisibilityBuffer.hlsli"
-
-struct DrawIndirectArgs
-{
-    uint vertexCountPerInstance;
-    uint instanceCount;
-    uint startVertexLocation;
-    uint startInstanceLocation;
-};
-
-struct VisibleCluster
-{
-    uint instanceIndex;
-    uint meshletIndex;
-    uint materialIndex;
-    uint flags;
-};
 
 float4x4 uViewProj;
 #if defined(GP_VISBUFFER_UNIFIED_64)
@@ -56,12 +42,6 @@ uint4 uTargetSize;   // x: width, y: height, zw: unused.
 [[vk::binding(12)]] ByteAddressBuffer gGeometryPagePool;
 [[vk::binding(13)]] StructuredBuffer<ClusterPageFixupEntry> gClusterPageFixups;
 [[vk::binding(14)]] StructuredBuffer<PageResidencyEntry> gPageResidencyTable;
-
-uint loadMeshletTriangleByte(uint byteOffset)
-{
-    const uint word = gMeshletTriangles.Load(byteOffset & ~3u);
-    return (word >> ((byteOffset & 3u) * 8u)) & 0xFFu;
-}
 
 float4 sampleBindless(uint slot, SamplerState samplerState, float2 uv)
 {
@@ -123,7 +103,7 @@ VisVSOutput mainVS(VisVSInput input)
     {
         const SceneInstanceData instance = gInstanceData[vc.instanceIndex];
         const Meshlet m = gMeshlets[vc.meshletIndex];
-        const uint localVert = loadMeshletTriangleByte(instance.meshletRange.w + m.triangleOffset + triIndex * 3u + corner);
+        const uint localVert = loadMeshletTriangleByte(gMeshletTriangles, instance.meshletRange.w + m.triangleOffset + triIndex * 3u + corner);
         const uint meshLocalVertexId = gMeshletVertices.Load((instance.meshletRange.z + m.vertexOffset + localVert) * 4u);
         const uint4 streams = instance.vertexOffsets;
         position = loadVertexPosition(gVertexPositions, streams.x + meshLocalVertexId);
@@ -222,9 +202,9 @@ void mainMS(
     for (uint t = gtid.x; t < triCount; t += 64u)
     {
         const uint baseByte = instance.meshletRange.w + m.triangleOffset + t * 3u;
-        const uint i0 = loadMeshletTriangleByte(baseByte + 0u);
-        const uint i1 = loadMeshletTriangleByte(baseByte + 1u);
-        const uint i2 = loadMeshletTriangleByte(baseByte + 2u);
+        const uint i0 = loadMeshletTriangleByte(gMeshletTriangles, baseByte + 0u);
+        const uint i1 = loadMeshletTriangleByte(gMeshletTriangles, baseByte + 1u);
+        const uint i2 = loadMeshletTriangleByte(gMeshletTriangles, baseByte + 2u);
         outTris[t] = uint3(i0, i1, i2);
 
         VisMSPrimitive prim;

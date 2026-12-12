@@ -193,11 +193,11 @@ TEST(VisBufferTest, PackedIdRoundTripAndBoundaryChecks)
     EXPECT_EQ(packVisBufferId(0u, kVisBufferMaxTriangleId + 1u), kVisBufferEmptyId);
 
     // Full (InstanceID, ClusterID, TriangleID) resolution through `VisibleCluster`.
-    const VisibleCluster clusters[2] = {
-        VisibleCluster{ 101u, 4096u,  7u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) },
-        VisibleCluster{ 202u, 8192u, 13u, static_cast<gp::UInt32>(rendercore::MeshletFlags::AlphaMasked) }
+    const rendercore::VisibleCluster clusters[2] = {
+        rendercore::VisibleCluster{ 101u, 4096u,  7u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) },
+        rendercore::VisibleCluster{ 202u, 8192u, 13u, static_cast<gp::UInt32>(rendercore::MeshletFlags::AlphaMasked) }
     };
-    const gp::ConstVectorView<VisibleCluster> clusterView(clusters, 2u);
+    const gp::ConstVectorView<rendercore::VisibleCluster> clusterView(clusters, 2u);
 
     const VisBufferHit skyHit = resolveVisBufferHit(kVisBufferEmptyId, clusterView);
     EXPECT_FALSE(skyHit.isValid);
@@ -502,11 +502,11 @@ TEST(VisBufferTest, RasterizesPackedIdsWithOpaqueAndAlphaMaskedClustersOnVulkan)
     materials[1].materialParams[2] = 0.5f;   // Alpha-masked (cutoff 0.5)
     materials[1].textures0[0] = alphaMaskSlot;
 
-    const VisibleCluster visibleClusters[2] = {
-        VisibleCluster{0u, 0u,       0u,                                         static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster)        },
-        VisibleCluster{
-                       1u, 1u,
-                       1u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster | rendercore::MeshletFlags::AlphaMasked) }
+    const rendercore::VisibleCluster visibleClusters[2] = {
+        rendercore::VisibleCluster{0u, 0u,                   0u,                                         static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster)        },
+        rendercore::VisibleCluster{
+                                   1u, 1u,
+                                   1u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster | rendercore::MeshletFlags::AlphaMasked) }
     };
     const rhi::command::DrawIndirectParameters clusterArgs[2] = {
         rhi::command::DrawIndirectParameters{ 6u, 1u, 0u, 0u },
@@ -570,7 +570,7 @@ TEST(VisBufferTest, RasterizesPackedIdsWithOpaqueAndAlphaMaskedClustersOnVulkan)
     const rhi::resource::BufferRef visClusterBuf = createVisTestBuffer(
         "VisCluster",
         sizeof(visibleClusters),
-        sizeof(VisibleCluster),
+        sizeof(rendercore::VisibleCluster),
         visibleClusters,
         kStructUsage,
         rhi::sync::ResourceAccess::SRVGraphicsNonPixel
@@ -627,7 +627,7 @@ TEST(VisBufferTest, RasterizesPackedIdsWithOpaqueAndAlphaMaskedClustersOnVulkan)
     const rhi::view::ShaderResourceViewRef mVertSrv = rhi->createShaderResourceView(cmdList, mVertBuf.get(), rawDesc);
     const rhi::view::ShaderResourceViewRef mTriSrv = rhi->createShaderResourceView(cmdList, mTriBuf.get(), rawDesc);
     const rhi::view::ShaderResourceViewRef visClusterSrv =
-        makeStructSrv(visClusterBuf.get(), sizeof(VisibleCluster), 2u);
+        makeStructSrv(visClusterBuf.get(), sizeof(rendercore::VisibleCluster), 2u);
     const rhi::view::ShaderResourceViewRef matSrv = makeStructSrv(matBuf.get(), sizeof(GpuMaterial), 2u);
     const rhi::view::ShaderResourceViewRef argsSrv =
         makeStructSrv(argsBuf.get(), sizeof(rhi::command::DrawIndirectParameters), 2u);
@@ -753,7 +753,7 @@ TEST(VisBufferTest, RasterizesPackedIdsWithOpaqueAndAlphaMaskedClustersOnVulkan)
     cmdList.blockUntilGPUIdle(true);
 
     const gp::Vector<gp::UInt32> visVs = readbackR32UInt(visTexVs.get(), kExtent);
-    const gp::ConstVectorView<VisibleCluster> clusterView(visibleClusters, 2u);
+    const gp::ConstVectorView<rendercore::VisibleCluster> clusterView(visibleClusters, 2u);
 
     // Sky corner (0, 0) must remain `kVisBufferEmptyId`.
     EXPECT_EQ(visVs[0u], kVisBufferEmptyId);
@@ -1006,9 +1006,9 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     materials[1].emissiveOcclusion[0] = 4.0f;
     materials[1].textures2AndFlags[1] = static_cast<gp::UInt32>(GpuMaterialFlags::HasEmissive);
 
-    const VisibleCluster visibleClusters[2] = {
-        VisibleCluster{ 0u, 0u, 0u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) },
-        VisibleCluster{ 1u, 1u, 1u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) }
+    const rendercore::VisibleCluster visibleClusters[2] = {
+        rendercore::VisibleCluster{ 0u, 0u, 0u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) },
+        rendercore::VisibleCluster{ 1u, 1u, 1u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) }
     };
     const rhi::command::DrawIndirectParameters clusterArgs[2] = {
         rhi::command::DrawIndirectParameters{ 6u, 1u, 0u, 0u },
@@ -1055,7 +1055,12 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     const rhi::resource::BufferRef mTriBuf =
         createVisTestBuffer("ShadeMTri", sizeof(meshletTriangles), 4u, meshletTriangles, kRawBda, kAllSrv);
     const rhi::resource::BufferRef visClusterBuf = createVisTestBuffer(
-        "ShadeVisCluster", sizeof(visibleClusters), sizeof(VisibleCluster), visibleClusters, kStructBda, kAllSrv
+        "ShadeVisCluster",
+        sizeof(visibleClusters),
+        sizeof(rendercore::VisibleCluster),
+        visibleClusters,
+        kStructBda,
+        kAllSrv
     );
     const rhi::resource::BufferRef matBuf = createVisTestBuffer(
         "ShadeMat",
@@ -1180,7 +1185,7 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     const rhi::view::ShaderResourceViewRef mVertSrv = rhi->createShaderResourceView(cmdList, mVertBuf.get(), rawDesc);
     const rhi::view::ShaderResourceViewRef mTriSrv = rhi->createShaderResourceView(cmdList, mTriBuf.get(), rawDesc);
     const rhi::view::ShaderResourceViewRef visClusterSrv =
-        makeStructSrv(visClusterBuf.get(), sizeof(VisibleCluster), 2u);
+        makeStructSrv(visClusterBuf.get(), sizeof(rendercore::VisibleCluster), 2u);
     const rhi::view::ShaderResourceViewRef matSrv = makeStructSrv(matBuf.get(), sizeof(GpuMaterial), 2u);
     const rhi::view::ShaderResourceViewRef lightGridSrv = makeStructSrv(lightGridBuf.get(), 8u, gridCellEntries);
     const rhi::view::ShaderResourceViewRef lightIndicesSrv = makeStructSrv(lightIndicesBuf.get(), 4u, 1u);

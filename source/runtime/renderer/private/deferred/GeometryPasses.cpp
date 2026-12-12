@@ -215,7 +215,9 @@ void addSwRasterPass(
         passData.meshletTriangles = passBuilder.createSRV(culling.meshletTriangles, rawDesc);
         passData.visibleClusters = passBuilder.createSRV(
             culling.visibleClusters,
-            makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
+            makeStructuredBufferSRVDesc(
+                static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+            )
         );
         passData.swClusterIndices = passBuilder.createSRV(
             swClusterIndices,
@@ -237,7 +239,7 @@ void addSwRasterPass(
             passData.pageResidencyTable = passBuilder.createSRV(
                 culling.pageResidencyTable,
                 makeStructuredBufferSRVDesc(
-                    static_cast<gp::UInt32>(sizeof(PageResidencyEntry)), culling.pageResidencyCapacity
+                    static_cast<gp::UInt32>(sizeof(rendercore::PageResidencyEntry)), culling.pageResidencyCapacity
                 )
             );
         }
@@ -787,7 +789,9 @@ void readClusterGeometryViews(
     views.meshletTriangles = passBuilder.createSRV(culling.meshletTriangles, rawDesc);
     views.visibleClusters = passBuilder.createSRV(
         culling.visibleClusters,
-        makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(VisibleCluster)), culling.maxVisibleClusters)
+        makeStructuredBufferSRVDesc(
+            static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+        )
     );
     if (useMeshShader && drawClusterArgsBuffer.isValid())
     {
@@ -814,7 +818,7 @@ void readClusterGeometryViews(
         views.pageResidencyTable = passBuilder.createSRV(
             culling.pageResidencyTable,
             makeStructuredBufferSRVDesc(
-                static_cast<gp::UInt32>(sizeof(PageResidencyEntry)), culling.pageResidencyCapacity
+                static_cast<gp::UInt32>(sizeof(rendercore::PageResidencyEntry)), culling.pageResidencyCapacity
             )
         );
     }

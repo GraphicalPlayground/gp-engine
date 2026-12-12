@@ -688,7 +688,7 @@ TEST_F(GpuSceneTest, SyncBuildsClusterDagInstanceRecordsForDagMeshes)
     ASSERT_EQ(gpuScene.getDagInstanceCount(), 1u);
     EXPECT_TRUE(gpuScene.hasDirtyDagInstances());
 
-    ClusterDagInstanceRecord uploaded{};
+    rendercore::ClusterDagInstanceRecord uploaded{};
     gpuScene.writeDagInstances(&uploaded);
     EXPECT_FALSE(gpuScene.hasDirtyDagInstances());
     EXPECT_EQ(uploaded.instanceIndex, 0u);

@@ -30,7 +30,7 @@
 #include "views/UnorderedAccessView.hpp"
 #include "views/ViewDesc.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"
-#include <cmath>
+#include <cmath>   // IWYU pragma: keep
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests
@@ -422,7 +422,7 @@ struct ClusterCullGpuHarness
         gp::UInt32 pass2DisoccludedClusters{ 0u };
         ClusterCullStats pass1Stats{};
         ClusterCullStats finalStats{};
-        gp::Vector<VisibleCluster> visibleClusters{};
+        gp::Vector<rendercore::VisibleCluster> visibleClusters{};
         gp::Vector<rhi::command::DrawIndirectParameters> indirectArgs{};
     };
 
@@ -540,7 +540,12 @@ struct ClusterCullGpuHarness
         );
 
         rhi::resource::BufferRef visClustersBuf = createStructuredBuffer(
-            "TestVisClusters", kMaxClusters, sizeof(VisibleCluster), nullptr, kRW, rhi::sync::ResourceAccess::UAVCompute
+            "TestVisClusters",
+            kMaxClusters,
+            sizeof(rendercore::VisibleCluster),
+            nullptr,
+            kRW,
+            rhi::sync::ResourceAccess::UAVCompute
         );
         rhi::resource::BufferRef clusterArgsBuf = createStructuredBuffer(
             "TestClusterArgs",
@@ -639,7 +644,7 @@ struct ClusterCullGpuHarness
             makeUav(instDisoccArgsBuf.get(), kInstArgStride, instanceCount);
 
         rhi::view::UnorderedAccessViewRef visClustersUav =
-            makeUav(visClustersBuf.get(), sizeof(VisibleCluster), kMaxClusters);
+            makeUav(visClustersBuf.get(), sizeof(rendercore::VisibleCluster), kMaxClusters);
         rhi::view::UnorderedAccessViewRef clusterArgsUav =
             makeUav(clusterArgsBuf.get(), kClusterArgStride, kMaxClusters);
         rhi::view::UnorderedAccessViewRef disoccClusterArgsUav =
@@ -924,15 +929,18 @@ struct ClusterCullGpuHarness
             const gp::UInt32 readCount =
                 (outResult.totalVisibleClusters <= kMaxClusters) ? outResult.totalVisibleClusters : kMaxClusters;
             outResult.visibleClusters.resize(readCount);
-            if (const VisibleCluster* const ptr = static_cast<const VisibleCluster*>(cmdList.lockBuffer(
-                    visClustersBuf.get(),
-                    0u,
-                    readCount * sizeof(VisibleCluster),
-                    rhi::resource::ResourceLockMode::ReadOnly
-                ));
+            if (const rendercore::VisibleCluster* const ptr =
+                    static_cast<const rendercore::VisibleCluster*>(cmdList.lockBuffer(
+                        visClustersBuf.get(),
+                        0u,
+                        readCount * sizeof(rendercore::VisibleCluster),
+                        rhi::resource::ResourceLockMode::ReadOnly
+                    ));
                 ptr != nullptr)
             {
-                gp::memory::copyMemory(outResult.visibleClusters.data(), ptr, readCount * sizeof(VisibleCluster));
+                gp::memory::copyMemory(
+                    outResult.visibleClusters.data(), ptr, readCount * sizeof(rendercore::VisibleCluster)
+                );
                 cmdList.unlockBuffer(visClustersBuf.get());
             }
 
@@ -1125,7 +1133,7 @@ TEST(ClusterCullTest, ZeroMissingTrianglesOnMultiMeshAllVisibleScene)
         EXPECT_EQ(result.indirectArgs[i].vertexCountPerInstance % 3u, 0u);
         emittedTriangles += result.indirectArgs[i].vertexCountPerInstance / 3u;
 
-        const VisibleCluster& vc = result.visibleClusters[i];
+        const rendercore::VisibleCluster& vc = result.visibleClusters[i];
         EXPECT_LT(vc.instanceIndex, 6u);
         EXPECT_LT(vc.meshletIndex, static_cast<gp::UInt32>(meshlets.size()));
         EXPECT_EQ(vc.materialIndex, instanceData[vc.instanceIndex].materialIndex);

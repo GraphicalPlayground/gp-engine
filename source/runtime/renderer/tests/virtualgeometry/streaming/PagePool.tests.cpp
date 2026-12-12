@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "../../support/RendererTestRHI.hpp"
-#include "containers/arrays/Vector.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "device/RHIGlobals.hpp"
 #include "virtualgeometry/streaming/GeometryPagePool.hpp"
 #include <gtest/gtest.h>
@@ -37,15 +37,15 @@ TEST(PagePoolTest, AllocatesWritesAndFreesFixedSlotsWithConsistentResidencyTable
     EXPECT_FALSE(pool.isResidencyDirty());
 
     // Allocate pinned root page (local 0) and streaming page (local 1).
-    UInt32 rootSlot = kInvalidPhysicalPageSlot;
-    UInt32 streamSlot = kInvalidPhysicalPageSlot;
+    UInt32 rootSlot = rendercore::kInvalidPhysicalPageSlot;
+    UInt32 streamSlot = rendercore::kInvalidPhysicalPageSlot;
     PageEvictionRecord evicted{};
     ASSERT_TRUE(pool.allocatePage(meshRange.baseVirtualPageId + 0u, PageKey{ 1u, 0u }, true, 1u, rootSlot, &evicted));
-    EXPECT_EQ(evicted.virtualPageId, kInvalidVirtualPageId);
+    EXPECT_EQ(evicted.virtualPageId, rendercore::kInvalidVirtualPageId);
     ASSERT_TRUE(
         pool.allocatePage(meshRange.baseVirtualPageId + 1u, PageKey{ 1u, 1u }, false, 1u, streamSlot, &evicted)
     );
-    EXPECT_EQ(evicted.virtualPageId, kInvalidVirtualPageId);
+    EXPECT_EQ(evicted.virtualPageId, rendercore::kInvalidVirtualPageId);
     EXPECT_NE(rootSlot, streamSlot);
 
     // Write valid <= 64 KiB payload into streaming slot; reject oversized payload.
@@ -58,27 +58,31 @@ TEST(PagePoolTest, AllocatesWritesAndFreesFixedSlotsWithConsistentResidencyTable
     EXPECT_FALSE(pool.isResidencyDirty());
 
     // Verify residency table entries match physical slots and byte offsets.
-    const PageResidencyEntry rootEntry = pool.getResidencyEntry(meshRange.baseVirtualPageId + 0u);
+    const rendercore::PageResidencyEntry rootEntry = pool.getResidencyEntry(meshRange.baseVirtualPageId + 0u);
     EXPECT_EQ(rootEntry.physicalSlot, rootSlot);
     EXPECT_EQ(rootEntry.byteOffset, rootSlot * desc.pageSlotBytes);
-    EXPECT_NE(rootEntry.flags & PageResidencyFlags::Resident, PageResidencyFlags::None);
-    EXPECT_NE(rootEntry.flags & PageResidencyFlags::Pinned, PageResidencyFlags::None);
+    EXPECT_NE(rootEntry.flags & rendercore::PageResidencyFlags::Resident, rendercore::PageResidencyFlags::None);
+    EXPECT_NE(rootEntry.flags & rendercore::PageResidencyFlags::Pinned, rendercore::PageResidencyFlags::None);
 
-    const PageResidencyEntry streamEntry = pool.getResidencyEntry(meshRange.baseVirtualPageId + 1u);
+    const rendercore::PageResidencyEntry streamEntry = pool.getResidencyEntry(meshRange.baseVirtualPageId + 1u);
     EXPECT_EQ(streamEntry.physicalSlot, streamSlot);
     EXPECT_EQ(streamEntry.byteOffset, streamSlot * desc.pageSlotBytes);
     EXPECT_EQ(streamEntry.byteSize, 4096u);
-    EXPECT_NE(streamEntry.flags & PageResidencyFlags::Resident, PageResidencyFlags::None);
-    EXPECT_EQ(streamEntry.flags & PageResidencyFlags::Pinned, PageResidencyFlags::None);
+    EXPECT_NE(streamEntry.flags & rendercore::PageResidencyFlags::Resident, rendercore::PageResidencyFlags::None);
+    EXPECT_EQ(streamEntry.flags & rendercore::PageResidencyFlags::Pinned, rendercore::PageResidencyFlags::None);
 
     // Unallocated virtual pages remain non-resident.
     EXPECT_FALSE(pool.isPageResident(meshRange.baseVirtualPageId + 2u));
-    EXPECT_EQ(pool.getResidencyEntry(meshRange.baseVirtualPageId + 2u).physicalSlot, kInvalidPhysicalPageSlot);
+    EXPECT_EQ(
+        pool.getResidencyEntry(meshRange.baseVirtualPageId + 2u).physicalSlot, rendercore::kInvalidPhysicalPageSlot
+    );
 
     // Free streaming page -> slot recycled and residency entry cleared.
     pool.freePage(meshRange.baseVirtualPageId + 1u);
     EXPECT_FALSE(pool.isPageResident(meshRange.baseVirtualPageId + 1u));
-    EXPECT_EQ(pool.getResidencyEntry(meshRange.baseVirtualPageId + 1u).physicalSlot, kInvalidPhysicalPageSlot);
+    EXPECT_EQ(
+        pool.getResidencyEntry(meshRange.baseVirtualPageId + 1u).physicalSlot, rendercore::kInvalidPhysicalPageSlot
+    );
 
     const PagePoolStats stats = pool.getStats();
     EXPECT_EQ(stats.usedPhysicalPages, 1u);
@@ -123,7 +127,7 @@ TEST(PagePoolTest, LruEvictsLeastRecentlyUsedStreamingPagesAndNeverEvictsPinnedR
     // LRU order (MRU -> LRU): [3, 2, 1]. Touch page 1 -> new order: [1, 3, 2], so page 2 is LRU tail!
     pool.touchPage(base + 1u, 4u);
 
-    UInt32 slot4 = kInvalidPhysicalPageSlot;
+    UInt32 slot4 = rendercore::kInvalidPhysicalPageSlot;
     PageEvictionRecord evicted{};
     ASSERT_TRUE(pool.allocatePage(base + 4u, PageKey{ 10u, 4u }, false, 5u, slot4, &evicted));
     EXPECT_EQ(evicted.virtualPageId, base + 2u);
@@ -137,7 +141,7 @@ TEST(PagePoolTest, LruEvictsLeastRecentlyUsedStreamingPagesAndNeverEvictsPinnedR
     EXPECT_TRUE(pool.isPageResident(base + 0u));
 
     // LRU order is now [4, 1, 3] -> next allocation must evict page 3.
-    UInt32 slot5 = kInvalidPhysicalPageSlot;
+    UInt32 slot5 = rendercore::kInvalidPhysicalPageSlot;
     ASSERT_TRUE(pool.allocatePage(base + 5u, PageKey{ 10u, 5u }, false, 6u, slot5, &evicted));
     EXPECT_EQ(evicted.virtualPageId, base + 3u);
     EXPECT_EQ(slot5, slot3);
@@ -156,8 +160,8 @@ TEST(PagePoolTest, LruEvictsLeastRecentlyUsedStreamingPagesAndNeverEvictsPinnedR
     UInt32 failSlot = 0u;
     PageEvictionRecord noEvict{};
     EXPECT_FALSE(pool.allocatePage(base + 6u, PageKey{ 10u, 6u }, false, 8u, failSlot, &noEvict));
-    EXPECT_EQ(failSlot, kInvalidPhysicalPageSlot);
-    EXPECT_EQ(noEvict.virtualPageId, kInvalidVirtualPageId);
+    EXPECT_EQ(failSlot, rendercore::kInvalidPhysicalPageSlot);
+    EXPECT_EQ(noEvict.virtualPageId, rendercore::kInvalidVirtualPageId);
     EXPECT_TRUE(pool.isPageResident(base + 0u));
     EXPECT_EQ(pool.getStats().evictionCount, 2u);
 
@@ -191,8 +195,8 @@ TEST(PagePoolTest, FullPoolNeverEvictsAPageUsedThisFrame)
     pool.touchPage(base + 1u, 2u);
     PageEvictionRecord evicted{};
     EXPECT_FALSE(pool.allocatePage(base + 2u, PageKey{ 3u, 2u }, false, 2u, slot, &evicted));
-    EXPECT_EQ(slot, kInvalidPhysicalPageSlot);
-    EXPECT_EQ(evicted.virtualPageId, kInvalidVirtualPageId);
+    EXPECT_EQ(slot, rendercore::kInvalidPhysicalPageSlot);
+    EXPECT_EQ(evicted.virtualPageId, rendercore::kInvalidVirtualPageId);
     EXPECT_TRUE(pool.isPageResident(base + 0u));
     EXPECT_TRUE(pool.isPageResident(base + 1u));
     EXPECT_EQ(pool.getStats().evictionCount, 0u);
@@ -274,7 +278,7 @@ TEST(PagePoolTest, RealVulkanBufferAndBdaResidencySync)
 
     VirtualPageRange range{};
     ASSERT_TRUE(pool.registerMeshPages(2u, range));
-    UInt32 rootSlot = kInvalidPhysicalPageSlot;
+    UInt32 rootSlot = rendercore::kInvalidPhysicalPageSlot;
     ASSERT_TRUE(pool.allocatePage(range.baseVirtualPageId + 0u, PageKey{ 7u, 0u }, true, 1u, rootSlot));
 
     gp::Vector<UInt8> payload(1024u, 0x5Au);

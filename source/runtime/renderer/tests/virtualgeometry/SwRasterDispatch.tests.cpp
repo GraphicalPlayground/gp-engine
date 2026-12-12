@@ -200,7 +200,7 @@ TEST(SwRasterDispatchTest, SeventyThousandClustersAllRasterizeThroughWrappedDisp
     gp::Vector<gp::UInt32> meshletVertices{};
     gp::Vector<gp::UInt8> meshletTriangles{};
     gp::Vector<rendercore::Meshlet> meshlets(kClusterCount, rendercore::Meshlet{});
-    gp::Vector<VisibleCluster> visibleClusters(kClusterCount, VisibleCluster{});
+    gp::Vector<rendercore::VisibleCluster> visibleClusters(kClusterCount, rendercore::VisibleCluster{});
     positions.reserve(static_cast<gp::USize>(kClusterCount) * 9u);
     meshletVertices.reserve(static_cast<gp::USize>(kClusterCount) * 3u);
     meshletTriangles.reserve(static_cast<gp::USize>(kClusterCount) * rendercore::kMeshletTriangleAlignment);
@@ -231,7 +231,7 @@ TEST(SwRasterDispatchTest, SeventyThousandClustersAllRasterizeThroughWrappedDisp
         meshletTriangles.pushBack(1u);
         meshletTriangles.pushBack(2u);
         meshletTriangles.pushBack(0u);
-        visibleClusters[c] = VisibleCluster{ 0u, c, 0u, kVisibleClusterFlagSwRaster };
+        visibleClusters[c] = rendercore::VisibleCluster{ 0u, c, 0u, rendercore::kVisibleClusterFlagSwRaster };
     }
     rendercore::PackedTransform3x4 transform{};
     transform.rows[0][0] = 1.0f;
@@ -270,8 +270,8 @@ TEST(SwRasterDispatchTest, SeventyThousandClustersAllRasterizeThroughWrappedDisp
     );
     const rhi::resource::BufferRef visClusterBuf = createDispatchTestBuffer(
         "SwDispatchVisClusters",
-        kClusterCount * static_cast<gp::UInt32>(sizeof(VisibleCluster)),
-        sizeof(VisibleCluster),
+        kClusterCount * static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)),
+        sizeof(rendercore::VisibleCluster),
         visibleClusters.data(),
         kStruct,
         kSrv
@@ -303,7 +303,7 @@ TEST(SwRasterDispatchTest, SeventyThousandClustersAllRasterizeThroughWrappedDisp
     const rhi::view::ShaderResourceViewRef meshletSrv =
         createStructuredTestSrv(meshletBuf.get(), sizeof(rendercore::Meshlet), kClusterCount);
     const rhi::view::ShaderResourceViewRef visClusterSrv =
-        createStructuredTestSrv(visClusterBuf.get(), sizeof(VisibleCluster), kClusterCount);
+        createStructuredTestSrv(visClusterBuf.get(), sizeof(rendercore::VisibleCluster), kClusterCount);
     const rhi::view::ShaderResourceViewRef swIdxSrv = createStructuredTestSrv(swIdxBuf.get(), 4u, kClusterCount);
     const rhi::view::ShaderResourceViewRef swArgsSrv =
         createStructuredTestSrv(swArgsBuf.get(), 4u, kSwRasterArgsUintsPerPass);

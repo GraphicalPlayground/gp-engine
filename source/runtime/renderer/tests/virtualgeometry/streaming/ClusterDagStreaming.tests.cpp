@@ -68,12 +68,13 @@ constexpr UInt32 kCubeSpherePageCount = 43u;
 }
 
 /// @brief Returns true if any emitted cluster is drawn together with one of its ancestors (parent + child overlap).
-[[nodiscard]] bool
-    hasAncestorDescendantOverlap(const ProceduralCubeSphereDag& dag, const gp::Vector<VisibleCluster>& visibleClusters)
+[[nodiscard]] bool hasAncestorDescendantOverlap(
+    const ProceduralCubeSphereDag& dag, const gp::Vector<rendercore::VisibleCluster>& visibleClusters
+)
 {
     const USize clusterCount = dag.clusters.size();
     gp::Vector<bool> isDrawn(clusterCount, false);
-    for (const VisibleCluster& vc: visibleClusters)
+    for (const rendercore::VisibleCluster& vc: visibleClusters)
     {
         isDrawn[vc.meshletIndex] = true;
     }
@@ -87,7 +88,7 @@ constexpr UInt32 kCubeSpherePageCount = 43u;
     }
 
     // Walk up from every drawn cluster: its parents are the clusters built from its group.
-    for (const VisibleCluster& vc: visibleClusters)
+    for (const rendercore::VisibleCluster& vc: visibleClusters)
     {
         gp::Vector<UInt32> pending{};
         pending.pushBack(vc.meshletIndex);
@@ -113,7 +114,9 @@ constexpr UInt32 kCubeSpherePageCount = 43u;
 
 /// @brief Reads the header and the stored entries of a feedback ring slot.
 void readFeedbackRing(
-    rhi::resource::Buffer* const ring, PageFeedbackHeader& outHeader, gp::Vector<PageFeedbackEntry>& outEntries
+    rhi::resource::Buffer* const ring,
+    rendercore::PageFeedbackHeader& outHeader,
+    gp::Vector<rendercore::PageFeedbackEntry>& outEntries
 )
 {
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
@@ -127,7 +130,9 @@ void readFeedbackRing(
     if (count > 0u)
     {
         gp::memory::copyMemory(
-            outEntries.data(), mapped + sizeof(PageFeedbackHeader), count * sizeof(PageFeedbackEntry)
+            outEntries.data(),
+            mapped + sizeof(rendercore::PageFeedbackHeader),
+            count * sizeof(rendercore::PageFeedbackEntry)
         );
     }
     cmdList.unlockBuffer(ring);
@@ -309,7 +314,7 @@ TEST(ClusterDagStreamingTest, TinyPoolOrbitNeverEvictsTheDrawnCutAndNeverDrawsPa
         // shortcut: the fixture's LOD-2 face fans leave 16 open edges even without streaming, so the crack check
         // skips cuts holding a LOD-2 cluster (120..125); fix the fixture's LOD-2 border to check every frame.
         bool hasLod2Cluster = false;
-        for (const VisibleCluster& vc: result.visible)
+        for (const rendercore::VisibleCluster& vc: result.visible)
         {
             hasLod2Cluster = hasLod2Cluster || (vc.meshletIndex >= 120u && vc.meshletIndex < 126u);
         }
@@ -321,17 +326,17 @@ TEST(ClusterDagStreamingTest, TinyPoolOrbitNeverEvictsTheDrawnCutAndNeverDrawsPa
         EXPECT_GT(result.stats.pageRequests, 0u) << "frame=" << frame;
         EXPECT_EQ(result.stats.pageRingOverflows, 0u) << "frame=" << frame;
         sawDedupHit = sawDedupHit || result.stats.pageDedupHits > 0u;
-        for (const VisibleCluster& vc: result.visible)
+        for (const rendercore::VisibleCluster& vc: result.visible)
         {
             EXPECT_TRUE(pool.isPageResident(scene.getClusterPage(vc.meshletIndex))) << "frame=" << frame;
-            EXPECT_NE(vc.flags & kVisibleClusterFlagPaged, 0u);
+            EXPECT_NE(vc.flags & rendercore::kVisibleClusterFlagPaged, 0u);
             sawLeafCluster = sawLeafCluster || dag.clusterSourceGroups[vc.meshletIndex] == kClusterDagLeafSourceGroup;
         }
 
         scene.getStreaming().update(true);
 
         // The update read this frame's requests: the pages the cut drew are on the LRU front and must survive it.
-        for (const VisibleCluster& vc: result.visible)
+        for (const rendercore::VisibleCluster& vc: result.visible)
         {
             EXPECT_TRUE(pool.isPageResident(scene.getClusterPage(vc.meshletIndex)))
                 << "frame=" << frame << " evicted a page of drawn cluster " << vc.meshletIndex;
@@ -371,14 +376,14 @@ TEST(ClusterDagStreamingTest, RequestsArePageRangesDeduplicatedPerSlotAndCleared
     EXPECT_EQ(first.stats.pageDedupHits, 0u);
     EXPECT_EQ(first.stats.pageRingOverflows, 0u);
 
-    PageFeedbackHeader header{};
-    gp::Vector<PageFeedbackEntry> entries{};
+    rendercore::PageFeedbackHeader header{};
+    gp::Vector<rendercore::PageFeedbackEntry> entries{};
     readFeedbackRing(slot0, header, entries);
     EXPECT_EQ(header.capacity, 64u);
-    EXPECT_EQ(header.dedupMaskWordCount, getPageFeedbackDedupMaskWordCount(64u));
+    EXPECT_EQ(header.dedupMaskWordCount, rendercore::getPageFeedbackDedupMaskWordCount(64u));
     ASSERT_EQ(entries.size(), 2u);
     entries.sort(
-        [](const PageFeedbackEntry& a, const PageFeedbackEntry& b) noexcept -> bool
+        [](const rendercore::PageFeedbackEntry& a, const rendercore::PageFeedbackEntry& b) noexcept -> bool
     {
         return a.virtualPageId < b.virtualPageId;
     }
@@ -430,8 +435,8 @@ TEST(ClusterDagStreamingTest, RequestsBeyondRingCapacityAreCountedAsOverflow)
     EXPECT_EQ(result.stats.pageRequests, 2u);
     EXPECT_EQ(result.stats.pageRingOverflows, 1u);
 
-    PageFeedbackHeader header{};
-    gp::Vector<PageFeedbackEntry> entries{};
+    rendercore::PageFeedbackHeader header{};
+    gp::Vector<rendercore::PageFeedbackEntry> entries{};
     readFeedbackRing(ring, header, entries);
     EXPECT_EQ(entries.size(), 1u);
     EXPECT_EQ(header.droppedCount, 1u);

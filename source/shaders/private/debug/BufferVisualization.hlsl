@@ -25,23 +25,14 @@
 // | 15   | VisibilityBuffer + ClusterPageFixups   | DAG `ClusterGroup` ID hash color (`NG-501`)                    |
 // | 16   | VisibilityBuffer + PageResidencyTable  | `GeometryPagePool` residency & physical slot state (`NG-501`)  |
 
+#include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/Shaders/private/lighting/LightGridCommon.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisibilityBuffer.hlsli"
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
 
-struct VisibleCluster
-{
-    uint instanceIndex;
-    uint meshletIndex;
-    uint materialIndex;
-    uint flags;
-};
-
 float4x4 uInvViewProj;
-float4x4 uCascadeViewProj[GP_SHADOW_CASCADE_COUNT];
-float4 uCascadeSplits;
-float4 uShadowParams;     // x: texel size (0 = disabled), y: normal bias, z: depth bias, w: unused.
+CascadeShadowParams uCascadeShadow;   // `params.w`: unused.
 float4 uCameraPosition;   // xyz: eye, w: distance (m) shown as black in the depth view.
 float4 uParams;           // xy: output size (pixels), z: exposure, w: 1 to sRGB-encode (UNorm target), 0 if not.
 uint4 uMode;              // x: 0 overview, 1 + tile for one buffer fullscreen; y: unused; zw: render size.
@@ -76,80 +67,6 @@ static const float kHeatMapMaxLights = 8.0f;
 float3 heatColor(float t)
 {
     return saturate(float3(1.5f - abs(4.0f * t - 3.0f), 1.5f - abs(4.0f * t - 2.0f), 1.5f - abs(4.0f * t - 1.0f)));
-}
-
-float loadCascadeDepth(uint cascadeIndex, int2 coord)
-{
-    if (cascadeIndex == 0u)
-    {
-        return gShadowCascade0.Load(int3(coord, 0));
-    }
-    if (cascadeIndex == 1u)
-    {
-        return gShadowCascade1.Load(int3(coord, 0));
-    }
-    if (cascadeIndex == 2u)
-    {
-        return gShadowCascade2.Load(int3(coord, 0));
-    }
-    return gShadowCascade3.Load(int3(coord, 0));
-}
-
-float evaluateShadowVisibility(float3 worldPos, float3 N, float cameraDist)
-{
-    if (cameraDist >= uCascadeSplits.w || uShadowParams.x <= 0.0f)
-    {
-        return 1.0f;
-    }
-
-    uint cascadeIndex = 3u;
-    if (cameraDist < uCascadeSplits.x)
-    {
-        cascadeIndex = 0u;
-    }
-    else if (cameraDist < uCascadeSplits.y)
-    {
-        cascadeIndex = 1u;
-    }
-    else if (cameraDist < uCascadeSplits.z)
-    {
-        cascadeIndex = 2u;
-    }
-
-    const float normalBias = uShadowParams.y * (1.0f + float(cascadeIndex) * 0.75f);
-    const float4 lightClip = mul(uCascadeViewProj[cascadeIndex], float4(worldPos + N * normalBias, 1.0f));
-    if (lightClip.w <= 0.00001f)
-    {
-        return 1.0f;
-    }
-
-    const float3 ndc = lightClip.xyz / lightClip.w;
-    const float2 shadowUV = ndcToUV(ndc.xy);
-    if (any(shadowUV <= 0.001f) || any(shadowUV >= 0.999f) || ndc.z <= 0.0f || ndc.z >= 1.0f)
-    {
-        return 1.0f;
-    }
-
-    const int mapSize = max(int(round(1.0f / max(uShadowParams.x, 0.0001f))), 1);
-    const int2 centerTexel = clamp(int2(shadowUV * float(mapSize)), int2(0, 0), int2(mapSize - 1, mapSize - 1));
-    const float compareDepth = ndc.z + uShadowParams.z;
-
-    float lit = 0.0f;
-    [unroll]
-    for (int dy = -1; dy <= 1; ++dy)
-    {
-        [unroll]
-        for (int dx = -1; dx <= 1; ++dx)
-        {
-            const int2 tap = clamp(centerTexel + int2(dx, dy), int2(0, 0), int2(mapSize - 1, mapSize - 1));
-            const float shadowDepth = loadCascadeDepth(cascadeIndex, tap);
-            lit += (compareDepth >= shadowDepth) ? 1.0f : 0.0f;
-        }
-    }
-    const float visibility = lit * (1.0f / 9.0f);
-    const float fadeStart = uCascadeSplits.w * 0.88f;
-    const float fade = saturate((cameraDist - fadeStart) / max(uCascadeSplits.w - fadeStart, 0.001f));
-    return lerp(visibility, 1.0f, fade);
 }
 
 // Display-space (sRGB) color of buffer `tile` at render-target pixel `pixel` and normalized `uv`.
@@ -222,7 +139,9 @@ float3 shadeTile(uint tile, uint2 pixel, float2 uv)
         const float3 worldPosition = reconstructWorldPosition(pixel, float2(uMode.zw), depth, uInvViewProj);
         const float3 N = normalize(gGBufferB.Load(location).xyz * 2.0f - 1.0f);
         const float cameraDist = distance(worldPosition, uCameraPosition.xyz);
-        const float shadow = evaluateShadowVisibility(worldPosition, N, cameraDist);
+        const float shadow = evaluateCascadedShadow(
+            gShadowCascade0, gShadowCascade1, gShadowCascade2, gShadowCascade3, uCascadeShadow, worldPosition, N, cameraDist
+        );
         return shadow.xxx;
     }
     case 10u:
@@ -274,7 +193,7 @@ float3 shadeTile(uint tile, uint2 pixel, float2 uv)
         }
         const uint clusterSlot = unpackVisBufferClusterSlot(visId);
         const VisibleCluster vc = gVisibleClusters[clusterSlot];
-        const uint lod = (vc.flags >> GP_VISIBLE_CLUSTER_LOD_SHIFT) & GP_VISIBLE_CLUSTER_LOD_MASK;
+        const uint lod = getVisibleClusterLodLevel(vc.flags);
         float3 baseColor = float3(0.95f, 0.22f, 0.18f);   // LOD 3+: Red
         if (lod == 0u)
         {

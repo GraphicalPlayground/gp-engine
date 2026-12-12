@@ -218,7 +218,7 @@ bool GpuScene::allocateDagInstanceBuffer(const UInt32 capacity) noexcept
     using gp::rhi::resource::BufferUsageFlags;
     gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
 
-    constexpr UInt32 kDagRecordStride = static_cast<UInt32>(sizeof(ClusterDagInstanceRecord));
+    constexpr UInt32 kDagRecordStride = static_cast<UInt32>(sizeof(rendercore::ClusterDagInstanceRecord));
     gp::rhi::resource::BufferRef nextDagBuffer = cmdList.createBuffer(
         gp::rhi::resource::BufferCreateDesc::create(
             "GpuSceneDagInstances",
@@ -329,7 +329,7 @@ void GpuScene::rebuildDagInstances(const RenderScene& scene, const GpuResourceMa
             ++dagRenderableCount;
         }
 
-        ClusterDagInstanceRecord record{};
+        rendercore::ClusterDagInstanceRecord record{};
         record.instanceIndex = firstDraw;
         record.rootNodeIndex = mesh.dagRootNodeIndex;
         record.materialIndex = m_instances[firstDraw].instanceData.materialIndex;
@@ -341,12 +341,12 @@ void GpuScene::rebuildDagInstances(const RenderScene& scene, const GpuResourceMa
 
     const UInt32 dagCount = static_cast<UInt32>(m_dagInstancesScratch.size());
     ensureDagInstanceCapacity(dagCount);
-    const bool changed =
-        (dagCount != static_cast<UInt32>(m_dagInstances.size())) ||
-        (dagCount > 0u &&
-         gp::memory::compareMemory(
-             m_dagInstancesScratch.data(), m_dagInstances.data(), dagCount * sizeof(ClusterDagInstanceRecord)
-         ) != 0);
+    const bool changed = (dagCount != static_cast<UInt32>(m_dagInstances.size())) ||
+                         (dagCount > 0u && gp::memory::compareMemory(
+                                               m_dagInstancesScratch.data(),
+                                               m_dagInstances.data(),
+                                               dagCount * sizeof(rendercore::ClusterDagInstanceRecord)
+                                           ) != 0);
     if (changed)
     {
         m_dagInstances.assign(m_dagInstancesScratch.data(), m_dagInstancesScratch.size());
@@ -794,18 +794,18 @@ bool GpuScene::hasDirtyDagInstances() const noexcept
     return m_hasDirtyDagInstances && !m_dagInstances.isEmpty();
 }
 
-void GpuScene::writeDagInstances(ClusterDagInstanceRecord* const outRecords) noexcept
+void GpuScene::writeDagInstances(rendercore::ClusterDagInstanceRecord* const outRecords) noexcept
 {
     if (outRecords != nullptr && !m_dagInstances.isEmpty())
     {
         gp::memory::copyMemory(
-            outRecords, m_dagInstances.data(), m_dagInstances.size() * sizeof(ClusterDagInstanceRecord)
+            outRecords, m_dagInstances.data(), m_dagInstances.size() * sizeof(rendercore::ClusterDagInstanceRecord)
         );
     }
     m_hasDirtyDagInstances = false;
 }
 
-const ClusterDagInstanceRecord& GpuScene::getDagInstance(const UInt32 index) const noexcept
+const rendercore::ClusterDagInstanceRecord& GpuScene::getDagInstance(const UInt32 index) const noexcept
 {
     return m_dagInstances[index];
 }

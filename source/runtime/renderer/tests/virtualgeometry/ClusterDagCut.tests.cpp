@@ -47,7 +47,7 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
                                const gp::Float32 pixelThreshold,
                                rhi::resource::Texture* const hzbTex,
                                const bool isPass2FromOccluded,
-                               gp::Vector<VisibleCluster>& outVisible,
+                               gp::Vector<rendercore::VisibleCluster>& outVisible,
                                ClusterDagTraverseStats& outStats,
                                gp::UInt32& outOccludedNodes,
                                gp::UInt32& outHwCount,
@@ -69,7 +69,7 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
         outSwCount = result.swCount;
     };
 
-    gp::Vector<VisibleCluster> vis{};
+    gp::Vector<rendercore::VisibleCluster> vis{};
     ClusterDagTraverseStats stats{};
     gp::UInt32 occCount = 0u;
     gp::UInt32 hwCount = 0u;
@@ -82,7 +82,7 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
     EXPECT_EQ(stats.visibleTriangles, 12u);
     EXPECT_EQ(countBoundaryCracks(dag, vis), 0u);
     EXPECT_EQ(swCount, 1u);
-    EXPECT_NE(vis[0u].flags & kVisibleClusterFlagSwRaster, 0u);
+    EXPECT_NE(vis[0u].flags & rendercore::kVisibleClusterFlagSwRaster, 0u);
 
     // 1b. Same far camera with `SplitSwRaster` enabled: SW cluster routes exclusively to SW indirect args (`hwCount ==
     // 0`, `swCount == 1`).
@@ -112,7 +112,7 @@ TEST(ClusterDagCutTest, GpuBfsSelectsCrackFreeLodCutBoundsTrianglesAndRecoversHz
     EXPECT_GT(hwCount, 0u);
     bool hasLeaf = false;
     bool hasCoarse = false;
-    for (const VisibleCluster& vc: vis)
+    for (const rendercore::VisibleCluster& vc: vis)
     {
         if (dag.clusterSourceGroups[vc.meshletIndex] == kClusterDagLeafSourceGroup)
         {

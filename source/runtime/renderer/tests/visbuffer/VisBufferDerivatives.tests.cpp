@@ -6,7 +6,7 @@
 #include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
-#include "containers/arrays/Vector.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "core/ClearValueBinding.hpp"
 #include "core/ResourceEnums.hpp"
 #include "device/DynamicRHI.hpp"
@@ -39,7 +39,7 @@
 #include "views/ViewDesc.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
-#include <cmath>
+#include <cmath>   // IWYU pragma: keep
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests
@@ -392,8 +392,8 @@ TEST(VisBufferDerivativesTest, BdaResolveMipSelectionMatchesHardwareSampleOnVulk
     GpuMaterial materials[1]{};
     materials[0].materialParams[2] = 0.0f;   // Opaque
 
-    const VisibleCluster visibleClusters[1] = {
-        VisibleCluster{ 0u, 0u, 0u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) }
+    const rendercore::VisibleCluster visibleClusters[1] = {
+        rendercore::VisibleCluster{ 0u, 0u, 0u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) }
     };
     const rhi::command::DrawIndirectParameters clusterArgs[1] = {
         rhi::command::DrawIndirectParameters{ 6u, 1u, 0u, 0u }
@@ -432,7 +432,12 @@ TEST(VisBufferDerivativesTest, BdaResolveMipSelectionMatchesHardwareSampleOnVulk
     const rhi::resource::BufferRef mTriBuf =
         createDerivTestBuffer("DerivMTri", sizeof(meshletTriangles), 4u, meshletTriangles, kRawBdaUsage, kAllSrv);
     const rhi::resource::BufferRef visClusterBuf = createDerivTestBuffer(
-        "DerivVisCluster", sizeof(visibleClusters), sizeof(VisibleCluster), visibleClusters, kStructBdaUsage, kAllSrv
+        "DerivVisCluster",
+        sizeof(visibleClusters),
+        sizeof(rendercore::VisibleCluster),
+        visibleClusters,
+        kStructBdaUsage,
+        kAllSrv
     );
     const rhi::resource::BufferRef matBuf = createDerivTestBuffer(
         "DerivMat",
@@ -489,7 +494,7 @@ TEST(VisBufferDerivativesTest, BdaResolveMipSelectionMatchesHardwareSampleOnVulk
     const rhi::view::ShaderResourceViewRef mVertSrv = rhi->createShaderResourceView(cmdList, mVertBuf.get(), rawDesc);
     const rhi::view::ShaderResourceViewRef mTriSrv = rhi->createShaderResourceView(cmdList, mTriBuf.get(), rawDesc);
     const rhi::view::ShaderResourceViewRef visClusterSrv =
-        makeStructSrv(visClusterBuf.get(), sizeof(VisibleCluster), 1u);
+        makeStructSrv(visClusterBuf.get(), sizeof(rendercore::VisibleCluster), 1u);
     const rhi::view::ShaderResourceViewRef matSrv = makeStructSrv(matBuf.get(), sizeof(GpuMaterial), 1u);
 
     constexpr gp::UInt32 kExtent = 256u;

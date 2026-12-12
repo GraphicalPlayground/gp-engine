@@ -9,7 +9,7 @@
 #include "maths/base/Arithmetic.hpp"
 #include "RHIPixelFormat.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"
-#include <cmath>
+#include <cmath>   // IWYU pragma: keep
 #include <type_traits>
 
 namespace gp::renderer
@@ -136,7 +136,7 @@ struct VisBufferHit
 /// @param[in] visibleClusters Compacted `VisibleCluster` records produced by `ClusterCull`.
 /// @return Resolved `VisBufferHit` with `isValid == true` on success, or default-invalid on sky / out-of-bounds slot.
 [[nodiscard]] constexpr VisBufferHit
-    resolveVisBufferHit(const UInt32 visId, const ConstVectorView<VisibleCluster> visibleClusters) noexcept
+    resolveVisBufferHit(const UInt32 visId, const ConstVectorView<rendercore::VisibleCluster> visibleClusters) noexcept
 {
     if (!isVisBufferValid(visId))
     {
@@ -147,7 +147,7 @@ struct VisBufferHit
     {
         return VisBufferHit{};
     }
-    const VisibleCluster& cluster = visibleClusters[slot];
+    const rendercore::VisibleCluster& cluster = visibleClusters[slot];
     VisBufferHit hit{};
     hit.instanceId = cluster.instanceIndex;
     hit.clusterId = cluster.meshletIndex;

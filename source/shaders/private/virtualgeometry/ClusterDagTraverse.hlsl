@@ -18,6 +18,10 @@
 // Bounded memory, no holes: a node the queue cannot hold (or the frontier of the last dispatch) is replaced by its
 // instance's root group, which always lives in the resident root page. The instance loses LOD, never surface.
 
+#include "/Engine/RenderCore/culling/CullingCommon.hlsli"
+#include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
+#include "/Engine/RenderCore/culling/CullingTypes.hlsli"
+#include "/Engine/RenderCore/culling/DrawIndirectArgs.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/PageRequests.hlsli"
@@ -38,11 +42,6 @@ static const uint kCullFlagSubpixel = 1u << 3u;
 static const uint kCullFlagSplitSwRaster = 1u << 4u;
 static const uint kCullFlagPageStreaming = 1u << 5u;
 
-static const uint kVisibleClusterFlagSwRaster = 1u << 16u;
-static const uint kVisibleClusterFlagPaged = 1u << 17u;
-static const uint kVisibleClusterLodShift = 20u;
-static const uint kVisibleClusterLodMask = 0xFu;
-
 static const uint kStatNodesVisited = 0u;
 static const uint kStatNodesPrunedByError = 1u;
 static const uint kStatNodesFrustumCulled = 2u;
@@ -58,30 +57,6 @@ static const uint kStatNodeQueueWriteTotal = 11u;
 static const uint kStatNodeQueueStored = 12u;
 static const uint kStatVisibleClustersDropped = 13u;
 static const uint kStatCount = 14u;   // Mirrors `kClusterDagStatsCounterCount`.
-
-struct DrawIndirectArgs
-{
-    uint vertexCountPerInstance;
-    uint instanceCount;
-    uint startVertexLocation;
-    uint startInstanceLocation;
-};
-
-struct VisibleCluster
-{
-    uint instanceIndex;
-    uint meshletIndex;
-    uint materialIndex;
-    uint flags;
-};
-
-struct ClusterDagInstanceRecord
-{
-    uint instanceIndex;
-    uint rootNodeIndex;
-    uint materialIndex;
-    uint reserved;   // Low 16 bits: section count.
-};
 
 #if defined(GP_DAG_ENTRY_SEED)
 
@@ -220,136 +195,18 @@ float evaluateWorldProjectedError(
     return computeProjectedClusterError(worldError, distToSurface, uLodParams.x);
 }
 
-bool isSphereInFrustum(float3 center, float radius)
+/// Culling inputs of this dispatch, read from `$Globals` (`CullingCommon.hlsli`).
+CullingViewParams getCullingView()
 {
-    [unroll]
-    for (uint planeIdx = 0u; planeIdx < 6u; ++planeIdx)
-    {
-        const float4 plane = uFrustumPlanes[planeIdx];
-        if (dot(center, plane.xyz) + plane.w < -radius)
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool isConeBackfacing(
-    PackedTransform3x4 worldFromLocal, float3 worldCenter, float worldRadius, float3 localConeAxis, float coneCutoff
-)
-{
-    if (coneCutoff >= 0.9999f)
-    {
-        return false;
-    }
-
-    const float3 col0 = float3(worldFromLocal.rows[0].x, worldFromLocal.rows[1].x, worldFromLocal.rows[2].x);
-    const float3 col1 = float3(worldFromLocal.rows[0].y, worldFromLocal.rows[1].y, worldFromLocal.rows[2].y);
-    const float3 col2 = float3(worldFromLocal.rows[0].z, worldFromLocal.rows[1].z, worldFromLocal.rows[2].z);
-    const float det = dot(col0, cross(col1, col2));
-    if (det <= 1.0e-6f)
-    {
-        return false;
-    }
-
-    const float3 transformedAxis =
-        cross(col1, col2) * localConeAxis.x + cross(col2, col0) * localConeAxis.y + cross(col0, col1) * localConeAxis.z;
-    const float axisLen = length(transformedAxis);
-    if (axisLen <= 1.0e-6f)
-    {
-        return false;
-    }
-    const float3 worldConeAxis = transformedAxis / axisLen;
-    const float3 toCluster = worldCenter - uCameraPosition.xyz;
-    const float viewDist = length(toCluster);
-    if (viewDist <= worldRadius)
-    {
-        return false;
-    }
-    return dot(toCluster, worldConeAxis) >= (coneCutoff * viewDist + worldRadius);
-}
-
-bool isSphereSubpixel(float3 center, float radius)
-{
-    float2 minNDC = float2(1.0e9f, 1.0e9f);
-    float2 maxNDC = float2(-1.0e9f, -1.0e9f);
-
-    [unroll]
-    for (uint corner = 0u; corner < 8u; ++corner)
-    {
-        const float3 offset = float3(
-            (corner & 1u) != 0u ? radius : -radius,
-            (corner & 2u) != 0u ? radius : -radius,
-            (corner & 4u) != 0u ? radius : -radius
-        );
-        const float4 clip = mul(uViewProj, float4(center + offset, 1.0f));
-        if (clip.w <= 0.001f)
-        {
-            return false;
-        }
-        const float2 ndc = clip.xy / clip.w;
-        minNDC = min(minNDC, ndc);
-        maxNDC = max(maxNDC, ndc);
-    }
-
-    const float2 uvA = ndcToUV(minNDC);
-    const float2 uvB = ndcToUV(maxNDC);
-    const float2 minPx = min(uvA, uvB) * uViewportSize.xy;
-    const float2 maxPx = max(uvA, uvB) * uViewportSize.xy;
-    return any(floor(maxPx - 0.5f) < ceil(minPx - 0.5f));
-}
-
-bool isSphereOccludedByHZB(float3 center, float radius)
-{
-    float2 minNDC = float2(1.0e9f, 1.0e9f);
-    float2 maxNDC = float2(-1.0e9f, -1.0e9f);
-    float maxNDCZ = 0.0f;
-
-    [unroll]
-    for (uint corner = 0u; corner < 8u; ++corner)
-    {
-        const float3 offset = float3(
-            (corner & 1u) != 0u ? radius : -radius,
-            (corner & 2u) != 0u ? radius : -radius,
-            (corner & 4u) != 0u ? radius : -radius
-        );
-        const float4 clip = mul(uHzbViewProj, float4(center + offset, 1.0f));
-        if (clip.w <= 0.001f)
-        {
-            return false;
-        }
-        const float3 ndc = clip.xyz / clip.w;
-        minNDC = min(minNDC, ndc.xy);
-        maxNDC = max(maxNDC, ndc.xy);
-        maxNDCZ = max(maxNDCZ, ndc.z);
-    }
-
-    if (maxNDCZ >= 1.0f)
-    {
-        return false;
-    }
-
-    const float2 uvA = ndcToUV(minNDC);
-    const float2 uvB = ndcToUV(maxNDC);
-    const float2 uvMin = saturate(min(uvA, uvB));
-    const float2 uvMax = saturate(max(uvA, uvB));
-
-    const float2 rectPixels = (uvMax - uvMin) * uViewportSize.zw;
-    const float maxEdge = max(rectPixels.x, rectPixels.y);
-    const float maxMip = float(uCullFlags.y);
-    if (maxEdge > exp2(maxMip + 1.0f))
-    {
-        return false;
-    }
-
-    const float mip = clamp(ceil(log2(max(maxEdge, 1.0f))), 0.0f, maxMip);
-    const float d00 = gHZB.SampleLevel(gPointClampSampler, float2(uvMin.x, uvMin.y), mip);
-    const float d10 = gHZB.SampleLevel(gPointClampSampler, float2(uvMax.x, uvMin.y), mip);
-    const float d01 = gHZB.SampleLevel(gPointClampSampler, float2(uvMin.x, uvMax.y), mip);
-    const float d11 = gHZB.SampleLevel(gPointClampSampler, float2(uvMax.x, uvMax.y), mip);
-    const float minOccludingDepth = min(min(d00, d10), min(d01, d11));
-
-    return maxNDCZ < (minOccludingDepth - 0.0005f);
+    CullingViewParams view = (CullingViewParams)0;
+    view.viewProj = uViewProj;
+    view.hzbViewProj = uHzbViewProj;
+    view.frustumPlanes = uFrustumPlanes;
+    view.cameraPosition = uCameraPosition.xyz;
+    view.viewportSize = uViewportSize.xy;
+    view.hzbSize = uViewportSize.zw;
+    view.hzbMaxMip = float(uCullFlags.y);
+    return view;
 }
 
 DagInstanceContext loadDagInstanceContext(uint dagInstanceIndex)
@@ -425,8 +282,8 @@ void emitVisibleCluster(
 )
 {
     const bool splitSwOnly = ((uCullFlags.x & kCullFlagSplitSwRaster) != 0u) && isSwRaster;
-    const uint packedFlags = meshletFlags | (isSwRaster ? kVisibleClusterFlagSwRaster : 0u) |
-                             ((lodLevel & kVisibleClusterLodMask) << kVisibleClusterLodShift);
+    const uint packedFlags = meshletFlags | (isSwRaster ? GP_VISIBLE_CLUSTER_FLAG_SW_RASTER : 0u) |
+                             ((lodLevel & GP_VISIBLE_CLUSTER_LOD_MASK) << GP_VISIBLE_CLUSTER_LOD_SHIFT);
 
     uint outSlot = 0u;
     InterlockedAdd(gDagStats[kStatClustersSelected], 1u, outSlot);
@@ -513,30 +370,30 @@ void cullAndEmitCluster(DagInstanceContext ctx, uint clusterIdx, uint lodLevel)
     const float cWorldRadius = mb.radius * ctx.maxScale;
     const uint meshletFlags = getMeshletFlags(meshlet);
 
-    if ((enableMask & kCullFlagFrustum) != 0u && !isSphereInFrustum(cWorldCenter, cWorldRadius))
+    if ((enableMask & kCullFlagFrustum) != 0u && !isSphereInFrustum(getCullingView(), cWorldCenter, cWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
         return;
     }
     if ((enableMask & kCullFlagNormalCone) != 0u && (meshletFlags & GP_MESHLET_FLAG_DOUBLE_SIDED) == 0u &&
-        isConeBackfacing(ctx.worldFromLocal, cWorldCenter, cWorldRadius, mb.coneAxis, mb.coneCutoff))
+        isConeBackfacing(getCullingView(), ctx.worldFromLocal, cWorldCenter, cWorldRadius, mb.coneAxis, mb.coneCutoff))
     {
         InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
         return;
     }
-    if ((enableMask & kCullFlagSubpixel) != 0u && isSphereSubpixel(cWorldCenter, cWorldRadius))
+    if ((enableMask & kCullFlagSubpixel) != 0u && isSphereSubpixel(getCullingView(), cWorldCenter, cWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
         return;
     }
-    if ((enableMask & kCullFlagHZB) != 0u && uCullFlags.w != 0u && isSphereOccludedByHZB(cWorldCenter, cWorldRadius))
+    if ((enableMask & kCullFlagHZB) != 0u && uCullFlags.w != 0u && isSphereOccludedByHZB(getCullingView(), gHZB, gPointClampSampler, cWorldCenter, cWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
         return;
     }
 
     const uint triCount = getMeshletTriangleCount(meshlet);
-    const uint emitFlags = meshletFlags | (isPagedCluster ? kVisibleClusterFlagPaged : 0u);
+    const uint emitFlags = meshletFlags | (isPagedCluster ? GP_VISIBLE_CLUSTER_FLAG_PAGED : 0u);
     const bool isSwRaster = isClusterSwRasterCandidate(
         uViewProj, uViewportSize.xy, cWorldCenter, cWorldRadius, triCount, meshletFlags
     );
@@ -640,14 +497,14 @@ uint visitDagNode(DagInstanceContext ctx, uint dagInstanceIndex, uint nodeIndex,
     }
 
     // 2. Frustum culling.
-    if ((enableMask & kCullFlagFrustum) != 0u && !isSphereInFrustum(nodeWorldCenter, nodeWorldRadius))
+    if ((enableMask & kCullFlagFrustum) != 0u && !isSphereInFrustum(getCullingView(), nodeWorldCenter, nodeWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatNodesFrustumCulled], 1u, ignored);
         return 0u;
     }
 
     // 3. Two-Pass Reverse-Z Hi-Z occlusion: pass 1 hands the node to pass 2, which re-tests it against this frame.
-    if ((enableMask & kCullFlagHZB) != 0u && isSphereOccludedByHZB(nodeWorldCenter, nodeWorldRadius))
+    if ((enableMask & kCullFlagHZB) != 0u && isSphereOccludedByHZB(getCullingView(), gHZB, gPointClampSampler, nodeWorldCenter, nodeWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatNodesHzbCulled], 1u, ignored);
         if (uCullFlags.w == 0u &&

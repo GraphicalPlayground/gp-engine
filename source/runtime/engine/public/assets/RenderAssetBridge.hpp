@@ -138,7 +138,7 @@ private:
     struct PageFetchContext
     {
         RenderAssetBridge* bridge{ nullptr };
-        UInt32 virtualPageId{ renderer::kInvalidVirtualPageId };
+        UInt32 virtualPageId{ rendercore::kInvalidVirtualPageId };
         UInt32 sliceOffset{ 0u };
         UInt32 sliceSize{ 0u };
         bool sliceFromChunk{ false };

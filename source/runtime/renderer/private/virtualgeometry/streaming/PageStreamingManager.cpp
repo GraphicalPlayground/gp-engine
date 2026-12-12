@@ -29,8 +29,8 @@ PageStreamingManager::PageStreamingManager(const PageStreamingManagerDesc& desc)
         return;
     }
 
-    m_dedupMaskWordCount = getPageFeedbackDedupMaskWordCount(m_pagePool->getStats().maxVirtualPages);
-    const UInt32 ringSlotBytes = getPageFeedbackSlotBytes(m_maxRequestsPerFrame, m_dedupMaskWordCount);
+    m_dedupMaskWordCount = rendercore::getPageFeedbackDedupMaskWordCount(m_pagePool->getStats().maxVirtualPages);
+    const UInt32 ringSlotBytes = rendercore::getPageFeedbackSlotBytes(m_maxRequestsPerFrame, m_dedupMaskWordCount);
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
 
     for (UInt32 i = 0u; i < rdg::kMaxFramesInFlight; ++i)
@@ -134,7 +134,7 @@ bool PageStreamingManager::installRootPage(
     const auto it = m_virtualPageKeys.find(rootVirtualPageId);
     const PageKey key = (it != m_virtualPageKeys.end()) ? it->second : PageKey{ 0u, 0u };
 
-    UInt32 rootSlot = kInvalidPhysicalPageSlot;
+    UInt32 rootSlot = rendercore::kInvalidPhysicalPageSlot;
     if (!m_pagePool->allocatePage(rootVirtualPageId, key, true, m_frameIndex, rootSlot))
     {
         return false;
@@ -168,7 +168,9 @@ void PageStreamingManager::markFeedbackSlotActive() noexcept
     m_feedbackRing[slotIdx].hasPendingData = true;
 }
 
-bool PageStreamingManager::submitFeedbackEntries(const gp::ConstVectorView<PageFeedbackEntry> entries) noexcept
+bool PageStreamingManager::submitFeedbackEntries(
+    const gp::ConstVectorView<rendercore::PageFeedbackEntry> entries
+) noexcept
 {
     if (!isValid())
     {
@@ -186,14 +188,14 @@ bool PageStreamingManager::submitFeedbackEntries(const gp::ConstVectorView<PageF
     const UInt32 dropped =
         (entries.size() > m_maxRequestsPerFrame) ? static_cast<UInt32>(entries.size() - m_maxRequestsPerFrame) : 0u;
 
-    PageFeedbackHeader hdr{};
+    rendercore::PageFeedbackHeader hdr{};
     hdr.requestCount = count;
     hdr.capacity = m_maxRequestsPerFrame;
     hdr.droppedCount = dropped;
     hdr.dedupMaskWordCount = m_dedupMaskWordCount;
 
-    const UInt32 totalBytes =
-        static_cast<UInt32>(sizeof(PageFeedbackHeader)) + count * static_cast<UInt32>(sizeof(PageFeedbackEntry));
+    const UInt32 totalBytes = static_cast<UInt32>(sizeof(rendercore::PageFeedbackHeader)) +
+                              count * static_cast<UInt32>(sizeof(rendercore::PageFeedbackEntry));
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
     void* const mapped = cmdList.lockBuffer(buf, 0u, totalBytes, rhi::resource::ResourceLockMode::WriteOnly);
     if (mapped == nullptr)
@@ -204,7 +206,9 @@ bool PageStreamingManager::submitFeedbackEntries(const gp::ConstVectorView<PageF
     if (count > 0u)
     {
         gp::memory::copyMemory(
-            static_cast<UInt8*>(mapped) + sizeof(PageFeedbackHeader), entries.data(), count * sizeof(PageFeedbackEntry)
+            static_cast<UInt8*>(mapped) + sizeof(rendercore::PageFeedbackHeader),
+            entries.data(),
+            count * sizeof(rendercore::PageFeedbackEntry)
         );
     }
     cmdList.unlockBuffer(buf);
@@ -250,7 +254,7 @@ void PageStreamingManager::update(const bool readbackImmediate, const bool flush
 
     // 1. Read back the completed GPU feedback ring slot (deferred by `kMaxFramesInFlight` frames for zero GPU stall)
     //    and dispatch fetches: new requests plus retries that came due.
-    gp::Vector<PageFeedbackEntry> requests{};
+    gp::Vector<rendercore::PageFeedbackEntry> requests{};
     if (readbackImmediate)
     {
         const UInt32 activeSlot = getActiveFeedbackSlot();
@@ -268,7 +272,7 @@ void PageStreamingManager::update(const bool readbackImmediate, const bool flush
             readFeedbackSlot(completedSlot, requests);
         }
     }
-    dispatchFetches(gp::ConstVectorView<PageFeedbackEntry>(requests.data(), requests.size()));
+    dispatchFetches(gp::ConstVectorView<rendercore::PageFeedbackEntry>(requests.data(), requests.size()));
 
     // 2. Collect worker results, then install every decoded page whose parent pages are resident.
     drainCompletedFetches();
@@ -326,7 +330,9 @@ void PageStreamingManager::onUploadTicketComplete(const UploadTicket ticket, voi
     ++self->m_totalPagesStreamed;
 }
 
-void PageStreamingManager::readFeedbackSlot(const UInt32 slotIdx, gp::Vector<PageFeedbackEntry>& outRequests) noexcept
+void PageStreamingManager::readFeedbackSlot(
+    const UInt32 slotIdx, gp::Vector<rendercore::PageFeedbackEntry>& outRequests
+) noexcept
 {
     outRequests.clear();
     rhi::resource::Buffer* const buf = m_feedbackRing[slotIdx].buffer.get();
@@ -344,15 +350,15 @@ void PageStreamingManager::readFeedbackSlot(const UInt32 slotIdx, gp::Vector<Pag
     else
     {
         rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
-        const UInt32 totalBytes = static_cast<UInt32>(sizeof(PageFeedbackHeader)) +
-                                  m_maxRequestsPerFrame * static_cast<UInt32>(sizeof(PageFeedbackEntry));
+        const UInt32 totalBytes = static_cast<UInt32>(sizeof(rendercore::PageFeedbackHeader)) +
+                                  m_maxRequestsPerFrame * static_cast<UInt32>(sizeof(rendercore::PageFeedbackEntry));
         void* const mapped = cmdList.lockBuffer(buf, 0u, totalBytes, rhi::resource::ResourceLockMode::ReadOnly);
         if (mapped == nullptr)
         {
             return;
         }
 
-        PageFeedbackHeader hdr{};
+        rendercore::PageFeedbackHeader hdr{};
         gp::memory::copyMemory(&hdr, mapped, sizeof(hdr));
         const UInt32 count = (hdr.requestCount <= m_maxRequestsPerFrame) ? hdr.requestCount : m_maxRequestsPerFrame;
         outRequests.resize(count);
@@ -360,8 +366,8 @@ void PageStreamingManager::readFeedbackSlot(const UInt32 slotIdx, gp::Vector<Pag
         {
             gp::memory::copyMemory(
                 outRequests.data(),
-                static_cast<const UInt8*>(mapped) + sizeof(PageFeedbackHeader),
-                count * sizeof(PageFeedbackEntry)
+                static_cast<const UInt8*>(mapped) + sizeof(rendercore::PageFeedbackHeader),
+                count * sizeof(rendercore::PageFeedbackEntry)
             );
         }
         cmdList.unlockBuffer(buf);
@@ -372,7 +378,7 @@ void PageStreamingManager::readFeedbackSlot(const UInt32 slotIdx, gp::Vector<Pag
     m_totalFeedbackRequests += outRequests.size();
 }
 
-void PageStreamingManager::dispatchFetches(const gp::ConstVectorView<PageFeedbackEntry> requests) noexcept
+void PageStreamingManager::dispatchFetches(const gp::ConstVectorView<rendercore::PageFeedbackEntry> requests) noexcept
 {
     // Every request lifts its parents to `priority + 1` and its sibling parts to `priority`.
     gp::Map<UInt32, UInt32> priorities{};
@@ -393,14 +399,14 @@ void PageStreamingManager::dispatchFetches(const gp::ConstVectorView<PageFeedbac
         }
     }
 
-    gp::Vector<PageFeedbackEntry> ordered;
+    gp::Vector<rendercore::PageFeedbackEntry> ordered;
     ordered.reserve(priorities.size());
     for (auto it = priorities.begin(); it != priorities.end(); ++it)
     {
-        ordered.pushBack(PageFeedbackEntry{ it->first, it->second });
+        ordered.pushBack(rendercore::PageFeedbackEntry{ it->first, it->second });
     }
     ordered.sort(
-        [](const PageFeedbackEntry& a, const PageFeedbackEntry& b) noexcept -> bool
+        [](const rendercore::PageFeedbackEntry& a, const rendercore::PageFeedbackEntry& b) noexcept -> bool
     {
         return (a.priority != b.priority) ? (a.priority < b.priority) : (a.virtualPageId < b.virtualPageId);
     }
@@ -408,7 +414,7 @@ void PageStreamingManager::dispatchFetches(const gp::ConstVectorView<PageFeedbac
 
     // Touch requested resident pages lowest priority first: the most urgent end most recently used, so eviction takes
     // the lowest-priority, least-recently-requested page first.
-    for (const PageFeedbackEntry& req: ordered)
+    for (const rendercore::PageFeedbackEntry& req: ordered)
     {
         m_pagePool->touchPage(req.virtualPageId, m_frameIndex);
     }
@@ -420,9 +426,9 @@ void PageStreamingManager::dispatchFetches(const gp::ConstVectorView<PageFeedbac
             break;
         }
         const UInt32 vpId = it->virtualPageId;
-        const PageResidencyEntry res = m_pagePool->getResidencyEntry(vpId);
-        if ((res.flags & (PageResidencyFlags::Resident | PageResidencyFlags::PendingUpload)) !=
-                PageResidencyFlags::None ||
+        const rendercore::PageResidencyEntry res = m_pagePool->getResidencyEntry(vpId);
+        if ((res.flags & (rendercore::PageResidencyFlags::Resident | rendercore::PageResidencyFlags::PendingUpload)) !=
+                rendercore::PageResidencyFlags::None ||
             m_inFlightFetches.contains(vpId) || isPageWaiting(vpId))
         {
             continue;
@@ -472,9 +478,9 @@ void PageStreamingManager::drainCompletedFetches() noexcept
             handleFetchFailure(item.virtualPageId);
             continue;
         }
-        const PageResidencyEntry res = m_pagePool->getResidencyEntry(item.virtualPageId);
-        if ((res.flags & (PageResidencyFlags::Resident | PageResidencyFlags::PendingUpload)) !=
-                PageResidencyFlags::None ||
+        const rendercore::PageResidencyEntry res = m_pagePool->getResidencyEntry(item.virtualPageId);
+        if ((res.flags & (rendercore::PageResidencyFlags::Resident | rendercore::PageResidencyFlags::PendingUpload)) !=
+                rendercore::PageResidencyFlags::None ||
             isPageWaiting(item.virtualPageId))
         {
             continue;   // Duplicate delivery.
@@ -524,7 +530,7 @@ bool PageStreamingManager::installPage(const DecodedPageItem& item, const PageKe
         m_pagePool->addResidentDependent(parents[i]);
     }
 
-    UInt32 physicalSlot = kInvalidPhysicalPageSlot;
+    UInt32 physicalSlot = rendercore::kInvalidPhysicalPageSlot;
     PageEvictionRecord evicted{};
     if (!m_pagePool->allocatePage(item.virtualPageId, key, false, m_frameIndex, physicalSlot, &evicted))
     {
@@ -534,7 +540,7 @@ bool PageStreamingManager::installPage(const DecodedPageItem& item, const PageKe
         }
         return false;
     }
-    if (evicted.virtualPageId != kInvalidVirtualPageId)
+    if (evicted.virtualPageId != rendercore::kInvalidVirtualPageId)
     {
         releasePageDependencies(evicted.virtualPageId);
     }
@@ -629,7 +635,7 @@ void PageStreamingManager::resetFeedbackSlot(const UInt32 slotIdx) noexcept
     {
         return;
     }
-    PageFeedbackHeader hdr{};
+    rendercore::PageFeedbackHeader hdr{};
     hdr.requestCount = 0u;
     hdr.capacity = m_maxRequestsPerFrame;
     hdr.droppedCount = 0u;
@@ -637,8 +643,8 @@ void PageStreamingManager::resetFeedbackSlot(const UInt32 slotIdx) noexcept
 
     // The slot is recycled only after the GPU frame that wrote it retired (deferred readback), so the CPU can clear
     // the dedup mask here instead of spending a clear dispatch every frame.
-    const UInt32 maskByteOffset = getPageFeedbackDedupMaskByteOffset(m_maxRequestsPerFrame);
-    const UInt32 slotBytes = getPageFeedbackSlotBytes(m_maxRequestsPerFrame, m_dedupMaskWordCount);
+    const UInt32 maskByteOffset = rendercore::getPageFeedbackDedupMaskByteOffset(m_maxRequestsPerFrame);
+    const UInt32 slotBytes = rendercore::getPageFeedbackSlotBytes(m_maxRequestsPerFrame, m_dedupMaskWordCount);
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
     void* const mapped = cmdList.lockBuffer(buf, 0u, slotBytes, rhi::resource::ResourceLockMode::WriteOnly);
     if (mapped != nullptr)

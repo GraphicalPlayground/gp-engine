@@ -5,6 +5,7 @@
 #pragma once
 
 #include "CoreMinimal.hpp"
+#include "geometry/VisibleCluster.hpp"   // IWYU pragma: export
 #include "templates/Enums.hpp"
 #include <type_traits>
 
@@ -81,14 +82,6 @@ struct SwRasterDispatchGroups
     return groupY * kSwRasterMaxGroupsX + groupX;
 }
 
-/// @brief Runtime routing bit stored in the high 16 bits of `VisibleCluster::flags` when a cluster is classified for
-///        compute software rasterization (`RND-1101`). Low 16 bits hold `rendercore::MeshletFlags`.
-inline constexpr UInt32 kVisibleClusterFlagSwRaster = 1u << 16u;
-
-/// @brief Runtime bit stored in `VisibleCluster::flags` when a cluster's geometry and attributes are resident in
-///        `GeometryPagePool` and can be decoded directly from the paged byte buffer (`NG-305`).
-inline constexpr UInt32 kVisibleClusterFlagPaged = 1u << 17u;
-
 /// @brief Default maximum estimated projected triangle edge length (in pixels) routed to compute software
 /// rasterization.
 inline constexpr Float32 kSwRasterDefaultMaxTriEdgePx = 4.0f;
@@ -112,17 +105,6 @@ enum class ClusterCullFlags : UInt32
     PageStreaming =
         1u << 5u,   ///< Enforce `GeometryPagePool` residency checks, emit feedback, and fall back to resident parents.
     All = Frustum | NormalCone | HZB | Subpixel
-};
-
-/// @brief Compacted visible cluster record emitted by `ClusterCull.hlsl` (16 bytes, std430).
-/// @details Indexed by `DrawIndirectParameters::startInstanceLocation` (`BaseInstance`) in downstream cluster
-///          rasterization passes (`RND-805`).
-struct VisibleCluster
-{
-    UInt32 instanceIndex{ 0u };   ///< GPU Scene draw slot (`gWorldFromLocal[instanceIndex]`).
-    UInt32 meshletIndex{ 0u };    ///< Global `Meshlet` index inside `GeometryPool`.
-    UInt32 materialIndex{ 0u };   ///< Resolved global `GpuMaterial` table index.
-    UInt32 flags{ 0u };           ///< `rendercore::MeshletFlags` bits.
 };
 
 /// @brief Pass-1 Hi-Z-occluded cluster queued for Pass 2 disocclusion re-testing (8 bytes, std430).
@@ -193,10 +175,8 @@ struct ClusterCullParams
     return avgTriEdgeSq <= (maxTriEdgePx * maxTriEdgePx);
 }
 
-static_assert(sizeof(VisibleCluster) == 16u, "VisibleCluster must match ClusterCull.hlsl (16 bytes).");
 static_assert(sizeof(OccludedClusterRecord) == 8u, "OccludedClusterRecord must match ClusterCull.hlsl (8 bytes).");
 static_assert(sizeof(ClusterCullStats) == 32u, "ClusterCullStats must match ClusterCull.hlsl (32 bytes).");
-static_assert(std::is_trivially_copyable_v<VisibleCluster>);
 static_assert(std::is_trivially_copyable_v<OccludedClusterRecord>);
 static_assert(std::is_trivially_copyable_v<ClusterCullStats>);
 static_assert(std::is_trivially_copyable_v<ClusterCullParams>);

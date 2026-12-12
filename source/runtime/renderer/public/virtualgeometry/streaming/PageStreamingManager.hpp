@@ -8,6 +8,7 @@
 #include "containers/maps/Map.hpp"
 #include "containers/views/VectorView.hpp"     // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "geometry/ClusterPageFeedback.hpp"    // IWYU pragma: export
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "RDGBase.hpp"
 #include "Renderer.hpp"
@@ -16,8 +17,8 @@
 #include "threading/sync/Mutex.hpp"
 #include "virtualgeometry/streaming/GeometryPagePool.hpp"
 #include "virtualgeometry/streaming/PageDependencyTracker.hpp"
-#include <cstddef>   // IWYU pragma: keep
-#include <type_traits>
+#include <cstddef>       // IWYU pragma: keep
+#include <type_traits>   // IWYU pragma: keep
 
 namespace gp::renderer
 {
@@ -27,54 +28,6 @@ inline constexpr UInt32 kPageFetchMaxAttempts = 5u;
 
 /// @brief Upper bound, in frames, of the exponential retry delay after a failed page fetch (`2^attempt`).
 inline constexpr UInt32 kPageFetchMaxRetryDelayFrames = 64u;
-
-/// @brief One page request emitted by GPU DAG traversal into the GPU feedback ring buffer (8 bytes).
-/// @details GPU traversal requests every page of a wanted child group, resident or not (`PageRequests.hlsli`): a
-///          resident page is refreshed in the LRU, a missing one is fetched.
-struct PageFeedbackEntry
-{
-public:
-    UInt32 virtualPageId{ kInvalidVirtualPageId };   ///< Requested virtual page ID.
-    UInt32 priority{ 0u };   ///< Higher = more urgent. GPU: `projectedError / threshold` in 24.8 fixed point.
-};
-
-/// @brief Header at byte offset 0 of each GPU feedback ring buffer slot (16 bytes).
-/// @details A slot is `[header][PageFeedbackEntry x capacity][UInt32 x dedupMaskWordCount]`. The trailing bitmask holds
-///          one bit per virtual page: the first GPU lane to set a page's bit appends the entry, the rest only count a
-///          dedup hit. The CPU zeroes the header counters and the mask when it recycles the slot.
-struct PageFeedbackHeader
-{
-public:
-    UInt32 requestCount{ 0u };         ///< Atomic counter incremented by GPU traversal (`<= capacity` stored).
-    UInt32 capacity{ 0u };             ///< Maximum `PageFeedbackEntry` records that fit in this ring slot.
-    UInt32 droppedCount{ 0u };         ///< Number of requests dropped because `requestCount >= capacity`.
-    UInt32 dedupMaskWordCount{ 0u };   ///< 32-bit words in the per-slot dedup bitmask that follows the entries.
-};
-
-/// @brief Returns how many 32-bit dedup mask words cover `maxVirtualPages` virtual page IDs (one bit each).
-/// @param[in] maxVirtualPages Residency table capacity of the page pool.
-/// @return `ceil(maxVirtualPages / 32)`.
-[[nodiscard]] constexpr UInt32 getPageFeedbackDedupMaskWordCount(const UInt32 maxVirtualPages) noexcept
-{
-    return (maxVirtualPages + 31u) / 32u;
-}
-
-/// @brief Returns the byte offset of the dedup bitmask in a feedback ring slot (right after the entries).
-/// @param[in] capacity `PageFeedbackHeader::capacity` of the slot.
-/// @return `sizeof(PageFeedbackHeader) + capacity * sizeof(PageFeedbackEntry)`.
-[[nodiscard]] constexpr UInt32 getPageFeedbackDedupMaskByteOffset(const UInt32 capacity) noexcept
-{
-    return static_cast<UInt32>(sizeof(PageFeedbackHeader)) + capacity * static_cast<UInt32>(sizeof(PageFeedbackEntry));
-}
-
-/// @brief Returns the total byte size of one feedback ring slot (header, entries, dedup bitmask).
-/// @param[in] capacity Entries per slot.
-/// @param[in] dedupMaskWordCount Dedup bitmask words per slot.
-/// @return Slot size in bytes.
-[[nodiscard]] constexpr UInt32 getPageFeedbackSlotBytes(const UInt32 capacity, const UInt32 dedupMaskWordCount) noexcept
-{
-    return getPageFeedbackDedupMaskByteOffset(capacity) + dedupMaskWordCount * static_cast<UInt32>(sizeof(UInt32));
-}
 
 /// @brief Callback invoked by `PageStreamingManager::update()` to schedule an async ranged read + decode (e.g.
 ///        `AssetIOThread` + `JobSystem` zstd decode) off the render thread.
@@ -187,7 +140,7 @@ public:
     /// @brief Writes feedback entries into the active ring slot (used by CPU fallback evaluation or tests).
     /// @param[in] entries Missing-page feedback records to append to the active ring slot.
     /// @return True on success.
-    [[nodiscard]] bool submitFeedbackEntries(gp::ConstVectorView<PageFeedbackEntry> entries) noexcept;
+    [[nodiscard]] bool submitFeedbackEntries(gp::ConstVectorView<rendercore::PageFeedbackEntry> entries) noexcept;
 
     /// @brief Thread-safe completion hook called by async I/O + decode workers once a page's raw bytes are ready.
     /// @param[in] virtualPageId Target virtual page ID.
@@ -230,7 +183,7 @@ private:
     struct FeedbackSlot
     {
         rhi::resource::BufferRef buffer{};
-        gp::Vector<PageFeedbackEntry> cpuMirror{};
+        gp::Vector<rendercore::PageFeedbackEntry> cpuMirror{};
         bool hasPendingData{ false };
         bool hasCpuMirror{ false };
     };
@@ -238,7 +191,7 @@ private:
     /// @brief One decoded page waiting in the thread-safe queue for render-thread GPU upload.
     struct DecodedPageItem
     {
-        UInt32 virtualPageId{ kInvalidVirtualPageId };
+        UInt32 virtualPageId{ rendercore::kInvalidVirtualPageId };
         gp::Vector<UInt8> bytes{};
         bool failed{ false };   ///< Set by `onFetchFailed`: no bytes, schedule a retry.
     };
@@ -255,7 +208,7 @@ private:
     /// @brief Tracking record for an in-flight `GpuUploader` transfer.
     struct InFlightPageUpload
     {
-        UInt32 virtualPageId{ kInvalidVirtualPageId };
+        UInt32 virtualPageId{ rendercore::kInvalidVirtualPageId };
         UInt32 byteSize{ 0u };
     };
 
@@ -265,12 +218,12 @@ private:
     /// @brief Reads back `slotIdx` from the GPU feedback ring and resets its header.
     /// @param[in] slotIdx Ring slot to read.
     /// @param[out] outRequests Receives the feedback entries.
-    void readFeedbackSlot(UInt32 slotIdx, gp::Vector<PageFeedbackEntry>& outRequests) noexcept;
+    void readFeedbackSlot(UInt32 slotIdx, gp::Vector<rendercore::PageFeedbackEntry>& outRequests) noexcept;
 
     /// @brief Propagates request priorities to dependencies, refreshes LRU order, and dispatches fetches (new requests
     ///        and due retries) in descending priority up to `maxConcurrentFetches`.
     /// @param[in] requests This frame's feedback entries (may be empty: retries still run).
-    void dispatchFetches(gp::ConstVectorView<PageFeedbackEntry> requests) noexcept;
+    void dispatchFetches(gp::ConstVectorView<rendercore::PageFeedbackEntry> requests) noexcept;
 
     /// @brief Moves worker results into the waiting list and turns failures into scheduled retries.
     void drainCompletedFetches() noexcept;
@@ -324,10 +277,5 @@ private:
     UInt64 m_totalFeedbackRequests{ 0u };
     UInt64 m_totalPagesStreamed{ 0u };
 };
-
-static_assert(sizeof(PageFeedbackEntry) == 8u);
-static_assert(std::is_trivially_copyable_v<PageFeedbackEntry>);
-static_assert(sizeof(PageFeedbackHeader) == 16u);
-static_assert(std::is_trivially_copyable_v<PageFeedbackHeader>);
 
 }   // namespace gp::renderer

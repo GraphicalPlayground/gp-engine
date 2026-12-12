@@ -345,9 +345,9 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
     instances[1].meshletRange[1] = 1u;
 
     GpuMaterial materials[1]{};
-    const VisibleCluster visibleClusters[2] = {
-        VisibleCluster{ 0u, 0u, 0u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) },
-        VisibleCluster{ 1u, 1u, 0u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) },
+    const rendercore::VisibleCluster visibleClusters[2] = {
+        rendercore::VisibleCluster{ 0u, 0u, 0u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) },
+        rendercore::VisibleCluster{ 1u, 1u, 0u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) },
     };
     const rhi::command::DrawIndirectParameters hwArgs[2] = {
         rhi::command::DrawIndirectParameters{ static_cast<gp::UInt32>(meshlets[0].triangleCount) * 3u, 1u, 0u, 0u },
@@ -398,7 +398,12 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
         "SwMTri", static_cast<gp::UInt32>(meshletTriangles.size()), 4u, meshletTriangles.data(), kRawUsage, kAllSrv
     );
     const rhi::resource::BufferRef visClusterBuf = createSwTestBuffer(
-        "SwVisCluster", sizeof(visibleClusters), sizeof(VisibleCluster), visibleClusters, kStructUsage, kAllSrv
+        "SwVisCluster",
+        sizeof(visibleClusters),
+        sizeof(rendercore::VisibleCluster),
+        visibleClusters,
+        kStructUsage,
+        kAllSrv
     );
     const rhi::resource::BufferRef matBuf = createSwTestBuffer(
         "SwMat",
@@ -467,7 +472,7 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
     const rhi::view::ShaderResourceViewRef mVertSrv = rhi->createShaderResourceView(cmdList, mVertBuf.get(), rawDesc);
     const rhi::view::ShaderResourceViewRef mTriSrv = rhi->createShaderResourceView(cmdList, mTriBuf.get(), rawDesc);
     const rhi::view::ShaderResourceViewRef visClusterSrv =
-        makeStructSrv(visClusterBuf.get(), sizeof(VisibleCluster), 2u);
+        makeStructSrv(visClusterBuf.get(), sizeof(rendercore::VisibleCluster), 2u);
     const rhi::view::ShaderResourceViewRef matSrv = makeStructSrv(matBuf.get(), sizeof(GpuMaterial), 1u);
     const rhi::view::ShaderResourceViewRef swIdxSrv = makeStructSrv(swIdxBuf.get(), 4u, 2u);
     const rhi::view::ShaderResourceViewRef swArgsSrv = makeStructSrv(swArgsBuf.get(), 4u, kSwRasterArgsUintsPerPass);
@@ -746,13 +751,13 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
     opaqueMat.baseColorFactor[3] = 1.0f;
     const gp::Vector<GpuMaterial> materials = { opaqueMat };
 
-    gp::Vector<VisibleCluster> visClusters(4u);
+    gp::Vector<rendercore::VisibleCluster> visClusters(4u);
     for (gp::UInt32 c = 0u; c < 4u; ++c)
     {
         visClusters[c].instanceIndex = 0u;
         visClusters[c].meshletIndex = c;
         visClusters[c].materialIndex = 0u;
-        visClusters[c].flags = (c == 1u) ? kVisibleClusterFlagSwRaster : 0u;
+        visClusters[c].flags = (c == 1u) ? rendercore::kVisibleClusterFlagSwRaster : 0u;
     }
 
     // Reference HW args: all 4 clusters (0, 1, 2, 3).
@@ -858,8 +863,8 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
         "MergeVisCluster",
         structSrvUsage,
         visClusters.data(),
-        static_cast<gp::UInt32>(visClusters.size() * sizeof(VisibleCluster)),
-        static_cast<gp::UInt32>(sizeof(VisibleCluster))
+        static_cast<gp::UInt32>(visClusters.size() * sizeof(rendercore::VisibleCluster)),
+        static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster))
     );
     const rhi::resource::BufferRef refHwArgsBuf = makeBuf(
         "MergeRefHwArgs",
@@ -917,7 +922,7 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
     const rhi::view::ShaderResourceViewRef mTriSrv =
         rhi->createShaderResourceView(rhi::command::getImmediateCommandList(), mTriBuf.get(), rawSrv);
     const rhi::view::ShaderResourceViewRef visClusterSrv =
-        makeStructSrv(visClusterBuf.get(), static_cast<gp::UInt32>(sizeof(VisibleCluster)), 4u);
+        makeStructSrv(visClusterBuf.get(), static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), 4u);
     const rhi::view::ShaderResourceViewRef swIdxSrv = makeStructSrv(swIdxBuf.get(), 4u, 1u);
     const rhi::view::ShaderResourceViewRef swArgsSrv = makeStructSrv(swArgsBuf.get(), 4u, kSwRasterArgsUintsPerPass);
     const rhi::view::ShaderResourceViewRef swVis64Srv = makeStructSrv(swVis64Buf.get(), 8u, kPixelCount);
@@ -1300,7 +1305,7 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
     opaqueMat.baseColorFactor[3] = 1.0f;
     const gp::Vector<GpuMaterial> materials = { opaqueMat };
 
-    gp::Vector<VisibleCluster> visClusters(kClusterCount);
+    gp::Vector<rendercore::VisibleCluster> visClusters(kClusterCount);
     gp::Vector<rhi::command::DrawIndirectParameters> hwArgs(kClusterCount);
     gp::Vector<gp::UInt32> swIndices(kClusterCount);
     for (gp::UInt32 c = 0u; c < kClusterCount; ++c)
@@ -1308,7 +1313,7 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
         visClusters[c].instanceIndex = 0u;
         visClusters[c].meshletIndex = c;
         visClusters[c].materialIndex = 0u;
-        visClusters[c].flags = kVisibleClusterFlagSwRaster;
+        visClusters[c].flags = rendercore::kVisibleClusterFlagSwRaster;
         hwArgs[c].vertexCountPerInstance = static_cast<gp::UInt32>(meshlets[c].triangleCount) * 3u;
         hwArgs[c].instanceCount = 1u;
         hwArgs[c].startInstanceLocation = c;
@@ -1394,8 +1399,8 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
         "BenchVisCluster",
         structSrvUsage,
         visClusters.data(),
-        static_cast<gp::UInt32>(visClusters.size() * sizeof(VisibleCluster)),
-        static_cast<gp::UInt32>(sizeof(VisibleCluster))
+        static_cast<gp::UInt32>(visClusters.size() * sizeof(rendercore::VisibleCluster)),
+        static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster))
     );
     const rhi::resource::BufferRef hwArgsBuf = makeBuf(
         "BenchHwArgs",
@@ -1443,7 +1448,7 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
     const rhi::view::ShaderResourceViewRef mTriSrv =
         rhi->createShaderResourceView(rhi::command::getImmediateCommandList(), mTriBuf.get(), rawSrv);
     const rhi::view::ShaderResourceViewRef visClusterSrv =
-        makeStructSrv(visClusterBuf.get(), static_cast<gp::UInt32>(sizeof(VisibleCluster)), kClusterCount);
+        makeStructSrv(visClusterBuf.get(), static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), kClusterCount);
     const rhi::view::ShaderResourceViewRef swIdxSrv = makeStructSrv(swIdxBuf.get(), 4u, kClusterCount);
     const rhi::view::ShaderResourceViewRef swArgsSrv = makeStructSrv(swArgsBuf.get(), 4u, kSwRasterArgsUintsPerPass);
     const rhi::view::ShaderResourceViewRef swVis64Srv = makeStructSrv(swVis64Buf.get(), 8u, kPixelCount);
