@@ -201,8 +201,6 @@ bool EditorShaderLibrary::initialize(
     shaders.ssaoBlurCS = compileAndRegister("postprocess/SSAOBlur.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.lightingCS = compileAndRegister("lighting/DeferredLighting.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.taaCS = compileAndRegister("postprocess/TAA.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.histogramClearCS =
-        compileAndRegister("postprocess/LuminanceHistogramClear.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.histogramCS = compileAndRegister("postprocess/LuminanceHistogram.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.autoExposureCS = compileAndRegister("postprocess/AutoExposure.hlsl", "mainCS", ShaderFrequency::Compute);
     shaders.bloomDownsampleCS = compileAndRegister("postprocess/Bloom.hlsl", "downsampleCS", ShaderFrequency::Compute);

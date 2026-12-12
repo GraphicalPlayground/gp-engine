@@ -14,7 +14,7 @@
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandList.hpp"
 #include "commands/CommandListExecutor.hpp"
-#include "commands/CommandListImmediate.hpp"
+#include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
 #include "commands/CommandTypes.hpp"
 #include "core/ResourceEnums.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
@@ -30,6 +30,7 @@
 #include "scene/RenderScene.hpp"   // IWYU pragma: keep
 #include "shaders/ComputeShader.hpp"
 #include "shaders/ShaderParameters.hpp"
+#include "transfer/RDGCopyPasses.hpp"
 #include "virtualgeometry/ClusterDagTraversalPasses.hpp"
 #include "virtualgeometry/streaming/PageStreamingManager.hpp"
 #include <cmath>   // IWYU pragma: keep
@@ -151,15 +152,6 @@ struct ClusterCullPassData
     gp::UInt32 hzbMipCount{ 1u };
     ClusterCullFlags cullFlags{ ClusterCullFlags::None };
     bool isPass2{ false };
-};
-
-/// @brief Pass data of the non-blocking GPU stats copy (`ClusterDagStatsReadback`).
-struct ClusterDagStatsReadbackPassData
-{
-    RDGBufferHandle dstReadback{};
-    RDGBufferHandle clusterStats{};
-    RDGBufferHandle clusterIndirectCounts{};
-    RDGBufferHandle swIndirectArgs{};
 };
 
 /// @brief Packed GPU readback layout matching `ClusterDagStatsReadback` (traverse counters, then HW and SW counts).
@@ -295,28 +287,17 @@ void DeferredRenderer::addCullingPasses(
         }
     }
 
-    // Non-blocking ring-buffered GPU stats readback from `kDagStatsReadbackSlots` frames ago (already retired).
-    const gp::UInt32 readbackSlot = renderer.m_dagStatsFrameCursor % DeferredRenderer::kDagStatsReadbackSlots;
-    if (renderer.m_dagStatsReadbackWritten[readbackSlot] && renderer.m_dagStatsReadback[readbackSlot].isValid())
+    // Cluster-DAG stats written `kReadLatencyFrames` frames ago: that frame has retired, so the read never waits.
+    ClusterDagStatsReadbackPayload dagStats{};
+    if (renderer.m_dagStatsReadback.tryRead(
+            builder.getFrameIndex(),
+            gp::VectorView<gp::UInt8>(reinterpret_cast<gp::UInt8*>(&dagStats), sizeof(dagStats))
+        ))
     {
-        gp::rhi::command::CommandListImmediate& immCmdList = gp::rhi::command::getImmediateCommandList();
-        void* const mapped = immCmdList.lockBuffer(
-            renderer.m_dagStatsReadback[readbackSlot].get(),
-            0u,
-            static_cast<gp::UInt32>(sizeof(ClusterDagStatsReadbackPayload)),
-            gp::rhi::resource::ResourceLockMode::ReadOnly
-        );
-        if (mapped != nullptr)
-        {
-            ClusterDagStatsReadbackPayload payload{};
-            gp::memory::copyMemory(&payload, mapped, sizeof(payload));
-            immCmdList.unlockBuffer(renderer.m_dagStatsReadback[readbackSlot].get());
-            renderer.m_clusterDagStats.traverse = payload.traverse;
-            renderer.m_clusterDagStats.hwClusters = payload.hwClusters;
-            renderer.m_clusterDagStats.swClusters = payload.swClusters;
-            renderer.m_clusterDagStats.isActive = true;
-        }
-        renderer.m_dagStatsReadbackWritten[readbackSlot] = false;
+        renderer.m_clusterDagStats.traverse = dagStats.traverse;
+        renderer.m_clusterDagStats.hwClusters = dagStats.hwClusters;
+        renderer.m_clusterDagStats.swClusters = dagStats.swClusters;
+        renderer.m_clusterDagStats.isActive = true;
     }
 
     // GPU Scene: mirror the host's scene (via dirty ranges, auto-growing past 4096), run LOD selection, then size
@@ -1828,64 +1809,33 @@ void DeferredRenderer::addClusterCullPass2(
             ClusterDagNodeList::OccludedNodes
         );
 
-        // Non-blocking ring-buffered GPU stats readback (read back `kDagStatsReadbackSlots` frames later).
-        const gp::UInt32 readbackSlot = renderer.m_dagStatsFrameCursor % DeferredRenderer::kDagStatsReadbackSlots;
-        ++renderer.m_dagStatsFrameCursor;
-        if (!renderer.m_dagStatsReadback[readbackSlot].isValid())
+        // Gather the traverse counters and the HW / SW cluster counts into this frame's readback slot.
+        if (!renderer.m_dagStatsReadback.isValid())
         {
-            renderer.m_dagStatsReadback[readbackSlot] = gp::rhi::command::getImmediateCommandList().createBuffer(
-                gp::rhi::resource::BufferCreateDesc::create(
-                    "ClusterDagStatsReadback",
-                    static_cast<gp::UInt32>(sizeof(ClusterDagStatsReadbackPayload)),
-                    static_cast<gp::UInt32>(sizeof(gp::UInt32)),
-                    gp::rhi::resource::BufferUsageFlags::Static | gp::rhi::resource::BufferUsageFlags::StructuredBuffer
-                )
-            );
+            static_cast<void>(renderer.m_dagStatsReadback.initialize(
+                gp::rhi::command::getImmediateCommandList(),
+                "ClusterDagStatsReadback",
+                static_cast<gp::UInt32>(sizeof(ClusterDagStatsReadbackPayload))
+            ));
         }
-        if (renderer.m_dagStatsReadback[readbackSlot].isValid())
+        const RDGBufferHandle statsSlot = renderer.m_dagStatsReadback.importNextSlot(builder);
+        if (statsSlot.isValid())
         {
-            const RDGBufferHandle readbackDst = builder.importExternalBuffer(
-                "ClusterDagStatsReadback",
-                renderer.m_dagStatsReadback[readbackSlot].get(),
-                ResourceAccess::Discard,
-                ResourceAccess::CopyDest
+            constexpr gp::UInt64 kTraverseBytes = sizeof(ClusterDagTraverseStats);
+            constexpr gp::UInt64 kCountBytes = sizeof(gp::UInt32);
+            static_cast<void>(
+                gp::rdg::addCopyBufferPass(builder, culling.clusterStats, 0u, statsSlot, 0u, kTraverseBytes)
             );
-            renderer.m_dagStatsReadbackWritten[readbackSlot] = true;
-
-            static_cast<void>(builder.addPass<ClusterDagStatsReadbackPassData>(
-                "ClusterDagStatsReadback",
-                RDGPassFlags::Copy | RDGPassFlags::NeverCull,
-                [readbackDst, &culling](RDGPassBuilder& passBuilder, ClusterDagStatsReadbackPassData& passData) -> void
-            {
-                static_cast<void>(passBuilder.readBuffer(culling.clusterStats, ResourceAccess::CopySrc));
-                static_cast<void>(passBuilder.readBuffer(culling.clusterIndirectCounts, ResourceAccess::CopySrc));
-                static_cast<void>(passBuilder.readBuffer(culling.swIndirectArgs, ResourceAccess::CopySrc));
-                static_cast<void>(passBuilder.writeBuffer(readbackDst, ResourceAccess::CopyDest));
-                passData.dstReadback = readbackDst;
-                passData.clusterStats = culling.clusterStats;
-                passData.clusterIndirectCounts = culling.clusterIndirectCounts;
-                passData.swIndirectArgs = culling.swIndirectArgs;
-            },
-                [](const RDGPassExecutionContext& ctx, const ClusterDagStatsReadbackPassData& passData) -> void
-            {
-                gp::rhi::resource::Buffer* const dst = ctx.resources.getBuffer(passData.dstReadback);
-                gp::rhi::resource::Buffer* const stats = ctx.resources.getBuffer(passData.clusterStats);
-                gp::rhi::resource::Buffer* const counts = ctx.resources.getBuffer(passData.clusterIndirectCounts);
-                gp::rhi::resource::Buffer* const swArgs = ctx.resources.getBuffer(passData.swIndirectArgs);
-                if (dst == nullptr || stats == nullptr || counts == nullptr || swArgs == nullptr)
-                {
-                    return;
-                }
-                ctx.cmdList.copyBufferRegion(dst, 0u, stats, 0u, sizeof(ClusterDagTraverseStats));
-                ctx.cmdList.copyBufferRegion(dst, sizeof(ClusterDagTraverseStats), counts, 0u, sizeof(gp::UInt32));
-                ctx.cmdList.copyBufferRegion(
-                    dst,
-                    sizeof(ClusterDagTraverseStats) + sizeof(gp::UInt32),
-                    swArgs,
-                    kSwRasterArgsClusterCountIndex * sizeof(gp::UInt32),
-                    sizeof(gp::UInt32)
-                );
-            }
+            static_cast<void>(gp::rdg::addCopyBufferPass(
+                builder, culling.clusterIndirectCounts, 0u, statsSlot, kTraverseBytes, kCountBytes
+            ));
+            static_cast<void>(gp::rdg::addCopyBufferPass(
+                builder,
+                culling.swIndirectArgs,
+                kSwRasterArgsClusterCountIndex * kCountBytes,
+                statsSlot,
+                kTraverseBytes + kCountBytes,
+                kCountBytes
             ));
         }
         return;

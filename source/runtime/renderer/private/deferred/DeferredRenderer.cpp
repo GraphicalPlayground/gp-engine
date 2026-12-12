@@ -554,7 +554,6 @@ bool DeferredRenderer::ensurePipelines() noexcept
         m_pathTraceLivePipeline = cache.registerComputePipeline(m_settings.shaders.pathTraceLiveCS);
     }
     m_taaPipeline = cache.registerComputePipeline(m_settings.shaders.taaCS);
-    m_histogramClearPipeline = cache.registerComputePipeline(m_settings.shaders.histogramClearCS);
     m_histogramPipeline = cache.registerComputePipeline(m_settings.shaders.histogramCS);
     m_autoExposurePipeline = cache.registerComputePipeline(m_settings.shaders.autoExposureCS);
     m_bloomDownsamplePipeline = cache.registerComputePipeline(m_settings.shaders.bloomDownsampleCS);
@@ -604,7 +603,6 @@ bool DeferredRenderer::ensurePipelines() noexcept
                                              m_swRasterPipeline,
                                              m_pathTraceLivePipeline,
                                              m_taaPipeline,
-                                             m_histogramClearPipeline,
                                              m_histogramPipeline,
                                              m_autoExposurePipeline,
                                              m_bloomDownsamplePipeline,
@@ -704,7 +702,6 @@ void DeferredRenderer::releasePipelines() noexcept
         static_cast<void>(cache.unregisterPipeline(m_visBufferMergePipeline));
         static_cast<void>(cache.unregisterPipeline(m_pathTraceLivePipeline));
         static_cast<void>(cache.unregisterPipeline(m_taaPipeline));
-        static_cast<void>(cache.unregisterPipeline(m_histogramClearPipeline));
         static_cast<void>(cache.unregisterPipeline(m_histogramPipeline));
         static_cast<void>(cache.unregisterPipeline(m_autoExposurePipeline));
         static_cast<void>(cache.unregisterPipeline(m_bloomDownsamplePipeline));
@@ -759,7 +756,6 @@ void DeferredRenderer::releasePipelines() noexcept
     m_visBufferMergePipeline = PipelineHandle{};
     m_pathTraceLivePipeline = PipelineHandle{};
     m_taaPipeline = PipelineHandle{};
-    m_histogramClearPipeline = PipelineHandle{};
     m_histogramPipeline = PipelineHandle{};
     m_autoExposurePipeline = PipelineHandle{};
     m_bloomDownsamplePipeline = PipelineHandle{};
@@ -785,12 +781,7 @@ void DeferredRenderer::releasePipelines() noexcept
         m_lightTree.reset();
     }
     m_ptLastLightsHash = 0u;
-    for (gp::UInt32 i = 0u; i < kDagStatsReadbackSlots; ++i)
-    {
-        m_dagStatsReadback[i].reset();
-        m_dagStatsReadbackWritten[i] = false;
-    }
-    m_dagStatsFrameCursor = 0u;
+    m_dagStatsReadback.release();
     m_clusterDagStats = ClusterDagLiveStats{};
 }
 

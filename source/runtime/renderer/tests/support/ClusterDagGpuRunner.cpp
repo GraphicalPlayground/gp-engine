@@ -498,8 +498,8 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
     gp::UInt32 swArgsRead[kSwClusterIndirectArgsUintCount]{};
     readBack(m_swArgs.buffer.get(), swArgsRead, sizeof(swArgsRead));
     outResult.swCount = swArgsRead[kSwRasterArgsClusterCountIndex];
-    const SwRasterDispatchGroups swGroups =
-        getSwRasterDispatchGroups(gp::math::min(outResult.swCount, m_config.visibleCapacity));
+    const rdg::RDGGroupCount swGroups =
+        rdg::computeGroupCountWrapped(gp::math::min(outResult.swCount, m_config.visibleCapacity), 1u);
     EXPECT_EQ(swArgsRead[0u], swGroups.x);
     EXPECT_EQ(swArgsRead[1u], swGroups.y);
     EXPECT_EQ(swArgsRead[2u], 1u);

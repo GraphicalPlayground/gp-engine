@@ -24,6 +24,7 @@
 #include "resources/TextureEnums.hpp"
 #include "RHIPixelFormat.hpp"
 #include "scene/GpuLight.hpp"
+#include "transfer/RDGReadbackRing.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"        // IWYU pragma: keep
 #include "virtualgeometry/ClusterDagTraversal.hpp"   // IWYU pragma: keep
 
@@ -71,7 +72,7 @@ public:
 ///          | `ssaoBlurCS`                   | `SSAOBlur.hlsl`           | `mainCS`                  |
 ///          | `lightingCS`                   | `DeferredLighting.hlsl`   | `mainCS`                  |
 ///          | `taaCS`                        | `TAA.hlsl`                | `mainCS`                  |
-///          | `histogramClearCS / CS`        | `LuminanceHistogram.hlsl` | `clearCS` / `mainCS`      |
+///          | `histogramCS`                  | `LuminanceHistogram.hlsl` | `mainCS`                  |
 ///          | `autoExposureCS`               | `AutoExposure.hlsl`       | `mainCS`                  |
 ///          | `bloomDownsampleCS / Upsample` | `Bloom.hlsl`              | `downsampleCS` / `upsampleCS` |
 ///          | `tonemapVS / PS`               | `Tonemap.hlsl`            | `mainVS` / `mainPS`       |
@@ -118,9 +119,6 @@ struct DeferredRendererShaders
 
     /// @brief Temporal anti-aliasing resolve compute shader.
     gp::rdg::ShaderAssetHandle taaCS{};
-
-    /// @brief Luminance histogram zero-clear compute shader.
-    gp::rdg::ShaderAssetHandle histogramClearCS{};
 
     /// @brief Log2-luminance histogram accumulation compute shader.
     gp::rdg::ShaderAssetHandle histogramCS{};
@@ -231,10 +229,10 @@ struct DeferredRendererShaders
         return depthPrePassVS.isValid() && depthPrePassPS.isValid() && gbufferVS.isValid() && gbufferPS.isValid() &&
                velocityVS.isValid() && velocityPS.isValid() && skyIBLCS.isValid() && lightGridCountCS.isValid() &&
                lightGridPrefixSumCS.isValid() && lightGridScatterCS.isValid() && ssaoCS.isValid() &&
-               ssaoBlurCS.isValid() && lightingCS.isValid() && taaCS.isValid() && histogramClearCS.isValid() &&
-               histogramCS.isValid() && autoExposureCS.isValid() && bloomDownsampleCS.isValid() &&
-               bloomUpsampleCS.isValid() && buildHzbCS.isValid() && instanceCullCS.isValid() &&
-               sceneScatterUploadCS.isValid() && tonemapVS.isValid() && tonemapPS.isValid();
+               ssaoBlurCS.isValid() && lightingCS.isValid() && taaCS.isValid() && histogramCS.isValid() &&
+               autoExposureCS.isValid() && bloomDownsampleCS.isValid() && bloomUpsampleCS.isValid() &&
+               buildHzbCS.isValid() && instanceCullCS.isValid() && sceneScatterUploadCS.isValid() &&
+               tonemapVS.isValid() && tonemapPS.isValid();
     }
 };
 
@@ -783,9 +781,6 @@ private:
     /// @brief Temporal anti-aliasing compute pipeline.
     gp::rdg::PipelineHandle m_taaPipeline{};
 
-    /// @brief Luminance histogram clear compute pipeline.
-    gp::rdg::PipelineHandle m_histogramClearPipeline{};
-
     /// @brief Luminance histogram accumulation compute pipeline.
     gp::rdg::PipelineHandle m_histogramPipeline{};
 
@@ -883,11 +878,8 @@ private:
     gp::Float32 m_frozenCullCameraPos[3]{};
     gp::Float32 m_frozenTanHalfFov{ 0.57735f };
 
-    /// @brief Ring-buffered host-readable GPU stats readback slots (matches `rdg::kMaxFramesInFlight` without stalls).
-    static constexpr gp::UInt32 kDagStatsReadbackSlots = 3u;
-    gp::rhi::resource::BufferRef m_dagStatsReadback[kDagStatsReadbackSlots]{};
-    bool m_dagStatsReadbackWritten[kDagStatsReadbackSlots]{};
-    gp::UInt32 m_dagStatsFrameCursor{ 0u };
+    /// @brief Readback ring of the cluster-DAG GPU stats (payload layout private to the culling stage).
+    gp::rdg::RDGReadbackBufferRing m_dagStatsReadback{};
     ClusterDagLiveStats m_clusterDagStats{};
 };
 
