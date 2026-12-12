@@ -826,6 +826,14 @@ void DeferredRenderer::addFrameSetup(
         {
             renderer.m_hasFrozenCullCamera = false;
         }
+        const bool isCullingFrozen = renderer.m_hasFrozenCullCamera;
+        viewData.cullViewProj = isCullingFrozen ? renderer.m_frozenCullViewProj : view->viewProjection;
+        gp::memory::copyMemory(
+            viewData.cullCameraPosition,
+            isCullingFrozen ? renderer.m_frozenCullCameraPos : view->cameraPosition,
+            sizeof(viewData.cullCameraPosition)
+        );
+        viewData.cullTanHalfFov = isCullingFrozen ? renderer.m_frozenTanHalfFov : view->tanHalfFov;
     }
     viewData.view = view;
     const ShadedView* const shadedView = viewData.view;
