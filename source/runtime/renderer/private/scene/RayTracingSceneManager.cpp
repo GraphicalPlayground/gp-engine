@@ -41,6 +41,10 @@ void RayTracingSceneManager::release() noexcept
     m_tlas.reset();
     m_instanceBuffer.reset();
     m_scratchBuffer.reset();
+    m_hitInstances.clear();
+    m_uploadedHitInstances.clear();
+    m_hitInstanceBuffer.reset();
+    m_hitInstanceCapacity = 0u;
     m_tlasCapacity = 0u;
     m_scratchCapacity = 0u;
     m_tlasInBvhRead = false;
@@ -160,8 +164,8 @@ const CachedMeshBlas* RayTracingSceneManager::ensureMeshBlas(
         return nullptr;
     }
 
-    // Build BLAS from LOD 0 so `CommittedPrimitiveIndex()` aligns 1:1 with `GpuSceneInstanceData` index/vertex offsets
-    // for accurate secondary-bounce normal & UV reconstruction in `RayHitFetch.hlsli`.
+    // Build the BLAS from LOD 0, one geometry per section: `CommittedGeometryIndex()` picks the section's hit entry and
+    // `CommittedPrimitiveIndex()` counts from that section's first index, as `RayHitFetch.hlsli` expects.
     const UInt32 proxyLodIndex = 0u;
     const rendercore::MeshLod& proxyLod = mesh.lods[proxyLodIndex];
     if ((proxyLod.indexCount < 3u) || (proxyLod.vertexCount == 0u))
@@ -181,7 +185,6 @@ const CachedMeshBlas* RayTracingSceneManager::ensureMeshBlas(
     const UInt32 posBaseElem =
         mesh.geometry.streamTable.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::Position)] +
         proxyLod.firstVertex;
-    const UInt32 idxBaseElem = mesh.geometry.streamTable.indexOffset + proxyLod.firstIndex;
     const UInt32 idxStride = useIndex16 ? 2u : 4u;
 
     CachedMeshBlas entry{};
@@ -196,18 +199,23 @@ const CachedMeshBlas* RayTracingSceneManager::ensureMeshBlas(
         blasInit.buildFlags =
             rhi::resource::RayTracingBuildFlags::FastTrace | rhi::resource::RayTracingBuildFlags::AllowCompaction;
 
-        rhi::resource::RayTracingGeometrySegment seg{};
-        seg.vertexBuffer = posBuf;
-        seg.vertexBufferOffset = static_cast<UInt64>(posBaseElem) * 12u;
-        seg.vertexStride = 12u;
-        seg.vertexCount = proxyLod.vertexCount;
-        seg.vertexFormat = rhi::PixelFormat::R32G32B32_Float;
-        seg.indexBuffer = idxBuf;
-        seg.indexBufferOffset = static_cast<UInt64>(idxBaseElem) * idxStride;
-        seg.indexStride = idxStride;
-        seg.primitiveCount = entry.primitiveCount;
-        seg.flags = rhi::resource::RayTracingGeometryFlags::Opaque;
-        blasInit.segments.pushBack(seg);
+        for (UInt32 s = 0u; s < proxyLod.sectionCount; ++s)
+        {
+            const rendercore::MeshSection& section = mesh.sections[proxyLod.firstSection + s];
+            rhi::resource::RayTracingGeometrySegment seg{};
+            seg.vertexBuffer = posBuf;
+            seg.vertexBufferOffset = static_cast<UInt64>(posBaseElem) * 12u;
+            seg.vertexStride = 12u;
+            seg.vertexCount = proxyLod.vertexCount;
+            seg.vertexFormat = rhi::PixelFormat::R32G32B32_Float;
+            seg.indexBuffer = idxBuf;
+            seg.indexBufferOffset =
+                static_cast<UInt64>(mesh.geometry.streamTable.indexOffset + section.firstIndex) * idxStride;
+            seg.indexStride = idxStride;
+            seg.primitiveCount = section.indexCount / 3u;
+            seg.flags = rhi::resource::RayTracingGeometryFlags::Opaque;
+            blasInit.segments.pushBack(seg);
+        }
 
         rhi::resource::RayTracingGeometryRef blas = rhi->createRayTracingGeometry(blasInit);
         if (!blas.isValid())
@@ -243,6 +251,55 @@ const CachedMeshBlas* RayTracingSceneManager::ensureMeshBlas(
     return &it->second;
 }
 
+bool RayTracingSceneManager::uploadHitInstances(
+    const UInt32 capacity, rhi::command::CommandListImmediate& cmdList
+) noexcept
+{
+    const UInt32 count = static_cast<UInt32>(m_hitInstances.size());
+    const UInt32 minCapacity = gp::math::max(gp::math::max(capacity, count), 1u);
+    const bool grew = !m_hitInstanceBuffer.isValid() || (m_hitInstanceCapacity < minCapacity);
+    if (grew)
+    {
+        rhi::resource::BufferCreateDesc desc = rhi::resource::BufferCreateDesc::create(
+            "RayTracingScene.HitInstances",
+            minCapacity * static_cast<UInt32>(sizeof(GpuSceneInstanceData)),
+            static_cast<UInt32>(sizeof(GpuSceneInstanceData)),
+            rhi::resource::BufferUsageFlags::StructuredBuffer | rhi::resource::BufferUsageFlags::ShaderResource |
+                rhi::resource::BufferUsageFlags::KeepCPUAccessible
+        );
+        desc.initialState = rhi::sync::ResourceAccess::SRVCompute;
+        m_hitInstanceBuffer = cmdList.createBuffer(desc);
+        m_hitInstanceCapacity = m_hitInstanceBuffer.isValid() ? minCapacity : 0u;
+        m_uploadedHitInstances.clear();
+        if (!m_hitInstanceBuffer.isValid())
+        {
+            return false;
+        }
+    }
+
+    const USize bytes = static_cast<USize>(count) * sizeof(GpuSceneInstanceData);
+    if (!grew && (m_uploadedHitInstances.size() == m_hitInstances.size()) &&
+        (gp::memory::compareMemory(m_uploadedHitInstances.data(), m_hitInstances.data(), bytes) == 0))
+    {
+        return true;
+    }
+    if (count > 0u)
+    {
+        void* const dst = cmdList.lockBuffer(
+            m_hitInstanceBuffer.get(), 0u, static_cast<UInt32>(bytes), rhi::resource::ResourceLockMode::WriteOnly
+        );
+        if (dst == nullptr)
+        {
+            return false;
+        }
+        gp::memory::copyMemory(dst, m_hitInstances.data(), bytes);
+        cmdList.unlockBuffer(m_hitInstanceBuffer.get());
+    }
+    m_uploadedHitInstances.resize(count);
+    gp::memory::copyMemory(m_uploadedHitInstances.data(), m_hitInstances.data(), bytes);
+    return true;
+}
+
 bool RayTracingSceneManager::syncFromScene(
     const RenderScene& scene,
     const GpuScene& gpuScene,
@@ -255,19 +312,23 @@ bool RayTracingSceneManager::syncFromScene(
     const UInt32 sceneInstCount = scene.getInstanceCount();
     const gp::ConstVectorView<RenderInstanceData> sceneData = scene.getInstanceData();
 
-    UInt32 drawCursor = 0u;
     const UInt32 gpuDrawCount = gpuScene.getInstanceCount();
+    m_hitInstances.clear();
+    m_hitInstances.resize(gpuDrawCount);
 
-    for (UInt32 i = 0u; (i < sceneInstCount) && (drawCursor < gpuDrawCount); ++i)
+    for (UInt32 i = 0u; i < sceneInstCount; ++i)
     {
-        const MeshHandle meshHandle = sceneData[i].mesh;
-        const GpuMesh& mesh = resources.getMesh(meshHandle);
-        const UInt32 sectionCount =
-            (mesh.ready && !mesh.lods.isEmpty() && (mesh.lods[0u].sectionCount > 0u)) ? mesh.lods[0u].sectionCount : 1u;
+        // The GPU scene owns the instance -> draw slot mapping (one slot per section only for 32-bit indices):
+        // recounting sections here drifts the custom index off the slot the hit shader reads.
+        UInt32 firstDrawSlot = 0u;
+        UInt32 drawCount = 0u;
+        if (!gpuScene.findDrawRange(i, firstDrawSlot, drawCount))
+        {
+            continue;
+        }
 
+        const MeshHandle meshHandle = sceneData[i].mesh;
         const CachedMeshBlas* const cachedBlas = ensureMeshBlas(meshHandle, resources, cmdList);
-        const UInt32 firstDrawSlot = drawCursor;
-        drawCursor += sectionCount;
 
         // Emit ONE TLAS instance per RenderScene mesh instance (the BLAS already contains the entire mesh;
         // duplicating it per section would stack N overlapping copies of the same geometry, e.g. 103x in Sponza!).
@@ -291,11 +352,21 @@ bool RayTracingSceneManager::syncFromScene(
         desc.setSbtOffsetAndFlags(0u, rhi::resource::RayTracingInstanceFlags::TriangleCullDisable);
         desc.accelerationStructureReference = cachedBlas->deviceAddress;
         m_cpuInstances.pushBack(desc);
+
+        const UInt32 slotEnd = gp::math::min(firstDrawSlot + drawCount, gpuDrawCount);
+        for (UInt32 slot = firstDrawSlot; slot < slotEnd; ++slot)
+        {
+            gpuScene.packLod0InstanceData(scene, i, slot - firstDrawSlot, resources, m_hitInstances[slot]);
+        }
     }
 
     if (m_cpuInstances.isEmpty() || !rhi::getRHIGlobals().rayTracing.supported)
     {
         return true;
+    }
+    if (!uploadHitInstances(gpuScene.getCapacity(), cmdList))
+    {
+        return false;
     }
 
     const UInt32 activeCount = static_cast<UInt32>(m_cpuInstances.size());

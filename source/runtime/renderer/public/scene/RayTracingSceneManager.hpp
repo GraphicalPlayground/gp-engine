@@ -13,6 +13,7 @@
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/RayTracingAccelerationStructure.hpp"
 #include "resources/RenderResourceHandles.hpp"
+#include "scene/GpuScene.hpp"
 
 namespace gp::rhi::command
 {
@@ -23,7 +24,6 @@ namespace gp::renderer
 {
 
 class GpuResourceManager;
-class GpuScene;
 class RenderScene;
 
 /// @brief Cached bottom-level acceleration structure (BLAS) built from a mesh's coarsest/fallback LOD proxy.
@@ -133,6 +133,22 @@ public:
         return gp::ConstVectorView<rhi::resource::RayTracingInstanceDesc>(m_cpuInstances.data(), m_cpuInstances.size());
     }
 
+    /// @brief Returns the instance data rays resolve hits against: LOD 0, one entry per `GpuScene` draw slot.
+    /// @details A hit's entry is `CommittedInstanceID() + CommittedGeometryIndex()` (the BLAS holds one geometry per
+    ///          LOD 0 section). `GpuSceneBuffer::InstanceData` cannot serve: it follows the raster's LOD selection.
+    /// @return CPU mirror of `getHitInstanceBuffer()`, as of the last `syncFromScene()`.
+    [[nodiscard]] gp::ConstVectorView<GpuSceneInstanceData> getHitInstances() const noexcept
+    {
+        return gp::ConstVectorView<GpuSceneInstanceData>(m_hitInstances.data(), m_hitInstances.size());
+    }
+
+    /// @brief Returns the GPU copy of `getHitInstances()`, sized to `GpuScene::getCapacity()` entries.
+    /// @return Structured buffer in `SRVCompute`, or nullptr before the first `syncFromScene()` with instances.
+    [[nodiscard]] rhi::resource::Buffer* getHitInstanceBuffer() const noexcept
+    {
+        return m_hitInstanceBuffer.get();
+    }
+
 private:
     /// @brief Ensures `m_scratchBuffer` is at least `requiredBytes` large.
     [[nodiscard]] bool ensureScratchBuffer(UInt64 requiredBytes, rhi::command::CommandListImmediate& cmdList) noexcept;
@@ -141,12 +157,22 @@ private:
     [[nodiscard]] bool
         ensureTlasCapacity(UInt32 requiredInstances, rhi::command::CommandListImmediate& cmdList) noexcept;
 
+    /// @brief Uploads `m_hitInstances` when it changed, (re)creating the buffer at `capacity` entries.
+    /// @param[in] capacity Entry count of the buffer (`GpuScene::getCapacity()`).
+    /// @param[in,out] cmdList Command list creating and writing the buffer.
+    /// @return False when the buffer could not be created or locked.
+    [[nodiscard]] bool uploadHitInstances(UInt32 capacity, rhi::command::CommandListImmediate& cmdList) noexcept;
+
     gp::Map<UInt64, CachedMeshBlas> m_blasCache{};
     gp::Vector<rhi::resource::RayTracingInstanceDesc> m_cpuInstances{};
     gp::Vector<rhi::resource::RayTracingInstanceDesc> m_prevCpuInstances{};
     rhi::resource::RayTracingSceneRef m_tlas{};
     rhi::resource::BufferRef m_instanceBuffer{};
     rhi::resource::BufferRef m_scratchBuffer{};
+    gp::Vector<GpuSceneInstanceData> m_hitInstances{};
+    gp::Vector<GpuSceneInstanceData> m_uploadedHitInstances{};
+    rhi::resource::BufferRef m_hitInstanceBuffer{};
+    UInt32 m_hitInstanceCapacity{ 0u };
     UInt32 m_tlasCapacity{ 0u };
     UInt64 m_scratchCapacity{ 0u };
     bool m_tlasInBvhRead{ false };
