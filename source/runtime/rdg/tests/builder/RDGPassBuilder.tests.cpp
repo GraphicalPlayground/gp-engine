@@ -7,6 +7,9 @@
 #include "memory/allocators/LinearAllocator.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
+#include "shaders/RDGShaderBindingTable.hpp"
+#include "shaders/RDGShaderParameterMacros.hpp"
+#include "views/ViewDesc.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::rdg::tests
@@ -503,6 +506,338 @@ TEST_F(RDGPassBuilderTest, NestedAddPassAndStaleHandlesAreRejected)
     m_builder.beginGraph(m_arena, 2ULL);
     EXPECT_EQ(m_builder.getPassNode(outer), nullptr);
     EXPECT_GE(ScopedAssertCapture::s_hitCount, 2u);
+}
+
+namespace
+{
+
+GP_BEGIN_SHADER_PARAMS(CullParams)
+GP_CONSTANTS(gp::UInt32, drawCount)
+GP_TEXTURE(gHZB)
+GP_SAMPLER(gPointClampSampler)
+GP_SRV_BUFFER(gInstanceBounds)
+GP_UAV_BUFFER(gIndirectArgs)
+GP_UAV_TEXTURE(gOutputMip)
+GP_END_SHADER_PARAMS()
+
+/// @brief Makes a reflected binding record for `name`.
+[[nodiscard]] RDGShaderBinding makeReflectedBinding(const gp::StringView name, const gp::UInt32 slot) noexcept
+{
+    RDGShaderBinding binding{};
+    binding.nameHash = hashShaderParameterName(name);
+    binding.binding = slot;
+    return binding;
+}
+
+/// @brief Setup-only payload of the shader-parameter tests.
+struct ShaderParamPassData
+{
+    CullParams params{};
+};
+
+const auto kNoopShaderParamExecute = [](const RDGPassExecutionContext&, const ShaderParamPassData&) -> void
+{
+};
+
+/// @brief Graph resources referenced by a fully populated `CullParams`.
+struct CullResources
+{
+    RDGTextureHandle hzb{};
+    RDGBufferHandle bounds{};
+    RDGBufferHandle args{};
+    RDGTextureHandle output{};
+    CullParams params{};
+};
+
+/// @brief Creates every resource and view of `CullParams` in `builder`.
+[[nodiscard]] CullResources makeCullResources(RDGBuilder& builder) noexcept
+{
+    CullResources resources{};
+    resources.hzb = builder.createTexture("HZB", makeTextureDesc(rhi::PixelFormat::R32_Float));
+    resources.bounds = builder.createBuffer("Bounds", makeBufferDesc());
+    resources.args = builder.createBuffer("Args", makeBufferDesc());
+    resources.output = builder.createTexture(
+        "Output",
+        rhi::resource::TextureCreateDesc::create2D("Output", 256, 256, rhi::PixelFormat::R32_Float).setNumMips(4u)
+    );
+    resources.params.gHZB = resources.hzb;
+    resources.params.gInstanceBounds = builder.createSRV(
+        resources.bounds,
+        rhi::view::ViewDesc::createBufferSRV()
+            .setType(rhi::view::BufferViewType::Structured)
+            .setStride(16u)
+            .asViewDesc()
+    );
+    resources.params.gIndirectArgs = builder.createUAV(
+        resources.args,
+        rhi::view::ViewDesc::createBufferUAV()
+            .setType(rhi::view::BufferViewType::Structured)
+            .setStride(16u)
+            .asViewDesc()
+    );
+    resources.params.gOutputMip = builder.createUAV(
+        resources.output,
+        rhi::view::ViewDesc::createTextureUAV()
+            .setDimension(rhi::resource::TextureDimension::Texture2D)
+            .setMipLevel(2u)
+            .asViewDesc()
+    );
+    resources.params.gPointClampSampler = reinterpret_cast<rhi::pipeline::SamplerState*>(0x10);
+    return resources;
+}
+
+/// @brief Finds the edge of `kind`/`index` in `edges`.
+[[nodiscard]] const RDGResourceAccessEdge* findEdge(
+    const gp::ConstVectorView<RDGResourceAccessEdge> edges, const RDGResourceKind kind, const gp::UInt32 index
+) noexcept
+{
+    for (const RDGResourceAccessEdge& edge: edges)
+    {
+        if (edge.resourceKind == kind && edge.resourceIndex == index)
+        {
+            return &edge;
+        }
+    }
+    return nullptr;
+}
+
+}   // namespace
+
+TEST_F(RDGPassBuilderTest, ReadSRVAndWriteUAVDeclareEdgesOnTheParentResource)
+{
+    const CullResources resources = makeCullResources(m_builder);
+    const RDGSRVHandle srv = resources.params.gInstanceBounds;
+    const RDGUAVHandle uav = resources.params.gOutputMip;
+
+    const RDGPassHandle pass = m_builder.addPass<PodPassData>(
+        "Views",
+        RDGPassFlags::Compute,
+        [srv, uav](RDGPassBuilder& builder, PodPassData&) -> void
+    {
+        EXPECT_TRUE(builder.readSRV(srv, ResourceAccess::SRVCompute));
+        EXPECT_TRUE(builder.writeUAV(uav, ResourceAccess::UAVCompute));
+    },
+        kNoopExecute
+    );
+
+    const RDGPassNode* const node = m_builder.getPassNode(pass);
+    ASSERT_NE(node, nullptr);
+    EXPECT_FALSE(node->hasValidationError);
+    ASSERT_EQ(node->reads.size(), 1u);
+    EXPECT_EQ(node->reads[0].resourceKind, RDGResourceKind::Buffer);
+    EXPECT_EQ(node->reads[0].resourceIndex, resources.bounds.getIndex());
+    EXPECT_EQ(node->reads[0].access, ResourceAccess::SRVCompute);
+    ASSERT_EQ(node->writes.size(), 1u);
+    EXPECT_EQ(node->writes[0].resourceKind, RDGResourceKind::Texture);
+    EXPECT_EQ(node->writes[0].resourceIndex, resources.output.getIndex());
+    // A single-mip view narrows the edge to that mip, so other mips of the texture stay independent.
+    EXPECT_EQ(node->writes[0].subresource.mipIndex, 2u);
+    EXPECT_TRUE(node->writes[0].subresource.isAllArraySlices());
+}
+
+TEST_F(RDGPassBuilderTest, ReadSRVAndWriteUAVRejectStaleViews)
+{
+    ScopedAssertCapture capture{};
+    const RDGPassHandle pass = m_builder.addPass<PodPassData>(
+        "StaleViews",
+        RDGPassFlags::Compute,
+        [](RDGPassBuilder& builder, PodPassData&) -> void
+    {
+        EXPECT_FALSE(builder.readSRV(RDGSRVHandle{}, ResourceAccess::SRVCompute));
+        EXPECT_FALSE(builder.writeUAV(RDGUAVHandle::make(99u, 0u), ResourceAccess::UAVCompute));
+    },
+        kNoopExecute
+    );
+
+    const RDGPassNode* const node = m_builder.getPassNode(pass);
+    ASSERT_NE(node, nullptr);
+    EXPECT_TRUE(node->hasValidationError);
+    EXPECT_EQ(node->reads.size(), 0u);
+    EXPECT_EQ(node->writes.size(), 0u);
+}
+
+TEST_F(RDGPassBuilderTest, GetPassFlagsReturnsTheFlagsGivenToAddPass)
+{
+    RDGPassFlags seen = RDGPassFlags::None;
+    RDGPassFlags* const out = &seen;
+    static_cast<void>(m_builder.addPass<PodPassData>(
+        "Flags",
+        RDGPassFlags::Compute | RDGPassFlags::NeverCull,
+        [out](RDGPassBuilder& builder, PodPassData&) -> void
+    {
+        *out = builder.getPassFlags();
+    },
+        kNoopExecute
+    ));
+
+    EXPECT_EQ(seen, RDGPassFlags::Compute | RDGPassFlags::NeverCull);
+}
+
+TEST_F(RDGPassBuilderTest, DeclareShaderParametersEmitsOneEdgePerResourceMember)
+{
+    const CullResources resources = makeCullResources(m_builder);
+    const CullParams params = resources.params;
+
+    const RDGPassHandle pass = m_builder.addPass<ShaderParamPassData>(
+        "Cull",
+        RDGPassFlags::Compute,
+        [params](RDGPassBuilder& builder, ShaderParamPassData&) -> void
+    {
+        EXPECT_TRUE(builder.declareShaderParameters(params));
+    },
+        kNoopShaderParamExecute
+    );
+
+    const RDGPassNode* const node = m_builder.getPassNode(pass);
+    ASSERT_NE(node, nullptr);
+    EXPECT_FALSE(node->hasValidationError);
+    // The read/write set equals the table: two read-only members, two UAVs; constants and samplers make no edge.
+    ASSERT_EQ(node->reads.size(), 2u);
+    ASSERT_EQ(node->writes.size(), 2u);
+    const RDGResourceAccessEdge* const hzb = findEdge(node->reads, RDGResourceKind::Texture, resources.hzb.getIndex());
+    ASSERT_NE(hzb, nullptr);
+    EXPECT_EQ(hzb->access, ResourceAccess::SRVCompute);
+    EXPECT_NE(findEdge(node->reads, RDGResourceKind::Buffer, resources.bounds.getIndex()), nullptr);
+    const RDGResourceAccessEdge* const args =
+        findEdge(node->writes, RDGResourceKind::Buffer, resources.args.getIndex());
+    ASSERT_NE(args, nullptr);
+    EXPECT_EQ(args->access, ResourceAccess::UAVCompute);
+    EXPECT_NE(findEdge(node->writes, RDGResourceKind::Texture, resources.output.getIndex()), nullptr);
+}
+
+TEST_F(RDGPassBuilderTest, DeclareShaderParametersUsesGraphicsAccessOutsideCompute)
+{
+    const CullResources resources = makeCullResources(m_builder);
+    const CullParams params = resources.params;
+
+    const RDGPassHandle pass = m_builder.addPass<ShaderParamPassData>(
+        "RasterReads",
+        RDGPassFlags::Raster,
+        [params](RDGPassBuilder& builder, ShaderParamPassData&) -> void
+    {
+        EXPECT_TRUE(builder.declareShaderParameters(params));
+    },
+        kNoopShaderParamExecute
+    );
+
+    const RDGPassNode* const node = m_builder.getPassNode(pass);
+    ASSERT_NE(node, nullptr);
+    const RDGResourceAccessEdge* const bounds =
+        findEdge(node->reads, RDGResourceKind::Buffer, resources.bounds.getIndex());
+    ASSERT_NE(bounds, nullptr);
+    EXPECT_EQ(bounds->access, ResourceAccess::SRVGraphics);
+    const RDGResourceAccessEdge* const args =
+        findEdge(node->writes, RDGResourceKind::Buffer, resources.args.getIndex());
+    ASSERT_NE(args, nullptr);
+    EXPECT_EQ(args->access, ResourceAccess::UAVGraphics);
+}
+
+TEST_F(RDGPassBuilderTest, DeclareShaderParametersSkipsMembersTheShaderStripped)
+{
+    const CullResources resources = makeCullResources(m_builder);
+    CullParams params = resources.params;
+    // The compiler stripped gHZB and gIndirectArgs: their handles may stay null and they must make no edge.
+    params.gHZB = RDGTextureHandle{};
+    params.gIndirectArgs = RDGUAVHandle{};
+    RDGShaderBindingTable bindings{};
+    ASSERT_TRUE(bindings.addBinding(makeReflectedBinding("gPointClampSampler", 0u)));
+    ASSERT_TRUE(bindings.addBinding(makeReflectedBinding("gInstanceBounds", 1u)));
+    ASSERT_TRUE(bindings.addBinding(makeReflectedBinding("gOutputMip", 2u)));
+    const RDGShaderBindingTable* const table = &bindings;
+
+    const RDGPassHandle pass = m_builder.addPass<ShaderParamPassData>(
+        "Stripped",
+        RDGPassFlags::Compute,
+        [params, table](RDGPassBuilder& builder, ShaderParamPassData&) -> void
+    {
+        EXPECT_TRUE(builder.declareShaderParameters(params, table));
+    },
+        kNoopShaderParamExecute
+    );
+
+    const RDGPassNode* const node = m_builder.getPassNode(pass);
+    ASSERT_NE(node, nullptr);
+    EXPECT_FALSE(node->hasValidationError);
+    ASSERT_EQ(node->reads.size(), 1u);
+    EXPECT_EQ(node->reads[0].resourceIndex, resources.bounds.getIndex());
+    ASSERT_EQ(node->writes.size(), 1u);
+    EXPECT_EQ(node->writes[0].resourceIndex, resources.output.getIndex());
+}
+
+TEST_F(RDGPassBuilderTest, DeclareShaderParametersRejectsANullMemberTheShaderUses)
+{
+    ScopedAssertCapture capture{};
+    const CullResources resources = makeCullResources(m_builder);
+    CullParams params = resources.params;
+    params.gInstanceBounds = RDGSRVHandle{};
+    params.gPointClampSampler = nullptr;
+    params.gHZB = RDGTextureHandle{};
+
+    const RDGPassHandle pass = m_builder.addPass<ShaderParamPassData>(
+        "MissingInputs",
+        RDGPassFlags::Compute,
+        [params](RDGPassBuilder& builder, ShaderParamPassData&) -> void
+    {
+        EXPECT_FALSE(builder.declareShaderParameters(params));
+    },
+        kNoopShaderParamExecute
+    );
+
+    const RDGPassNode* const node = m_builder.getPassNode(pass);
+    ASSERT_NE(node, nullptr);
+    EXPECT_TRUE(node->hasValidationError);
+    // One report per missing member, naming it.
+    EXPECT_EQ(ScopedAssertCapture::s_hitCount, 3u);
+}
+
+TEST_F(RDGPassBuilderTest, DeclareShaderParametersSkipPolicyDropsNullMembersSilently)
+{
+    ScopedAssertCapture capture{};
+    const CullResources resources = makeCullResources(m_builder);
+    CullParams params = resources.params;
+    params.gInstanceBounds = RDGSRVHandle{};
+    params.gPointClampSampler = nullptr;
+
+    const RDGPassHandle pass = m_builder.addPass<ShaderParamPassData>(
+        "NoDispatch",
+        RDGPassFlags::Compute,
+        [params](RDGPassBuilder& builder, ShaderParamPassData&) -> void
+    {
+        EXPECT_TRUE(builder.declareShaderParameters(params, nullptr, RDGNullParameterPolicy::Skip));
+    },
+        kNoopShaderParamExecute
+    );
+
+    const RDGPassNode* const node = m_builder.getPassNode(pass);
+    ASSERT_NE(node, nullptr);
+    EXPECT_FALSE(node->hasValidationError);
+    EXPECT_EQ(ScopedAssertCapture::s_hitCount, 0u);
+    EXPECT_EQ(node->reads.size(), 1u);
+    EXPECT_EQ(node->writes.size(), 2u);
+}
+
+TEST_F(RDGPassBuilderTest, DeclareShaderParametersRejectsAViewOfTheWrongResourceKind)
+{
+    ScopedAssertCapture capture{};
+    const CullResources resources = makeCullResources(m_builder);
+    CullParams params = resources.params;
+    // A texture UAV in a buffer slot is caught at setup instead of binding garbage at execute.
+    params.gIndirectArgs = resources.params.gOutputMip;
+
+    const RDGPassHandle pass = m_builder.addPass<ShaderParamPassData>(
+        "WrongKind",
+        RDGPassFlags::Compute,
+        [params](RDGPassBuilder& builder, ShaderParamPassData&) -> void
+    {
+        EXPECT_FALSE(builder.declareShaderParameters(params));
+    },
+        kNoopShaderParamExecute
+    );
+
+    const RDGPassNode* const node = m_builder.getPassNode(pass);
+    ASSERT_NE(node, nullptr);
+    EXPECT_TRUE(node->hasValidationError);
+    EXPECT_EQ(ScopedAssertCapture::s_hitCount, 1u);
 }
 
 }   // namespace gp::rdg::tests
