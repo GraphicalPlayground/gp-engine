@@ -5,7 +5,9 @@
 #pragma once
 
 #include "CoreMinimal.hpp"
-#include "culling/CullingTypes.hpp"             // IWYU pragma: export
+#include "culling/CullingTypes.hpp"   // IWYU pragma: export
+#include "culling/CullingViewParams.hpp"
+#include "Renderer.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"   // IWYU pragma: keep
 #include <type_traits>
 
@@ -66,6 +68,35 @@ public:
     UInt32 cullFlags[4]{};   ///< `x`: `ClusterCullFlags`, `y`: `hzbMaxMip`, `z`: `maxVisibleClusters`, `w`: `cullPass`
                              ///< (0/1).
 };
+
+/// @brief Lower bound of the LOD pixel-error threshold: finer cuts would traverse to the leaves on every node.
+inline constexpr Float32 kClusterDagMinPixelsPerEdge = 0.05f;
+
+/// @brief LOD projection scale used when the view has no usable field of view or height (pixels per world unit).
+inline constexpr Float32 kClusterDagFallbackProjScale = 500.0f;
+
+/// @brief Packs the `ClusterDagTraverse.hlsl` constants of one traversal (`queueLimits.z` is set per dispatch).
+/// @details `lodParams.x` is the screen projection scale `viewportHeight / (2 * tanHalfFov)` (or
+///          `kClusterDagFallbackProjScale` for a degenerate view); `lodParams.y` clamps `maxPixelsPerEdge` to at least
+///          `kClusterDagMinPixelsPerEdge`.
+/// @note Pure CPU math: no allocation, no GPU state.
+/// @param[in] view Camera, viewport and Hi-Z of the traversal.
+/// @param[in] flags Enabled cluster tests.
+/// @param[in] maxPixelsPerEdge Projected geometric error, in pixels, a selected cluster may show.
+/// @param[in] maxQueueItems Capacity of each node queue.
+/// @param[in] dagInstanceCount Instances seeded into the traversal.
+/// @param[in] maxVisibleClusters Capacity of the visible-cluster list.
+/// @param[in] pass Pass 1 or Pass 2.
+/// @return The constants block.
+[[nodiscard]] GP_RENDERER_API ClusterDagTraverseParams makeClusterDagTraverseParams(
+    const CullingViewParams& view,
+    ClusterCullFlags flags,
+    Float32 maxPixelsPerEdge,
+    UInt32 maxQueueItems,
+    UInt32 dagInstanceCount,
+    UInt32 maxVisibleClusters,
+    CullPass pass
+) noexcept;
 
 static_assert(
     sizeof(ClusterDagTraverseStats) == kClusterDagStatsCounterCount * sizeof(UInt32),

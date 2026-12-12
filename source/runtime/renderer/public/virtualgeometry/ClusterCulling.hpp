@@ -5,8 +5,10 @@
 #pragma once
 
 #include "CoreMinimal.hpp"
+#include "culling/CullingViewParams.hpp"
 #include "dispatch/RDGGroupCount.hpp"
 #include "geometry/VisibleCluster.hpp"   // IWYU pragma: export
+#include "Renderer.hpp"
 #include "templates/Enums.hpp"
 #include <type_traits>
 
@@ -150,6 +152,17 @@ struct ClusterCullParams
     const Float32 avgTriEdgeSq = (2.0f * areaPx) / static_cast<Float32>(triangleCount);
     return avgTriEdgeSq <= (maxTriEdgePx * maxTriEdgePx);
 }
+
+/// @brief Packs the `ClusterCull.hlsl` constants of one pass.
+/// @note Pure CPU math: no allocation, no GPU state.
+/// @param[in] view Camera, viewport and Hi-Z of the pass.
+/// @param[in] flags Enabled cluster tests.
+/// @param[in] maxVisibleClusters Capacity of the visible-cluster list.
+/// @param[in] pass Pass 1 or Pass 2.
+/// @return The constants block.
+[[nodiscard]] GP_RENDERER_API ClusterCullParams makeClusterCullGlobals(
+    const CullingViewParams& view, ClusterCullFlags flags, UInt32 maxVisibleClusters, CullPass pass
+) noexcept;
 
 static_assert(sizeof(OccludedClusterRecord) == 8u, "OccludedClusterRecord must match ClusterCull.hlsl (8 bytes).");
 static_assert(sizeof(ClusterCullStats) == 32u, "ClusterCullStats must match ClusterCull.hlsl (32 bytes).");
