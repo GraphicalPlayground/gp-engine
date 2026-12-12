@@ -8,6 +8,7 @@
 #include "modules/ModuleManager.hpp"
 #include "shaders/ComputeShader.hpp"
 #include "shaders/PixelShader.hpp"   // IWYU pragma: keep
+#include "shaders/RDGShaderBindingTable.hpp"
 #include "shaders/RuntimePSOCache.hpp"
 #include "shaders/RuntimeShaderRegistry.hpp"
 #include "shaders/VertexShader.hpp"
@@ -49,14 +50,14 @@ TEST_F(ShaderPSOCacheTest, ShaderSwapBumpsGenerationAndDefersOldShaderToDeletion
 {
     RuntimeShaderRegistry registry{};
     const ShaderAssetHandle handle =
-        registry.registerShader(rhi::shader::ShaderFrequency::Compute, {}, rhi::shader::ShaderHash{ 1u, 1u });
+        registry.registerShader(rhi::shader::ShaderFrequency::Compute, {}, rhi::shader::ShaderHash{ 1u, 1u }, {});
     ASSERT_TRUE(handle.isValid());
     EXPECT_EQ(registry.getGeneration(handle), 1u);
     EXPECT_NE(registry.getShaderAs<rhi::shader::ComputeShader>(handle), nullptr);
     EXPECT_EQ(registry.getShaderAs<rhi::shader::VertexShader>(handle), nullptr);
 
     rhi::shader::Shader* const oldShader = registry.getShader(handle);
-    ASSERT_TRUE(registry.replaceShader(handle, {}, rhi::shader::ShaderHash{ 2u, 2u }));
+    ASSERT_TRUE(registry.replaceShader(handle, {}, rhi::shader::ShaderHash{ 2u, 2u }, {}));
     EXPECT_EQ(registry.getGeneration(handle), 2u);
     EXPECT_NE(registry.getShader(handle), oldShader);
     // clang-format off
@@ -69,7 +70,39 @@ TEST_F(ShaderPSOCacheTest, ShaderSwapBumpsGenerationAndDefersOldShaderToDeletion
 
     EXPECT_TRUE(registry.unregisterShader(handle));
     EXPECT_EQ(registry.getGeneration(handle), 0u);
-    EXPECT_FALSE(registry.replaceShader(handle, {}, {}));
+    EXPECT_FALSE(registry.replaceShader(handle, {}, {}, {}));
+}
+
+TEST_F(ShaderPSOCacheTest, BindingTableFollowsTheShaderThroughSwapsAndStaleHandles)
+{
+    RuntimeShaderRegistry registry{};
+    RDGShaderBindingTable v1{};
+    ASSERT_TRUE(v1.addBinding(RDGShaderBinding{ hashShaderParameterName("gInput"), 0u, 1u, 1u, {} }));
+    const ShaderAssetHandle handle =
+        registry.registerShader(rhi::shader::ShaderFrequency::Compute, {}, rhi::shader::ShaderHash{ 1u, 1u }, v1);
+    ASSERT_TRUE(handle.isValid());
+
+    const RDGShaderBindingTable* table = registry.getBindingTable(handle);
+    ASSERT_NE(table, nullptr);
+    ASSERT_EQ(table->getBindingCount(), 1u);
+    EXPECT_EQ(table->getBindings()[0].binding, 1u);
+
+    // A hot reload may move or strip bindings: the swap publishes the new table with the new shader.
+    RDGShaderBindingTable v2{};
+    ASSERT_TRUE(v2.addBinding(RDGShaderBinding{ hashShaderParameterName("gInput"), 0u, 3u, 1u, {} }));
+    ASSERT_TRUE(v2.addBinding(RDGShaderBinding{ hashShaderParameterName("gOutput"), 0u, 4u, 1u, {} }));
+    ASSERT_TRUE(registry.replaceShader(handle, {}, rhi::shader::ShaderHash{ 2u, 2u }, v2));
+    table = registry.getBindingTable(handle);
+    ASSERT_NE(table, nullptr);
+    EXPECT_EQ(table->getBindingCount(), 2u);
+    const RDGShaderBinding* const input = table->findByHash(hashShaderParameterName("gInput"));
+    ASSERT_NE(input, nullptr);
+    EXPECT_EQ(input->binding, 3u);
+
+    EXPECT_EQ(registry.getBindingTable(ShaderAssetHandle{}), nullptr);
+    EXPECT_TRUE(registry.unregisterShader(handle));
+    EXPECT_EQ(registry.getBindingTable(handle), nullptr);
+    rhi::resource::ResourceDeletionQueue::flushPendingDeletes(true);
 }
 
 TEST_F(ShaderPSOCacheTest, DependentPipelinesRebuildLazilyOnNextResolve)
@@ -77,9 +110,9 @@ TEST_F(ShaderPSOCacheTest, DependentPipelinesRebuildLazilyOnNextResolve)
     RuntimeShaderRegistry registry{};
     RuntimePSOCache cache(registry);
 
-    const ShaderAssetHandle cs = registry.registerShader(rhi::shader::ShaderFrequency::Compute, {}, {});
-    const ShaderAssetHandle vs = registry.registerShader(rhi::shader::ShaderFrequency::Vertex, {}, {});
-    const ShaderAssetHandle ps = registry.registerShader(rhi::shader::ShaderFrequency::Pixel, {}, {});
+    const ShaderAssetHandle cs = registry.registerShader(rhi::shader::ShaderFrequency::Compute, {}, {}, {});
+    const ShaderAssetHandle vs = registry.registerShader(rhi::shader::ShaderFrequency::Vertex, {}, {}, {});
+    const ShaderAssetHandle ps = registry.registerShader(rhi::shader::ShaderFrequency::Pixel, {}, {}, {});
     ASSERT_TRUE(cs.isValid() && vs.isValid() && ps.isValid());
 
     const PipelineHandle computePipeline = cache.registerComputePipeline(cs);
@@ -98,7 +131,7 @@ TEST_F(ShaderPSOCacheTest, DependentPipelinesRebuildLazilyOnNextResolve)
     EXPECT_EQ(cache.getBuildCount(), 2ULL);
 
     // Swapping the pixel shader marks only the graphics pipeline stale; nothing is built until it is resolved.
-    ASSERT_TRUE(registry.replaceShader(ps, {}, rhi::shader::ShaderHash{ 7u, 7u }));
+    ASSERT_TRUE(registry.replaceShader(ps, {}, rhi::shader::ShaderHash{ 7u, 7u }, {}));
     EXPECT_TRUE(cache.isStale(graphicsPipeline));
     EXPECT_FALSE(cache.isStale(computePipeline));
     EXPECT_EQ(cache.getBuildCount(), 2ULL);
