@@ -8,7 +8,7 @@
 #include "commands/CommandTypes.hpp"
 #include "console/IConsoleManager.hpp"
 #include "console/IConsoleVariable.hpp"
-#include "containers/arrays/Vector.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "core/ClearValueBinding.hpp"
 #include "core/ResourceEnums.hpp"
 #include "device/DynamicRHI.hpp"
@@ -276,9 +276,9 @@ TEST(ClusterRasterTest, VertexPullingAndMeshShaderRenderPixelIdenticallyOnVulkan
     instances[1].meshletRange[0] = 1u;
     instances[1].meshletRange[1] = 1u;
 
-    const VisibleCluster visibleClusters[2] = {
-        VisibleCluster{ 0u, 0u, 1u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) },
-        VisibleCluster{ 1u, 1u, 2u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) }
+    const rendercore::VisibleCluster visibleClusters[2] = {
+        rendercore::VisibleCluster{ 0u, 0u, 1u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) },
+        rendercore::VisibleCluster{ 1u, 1u, 2u, static_cast<gp::UInt32>(rendercore::MeshletFlags::LeafCluster) }
     };
     const rhi::command::DrawIndirectParameters clusterArgs[2] = {
         rhi::command::DrawIndirectParameters{ 6u, 1u, 0u, 0u },
@@ -346,7 +346,7 @@ TEST(ClusterRasterTest, VertexPullingAndMeshShaderRenderPixelIdenticallyOnVulkan
     const rhi::resource::BufferRef visClusterBuf = createTestBuffer(
         "ParityVisCluster",
         sizeof(visibleClusters),
-        sizeof(VisibleCluster),
+        sizeof(rendercore::VisibleCluster),
         visibleClusters,
         kStructUsage,
         rhi::sync::ResourceAccess::SRVGraphicsNonPixel
@@ -394,7 +394,7 @@ TEST(ClusterRasterTest, VertexPullingAndMeshShaderRenderPixelIdenticallyOnVulkan
     const rhi::view::ShaderResourceViewRef mVertSrv = rhi->createShaderResourceView(cmdList, mVertBuf.get(), rawDesc);
     const rhi::view::ShaderResourceViewRef mTriSrv = rhi->createShaderResourceView(cmdList, mTriBuf.get(), rawDesc);
     const rhi::view::ShaderResourceViewRef visClusterSrv =
-        makeStructSrv(visClusterBuf.get(), sizeof(VisibleCluster), 2u);
+        makeStructSrv(visClusterBuf.get(), sizeof(rendercore::VisibleCluster), 2u);
     const rhi::view::ShaderResourceViewRef argsSrv =
         makeStructSrv(argsBuf.get(), sizeof(rhi::command::DrawIndirectParameters), 2u);
 
