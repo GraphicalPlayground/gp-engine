@@ -102,20 +102,14 @@ void addLightGridBuildPass(
 
 }   // namespace
 
-LightGridShaderViews
-    readLightGrid(RDGPassBuilder& passBuilder, const LightGridData& grid, const ResourceAccess access) noexcept
+LightGridShaderViews createLightGridViews(gp::rdg::RDGBuilder& builder, const LightGridData& grid) noexcept
 {
-    static_cast<void>(passBuilder.readBuffer(grid.cells, access));
-    static_cast<void>(passBuilder.readBuffer(grid.indices, access));
-    static_cast<void>(passBuilder.readBuffer(grid.lights, access));
     LightGridShaderViews views{};
-    views.cells = passBuilder.createSRV(
-        grid.cells, makeStructuredBufferSRVDesc(sizeof(gp::UInt32) * 2u, grid.getCellEntryCount())
-    );
+    views.cells =
+        builder.createSRV(grid.cells, makeStructuredBufferSRVDesc(sizeof(gp::UInt32) * 2u, grid.getCellEntryCount()));
     views.indices =
-        passBuilder.createSRV(grid.indices, makeStructuredBufferSRVDesc(sizeof(gp::UInt32), grid.getIndexCapacity()));
-    views.lights =
-        passBuilder.createSRV(grid.lights, makeStructuredBufferSRVDesc(sizeof(GpuLight), grid.lightCapacity));
+        builder.createSRV(grid.indices, makeStructuredBufferSRVDesc(sizeof(gp::UInt32), grid.getIndexCapacity()));
+    views.lights = builder.createSRV(grid.lights, makeStructuredBufferSRVDesc(sizeof(GpuLight), grid.lightCapacity));
     return views;
 }
 

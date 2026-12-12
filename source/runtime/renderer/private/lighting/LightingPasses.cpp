@@ -12,9 +12,11 @@
 #include "commands/CommandList.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
+#include "deferred/ClearingComputePass.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
 #include "deferred/RenderFrameInputs.hpp"
 #include "device/RHIGlobals.hpp"
+#include "dispatch/RDGComputePass.hpp"
 #include "execution/RDGHost.hpp"
 #include "lighting/lightgrid/LightGridPasses.hpp"
 #include "lighting/LightTree.hpp"
@@ -29,7 +31,12 @@
 #include "scene/RayTracingSceneManager.hpp"
 #include "scene/RenderScene.hpp"
 #include "shaders/ComputeShader.hpp"
-#include "shaders/ShaderParameters.hpp"
+#include "shaders/RDGShaderBindingTable.hpp"
+#include "shaders/RDGShaderParameterBinder.hpp"
+#include "shaders/RDGShaderParameterMacros.hpp"
+#include "shaders/RuntimePSOCache.hpp"
+#include "shaders/RuntimeShaderRegistry.hpp"
+#include "shaders/ShaderParameters.hpp"   // IWYU pragma: keep
 #include "visbuffer/VisibilityBuffer.hpp"
 
 namespace gp::renderer::deferred
@@ -74,16 +81,6 @@ struct LightingGlobals
     LightGridParams lightGrid;
 };
 
-/// @brief Pass data of the procedural SkyIBL compute pass.
-struct SkyIBLPassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    RDGUAVHandle skyIBL{};
-};
-
 /// @brief `$Globals` of `VisBufferTileClassify.hlsl`.
 struct VisTileClassifyGlobals
 {
@@ -116,167 +113,216 @@ struct LivePathTraceGlobals
     gp::UInt32 viewportAndFrame[4];
     gp::UInt32 pathParams[4];
     gp::UInt32 lightParams[4];
+    gp::Float32 rayParams[4];
     PathTracerGeometryBda geometryPool;
 };
 
-/// @brief Pass data of the live `VK_KHR_ray_query` hybrid path tracing + ReSTIR + denoiser pass.
-struct LivePathTracePassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    math::Matrix4x4F invViewProj{};
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
-    RDGTextureHandle sceneDepth{};
-    RDGTextureHandle gbufferA{};
-    RDGTextureHandle gbufferB{};
-    RDGTextureHandle gbufferC{};
-    RDGTextureHandle velocity{};
-    RDGTextureHandle skyIBL{};
-    RDGTextureHandle prevHistory{};
-    RDGSRVHandle instanceData{};
-    RDGSRVHandle worldFromLocal{};
-    RDGSRVHandle materialTable{};
-    RDGSRVHandle analyticLights{};
-    RDGSRVHandle aliasTable{};
-    RDGUAVHandle outSceneColorHDR{};
-    RDGUAVHandle outHistory{};
-    PathTracerGeometryBda geometryPool{};
-    gp::UInt32 width{ 1u };
-    gp::UInt32 height{ 1u };
-    gp::UInt32 accumFrameCount{ 0u };
-    gp::UInt32 maxBounces{ 3u };
-    gp::UInt32 spp{ 1u };
-    gp::UInt32 tlasIndex{ 0xFFFFFFFFu };
-    gp::UInt32 flags{ 0u };
-    gp::UInt32 emitterCount{ 0u };
-    gp::UInt32 analyticLightCount{ 0u };
-    gp::UInt32 instanceCount{ 0u };
-    gp::UInt32 materialCount{ 0u };
-};
+static_assert(DeferredRenderer::kShadowCascadeCount == 4u, "The lighting shaders declare four cascade textures.");
 
-/// @brief Pass data of the Visibility Buffer tile indirect-args clear pass.
-struct VisTileClearPassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    RDGUAVHandle tileIndirectArgs{};
-};
+/// @brief Shader parameters of `SkyIBL.hlsl`.
+GP_BEGIN_SHADER_PARAMS(SkyIBLParams)
+GP_CONSTANTS(SkyIBLGlobals, globals)
+GP_UAV_TEXTURE(gSkyIBL)
+GP_END_SHADER_PARAMS()
 
-/// @brief Pass data of the Visibility Buffer 8x8 tile material classification pass.
-struct VisTileClassifyPassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    RDGTextureHandle visibilityBuffer{};
-    RDGSRVHandle visibleClusters{};
-    RDGSRVHandle materialTable{};
-    RDGUAVHandle tileIndirectArgs{};
-    RDGUAVHandle tileWorklists{};
-    gp::UInt32 width{ 0u };
-    gp::UInt32 height{ 0u };
-    gp::UInt32 maxTilesPerBin{ 0u };
-};
+/// @brief Shader parameters of `SSAO.hlsl`.
+GP_BEGIN_SHADER_PARAMS(SSAOParams)
+GP_CONSTANTS(SSAOGlobals, globals)
+GP_TEXTURE(gSceneDepth)
+GP_UAV_TEXTURE(gSSAOOut)
+GP_END_SHADER_PARAMS()
 
-/// @brief Pass data of the Visibility Buffer tile/material-binned indirect compute shading pass.
+/// @brief Shader parameters of `SSAOBlur.hlsl`.
+GP_BEGIN_SHADER_PARAMS(SSAOBlurParams)
+GP_CONSTANTS(SSAOBlurGlobals, globals)
+GP_TEXTURE(gSSAORaw)
+GP_TEXTURE(gSceneDepth)
+GP_UAV_TEXTURE(gSSAOBlurred)
+GP_END_SHADER_PARAMS()
+
+/// @brief Shader parameters of `VisBufferTileClassify.hlsl` `clearCS`.
+GP_BEGIN_SHADER_PARAMS(VisTileClearParams)
+GP_UAV_BUFFER(gTileIndirectArgs)
+GP_END_SHADER_PARAMS()
+
+/// @brief Shader parameters of `VisBufferTileClassify.hlsl` `mainCS`.
+GP_BEGIN_SHADER_PARAMS(VisTileClassifyParams)
+GP_CONSTANTS(VisTileClassifyGlobals, globals)
+GP_TEXTURE(gVisibilityBuffer)
+GP_SRV_BUFFER(gVisibleClusters)
+GP_SRV_BUFFER(gMaterialTable)
+GP_UAV_BUFFER(gTileIndirectArgs)
+GP_UAV_BUFFER(gTileWorklists)
+GP_END_SHADER_PARAMS()
+
+/// @brief Shader parameters of `VisBufferShade.hlsl`.
+GP_BEGIN_SHADER_PARAMS(VisShadeParams)
+GP_CONSTANTS(VisShadeGlobals, globals)
+GP_TEXTURE(gVisibilityBuffer)
+GP_SRV_BUFFER(gVisibleClusters)
+GP_SRV_BUFFER(gWorldFromLocal)
+GP_SRV_BUFFER(gPrevWorldFromLocal)
+GP_SRV_BUFFER(gInstanceData)
+GP_SRV_BUFFER(gMaterialTable)
+GP_SRV_BUFFER(gTileWorklists)
+GP_SRV_BUFFER(gLightGridCells)
+GP_TEXTURE(gShadowCascade0)
+GP_TEXTURE(gShadowCascade1)
+GP_TEXTURE(gShadowCascade2)
+GP_TEXTURE(gShadowCascade3)
+GP_TEXTURE(gSSAO)
+GP_TEXTURE(gSkyIBL)
+GP_SAMPLER(gMaterialSampler)
+GP_SAMPLER(gLinearClampSampler)
+GP_UAV_TEXTURE(gSceneColor)
+GP_UAV_TEXTURE(gAovBaseColor)
+GP_UAV_TEXTURE(gAovWorldNormal)
+GP_UAV_TEXTURE(gAovRoughnessMetallic)
+GP_UAV_TEXTURE(gAovLinearDepth)
+GP_UAV_TEXTURE(gAovMotionVectors)
+GP_UAV_TEXTURE(gAovEmissive)
+GP_SRV_BUFFER(gGeometryPagePool)
+GP_SRV_BUFFER(gClusterPageFixups)
+GP_SRV_BUFFER(gPageResidencyTable)
+GP_SRV_BUFFER(gLightGridIndices)
+GP_SRV_BUFFER(gLights)
+GP_END_SHADER_PARAMS()
+
+/// @brief Shader parameters of `DeferredLighting.hlsl`.
+GP_BEGIN_SHADER_PARAMS(DeferredLightingParams)
+GP_CONSTANTS(LightingGlobals, globals)
+GP_TEXTURE(gGBufferA)
+GP_TEXTURE(gGBufferB)
+GP_TEXTURE(gGBufferC)
+GP_TEXTURE(gGBufferD)
+GP_TEXTURE(gSceneDepth)
+GP_SRV_BUFFER(gLightGridCells)
+GP_TEXTURE(gShadowCascade0)
+GP_TEXTURE(gShadowCascade1)
+GP_TEXTURE(gShadowCascade2)
+GP_TEXTURE(gShadowCascade3)
+GP_TEXTURE(gSSAO)
+GP_TEXTURE(gSkyIBL)
+GP_SAMPLER(gLinearClampSampler)
+GP_UAV_TEXTURE(gSceneColor)
+GP_SRV_BUFFER(gLightGridIndices)
+GP_SRV_BUFFER(gLights)
+GP_END_SHADER_PARAMS()
+
+/// @brief Shader parameters of `DeferredPathTrace.hlsl`.
+GP_BEGIN_SHADER_PARAMS(LivePathTraceParams)
+GP_CONSTANTS(LivePathTraceGlobals, globals)
+GP_TEXTURE(gSceneDepth)
+GP_TEXTURE(gGBufferA)
+GP_TEXTURE(gGBufferB)
+GP_TEXTURE(gGBufferC)
+GP_TEXTURE(gVelocity)
+GP_TEXTURE(gSkyIBL)
+GP_SAMPLER(gLinearClampSampler)
+GP_TEXTURE(gPrevHistory)
+GP_SRV_BUFFER(gInstanceData)
+GP_SRV_BUFFER(gWorldFromLocal)
+GP_SRV_BUFFER(gMaterialTable)
+GP_SRV_BUFFER(gAnalyticLights)
+GP_SRV_BUFFER(gAliasTable)
+GP_UAV_TEXTURE(gOutSceneColorHDR)
+GP_UAV_TEXTURE(gOutHistory)
+GP_TEXTURE(gPrimaryEmissive)
+GP_END_SHADER_PARAMS()
+
+/// @brief Arena payload of the Visibility Buffer shading pass.
 struct VisShadePassData
 {
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    math::Matrix4x4F viewProjection{};
-    math::Matrix4x4F inverseViewProjection{};
-    math::Matrix4x4F currUnjitteredViewProj{};
-    math::Matrix4x4F prevUnjitteredViewProj{};
-    math::Matrix4x4F cascadeViewProj[DeferredRenderer::kShadowCascadeCount]{};
-    gp::Float32 cascadeSplits[4]{};
-    gp::Float32 shadowTexelSize{ 0.0f };
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    gp::rhi::pipeline::SamplerState* materialSampler{ nullptr };
-    gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
-    RDGTextureHandle visibilityBuffer{};
-    RDGSRVHandle visibleClusters{};
-    RDGSRVHandle worldFromLocal{};
-    RDGSRVHandle prevWorldFromLocal{};
-    RDGSRVHandle instanceData{};
-    RDGSRVHandle materialTable{};
-    RDGSRVHandle tileWorklists{};
+    /// @brief Parameters shared by every bin; each dispatch patches `globals.shadeParams[0]`.
+    VisShadeParams params{};
+
+    /// @brief Shader and pipeline to dispatch.
+    gp::rdg::RDGComputeShader shader{};
+
+    /// @brief Per-bin indirect dispatch arguments written by the tile classification.
     RDGBufferHandle tileIndirectArgs{};
-    LightGridShaderViews lightGrid{};
-    LightGridParams lightGridParams{};
-    RDGTextureHandle shadowCascades[DeferredRenderer::kShadowCascadeCount]{};
-    RDGTextureHandle ssao{};
-    RDGTextureHandle skyIBL{};
-    RDGUAVHandle output{};
-    RDGUAVHandle aovBaseColor{};
-    RDGUAVHandle aovWorldNormal{};
-    RDGUAVHandle aovRoughnessMetallic{};
-    RDGUAVHandle aovLinearDepth{};
-    RDGUAVHandle aovMotionVectors{};
-    RDGSRVHandle pagePoolBuffer{};
-    RDGSRVHandle clusterPageFixups{};
-    RDGSRVHandle pageResidencyTable{};
-    gp::UInt32 width{ 0u };
-    gp::UInt32 height{ 0u };
-    gp::UInt32 maxTilesPerBin{ 0u };
+
+    /// @brief False when a view or a scene input is missing: the pass clears the scene color instead.
+    bool canShade{ false };
 };
 
-/// @brief Pass data of the SSAO pass.
-struct SSAOPassData
+/// @brief Adds the tile/material-binned Visibility Buffer shading: one indirect dispatch per shading-model bin.
+/// @details `gp::rdg::addComputePass()` dispatches a fixed grid once; this pass dispatches every bin from its own
+///          indirect arguments, rebinding only the bin index. When it cannot shade it clears the scene color, which
+///          every later pass reads.
+/// @param[in,out] builder Graph the pass is added to.
+/// @param[in] params Shader parameters.
+/// @param[in] shader Compute shader reference.
+/// @param[in] tileIndirectArgs Indirect arguments of the bins.
+/// @param[in] canShade True when the view and every scene input exist.
+/// @param[in] hasPageStreaming True when the three page-streaming views are bound.
+void addVisBufferShadePass(
+    gp::rdg::RDGBuilder& builder,
+    const VisShadeParams& params,
+    const gp::rdg::RDGComputeShader& shader,
+    const RDGBufferHandle tileIndirectArgs,
+    const bool canShade,
+    const bool hasPageStreaming
+) noexcept
 {
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    RDGTextureHandle sceneDepth{};
-    RDGUAVHandle output{};
-    SSAOGlobals globals{};
-    gp::UInt32 width{ 0u };
-    gp::UInt32 height{ 0u };
-};
+    const gp::rdg::RDGShaderBindingTable* const bindings = gp::rdg::detail::findComputeBindings(shader);
+    // Unshaded frames only clear, and frames without page streaming leave its three views unbound, as they always were.
+    const gp::rdg::RDGNullParameterPolicy nullPolicy = (canShade && hasPageStreaming)
+                                                           ? gp::rdg::RDGNullParameterPolicy::Reject
+                                                           : gp::rdg::RDGNullParameterPolicy::Skip;
+    static_cast<void>(builder.addPass<VisShadePassData>(
+        "VisBufferShade",
+        RDGPassFlags::Compute,
+        [&params, &shader, tileIndirectArgs, canShade, bindings, nullPolicy](
+            RDGPassBuilder& passBuilder, VisShadePassData& passData
+        ) -> void
+    {
+        passData.params = params;
+        passData.shader = shader;
+        passData.tileIndirectArgs = tileIndirectArgs;
+        passData.canShade = canShade;
+        static_cast<void>(passBuilder.useIndirectArgsBuffer(tileIndirectArgs));
+        static_cast<void>(passBuilder.declareShaderParameters(params, bindings, nullPolicy));
+    },
+        [](const RDGPassExecutionContext& ctx, const VisShadePassData& passData) -> void
+    {
+        const gp::rdg::RDGComputeShader& shader = passData.shader;
+        gp::rhi::pipeline::ComputePipelineState* const pipeline =
+            passData.canShade ? shader.pipelines->resolveComputePipeline(shader.pipeline) : nullptr;
+        gp::rhi::shader::ComputeShader* const computeShader =
+            (pipeline != nullptr) ? shader.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(shader.shader)
+                                  : nullptr;
+        const gp::rdg::RDGShaderBindingTable* const bindings =
+            (computeShader != nullptr) ? shader.shaders->getBindingTable(shader.shader) : nullptr;
+        if (bindings == nullptr)
+        {
+            ctx.cmdList.clearUAVFloat(
+                ctx.resources.getUAV(passData.params.gSceneColor),
+                gp::math::Vector4<gp::Float32>(0.0f, 0.0f, 0.0f, 1.0f)
+            );
+            return;
+        }
+        gp::rhi::resource::Buffer* const indirectArgs = ctx.resources.getBuffer(passData.tileIndirectArgs);
+        if (indirectArgs == nullptr)
+        {
+            return;
+        }
 
-/// @brief Pass data of the SSAO bilateral blur pass.
-struct SSAOBlurPassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    RDGTextureHandle ssaoRaw{};
-    RDGTextureHandle sceneDepth{};
-    RDGUAVHandle output{};
-    gp::UInt32 width{ 0u };
-    gp::UInt32 height{ 0u };
-};
-
-/// @brief Pass data of the lighting pass.
-struct LightingPassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    math::Matrix4x4F inverseViewProjection{};
-    math::Matrix4x4F cascadeViewProj[DeferredRenderer::kShadowCascadeCount]{};
-    gp::Float32 cascadeSplits[4]{};
-    gp::Float32 shadowTexelSize{ 0.0f };
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
-    RDGTextureHandle gbuffers[4]{};
-    RDGTextureHandle sceneDepth{};
-    LightGridShaderViews lightGrid{};
-    LightGridParams lightGridParams{};
-    RDGTextureHandle shadowCascades[DeferredRenderer::kShadowCascadeCount]{};
-    RDGTextureHandle ssao{};
-    RDGTextureHandle skyIBL{};
-    RDGUAVHandle output{};
-    gp::UInt32 width{ 0u };
-    gp::UInt32 height{ 0u };
-};
+        ctx.cmdList.setComputePipelineState(pipeline);
+        VisShadeParams binParams = passData.params;
+        for (gp::UInt32 bin = 0u; bin < kVisShadingModelCount; ++bin)
+        {
+            binParams.globals.shadeParams[0] = bin;
+            gp::rhi::shader::BatchedShaderParameters& batched = ctx.cmdList.getScratchShaderParameters();
+            static_cast<void>(gp::rdg::bindShaderParameters(ctx.resources, *bindings, binParams, batched));
+            ctx.cmdList.setBatchedShaderParameters(computeShader, batched);
+            ctx.cmdList.dispatchIndirectComputeShader(
+                indirectArgs, bin * 3u * static_cast<gp::UInt32>(sizeof(gp::UInt32))
+            );
+        }
+    }
+    ));
+}
 
 }   // namespace
 
@@ -355,159 +401,79 @@ void DeferredRenderer::addLightingPasses(
         makeTargetDesc("SceneColorHDR", width, height, gp::rhi::PixelFormat::R16G16B16A16_Float, kStorage)
     );
 
+    // Every pass below dispatches nothing without a view, but still declares its edges for the passes that read it.
+    const bool hasView = shadedView != nullptr;
+    const gp::rdg::RDGGroupCount screenGroups{ hasView ? getGroupCount(width, 8u) : 0u, getGroupCount(height, 8u), 1u };
+
     // Wave 0: SkyIBL (Async).
-    static_cast<void>(builder.addPass<SkyIBLPassData>(
-        "SkyIBL",
-        RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
-        [&renderer, &passResources, shadedView, skyIBL, &settings](
-            RDGPassBuilder& passBuilder, SkyIBLPassData& passData
-        ) -> void
+    SkyIBLParams skyParams{};
+    if (hasView)
     {
-        static_cast<void>(passBuilder.writeTexture(skyIBL, ResourceAccess::UAVCompute));
-        passData.resources = passResources;
-        passData.view = shadedView;
-        passData.pipeline = renderer.m_skyIBLPipeline;
-        passData.computeShader = settings.shaders.skyIBLCS;
-        passData.skyIBL = passBuilder.createUAV(skyIBL, makeTexture2DUAVDesc());
-    },
-        [](const RDGPassExecutionContext& ctx, const SkyIBLPassData& passData) -> void
-    {
-        if (passData.view == nullptr)
-        {
-            return;
-        }
-        gp::rhi::pipeline::ComputePipelineState* const pipeline =
-            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-        gp::rhi::shader::ComputeShader* const shader =
-            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-        if (pipeline == nullptr || shader == nullptr)
-        {
-            return;
-        }
-
-        SkyIBLGlobals globals{};
-        gp::memory::copyMemory(globals.sunDirection, passData.view->sunDirection, sizeof(passData.view->sunDirection));
-        globals.sunDirection[3] = passData.view->sunIntensity;
-        globals.skyParams[0] = passData.view->ambientIntensity;
-        globals.skyParams[1] = static_cast<gp::Float32>(kIBLQuadrantSize);
-
-        ctx.cmdList.setComputePipelineState(pipeline);
-        gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-        params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
-        params.setUAVParameter(1u, ctx.resources.getUAV(passData.skyIBL));
-        ctx.cmdList.setBatchedShaderParameters(shader, params);
-        const gp::UInt32 groups = getGroupCount(kIBLQuadrantSize * 2u, 8u);
-        ctx.cmdList.dispatchComputeShader(groups, groups, 1u);
+        gp::memory::copyMemory(
+            skyParams.globals.sunDirection, shadedView->sunDirection, sizeof(shadedView->sunDirection)
+        );
+        skyParams.globals.sunDirection[3] = shadedView->sunIntensity;
+        skyParams.globals.skyParams[0] = shadedView->ambientIntensity;
+        skyParams.globals.skyParams[1] = static_cast<gp::Float32>(kIBLQuadrantSize);
     }
+    skyParams.gSkyIBL = builder.createUAV(skyIBL, makeTexture2DUAVDesc());
+    const gp::UInt32 skyGroups = hasView ? getGroupCount(iblAtlasSize, 8u) : 0u;
+    static_cast<void>(gp::rdg::addComputePass(
+        builder,
+        "SkyIBL",
+        skyParams,
+        gp::rdg::RDGComputeShader{
+          passResources.shaders, passResources.pipelines, settings.shaders.skyIBLCS, renderer.m_skyIBLPipeline },
+        gp::rdg::RDGGroupCount{ skyGroups, skyGroups, 1u },
+        RDGPassFlags::AsyncCompute
     ));
 
     // 4. Wave 2-3: SSAO -> SSAOBlur (Async Compute, depth-only normal reconstruction)
-    static_cast<void>(builder.addPass<SSAOPassData>(
+    SSAOParams ssaoParams{};
+    rendercore::toGpuColumnMajor(jitteredVP, ssaoParams.globals.viewProjection);
+    rendercore::toGpuColumnMajor(invJitteredVP, ssaoParams.globals.inverseViewProjection);
+    ssaoParams.globals.params[0] = static_cast<gp::Float32>(width);
+    ssaoParams.globals.params[1] = static_cast<gp::Float32>(height);
+    ssaoParams.globals.params[2] = settings.ssaoRadius;
+    ssaoParams.globals.params[3] = settings.enableSSAO ? settings.ssaoIntensity : 0.0f;
+    ssaoParams.gSceneDepth = sceneDepth;
+    ssaoParams.gSSAOOut = builder.createUAV(ssaoRaw, makeTexture2DUAVDesc());
+    static_cast<void>(gp::rdg::addComputePass(
+        builder,
         "SSAO",
-        RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
-        [&renderer,
-         &passResources,
-         shadedView,
-         &jitteredVP,
-         &invJitteredVP,
-         sceneDepth,
-         ssaoRaw,
-         width,
-         height,
-         &settings](RDGPassBuilder& passBuilder, SSAOPassData& passData) -> void
-    {
-        static_cast<void>(passBuilder.readTexture(sceneDepth, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.writeTexture(ssaoRaw, ResourceAccess::UAVCompute));
-        passData.resources = passResources;
-        passData.view = shadedView;
-        passData.pipeline = renderer.m_ssaoPipeline;
-        passData.computeShader = settings.shaders.ssaoCS;
-        passData.sceneDepth = sceneDepth;
-        passData.output = passBuilder.createUAV(ssaoRaw, makeTexture2DUAVDesc());
-        rendercore::toGpuColumnMajor(jitteredVP, passData.globals.viewProjection);
-        rendercore::toGpuColumnMajor(invJitteredVP, passData.globals.inverseViewProjection);
-        passData.globals.params[0] = static_cast<gp::Float32>(width);
-        passData.globals.params[1] = static_cast<gp::Float32>(height);
-        passData.globals.params[2] = settings.ssaoRadius;
-        passData.globals.params[3] = settings.enableSSAO ? settings.ssaoIntensity : 0.0f;
-        passData.width = width;
-        passData.height = height;
-    },
-        [](const RDGPassExecutionContext& ctx, const SSAOPassData& passData) -> void
-    {
-        if (passData.view == nullptr)
-        {
-            return;
-        }
-        gp::rhi::pipeline::ComputePipelineState* const pipeline =
-            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-        gp::rhi::shader::ComputeShader* const shader =
-            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-        if (pipeline == nullptr || shader == nullptr)
-        {
-            return;
-        }
-
-        ctx.cmdList.setComputePipelineState(pipeline);
-        gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-        params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.globals)), &passData.globals);
-        params.setShaderTexture(1u, ctx.resources.getTexture(passData.sceneDepth));
-        params.setUAVParameter(2u, ctx.resources.getUAV(passData.output));
-        ctx.cmdList.setBatchedShaderParameters(shader, params);
-        ctx.cmdList.dispatchComputeShader(getGroupCount(passData.width, 8u), getGroupCount(passData.height, 8u), 1u);
-    }
+        ssaoParams,
+        gp::rdg::RDGComputeShader{
+          passResources.shaders, passResources.pipelines, settings.shaders.ssaoCS, renderer.m_ssaoPipeline },
+        screenGroups,
+        RDGPassFlags::AsyncCompute
     ));
 
-    static_cast<void>(builder.addPass<SSAOBlurPassData>(
+    SSAOBlurParams blurParams{};
+    blurParams.globals.params[0] = static_cast<gp::Float32>(width);
+    blurParams.globals.params[1] = static_cast<gp::Float32>(height);
+    blurParams.globals.params[2] = 250.0f;
+    blurParams.gSSAORaw = ssaoRaw;
+    blurParams.gSceneDepth = sceneDepth;
+    blurParams.gSSAOBlurred = builder.createUAV(ssaoBlurred, makeTexture2DUAVDesc());
+    static_cast<void>(gp::rdg::addComputePass(
+        builder,
         "SSAOBlur",
-        RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
-        [&renderer, &passResources, shadedView, ssaoRaw, sceneDepth, ssaoBlurred, width, height, &settings](
-            RDGPassBuilder& passBuilder, SSAOBlurPassData& passData
-        ) -> void
-    {
-        static_cast<void>(passBuilder.readTexture(ssaoRaw, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.readTexture(sceneDepth, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.writeTexture(ssaoBlurred, ResourceAccess::UAVCompute));
-        passData.resources = passResources;
-        passData.view = shadedView;
-        passData.pipeline = renderer.m_ssaoBlurPipeline;
-        passData.computeShader = settings.shaders.ssaoBlurCS;
-        passData.ssaoRaw = ssaoRaw;
-        passData.sceneDepth = sceneDepth;
-        passData.output = passBuilder.createUAV(ssaoBlurred, makeTexture2DUAVDesc());
-        passData.width = width;
-        passData.height = height;
-    },
-        [](const RDGPassExecutionContext& ctx, const SSAOBlurPassData& passData) -> void
-    {
-        if (passData.view == nullptr)
-        {
-            return;
-        }
-        gp::rhi::pipeline::ComputePipelineState* const pipeline =
-            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-        gp::rhi::shader::ComputeShader* const shader =
-            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-        if (pipeline == nullptr || shader == nullptr)
-        {
-            return;
-        }
-
-        SSAOBlurGlobals globals{};
-        globals.params[0] = static_cast<gp::Float32>(passData.width);
-        globals.params[1] = static_cast<gp::Float32>(passData.height);
-        globals.params[2] = 250.0f;
-
-        ctx.cmdList.setComputePipelineState(pipeline);
-        gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-        params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
-        params.setShaderTexture(1u, ctx.resources.getTexture(passData.ssaoRaw));
-        params.setShaderTexture(2u, ctx.resources.getTexture(passData.sceneDepth));
-        params.setUAVParameter(3u, ctx.resources.getUAV(passData.output));
-        ctx.cmdList.setBatchedShaderParameters(shader, params);
-        ctx.cmdList.dispatchComputeShader(getGroupCount(passData.width, 8u), getGroupCount(passData.height, 8u), 1u);
-    }
+        blurParams,
+        gp::rdg::RDGComputeShader{
+          passResources.shaders, passResources.pipelines, settings.shaders.ssaoBlurCS, renderer.m_ssaoBlurPipeline },
+        screenGroups,
+        RDGPassFlags::AsyncCompute
     ));
+
+    // Emission of the first visible surface, for the path tracer: GBufferD, or an AOV the Visibility Buffer shading
+    // writes (its lit color already holds the emission, so nothing else could recover it).
+    const RDGTextureHandle primaryEmissive =
+        useVisBufferShading
+            ? builder.createTexture(
+                  "VisAovEmissive",
+                  makeTargetDesc("VisAovEmissive", width, height, gp::rhi::PixelFormat::R16G16B16A16_Float, kStorage)
+              )
+            : gbufferD;
 
     // 5. Wave 4: Visibility Buffer Tile-Binned Indirect Compute Shading (RND-903) or Legacy DeferredLighting.
     if (useVisBufferShading)
@@ -536,490 +502,223 @@ void DeferredRenderer::addLightingPasses(
             )
         );
 
-        static_cast<void>(builder.addPass<VisTileClearPassData>(
+        const RDGUAVHandle tileIndirectArgsUAV = builder.createUAV(
+            tileIndirectArgs,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kVisTileIndirectArgsUintCount)
+        );
+        const RDGSRVHandle visibleClusters = builder.createSRV(
+            culling.visibleClusters,
+            makeStructuredBufferSRVDesc(
+                static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+            )
+        );
+        const RDGSRVHandle materialTable =
+            culling.materialTable.isValid()
+                ? builder.createSRV(
+                      culling.materialTable,
+                      makeStructuredBufferSRVDesc(
+                          static_cast<gp::UInt32>(sizeof(GpuMaterial)), culling.materialTableCapacity
+                      )
+                  )
+                : RDGSRVHandle{};
+
+        VisTileClearParams clearParams{};
+        clearParams.gTileIndirectArgs = tileIndirectArgsUAV;
+        static_cast<void>(gp::rdg::addComputePass(
+            builder,
             "VisBufferTileClear",
-            RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
-            [&renderer, &passResources, shadedView, tileIndirectArgs, &settings](
-                RDGPassBuilder& passBuilder, VisTileClearPassData& passData
-            ) -> void
-        {
-            static_cast<void>(passBuilder.writeBuffer(tileIndirectArgs, ResourceAccess::UAVCompute));
-            passData.resources = passResources;
-            passData.view = shadedView;
-            passData.pipeline = renderer.m_visTileClearPipeline;
-            passData.computeShader = settings.shaders.visTileClearCS;
-            passData.tileIndirectArgs = passBuilder.createUAV(
-                tileIndirectArgs,
-                makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kVisTileIndirectArgsUintCount)
-            );
-        },
-            [](const RDGPassExecutionContext& ctx, const VisTileClearPassData& passData) -> void
-        {
-            if (passData.view == nullptr)
-            {
-                return;
-            }
-            gp::rhi::pipeline::ComputePipelineState* const pipeline =
-                passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-            gp::rhi::shader::ComputeShader* const shader =
-                passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-            if (pipeline == nullptr || shader == nullptr)
-            {
-                return;
-            }
-            ctx.cmdList.setComputePipelineState(pipeline);
-            gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-            params.setUAVParameter(0u, ctx.resources.getUAV(passData.tileIndirectArgs));
-            ctx.cmdList.setBatchedShaderParameters(shader, params);
-            ctx.cmdList.dispatchComputeShader(1u, 1u, 1u);
-        }
+            clearParams,
+            gp::rdg::RDGComputeShader{ passResources.shaders,
+                                       passResources.pipelines,
+                                       settings.shaders.visTileClearCS,
+                                       renderer.m_visTileClearPipeline },
+            gp::rdg::RDGGroupCount{ hasView ? 1u : 0u, 1u, 1u },
+            RDGPassFlags::AsyncCompute
         ));
 
-        static_cast<void>(builder.addPass<VisTileClassifyPassData>(
+        VisTileClassifyParams classifyParams{};
+        classifyParams.globals.params[0] = width;
+        classifyParams.globals.params[1] = height;
+        classifyParams.globals.params[2] = maxTilesPerBin;
+        classifyParams.gVisibilityBuffer = visibilityBuffer;
+        classifyParams.gVisibleClusters = visibleClusters;
+        classifyParams.gMaterialTable = materialTable;
+        classifyParams.gTileIndirectArgs = tileIndirectArgsUAV;
+        classifyParams.gTileWorklists = builder.createUAV(
+            tileWorklists,
+            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), totalWorklistEntries)
+        );
+        const bool canClassify = hasView && materialTable.isValid();
+        static_cast<void>(gp::rdg::addComputePass(
+            builder,
             "VisBufferTileClassify",
-            RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
-            [&renderer,
-             &passResources,
-             shadedView,
-             visibilityBuffer,
-             &culling,
-             tileIndirectArgs,
-             tileWorklists,
-             width,
-             height,
-             maxTilesPerBin,
-             totalWorklistEntries,
-             &settings](RDGPassBuilder& passBuilder, VisTileClassifyPassData& passData) -> void
-        {
-            static_cast<void>(passBuilder.readTexture(visibilityBuffer, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.readBuffer(culling.visibleClusters, ResourceAccess::SRVCompute));
-            if (culling.materialTable.isValid())
-            {
-                static_cast<void>(passBuilder.readBuffer(culling.materialTable, ResourceAccess::SRVCompute));
-                passData.materialTable = passBuilder.createSRV(
-                    culling.materialTable,
-                    makeStructuredBufferSRVDesc(
-                        static_cast<gp::UInt32>(sizeof(GpuMaterial)), culling.materialTableCapacity
-                    )
-                );
-            }
-            static_cast<void>(passBuilder.writeBuffer(tileIndirectArgs, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeBuffer(tileWorklists, ResourceAccess::UAVCompute));
-
-            passData.resources = passResources;
-            passData.view = shadedView;
-            passData.pipeline = renderer.m_visTileClassifyPipeline;
-            passData.computeShader = settings.shaders.visTileClassifyCS;
-            passData.visibilityBuffer = visibilityBuffer;
-            passData.visibleClusters = passBuilder.createSRV(
-                culling.visibleClusters,
-                makeStructuredBufferSRVDesc(
-                    static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
-                )
-            );
-            passData.tileIndirectArgs = passBuilder.createUAV(
-                tileIndirectArgs,
-                makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kVisTileIndirectArgsUintCount)
-            );
-            passData.tileWorklists = passBuilder.createUAV(
-                tileWorklists,
-                makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), totalWorklistEntries)
-            );
-            passData.width = width;
-            passData.height = height;
-            passData.maxTilesPerBin = maxTilesPerBin;
-        },
-            [](const RDGPassExecutionContext& ctx, const VisTileClassifyPassData& passData) -> void
-        {
-            if (passData.view == nullptr || !passData.materialTable.isValid())
-            {
-                return;
-            }
-            gp::rhi::pipeline::ComputePipelineState* const pipeline =
-                passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-            gp::rhi::shader::ComputeShader* const shader =
-                passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-            if (pipeline == nullptr || shader == nullptr)
-            {
-                return;
-            }
-
-            VisTileClassifyGlobals globals{};
-            globals.params[0] = passData.width;
-            globals.params[1] = passData.height;
-            globals.params[2] = passData.maxTilesPerBin;
-            globals.params[3] = 0u;
-
-            ctx.cmdList.setComputePipelineState(pipeline);
-            gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-            params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
-            params.setShaderTexture(1u, ctx.resources.getTexture(passData.visibilityBuffer));
-            params.setShaderResourceViewParameter(2u, ctx.resources.getSRV(passData.visibleClusters));
-            params.setShaderResourceViewParameter(3u, ctx.resources.getSRV(passData.materialTable));
-            params.setUAVParameter(4u, ctx.resources.getUAV(passData.tileIndirectArgs));
-            params.setUAVParameter(5u, ctx.resources.getUAV(passData.tileWorklists));
-            ctx.cmdList.setBatchedShaderParameters(shader, params);
-            ctx.cmdList.dispatchComputeShader(
-                getGroupCount(passData.width, kVisShadeTileSize), getGroupCount(passData.height, kVisShadeTileSize), 1u
-            );
-        }
+            classifyParams,
+            gp::rdg::RDGComputeShader{ passResources.shaders,
+                                       passResources.pipelines,
+                                       settings.shaders.visTileClassifyCS,
+                                       renderer.m_visTileClassifyPipeline },
+            gp::rdg::RDGGroupCount{ canClassify ? visTilesX : 0u, visTilesY, 1u },
+            RDGPassFlags::AsyncCompute
         ));
 
-        static_cast<void>(builder.addPass<VisShadePassData>(
-            "VisBufferShade",
-            RDGPassFlags::Compute,
-            [&renderer,
-             &passResources,
-             shadedView,
-             &jitteredVP,
-             &invJitteredVP,
-             &prevUnjitteredVP,
-             &cascadeVP,
-             &cascadeSplits,
-             shadowMapSize,
-             visibilityBuffer,
-             gbufferA,
-             gbufferB,
-             gbufferC,
-             linearDepth,
-             velocityBuffer,
-             &culling,
-             tileIndirectArgs,
-             tileWorklists,
-             &lightGrid,
-             &shadowCascades,
-             ssaoBlurred,
-             skyIBL,
-             sceneColorHDR,
-             width,
-             height,
-             maxTilesPerBin,
-             totalWorklistEntries,
-             &settings](RDGPassBuilder& passBuilder, VisShadePassData& passData) -> void
+        VisShadeParams shade{};
+        VisShadeGlobals& shadeGlobals = shade.globals;
+        rendercore::toGpuColumnMajor(jitteredVP, shadeGlobals.viewProjection);
+        rendercore::toGpuColumnMajor(invJitteredVP, shadeGlobals.inverseViewProjection);
+        rendercore::toGpuColumnMajor(prevUnjitteredVP, shadeGlobals.prevUnjitteredViewProj);
+        rendercore::toGpuColumnMajor(cascadeVP, shadeGlobals.cascadeViewProj);
+        gp::memory::copyMemory(shadeGlobals.cascadeSplits, cascadeSplits, sizeof(shadeGlobals.cascadeSplits));
+        shadeGlobals.shadowParams[0] = settings.enableShadows ? (1.0f / static_cast<gp::Float32>(shadowMapSize)) : 0.0f;
+        shadeGlobals.shadowParams[1] = 0.015f;
+        shadeGlobals.shadowParams[2] = 0.0005f;
+        shadeGlobals.shadowParams[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
+        shadeGlobals.targetSize[0] = width;
+        shadeGlobals.targetSize[1] = height;
+        shadeGlobals.shadeParams[1] = maxTilesPerBin;
+        shadeGlobals.lightGrid = lightGrid.params;
+        if (hasView)
         {
-            static_cast<void>(passBuilder.readTexture(visibilityBuffer, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.readBuffer(culling.visibleClusters, ResourceAccess::SRVCompute));
-            const RDGBufferHandle worldBuf = culling.getGpuScene(GpuSceneBuffer::WorldFromLocal);
-            const RDGBufferHandle prevWorldBuf = culling.getGpuScene(GpuSceneBuffer::PrevWorldFromLocal);
-            const RDGBufferHandle instBuf = culling.getGpuScene(GpuSceneBuffer::InstanceData);
-            if (worldBuf.isValid() && prevWorldBuf.isValid() && instBuf.isValid() && culling.materialTable.isValid())
-            {
-                static_cast<void>(passBuilder.readBuffer(worldBuf, ResourceAccess::SRVCompute));
-                static_cast<void>(passBuilder.readBuffer(prevWorldBuf, ResourceAccess::SRVCompute));
-                static_cast<void>(passBuilder.readBuffer(instBuf, ResourceAccess::SRVCompute));
-                static_cast<void>(passBuilder.readBuffer(culling.materialTable, ResourceAccess::SRVCompute));
-                passData.worldFromLocal = passBuilder.createSRV(
-                    worldBuf,
-                    makeStructuredBufferSRVDesc(
-                        GpuScene::getStride(GpuSceneBuffer::WorldFromLocal), culling.gpuSceneCapacity
-                    )
-                );
-                passData.prevWorldFromLocal = passBuilder.createSRV(
-                    prevWorldBuf,
-                    makeStructuredBufferSRVDesc(
-                        GpuScene::getStride(GpuSceneBuffer::PrevWorldFromLocal), culling.gpuSceneCapacity
-                    )
-                );
-                passData.instanceData = passBuilder.createSRV(
-                    instBuf,
-                    makeStructuredBufferSRVDesc(
-                        GpuScene::getStride(GpuSceneBuffer::InstanceData), culling.gpuSceneCapacity
-                    )
-                );
-                passData.materialTable = passBuilder.createSRV(
-                    culling.materialTable,
-                    makeStructuredBufferSRVDesc(
-                        static_cast<gp::UInt32>(sizeof(GpuMaterial)), culling.materialTableCapacity
-                    )
-                );
-            }
-            static_cast<void>(passBuilder.readBuffer(tileWorklists, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.useIndirectArgsBuffer(tileIndirectArgs));
-            passData.lightGrid = readLightGrid(passBuilder, lightGrid, ResourceAccess::SRVCompute);
-            passData.lightGridParams = lightGrid.params;
-            for (gp::UInt32 c = 0u; c < kShadowCascadeCount; ++c)
-            {
-                static_cast<void>(passBuilder.readTexture(shadowCascades[c], ResourceAccess::SRVCompute));
-                passData.shadowCascades[c] = shadowCascades[c];
-            }
-            static_cast<void>(passBuilder.readTexture(ssaoBlurred, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.readTexture(skyIBL, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.writeTexture(sceneColorHDR, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeTexture(gbufferA, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeTexture(gbufferB, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeTexture(gbufferC, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeTexture(linearDepth, ResourceAccess::UAVCompute));
-            static_cast<void>(passBuilder.writeTexture(velocityBuffer, ResourceAccess::UAVCompute));
-
-            passData.resources = passResources;
-            passData.view = shadedView;
-            passData.viewProjection = jitteredVP;
-            passData.inverseViewProjection = invJitteredVP;
-            if (shadedView != nullptr)
-            {
-                passData.currUnjitteredViewProj = shadedView->viewProjection;
-            }
-            passData.prevUnjitteredViewProj = prevUnjitteredVP;
-            gp::memory::copyMemory(passData.cascadeViewProj, cascadeVP, sizeof(passData.cascadeViewProj));
-            gp::memory::copyMemory(passData.cascadeSplits, cascadeSplits, sizeof(passData.cascadeSplits));
-            passData.shadowTexelSize = settings.enableShadows ? (1.0f / static_cast<gp::Float32>(shadowMapSize)) : 0.0f;
-            passData.pipeline = renderer.m_visBufferShadePipeline;
-            passData.computeShader = settings.shaders.visBufferShadeCS;
-            passData.materialSampler = renderer.m_materialSampler.get();
-            passData.linearClampSampler = renderer.m_clampLinearSampler.get();
-            passData.visibilityBuffer = visibilityBuffer;
-            passData.visibleClusters = passBuilder.createSRV(
-                culling.visibleClusters,
-                makeStructuredBufferSRVDesc(
-                    static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
-                )
-            );
-            passData.tileWorklists = passBuilder.createSRV(
-                tileWorklists,
-                makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), totalWorklistEntries)
-            );
-            passData.tileIndirectArgs = tileIndirectArgs;
-            passData.ssao = ssaoBlurred;
-            passData.skyIBL = skyIBL;
-            passData.output = passBuilder.createUAV(sceneColorHDR, makeTexture2DUAVDesc());
-            passData.aovBaseColor = passBuilder.createUAV(gbufferA, makeTexture2DUAVDesc());
-            passData.aovWorldNormal = passBuilder.createUAV(gbufferB, makeTexture2DUAVDesc());
-            passData.aovRoughnessMetallic = passBuilder.createUAV(gbufferC, makeTexture2DUAVDesc());
-            passData.aovLinearDepth = passBuilder.createUAV(linearDepth, makeTexture2DUAVDesc());
-            passData.aovMotionVectors = passBuilder.createUAV(velocityBuffer, makeTexture2DUAVDesc());
-            if (culling.pagePoolBuffer.isValid() && culling.clusterPageFixups.isValid() &&
-                culling.pageResidencyTable.isValid())
-            {
-                static_cast<void>(passBuilder.readBuffer(culling.pagePoolBuffer, ResourceAccess::SRVCompute));
-                static_cast<void>(passBuilder.readBuffer(culling.clusterPageFixups, ResourceAccess::SRVCompute));
-                static_cast<void>(passBuilder.readBuffer(culling.pageResidencyTable, ResourceAccess::SRVCompute));
-                const gp::rhi::view::ViewDesc rawDesc =
-                    gp::rhi::view::ViewDesc::createBufferSRV().setType(gp::rhi::view::BufferViewType::Raw).asViewDesc();
-                passData.pagePoolBuffer = passBuilder.createSRV(culling.pagePoolBuffer, rawDesc);
-                passData.clusterPageFixups = passBuilder.createSRV(
-                    culling.clusterPageFixups,
-                    makeStructuredBufferSRVDesc(
-                        GeometryPool::getArenaStride(GeometryArena::ClusterPageFixup), culling.clusterPageFixupCapacity
-                    )
-                );
-                passData.pageResidencyTable = passBuilder.createSRV(
-                    culling.pageResidencyTable,
-                    makeStructuredBufferSRVDesc(
-                        static_cast<gp::UInt32>(sizeof(rendercore::PageResidencyEntry)), culling.pageResidencyCapacity
-                    )
-                );
-            }
-            passData.width = width;
-            passData.height = height;
-            passData.maxTilesPerBin = maxTilesPerBin;
-        },
-            [](const RDGPassExecutionContext& ctx, const VisShadePassData& passData) -> void
-        {
-            gp::rhi::pipeline::ComputePipelineState* const pipeline =
-                (passData.view != nullptr) ? passData.resources.pipelines->resolveComputePipeline(passData.pipeline)
-                                           : nullptr;
-            gp::rhi::shader::ComputeShader* const shader =
-                (pipeline != nullptr)
-                    ? passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader)
-                    : nullptr;
-            if (shader == nullptr || !passData.worldFromLocal.isValid() || !passData.prevWorldFromLocal.isValid() ||
-                !passData.instanceData.isValid() || !passData.materialTable.isValid())
-            {
-                ctx.cmdList.clearUAVFloat(
-                    ctx.resources.getUAV(passData.output), gp::math::Vector4<gp::Float32>(0.0f, 0.0f, 0.0f, 1.0f)
-                );
-                return;
-            }
-
-            const ShadedView& activeView = *passData.view;
-            VisShadeGlobals globals{};
-            rendercore::toGpuColumnMajor(passData.viewProjection, globals.viewProjection);
-            rendercore::toGpuColumnMajor(passData.inverseViewProjection, globals.inverseViewProjection);
-            rendercore::toGpuColumnMajor(passData.currUnjitteredViewProj, globals.currUnjitteredViewProj);
-            rendercore::toGpuColumnMajor(passData.prevUnjitteredViewProj, globals.prevUnjitteredViewProj);
-            rendercore::toGpuColumnMajor(passData.cascadeViewProj, globals.cascadeViewProj);
-            gp::memory::copyMemory(globals.cascadeSplits, passData.cascadeSplits, sizeof(globals.cascadeSplits));
-            globals.shadowParams[0] = passData.shadowTexelSize;
-            globals.shadowParams[1] = 0.015f;
-            globals.shadowParams[2] = 0.0005f;
-            globals.shadowParams[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
+            rendercore::toGpuColumnMajor(shadedView->viewProjection, shadeGlobals.currUnjitteredViewProj);
             gp::memory::copyMemory(
-                globals.cameraPosition, activeView.cameraPosition, sizeof(activeView.cameraPosition)
+                shadeGlobals.cameraPosition, shadedView->cameraPosition, sizeof(shadedView->cameraPosition)
             );
-            globals.cameraPosition[3] = activeView.ambientIntensity;
-            globals.targetSize[0] = passData.width;
-            globals.targetSize[1] = passData.height;
-            globals.shadeParams[1] = passData.maxTilesPerBin;
-            if (activeView.resources != nullptr)
+            shadeGlobals.cameraPosition[3] = shadedView->ambientIntensity;
+            if (shadedView->resources != nullptr)
             {
-                globals.geometryPool = activeView.resources->getGeometryPool().getBufferDeviceAddresses();
-            }
-            globals.lightGrid = passData.lightGridParams;
-
-            gp::rhi::resource::Buffer* const indirectArgsBuf = ctx.resources.getBuffer(passData.tileIndirectArgs);
-            if (indirectArgsBuf == nullptr)
-            {
-                return;
-            }
-
-            ctx.cmdList.setComputePipelineState(pipeline);
-            for (gp::UInt32 bin = 0u; bin < kVisShadingModelCount; ++bin)
-            {
-                globals.shadeParams[0] = bin;
-                gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-                params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
-                params.setShaderTexture(1u, ctx.resources.getTexture(passData.visibilityBuffer));
-                params.setShaderResourceViewParameter(2u, ctx.resources.getSRV(passData.visibleClusters));
-                params.setShaderResourceViewParameter(3u, ctx.resources.getSRV(passData.worldFromLocal));
-                params.setShaderResourceViewParameter(4u, ctx.resources.getSRV(passData.prevWorldFromLocal));
-                params.setShaderResourceViewParameter(5u, ctx.resources.getSRV(passData.instanceData));
-                params.setShaderResourceViewParameter(6u, ctx.resources.getSRV(passData.materialTable));
-                params.setShaderResourceViewParameter(7u, ctx.resources.getSRV(passData.tileWorklists));
-                params.setShaderResourceViewParameter(8u, ctx.resources.getSRV(passData.lightGrid.cells));
-                for (gp::UInt32 c = 0u; c < kShadowCascadeCount; ++c)
-                {
-                    params.setShaderTexture(9u + c, ctx.resources.getTexture(passData.shadowCascades[c]));
-                }
-                params.setShaderTexture(13u, ctx.resources.getTexture(passData.ssao));
-                params.setShaderTexture(14u, ctx.resources.getTexture(passData.skyIBL));
-                params.setShaderSampler(15u, passData.materialSampler);
-                params.setShaderSampler(16u, passData.linearClampSampler);
-                params.setUAVParameter(17u, ctx.resources.getUAV(passData.output));
-                params.setUAVParameter(18u, ctx.resources.getUAV(passData.aovBaseColor));
-                params.setUAVParameter(19u, ctx.resources.getUAV(passData.aovWorldNormal));
-                params.setUAVParameter(20u, ctx.resources.getUAV(passData.aovRoughnessMetallic));
-                params.setUAVParameter(21u, ctx.resources.getUAV(passData.aovLinearDepth));
-                params.setUAVParameter(22u, ctx.resources.getUAV(passData.aovMotionVectors));
-                params.setShaderResourceViewParameter(23u, ctx.resources.getSRV(passData.pagePoolBuffer));
-                params.setShaderResourceViewParameter(24u, ctx.resources.getSRV(passData.clusterPageFixups));
-                params.setShaderResourceViewParameter(25u, ctx.resources.getSRV(passData.pageResidencyTable));
-                params.setShaderResourceViewParameter(26u, ctx.resources.getSRV(passData.lightGrid.indices));
-                params.setShaderResourceViewParameter(27u, ctx.resources.getSRV(passData.lightGrid.lights));
-                ctx.cmdList.setBatchedShaderParameters(shader, params);
-                ctx.cmdList.dispatchIndirectComputeShader(
-                    indirectArgsBuf, bin * 3u * static_cast<gp::UInt32>(sizeof(gp::UInt32))
-                );
+                shadeGlobals.geometryPool = shadedView->resources->getGeometryPool().getBufferDeviceAddresses();
             }
         }
-        ));
+        shade.gVisibilityBuffer = visibilityBuffer;
+        shade.gVisibleClusters = visibleClusters;
+        const RDGBufferHandle worldBuf = culling.getGpuScene(GpuSceneBuffer::WorldFromLocal);
+        const RDGBufferHandle prevWorldBuf = culling.getGpuScene(GpuSceneBuffer::PrevWorldFromLocal);
+        const RDGBufferHandle instBuf = culling.getGpuScene(GpuSceneBuffer::InstanceData);
+        const bool hasSceneInputs =
+            worldBuf.isValid() && prevWorldBuf.isValid() && instBuf.isValid() && materialTable.isValid();
+        if (hasSceneInputs)
+        {
+            shade.gWorldFromLocal = builder.createSRV(
+                worldBuf,
+                makeStructuredBufferSRVDesc(
+                    GpuScene::getStride(GpuSceneBuffer::WorldFromLocal), culling.gpuSceneCapacity
+                )
+            );
+            shade.gPrevWorldFromLocal = builder.createSRV(
+                prevWorldBuf,
+                makeStructuredBufferSRVDesc(
+                    GpuScene::getStride(GpuSceneBuffer::PrevWorldFromLocal), culling.gpuSceneCapacity
+                )
+            );
+            shade.gInstanceData = builder.createSRV(
+                instBuf,
+                makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::InstanceData), culling.gpuSceneCapacity)
+            );
+            shade.gMaterialTable = materialTable;
+        }
+        shade.gTileWorklists = builder.createSRV(
+            tileWorklists,
+            makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), totalWorklistEntries)
+        );
+        const LightGridShaderViews shadeGrid = createLightGridViews(builder, lightGrid);
+        shade.gLightGridCells = shadeGrid.cells;
+        shade.gLightGridIndices = shadeGrid.indices;
+        shade.gLights = shadeGrid.lights;
+        shade.gShadowCascade0 = shadowCascades[0];
+        shade.gShadowCascade1 = shadowCascades[1];
+        shade.gShadowCascade2 = shadowCascades[2];
+        shade.gShadowCascade3 = shadowCascades[3];
+        shade.gSSAO = ssaoBlurred;
+        shade.gSkyIBL = skyIBL;
+        shade.gMaterialSampler = renderer.m_materialSampler.get();
+        shade.gLinearClampSampler = renderer.m_clampLinearSampler.get();
+        shade.gSceneColor = builder.createUAV(sceneColorHDR, makeTexture2DUAVDesc());
+        shade.gAovBaseColor = builder.createUAV(gbufferA, makeTexture2DUAVDesc());
+        shade.gAovWorldNormal = builder.createUAV(gbufferB, makeTexture2DUAVDesc());
+        shade.gAovRoughnessMetallic = builder.createUAV(gbufferC, makeTexture2DUAVDesc());
+        shade.gAovLinearDepth = builder.createUAV(linearDepth, makeTexture2DUAVDesc());
+        shade.gAovMotionVectors = builder.createUAV(velocityBuffer, makeTexture2DUAVDesc());
+        shade.gAovEmissive = builder.createUAV(primaryEmissive, makeTexture2DUAVDesc());
+        const bool hasPageStreaming = culling.pagePoolBuffer.isValid() && culling.clusterPageFixups.isValid() &&
+                                      culling.pageResidencyTable.isValid();
+        if (hasPageStreaming)
+        {
+            shade.gGeometryPagePool = builder.createSRV(
+                culling.pagePoolBuffer,
+                gp::rhi::view::ViewDesc::createBufferSRV().setType(gp::rhi::view::BufferViewType::Raw).asViewDesc()
+            );
+            shade.gClusterPageFixups = builder.createSRV(
+                culling.clusterPageFixups,
+                makeStructuredBufferSRVDesc(
+                    GeometryPool::getArenaStride(GeometryArena::ClusterPageFixup), culling.clusterPageFixupCapacity
+                )
+            );
+            shade.gPageResidencyTable = builder.createSRV(
+                culling.pageResidencyTable,
+                makeStructuredBufferSRVDesc(
+                    static_cast<gp::UInt32>(sizeof(rendercore::PageResidencyEntry)), culling.pageResidencyCapacity
+                )
+            );
+        }
+        addVisBufferShadePass(
+            builder,
+            shade,
+            gp::rdg::RDGComputeShader{ passResources.shaders,
+                                       passResources.pipelines,
+                                       settings.shaders.visBufferShadeCS,
+                                       renderer.m_visBufferShadePipeline },
+            tileIndirectArgs,
+            hasView && hasSceneInputs,
+            hasPageStreaming
+        );
     }
     else
     {
-        static_cast<void>(builder.addPass<LightingPassData>(
-            "DeferredLighting",
-            RDGPassFlags::Compute,
-            [&renderer,
-             &passResources,
-             shadedView,
-             &invJitteredVP,
-             &cascadeVP,
-             &cascadeSplits,
-             shadowMapSize,
-             sceneDepth,
-             gbufferA,
-             gbufferB,
-             gbufferC,
-             gbufferD,
-             &lightGrid,
-             &shadowCascades,
-             ssaoBlurred,
-             skyIBL,
-             sceneColorHDR,
-             width,
-             height,
-             &settings](RDGPassBuilder& passBuilder, LightingPassData& passData) -> void
+        DeferredLightingParams lighting{};
+        LightingGlobals& globals = lighting.globals;
+        rendercore::toGpuColumnMajor(invJitteredVP, globals.inverseViewProjection);
+        rendercore::toGpuColumnMajor(cascadeVP, globals.cascadeViewProj);
+        gp::memory::copyMemory(globals.cascadeSplits, cascadeSplits, sizeof(globals.cascadeSplits));
+        globals.shadowParams[0] = settings.enableShadows ? (1.0f / static_cast<gp::Float32>(shadowMapSize)) : 0.0f;
+        globals.shadowParams[1] = 0.015f;
+        globals.shadowParams[2] = 0.0005f;
+        globals.shadowParams[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
+        if (hasView)
         {
-            for (const RDGTextureHandle gbuffer: { gbufferA, gbufferB, gbufferC, gbufferD, sceneDepth })
-            {
-                static_cast<void>(passBuilder.readTexture(gbuffer, ResourceAccess::SRVCompute));
-            }
-            passData.lightGrid = readLightGrid(passBuilder, lightGrid, ResourceAccess::SRVCompute);
-            passData.lightGridParams = lightGrid.params;
-            for (gp::UInt32 c = 0u; c < kShadowCascadeCount; ++c)
-            {
-                static_cast<void>(passBuilder.readTexture(shadowCascades[c], ResourceAccess::SRVCompute));
-                passData.shadowCascades[c] = shadowCascades[c];
-            }
-            static_cast<void>(passBuilder.readTexture(ssaoBlurred, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.readTexture(skyIBL, ResourceAccess::SRVCompute));
-            static_cast<void>(passBuilder.writeTexture(sceneColorHDR, ResourceAccess::UAVCompute));
-
-            passData.resources = passResources;
-            passData.view = shadedView;
-            passData.inverseViewProjection = invJitteredVP;
-            gp::memory::copyMemory(passData.cascadeViewProj, cascadeVP, sizeof(passData.cascadeViewProj));
-            gp::memory::copyMemory(passData.cascadeSplits, cascadeSplits, sizeof(passData.cascadeSplits));
-            passData.shadowTexelSize = settings.enableShadows ? (1.0f / static_cast<gp::Float32>(shadowMapSize)) : 0.0f;
-            passData.pipeline = renderer.m_lightingPipeline;
-            passData.computeShader = settings.shaders.lightingCS;
-            passData.linearClampSampler = renderer.m_clampLinearSampler.get();
-            passData.gbuffers[0] = gbufferA;
-            passData.gbuffers[1] = gbufferB;
-            passData.gbuffers[2] = gbufferC;
-            passData.gbuffers[3] = gbufferD;
-            passData.sceneDepth = sceneDepth;
-            passData.ssao = ssaoBlurred;
-            passData.skyIBL = skyIBL;
-            passData.output = passBuilder.createUAV(sceneColorHDR, makeTexture2DUAVDesc());
-            passData.width = width;
-            passData.height = height;
-        },
-            [](const RDGPassExecutionContext& ctx, const LightingPassData& passData) -> void
-        {
-            gp::rhi::pipeline::ComputePipelineState* const pipeline =
-                (passData.view != nullptr) ? passData.resources.pipelines->resolveComputePipeline(passData.pipeline)
-                                           : nullptr;
-            gp::rhi::shader::ComputeShader* const shader =
-                (pipeline != nullptr)
-                    ? passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader)
-                    : nullptr;
-            if (shader == nullptr)
-            {
-                ctx.cmdList.clearUAVFloat(
-                    ctx.resources.getUAV(passData.output), gp::math::Vector4<gp::Float32>(0.0f, 0.0f, 0.0f, 1.0f)
-                );
-                return;
-            }
-
-            const ShadedView& activeView = *passData.view;
-            LightingGlobals globals{};
-            rendercore::toGpuColumnMajor(passData.inverseViewProjection, globals.inverseViewProjection);
-            rendercore::toGpuColumnMajor(passData.cascadeViewProj, globals.cascadeViewProj);
-            gp::memory::copyMemory(globals.cascadeSplits, passData.cascadeSplits, sizeof(globals.cascadeSplits));
-            globals.shadowParams[0] = passData.shadowTexelSize;
-            globals.shadowParams[1] = 0.015f;
-            globals.shadowParams[2] = 0.0005f;
-            globals.shadowParams[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
             gp::memory::copyMemory(
-                globals.cameraPosition, activeView.cameraPosition, sizeof(activeView.cameraPosition)
+                globals.cameraPosition, shadedView->cameraPosition, sizeof(shadedView->cameraPosition)
             );
-            globals.cameraPosition[3] = activeView.ambientIntensity;
-            globals.targetSize[0] = passData.width;
-            globals.targetSize[1] = passData.height;
-            globals.lightGrid = passData.lightGridParams;
-
-            ctx.cmdList.setComputePipelineState(pipeline);
-            gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-            params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
-            for (gp::UInt32 i = 0u; i < 4u; ++i)
-            {
-                params.setShaderTexture(1u + i, ctx.resources.getTexture(passData.gbuffers[i]));
-            }
-            params.setShaderTexture(5u, ctx.resources.getTexture(passData.sceneDepth));
-            params.setShaderResourceViewParameter(6u, ctx.resources.getSRV(passData.lightGrid.cells));
-            for (gp::UInt32 c = 0u; c < kShadowCascadeCount; ++c)
-            {
-                params.setShaderTexture(7u + c, ctx.resources.getTexture(passData.shadowCascades[c]));
-            }
-            params.setShaderTexture(11u, ctx.resources.getTexture(passData.ssao));
-            params.setShaderTexture(12u, ctx.resources.getTexture(passData.skyIBL));
-            params.setShaderSampler(13u, passData.linearClampSampler);
-            params.setUAVParameter(14u, ctx.resources.getUAV(passData.output));
-            params.setShaderResourceViewParameter(15u, ctx.resources.getSRV(passData.lightGrid.indices));
-            params.setShaderResourceViewParameter(16u, ctx.resources.getSRV(passData.lightGrid.lights));
-            ctx.cmdList.setBatchedShaderParameters(shader, params);
-            ctx.cmdList.dispatchComputeShader(getTileCount(passData.width), getTileCount(passData.height), 1u);
+            globals.cameraPosition[3] = shadedView->ambientIntensity;
         }
+        globals.targetSize[0] = width;
+        globals.targetSize[1] = height;
+        globals.lightGrid = lightGrid.params;
+        lighting.gGBufferA = gbufferA;
+        lighting.gGBufferB = gbufferB;
+        lighting.gGBufferC = gbufferC;
+        lighting.gGBufferD = gbufferD;
+        lighting.gSceneDepth = sceneDepth;
+        const LightGridShaderViews lightingGrid = createLightGridViews(builder, lightGrid);
+        lighting.gLightGridCells = lightingGrid.cells;
+        lighting.gLightGridIndices = lightingGrid.indices;
+        lighting.gLights = lightingGrid.lights;
+        lighting.gShadowCascade0 = shadowCascades[0];
+        lighting.gShadowCascade1 = shadowCascades[1];
+        lighting.gShadowCascade2 = shadowCascades[2];
+        lighting.gShadowCascade3 = shadowCascades[3];
+        lighting.gSSAO = ssaoBlurred;
+        lighting.gSkyIBL = skyIBL;
+        lighting.gLinearClampSampler = renderer.m_clampLinearSampler.get();
+        lighting.gSceneColor = builder.createUAV(sceneColorHDR, makeTexture2DUAVDesc());
+        static_cast<void>(addClearingComputePass(
+            builder,
+            "DeferredLighting",
+            lighting,
+            gp::rdg::RDGComputeShader{ passResources.shaders,
+                                       passResources.pipelines,
+                                       settings.shaders.lightingCS,
+                                       renderer.m_lightingPipeline },
+            gp::rdg::RDGGroupCount{ hasView ? getTileCount(width) : 0u, getTileCount(height), 1u },
+            &DeferredLightingParams::gSceneColor
         ));
     }
 
@@ -1163,190 +862,113 @@ void DeferredRenderer::addLightingPasses(
             {
                 ptFlags |= (1u << 3u);
             }
+            if (settings.pathTracingDebugBounce)
+            {
+                ptFlags |= (1u << 4u);
+            }
+            if (settings.pathTracingDebugIndirect)
+            {
+                ptFlags |= (1u << 5u);
+            }
 
             const gp::UInt32 tlasIndex = renderer.m_rayTracingScene->getTlasBindlessIndex();
             const gp::UInt32 emitterCount = renderer.m_lightTree->getHeader().totalEmitterCount;
             const gp::UInt32 analyticLightCount = renderer.m_lightTree->getHeader().analyticLightCount;
             const PathTracerGeometryBda poolBda =
                 capturePathTracerGeometryBda(frameInputs->resources->getGeometryPool());
-            const RDGBufferHandle ptInstBuf = culling.getGpuScene(GpuSceneBuffer::InstanceData);
+            // Hits resolve against LOD 0 instance data: the GPU scene's copy follows the raster's LOD selection.
+            gp::rhi::resource::Buffer* const hitInstances = renderer.m_rayTracingScene->getHitInstanceBuffer();
+            const RDGBufferHandle ptInstBuf =
+                (hitInstances != nullptr)
+                    ? builder.importExternalBuffer(
+                          "RayTracingHitInstances", hitInstances, ResourceAccess::SRVCompute, ResourceAccess::SRVCompute
+                      )
+                    : RDGBufferHandle{};
             const RDGBufferHandle ptWorldBuf = culling.getGpuScene(GpuSceneBuffer::WorldFromLocal);
             const gp::UInt32 ptInstCount = renderer.m_gpuScene->getInstanceCount();
             const gp::UInt32 ptMatCount = renderer.m_gpuScene->getMaterialCount();
 
             if (ptInstBuf.isValid() && ptWorldBuf.isValid() && culling.materialTable.isValid())
             {
-                static_cast<void>(builder.addPass<LivePathTracePassData>(
+                LivePathTraceParams pathTrace{};
+                LivePathTraceGlobals& globals = pathTrace.globals;
+                rendercore::toGpuColumnMajor(invJitteredVP, globals.invViewProj);
+                gp::memory::copyMemory(
+                    globals.cameraPosition, shadedView->cameraPosition, sizeof(shadedView->cameraPosition)
+                );
+                globals.cameraPosition[3] = shadedView->sunIntensity;
+                gp::memory::copyMemory(
+                    globals.sunDirection, shadedView->sunDirection, sizeof(shadedView->sunDirection)
+                );
+                globals.sunDirection[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
+                globals.viewportAndFrame[0] = width;
+                globals.viewportAndFrame[1] = height;
+                globals.viewportAndFrame[2] = shadedView->frameIndex;
+                globals.viewportAndFrame[3] = renderer.m_ptAccumFrameCount;
+                globals.pathParams[0] = settings.pathTracingMaxBounces;
+                globals.pathParams[1] = settings.pathTracingSpp;
+                globals.pathParams[2] = tlasIndex;
+                globals.pathParams[3] = ptFlags;
+                globals.lightParams[0] = emitterCount;
+                globals.lightParams[1] = analyticLightCount;
+                globals.lightParams[2] = ptInstCount;
+                globals.lightParams[3] = ptMatCount;
+                // The raster LOD may sit this many pixels off the LOD0 ray tracing mesh.
+                globals.rayParams[0] =
+                    culling.useClusterDag ? settings.clusterDagMaxPixelsPerEdge : settings.lodErrorThresholdPx;
+                globals.geometryPool = poolBda;
+                pathTrace.gSceneDepth = sceneDepth;
+                pathTrace.gGBufferA = gbufferA;
+                pathTrace.gGBufferB = gbufferB;
+                pathTrace.gGBufferC = gbufferC;
+                pathTrace.gVelocity = velocityBuffer;
+                pathTrace.gSkyIBL = skyIBL;
+                pathTrace.gLinearClampSampler = renderer.m_clampLinearSampler.get();
+                // Without a history (flag bit 3 clear) the shader never samples it: the sky atlas keeps the descriptor
+                // valid without reading the scene color the pass writes.
+                pathTrace.gPrevHistory = hasValidPtHistory ? ptHistoryPrev : skyIBL;
+                pathTrace.gInstanceData = builder.createSRV(
+                    ptInstBuf,
+                    makeStructuredBufferSRVDesc(
+                        GpuScene::getStride(GpuSceneBuffer::InstanceData), culling.gpuSceneCapacity
+                    )
+                );
+                pathTrace.gWorldFromLocal = builder.createSRV(
+                    ptWorldBuf,
+                    makeStructuredBufferSRVDesc(
+                        GpuScene::getStride(GpuSceneBuffer::WorldFromLocal), culling.gpuSceneCapacity
+                    )
+                );
+                pathTrace.gMaterialTable = builder.createSRV(
+                    culling.materialTable,
+                    makeStructuredBufferSRVDesc(
+                        static_cast<gp::UInt32>(sizeof(GpuMaterial)), culling.materialTableCapacity
+                    )
+                );
+                pathTrace.gAnalyticLights = builder.createSRV(
+                    ptLightsBuf,
+                    makeStructuredBufferSRVDesc(
+                        static_cast<gp::UInt32>(sizeof(GpuLight)), analyticLightCount > 0u ? analyticLightCount : 1u
+                    )
+                );
+                pathTrace.gAliasTable = builder.createSRV(
+                    ptAliasBuf,
+                    makeStructuredBufferSRVDesc(
+                        static_cast<gp::UInt32>(sizeof(LightAliasEntry)), emitterCount > 0u ? emitterCount : 1u
+                    )
+                );
+                pathTrace.gOutSceneColorHDR = builder.createUAV(sceneColorHDR, makeTexture2DUAVDesc());
+                pathTrace.gOutHistory = builder.createUAV(ptHistoryOut, makeTexture2DUAVDesc());
+                pathTrace.gPrimaryEmissive = primaryEmissive;
+                static_cast<void>(gp::rdg::addComputePass(
+                    builder,
                     "PathTracing",
-                    RDGPassFlags::Compute,
-                    [&renderer,
-                     &settings,
-                     &viewData,
-                     shadedView,
-                     sceneDepth,
-                     gbufferA,
-                     gbufferB,
-                     gbufferC,
-                     velocityBuffer,
-                     &culling,
-                     ptInstBuf,
-                     ptWorldBuf,
-                     skyIBL,
-                     sceneColorHDR,
-                     ptHistoryOut,
-                     ptHistoryPrev,
-                     ptLightsBuf,
-                     ptAliasBuf,
-                     poolBda,
-                     width,
-                     height,
-                     tlasIndex,
-                     ptFlags,
-                     emitterCount,
-                     analyticLightCount,
-                     ptInstCount,
-                     ptMatCount](RDGPassBuilder& passBuilder, LivePathTracePassData& passData)
-                {
-                    static_cast<void>(passBuilder.readTexture(sceneDepth, ResourceAccess::SRVCompute));
-                    static_cast<void>(passBuilder.readTexture(gbufferA, ResourceAccess::SRVCompute));
-                    static_cast<void>(passBuilder.readTexture(gbufferB, ResourceAccess::SRVCompute));
-                    static_cast<void>(passBuilder.readTexture(gbufferC, ResourceAccess::SRVCompute));
-                    static_cast<void>(passBuilder.readTexture(velocityBuffer, ResourceAccess::SRVCompute));
-                    static_cast<void>(passBuilder.readTexture(skyIBL, ResourceAccess::SRVCompute));
-                    if (ptHistoryPrev != sceneColorHDR)
-                    {
-                        static_cast<void>(passBuilder.readTexture(ptHistoryPrev, ResourceAccess::SRVCompute));
-                    }
-                    static_cast<void>(passBuilder.readBuffer(ptInstBuf, ResourceAccess::SRVCompute));
-                    static_cast<void>(passBuilder.readBuffer(ptWorldBuf, ResourceAccess::SRVCompute));
-                    static_cast<void>(passBuilder.readBuffer(culling.materialTable, ResourceAccess::SRVCompute));
-                    static_cast<void>(passBuilder.readBuffer(ptLightsBuf, ResourceAccess::SRVCompute));
-                    static_cast<void>(passBuilder.readBuffer(ptAliasBuf, ResourceAccess::SRVCompute));
-                    static_cast<void>(passBuilder.writeTexture(sceneColorHDR, ResourceAccess::UAVCompute));
-                    static_cast<void>(passBuilder.writeTexture(ptHistoryOut, ResourceAccess::UAVCompute));
-
-                    passData.resources = viewData.resources;
-                    passData.view = shadedView;
-                    passData.invViewProj = viewData.invJitteredViewProj;
-                    passData.pipeline = renderer.m_pathTraceLivePipeline;
-                    passData.computeShader = settings.shaders.pathTraceLiveCS;
-                    passData.linearClampSampler = renderer.m_clampLinearSampler.get();
-                    passData.sceneDepth = sceneDepth;
-                    passData.gbufferA = gbufferA;
-                    passData.gbufferB = gbufferB;
-                    passData.gbufferC = gbufferC;
-                    passData.velocity = velocityBuffer;
-                    passData.skyIBL = skyIBL;
-                    passData.prevHistory = ptHistoryPrev;
-                    passData.instanceData = passBuilder.createSRV(
-                        ptInstBuf,
-                        makeStructuredBufferSRVDesc(
-                            GpuScene::getStride(GpuSceneBuffer::InstanceData), culling.gpuSceneCapacity
-                        )
-                    );
-                    passData.worldFromLocal = passBuilder.createSRV(
-                        ptWorldBuf,
-                        makeStructuredBufferSRVDesc(
-                            GpuScene::getStride(GpuSceneBuffer::WorldFromLocal), culling.gpuSceneCapacity
-                        )
-                    );
-                    passData.materialTable = passBuilder.createSRV(
-                        culling.materialTable,
-                        makeStructuredBufferSRVDesc(
-                            static_cast<gp::UInt32>(sizeof(GpuMaterial)), culling.materialTableCapacity
-                        )
-                    );
-                    passData.analyticLights = passBuilder.createSRV(
-                        ptLightsBuf,
-                        makeStructuredBufferSRVDesc(
-                            static_cast<gp::UInt32>(sizeof(GpuLight)), analyticLightCount > 0u ? analyticLightCount : 1u
-                        )
-                    );
-                    passData.aliasTable = passBuilder.createSRV(
-                        ptAliasBuf,
-                        makeStructuredBufferSRVDesc(
-                            static_cast<gp::UInt32>(sizeof(LightAliasEntry)), emitterCount > 0u ? emitterCount : 1u
-                        )
-                    );
-                    passData.outSceneColorHDR = passBuilder.createUAV(sceneColorHDR, makeTexture2DUAVDesc());
-                    passData.outHistory = passBuilder.createUAV(ptHistoryOut, makeTexture2DUAVDesc());
-                    passData.geometryPool = poolBda;
-                    passData.width = width;
-                    passData.height = height;
-                    passData.accumFrameCount = renderer.m_ptAccumFrameCount;
-                    passData.maxBounces = settings.pathTracingMaxBounces;
-                    passData.spp = settings.pathTracingSpp;
-                    passData.tlasIndex = tlasIndex;
-                    passData.flags = ptFlags;
-                    passData.emitterCount = emitterCount;
-                    passData.analyticLightCount = analyticLightCount;
-                    passData.instanceCount = ptInstCount;
-                    passData.materialCount = ptMatCount;
-                },
-                    [](const RDGPassExecutionContext& ctx, const LivePathTracePassData& passData) -> void
-                {
-                    if (passData.view == nullptr)
-                    {
-                        return;
-                    }
-                    gp::rhi::pipeline::ComputePipelineState* const pipeline =
-                        passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-                    gp::rhi::shader::ComputeShader* const shader =
-                        (pipeline != nullptr) ? passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(
-                                                    passData.computeShader
-                                                )
-                                              : nullptr;
-                    if (pipeline == nullptr || shader == nullptr)
-                    {
-                        return;
-                    }
-
-                    const ShadedView& activeView = *passData.view;
-                    LivePathTraceGlobals globals{};
-                    rendercore::toGpuColumnMajor(passData.invViewProj, globals.invViewProj);
-                    gp::memory::copyMemory(
-                        globals.cameraPosition, activeView.cameraPosition, sizeof(activeView.cameraPosition)
-                    );
-                    globals.cameraPosition[3] = activeView.sunIntensity;
-                    gp::memory::copyMemory(
-                        globals.sunDirection, activeView.sunDirection, sizeof(activeView.sunDirection)
-                    );
-                    globals.sunDirection[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
-                    globals.viewportAndFrame[0] = passData.width;
-                    globals.viewportAndFrame[1] = passData.height;
-                    globals.viewportAndFrame[2] = activeView.frameIndex;
-                    globals.viewportAndFrame[3] = passData.accumFrameCount;
-                    globals.pathParams[0] = passData.maxBounces;
-                    globals.pathParams[1] = passData.spp;
-                    globals.pathParams[2] = passData.tlasIndex;
-                    globals.pathParams[3] = passData.flags;
-                    globals.lightParams[0] = passData.emitterCount;
-                    globals.lightParams[1] = passData.analyticLightCount;
-                    globals.lightParams[2] = passData.instanceCount;
-                    globals.lightParams[3] = passData.materialCount;
-                    globals.geometryPool = passData.geometryPool;
-
-                    ctx.cmdList.setComputePipelineState(pipeline);
-                    gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-                    params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
-                    params.setShaderTexture(1u, ctx.resources.getTexture(passData.sceneDepth));
-                    params.setShaderTexture(2u, ctx.resources.getTexture(passData.gbufferA));
-                    params.setShaderTexture(3u, ctx.resources.getTexture(passData.gbufferB));
-                    params.setShaderTexture(4u, ctx.resources.getTexture(passData.gbufferC));
-                    params.setShaderTexture(5u, ctx.resources.getTexture(passData.velocity));
-                    params.setShaderTexture(6u, ctx.resources.getTexture(passData.skyIBL));
-                    params.setShaderSampler(7u, passData.linearClampSampler);
-                    params.setShaderTexture(8u, ctx.resources.getTexture(passData.prevHistory));
-                    params.setShaderResourceViewParameter(9u, ctx.resources.getSRV(passData.instanceData));
-                    params.setShaderResourceViewParameter(10u, ctx.resources.getSRV(passData.worldFromLocal));
-                    params.setShaderResourceViewParameter(11u, ctx.resources.getSRV(passData.materialTable));
-                    params.setShaderResourceViewParameter(12u, ctx.resources.getSRV(passData.analyticLights));
-                    params.setShaderResourceViewParameter(13u, ctx.resources.getSRV(passData.aliasTable));
-                    params.setUAVParameter(14u, ctx.resources.getUAV(passData.outSceneColorHDR));
-                    params.setUAVParameter(15u, ctx.resources.getUAV(passData.outHistory));
-                    ctx.cmdList.setBatchedShaderParameters(shader, params);
-                    ctx.cmdList.dispatchComputeShader((passData.width + 7u) / 8u, (passData.height + 7u) / 8u, 1u);
-                }
+                    pathTrace,
+                    gp::rdg::RDGComputeShader{ passResources.shaders,
+                                               passResources.pipelines,
+                                               settings.shaders.pathTraceLiveCS,
+                                               renderer.m_pathTraceLivePipeline },
+                    gp::rdg::RDGGroupCount{ getGroupCount(width, 8u), getGroupCount(height, 8u), 1u }
                 ));
             }
         }

@@ -45,13 +45,13 @@ public:
     RDGSRVHandle lights{};    ///< `StructuredBuffer<GpuLight> gLights`.
 };
 
-/// @brief Declares a shading pass's reads of the light grid and creates its three views.
-/// @param[in,out] passBuilder Setup builder of the reading pass.
+/// @brief Creates the three views a shading pass binds to read the light grid.
+/// @details Declares no edge: the reading pass's shader parameter struct declares its reads.
+/// @param[in,out] builder Graph the views belong to.
 /// @param[in] grid Grid published by `addLightGridPasses`.
-/// @param[in] access Shader stage the pass reads in (`SRVCompute` or `SRVGraphicsPixel`).
 /// @return The cells, indices and lights views.
 [[nodiscard]] LightGridShaderViews
-    readLightGrid(RDGPassBuilder& passBuilder, const LightGridData& grid, ResourceAccess access) noexcept;
+    createLightGridViews(gp::rdg::RDGBuilder& builder, const LightGridData& grid) noexcept;
 
 /// @brief Adds the raster light upload and the froxel grid build: `RasterLights`, `LightGridCount`,
 ///        `LightGridPrefixSum`, `LightGridScatter`.
