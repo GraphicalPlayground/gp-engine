@@ -465,10 +465,7 @@ PackedTransform3x4 loadPackedTransformBda(uint64_t transformBufferAddress, uint 
 #define GP_PAGE_RESIDENCY_FLAG_PINNED (1u << 1u)
 #define GP_PAGE_RESIDENCY_FLAG_PENDING_UPLOAD (1u << 2u)
 
-#define GP_VISIBLE_CLUSTER_FLAG_SW_RASTER (1u << 16u)
-#define GP_VISIBLE_CLUSTER_FLAG_PAGED (1u << 17u)
-
-/// Mirrors `gp::renderer::PageResidencyEntry` (16 bytes, one `uint4` load per virtual page).
+/// Mirrors `gp::rendercore::PageResidencyEntry (`geometry/ClusterPageResidency.hpp`)` (16 bytes, one `uint4` load per virtual page).
 struct PageResidencyEntry
 {
     uint physicalSlot;
