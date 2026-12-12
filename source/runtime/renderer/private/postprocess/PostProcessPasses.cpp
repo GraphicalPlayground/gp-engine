@@ -18,6 +18,7 @@
 #include "resources/RDGResourceResolver.hpp"
 #include "shaders/ComputeShader.hpp"
 #include "shaders/ShaderParameters.hpp"
+#include "transfer/RDGClearPasses.hpp"
 
 namespace gp::renderer::deferred
 {
@@ -77,16 +78,6 @@ struct TAAPassData
     TAAGlobals globals{};
     gp::UInt32 width{ 0u };
     gp::UInt32 height{ 0u };
-};
-
-/// @brief Pass data of the histogram clear pass.
-struct HistogramClearPassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    RDGUAVHandle histogram{};
 };
 
 /// @brief Pass data of the luminance histogram pass.
@@ -360,45 +351,7 @@ void DeferredRenderer::addPostProcessPasses(
     ));
 
     // 7. Wave 6-8: Auto-Exposure Histogram (Async Compute) || Bloom (Graphics Compute)
-    static_cast<void>(builder.addPass<HistogramClearPassData>(
-        "LuminanceHistogramClear",
-        RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
-        [&renderer, &passResources, shadedView, luminanceHistogram, &settings](
-            RDGPassBuilder& passBuilder, HistogramClearPassData& passData
-        ) -> void
-    {
-        static_cast<void>(passBuilder.writeBuffer(luminanceHistogram, ResourceAccess::UAVCompute));
-        passData.resources = passResources;
-        passData.view = shadedView;
-        passData.pipeline = renderer.m_histogramClearPipeline;
-        passData.computeShader = settings.shaders.histogramClearCS;
-        passData.histogram = passBuilder.createUAV(
-            luminanceHistogram,
-            makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kHistogramBinCount)
-        );
-    },
-        [](const RDGPassExecutionContext& ctx, const HistogramClearPassData& passData) -> void
-    {
-        if (passData.view == nullptr)
-        {
-            return;
-        }
-        gp::rhi::pipeline::ComputePipelineState* const pipeline =
-            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-        gp::rhi::shader::ComputeShader* const shader =
-            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-        if (pipeline == nullptr || shader == nullptr)
-        {
-            return;
-        }
-
-        ctx.cmdList.setComputePipelineState(pipeline);
-        gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-        params.setUAVParameter(0u, ctx.resources.getUAV(passData.histogram));
-        ctx.cmdList.setBatchedShaderParameters(shader, params);
-        ctx.cmdList.dispatchComputeShader(1u, 1u, 1u);
-    }
-    ));
+    static_cast<void>(gp::rdg::addClearUavPass(builder, luminanceHistogram, 0u, RDGPassFlags::AsyncCompute));
 
     static_cast<void>(builder.addPass<HistogramPassData>(
         "LuminanceHistogram",
