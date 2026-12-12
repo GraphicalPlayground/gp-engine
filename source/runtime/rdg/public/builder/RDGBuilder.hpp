@@ -67,12 +67,16 @@ public:
     /// @section Resource Registration
 
     /// @brief Declares a transient texture whose physical memory is leased at compile time.
+    /// @note With `r.RDG.ClobberResources` (validation builds), a UAV-capable texture created outside a setup callback
+    ///       is immediately followed by clear passes filling it with garbage (see `validation/RDGClobber.hpp`).
     /// @param[in] name Interned diagnostic name.
     /// @param[in] desc Texture layout descriptor.
     /// @return Valid handle, or invalid if no graph is active or the frame arena is exhausted.
     [[nodiscard]] RDGTextureHandle createTexture(gp::Name name, const rhi::resource::TextureDesc& desc) noexcept;
 
     /// @brief Declares a transient buffer whose physical memory is leased at compile time.
+    /// @note With `r.RDG.ClobberResources` (validation builds), a UAV-capable buffer created outside a setup callback
+    ///       is immediately followed by a clear pass filling it with `0xDEADBEEF`.
     /// @param[in] name Interned diagnostic name.
     /// @param[in] desc Buffer layout descriptor.
     /// @return Valid handle, or invalid if no graph is active or the frame arena is exhausted.
