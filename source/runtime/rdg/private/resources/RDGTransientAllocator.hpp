@@ -50,7 +50,24 @@ struct RDGTransientPlacement
     gp::UInt64 offset{ 0u };
 };
 
+/// @brief Checks whether an eviction age keeps evicted bytes out of reach of frames the GPU may still run.
+/// @details Once a placed resource is evicted, later acquires stop naming it as an overlap of the bytes it held. That
+///          is only safe if no frame still in flight can touch it, i.e. it went unused for at least
+///          `kMaxFramesInFlight` frames before eviction.
+/// @param[in] evictFrameAge Unused frames before a placed resource is evicted.
+/// @return True if `evictFrameAge >= kMaxFramesInFlight`.
+[[nodiscard]] constexpr bool isTransientEvictFrameAgeSafe(const gp::UInt32 evictFrameAge) noexcept
+{
+    return evictFrameAge >= kMaxFramesInFlight;
+}
+
+static_assert(
+    isTransientEvictFrameAgeSafe(kDefaultPoolEvictFrameAge),
+    "kDefaultPoolEvictFrameAge must cover kMaxFramesInFlight, or an evicted transient may alias in-flight GPU work."
+);
+
 /// @brief Reports whether `r.RDG.TransientAliasing` is set and the active RHI can place aliased resources.
+/// @details `r.RDG.ImmediateMode` turns aliasing off so every transient owns its memory while bisecting.
 /// @return True when transient textures should be packed onto shared heaps.
 [[nodiscard]] GP_RDG_API bool isTransientAliasingEnabled() noexcept;
 
@@ -85,7 +102,8 @@ public:
     static constexpr gp::UInt32 kInvalidEntry = 0xFFFFFFFFu;
 
     /// @brief Creates an empty cache.
-    /// @param[in] evictFrameAge Unused frames before a placed texture is released.
+    /// @param[in] evictFrameAge Unused frames before a placed texture is released; checked with
+    ///            `isTransientEvictFrameAgeSafe()`.
     explicit RDGTransientAllocator(gp::UInt32 evictFrameAge) noexcept;
 
     /// @brief Releases every placed texture, then the heaps.
@@ -107,7 +125,7 @@ public:
     void shutdown() noexcept;
 
     /// @brief Sets the unused-frame eviction age.
-    /// @param[in] evictFrameAge Unused frames before eviction.
+    /// @param[in] evictFrameAge Unused frames before eviction; checked with `isTransientEvictFrameAgeSafe()`.
     void setEvictFrameAge(gp::UInt32 evictFrameAge) noexcept;
 
     /// @brief Starts a compile: every entry becomes free to hand out again; creates the RHI allocator on first use.

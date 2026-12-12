@@ -7,8 +7,10 @@
 #include "console/AutoConsoleVariable.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
+#include "diagnostics/AssertionMacros.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
+#include "validation/RDGDebugModes.hpp"
 #include <new>   // IWYU pragma: keep
 
 namespace gp::rdg
@@ -50,7 +52,7 @@ gp::console::AutoConsoleVariable<gp::Int32> g_cvarRDGTransientAliasing(
 bool isTransientAliasingEnabled() noexcept
 {
     return rhi::getRHIGlobals().supportsTransientResourceAliasing &&
-           g_cvarRDGTransientAliasing.getValueOnAnyThread() != 0;
+           g_cvarRDGTransientAliasing.getValueOnAnyThread() != 0 && !isImmediateModeEnabled();
 }
 
 bool packTransientIntervals(
@@ -139,7 +141,13 @@ bool packTransientIntervals(
 
 RDGTransientAllocator::RDGTransientAllocator(const gp::UInt32 evictFrameAge) noexcept
     : m_evictFrameAge(evictFrameAge)
-{}
+{
+    GP_CHECKF(
+        isTransientEvictFrameAgeSafe(evictFrameAge),
+        "RDG transient evict age %u is below kMaxFramesInFlight.",
+        evictFrameAge
+    );
+}
 
 RDGTransientAllocator::~RDGTransientAllocator() noexcept
 {
@@ -153,9 +161,8 @@ void RDGTransientAllocator::beginFrame(const gp::UInt64 frameIndex) noexcept
 
 gp::UInt32 RDGTransientAllocator::endFrame() noexcept
 {
-    // shortcut: an evicted texture's bytes are no longer named as an overlap by later acquires; safe because the
-    // eviction age (default 60 frames) far exceeds the frames the GPU may lag behind, revisit if it is ever set below
-    // that.
+    // An evicted texture's bytes are no longer named as an overlap by later acquires; `isTransientEvictFrameAgeSafe()`
+    // guarantees no in-flight frame can still use them.
     gp::UInt32 evicted = 0u;
     for (gp::USize i = m_entries.size(); i-- > 0u;)
     {
@@ -177,6 +184,11 @@ void RDGTransientAllocator::shutdown() noexcept
 
 void RDGTransientAllocator::setEvictFrameAge(const gp::UInt32 evictFrameAge) noexcept
 {
+    GP_CHECKF(
+        isTransientEvictFrameAgeSafe(evictFrameAge),
+        "RDG transient evict age %u is below kMaxFramesInFlight.",
+        evictFrameAge
+    );
     m_evictFrameAge = evictFrameAge;
 }
 
