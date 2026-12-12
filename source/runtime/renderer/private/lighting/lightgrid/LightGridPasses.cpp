@@ -6,12 +6,14 @@
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandList.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
+#include "dispatch/RDGComputePass.hpp"
 #include "lighting/lightgrid/LightGrid.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "memory/Memory.hpp"
 #include "resources/RDGResourceResolver.hpp"
-#include "shaders/ComputeShader.hpp"
-#include "shaders/ShaderParameters.hpp"
+#include "shaders/ComputeShader.hpp"      // IWYU pragma: keep
+#include "shaders/RDGShaderParameterMacros.hpp"
+#include "shaders/ShaderParameters.hpp"   // IWYU pragma: keep
 
 namespace gp::renderer::deferred
 {
@@ -36,19 +38,13 @@ struct RasterLightsPassData
     gp::UInt32 count{ 0u };
 };
 
-/// @brief Pass data shared by the three grid build passes.
-struct LightGridBuildPassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    PipelineHandle pipeline{};
-    ShaderAssetHandle shader{};
-    LightGridBuildGlobals globals{};
-    RDGUAVHandle cells{};
-    RDGSRVHandle lights{};
-    RDGUAVHandle indices{};
-    gp::UInt32 groupCount{ 1u };
-};
+/// @brief Shader parameters of `LightGridBuild.hlsl`; each entry point binds a prefix of the buffers.
+GP_BEGIN_SHADER_PARAMS(LightGridBuildParams)
+GP_CONSTANTS(LightGridBuildGlobals, globals)
+GP_UAV_BUFFER(gLightGridCells)
+GP_SRV_BUFFER(gLights)
+GP_UAV_BUFFER(gLightGridIndices)
+GP_END_SHADER_PARAMS()
 
 /// @brief Which buffers one grid build pass binds besides the cells (binding 1).
 enum class LightGridBuildBindings : gp::UInt8
@@ -82,86 +78,38 @@ void addLightGridBuildPass(
     const gp::UInt32 groupCount
 ) noexcept
 {
-    static_cast<void>(builder.addPass<LightGridBuildPassData>(
-        passName,
-        RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
-        [pipeline, shader, bindings, &passResources, view, &globals, &grid, groupCount](
-            RDGPassBuilder& passBuilder, LightGridBuildPassData& passData
-        ) -> void
+    LightGridBuildParams params{};
+    params.globals = globals;
+    params.gLightGridCells =
+        builder.createUAV(grid.cells, makeStructuredBufferUAVDesc(sizeof(gp::UInt32) * 2u, grid.getCellEntryCount()));
+    if (bindings != LightGridBuildBindings::CellsOnly)
     {
-        static_cast<void>(passBuilder.writeBuffer(grid.cells, ResourceAccess::UAVCompute));
-        passData.cells = passBuilder.createUAV(
-            grid.cells, makeStructuredBufferUAVDesc(sizeof(gp::UInt32) * 2u, grid.getCellEntryCount())
-        );
-        if (bindings != LightGridBuildBindings::CellsOnly)
-        {
-            static_cast<void>(passBuilder.readBuffer(grid.lights, ResourceAccess::SRVCompute));
-            passData.lights =
-                passBuilder.createSRV(grid.lights, makeStructuredBufferSRVDesc(sizeof(GpuLight), grid.lightCapacity));
-        }
-        if (bindings == LightGridBuildBindings::CellsLightsIndices)
-        {
-            static_cast<void>(passBuilder.writeBuffer(grid.indices, ResourceAccess::UAVCompute));
-            passData.indices = passBuilder.createUAV(
-                grid.indices, makeStructuredBufferUAVDesc(sizeof(gp::UInt32), grid.getIndexCapacity())
-            );
-        }
-        passData.resources = passResources;
-        passData.view = view;
-        passData.pipeline = pipeline;
-        passData.shader = shader;
-        passData.globals = globals;
-        passData.groupCount = groupCount;
-    },
-        [](const RDGPassExecutionContext& ctx, const LightGridBuildPassData& passData) -> void
-    {
-        if (passData.view == nullptr)
-        {
-            return;
-        }
-        gp::rhi::pipeline::ComputePipelineState* const pipeline =
-            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-        gp::rhi::shader::ComputeShader* const shader =
-            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.shader);
-        if (pipeline == nullptr || shader == nullptr)
-        {
-            return;
-        }
-
-        ctx.cmdList.setComputePipelineState(pipeline);
-        gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-        params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.globals)), &passData.globals);
-        params.setUAVParameter(1u, ctx.resources.getUAV(passData.cells));
-        if (passData.lights.isValid())
-        {
-            params.setShaderResourceViewParameter(2u, ctx.resources.getSRV(passData.lights));
-        }
-        if (passData.indices.isValid())
-        {
-            params.setUAVParameter(3u, ctx.resources.getUAV(passData.indices));
-        }
-        ctx.cmdList.setBatchedShaderParameters(shader, params);
-        ctx.cmdList.dispatchComputeShader(passData.groupCount, 1u, 1u);
+        params.gLights =
+            builder.createSRV(grid.lights, makeStructuredBufferSRVDesc(sizeof(GpuLight), grid.lightCapacity));
     }
-    ));
+    if (bindings == LightGridBuildBindings::CellsLightsIndices)
+    {
+        params.gLightGridIndices =
+            builder.createUAV(grid.indices, makeStructuredBufferUAVDesc(sizeof(gp::UInt32), grid.getIndexCapacity()));
+    }
+    const gp::rdg::RDGComputeShader computeShader{ passResources.shaders, passResources.pipelines, shader, pipeline };
+    // No view: the edges stay declared and the empty dispatch records nothing.
+    const gp::rdg::RDGGroupCount groups{ (view != nullptr) ? groupCount : 0u, 1u, 1u };
+    static_cast<void>(
+        gp::rdg::addComputePass(builder, passName, params, computeShader, groups, RDGPassFlags::AsyncCompute)
+    );
 }
 
 }   // namespace
 
-LightGridShaderViews
-    readLightGrid(RDGPassBuilder& passBuilder, const LightGridData& grid, const ResourceAccess access) noexcept
+LightGridShaderViews createLightGridViews(gp::rdg::RDGBuilder& builder, const LightGridData& grid) noexcept
 {
-    static_cast<void>(passBuilder.readBuffer(grid.cells, access));
-    static_cast<void>(passBuilder.readBuffer(grid.indices, access));
-    static_cast<void>(passBuilder.readBuffer(grid.lights, access));
     LightGridShaderViews views{};
-    views.cells = passBuilder.createSRV(
-        grid.cells, makeStructuredBufferSRVDesc(sizeof(gp::UInt32) * 2u, grid.getCellEntryCount())
-    );
+    views.cells =
+        builder.createSRV(grid.cells, makeStructuredBufferSRVDesc(sizeof(gp::UInt32) * 2u, grid.getCellEntryCount()));
     views.indices =
-        passBuilder.createSRV(grid.indices, makeStructuredBufferSRVDesc(sizeof(gp::UInt32), grid.getIndexCapacity()));
-    views.lights =
-        passBuilder.createSRV(grid.lights, makeStructuredBufferSRVDesc(sizeof(GpuLight), grid.lightCapacity));
+        builder.createSRV(grid.indices, makeStructuredBufferSRVDesc(sizeof(gp::UInt32), grid.getIndexCapacity()));
+    views.lights = builder.createSRV(grid.lights, makeStructuredBufferSRVDesc(sizeof(GpuLight), grid.lightCapacity));
     return views;
 }
 

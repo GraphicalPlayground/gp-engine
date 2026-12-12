@@ -19,6 +19,7 @@
 #include "scene/GpuLight.hpp"
 #include "scene/GpuMatrixPacking.hpp"   // IWYU pragma: keep
 #include "scene/GpuScene.hpp"
+#include "shaders/RDGShaderParameterMacros.hpp"
 #include "shaders/RuntimePSOCache.hpp"
 #include "shaders/RuntimeShaderRegistry.hpp"
 #include "shadows/ShadowCascades.hpp"
@@ -137,38 +138,53 @@ struct ShadedView
     const GpuScene* gpuScene{ nullptr };              ///< The renderer's GPU Scene.
 };
 
-/// @brief Vertex- and pixel-stage views of a scene raster pass: GPU Scene buffers, global material table, split
-///        vertex streams, and optional cluster rasterization streams (`RND-805`).
+/// @brief Vertex- and mesh-stage shader parameters of every scene raster pass.
+/// @details One struct serves every scene vertex and mesh shader (`SceneDrawData.hlsli`, `ClusterGeometry.hlsl`,
+///          `ClusterVelocity.hlsl`, `VisBufferRaster.hlsl`): they share these names, and each binds only the members it
+///          declares, at the slot it reflects. Cluster members stay null off the cluster path, page-streaming members
+///          without page streaming.
+GP_BEGIN_SHADER_PARAMS(SceneVertexParams)
+GP_SRV_BUFFER(gVertexPositions)       ///< Raw `Position` stream.
+GP_SRV_BUFFER(gVertexTangentFrames)   ///< Raw `TangentFrame` stream.
+GP_SRV_BUFFER(gVertexUV0)             ///< Raw `UV0` stream.
+GP_SRV_BUFFER(gWorldFromLocal)        ///< Structured `PackedTransform3x4`.
+GP_SRV_BUFFER(gPrevWorldFromLocal)    ///< Structured `PackedTransform3x4`.
+GP_SRV_BUFFER(gInstanceData)          ///< Structured `SceneInstanceData` (stream offsets + material index).
+GP_SRV_BUFFER(gMeshlets)              ///< Structured `Meshlet` descriptors (cluster path).
+GP_SRV_BUFFER(gMeshletVertices)       ///< Raw `UInt32` meshlet vertex remap (cluster path).
+GP_SRV_BUFFER(gMeshletTriangles)      ///< Raw `UInt8` packed local triangles (cluster path).
+GP_SRV_BUFFER(gVisibleClusters)       ///< Structured `VisibleCluster` compacted table (cluster path).
+GP_SRV_BUFFER(gDrawClusterArgs)       ///< Structured `DrawIndirectParameters` table (mesh shader path).
+GP_SRV_BUFFER(gGeometryPagePool)      ///< Raw `GeometryPagePool` byte buffer (`VisBufferRaster.hlsl`).
+GP_SRV_BUFFER(gClusterPageFixups)     ///< Structured `ClusterPageFixupEntry` table (`VisBufferRaster.hlsl`).
+GP_SRV_BUFFER(gPageResidencyTable)    ///< Structured `PageResidencyEntry` table (`VisBufferRaster.hlsl`).
+GP_END_SHADER_PARAMS()
+
+/// @brief Pixel-stage shader parameters of every scene raster pass: the material table and its sampler.
+GP_BEGIN_SHADER_PARAMS(SceneMaterialParams)
+GP_SRV_BUFFER(gMaterialTable)   ///< Structured `GpuMaterial` table.
+GP_SAMPLER(gMaterialSampler)    ///< Material texture sampler.
+GP_END_SHADER_PARAMS()
+
+/// @brief Shader parameters a scene raster pass binds: the vertex (or mesh) stage and the pixel stage.
 struct SceneGeometryViews
 {
-    RDGSRVHandle materialTable{};        ///< Structured `GpuMaterial` table (read by pixel stages).
-    RDGSRVHandle worldFromLocal{};       ///< Structured `PackedTransform3x4`.
-    RDGSRVHandle prevWorldFromLocal{};   ///< Structured `PackedTransform3x4`.
-    RDGSRVHandle positions{};            ///< Raw `Position` stream.
-    RDGSRVHandle tangentFrames{};        ///< Raw `TangentFrame` stream.
-    RDGSRVHandle uv0{};                  ///< Raw `UV0` stream.
-    RDGSRVHandle instanceData{};         ///< Structured `SceneInstanceData` (stream offsets + material index).
-    RDGSRVHandle meshlets{};             ///< Structured `Meshlet` descriptors (cluster path).
-    RDGSRVHandle meshletVertices{};      ///< Raw `UInt32` meshlet vertex remap (cluster path).
-    RDGSRVHandle meshletTriangles{};     ///< Raw `UInt8` packed local triangles (cluster path).
-    RDGSRVHandle visibleClusters{};      ///< Structured `VisibleCluster` compacted table (cluster path).
-    RDGSRVHandle drawClusterArgs{};      ///< Structured `DrawIndirectParameters` table (mesh shader path).
-    RDGSRVHandle pagePoolBuffer{};       ///< Raw `GeometryPagePool` byte buffer (`VisBufferRaster.hlsl`).
-    RDGSRVHandle clusterPageFixups{};    ///< Structured `ClusterPageFixupEntry` table (`VisBufferRaster.hlsl`).
-    RDGSRVHandle pageResidencyTable{};   ///< Structured `PageResidencyEntry` table (`VisBufferRaster.hlsl`).
+    SceneVertexParams vertex{};       ///< Vertex- or mesh-stage parameters.
+    SceneMaterialParams material{};   ///< Pixel-stage parameters.
 
-    /// @brief Returns true when every view exists (false on frames without a shaded view).
+    /// @brief Returns true when every scene view exists (false on frames without a shaded view).
     [[nodiscard]] bool isValid() const noexcept
     {
-        return materialTable.isValid() && worldFromLocal.isValid() && prevWorldFromLocal.isValid() &&
-               positions.isValid() && tangentFrames.isValid() && uv0.isValid() && instanceData.isValid();
+        return material.gMaterialTable.isValid() && vertex.gWorldFromLocal.isValid() &&
+               vertex.gPrevWorldFromLocal.isValid() && vertex.gVertexPositions.isValid() &&
+               vertex.gVertexTangentFrames.isValid() && vertex.gVertexUV0.isValid() && vertex.gInstanceData.isValid();
     }
 
     /// @brief Returns true when every cluster rasterization view exists.
     [[nodiscard]] bool isClusterValid() const noexcept
     {
-        return isValid() && meshlets.isValid() && meshletVertices.isValid() && meshletTriangles.isValid() &&
-               visibleClusters.isValid();
+        return isValid() && vertex.gMeshlets.isValid() && vertex.gMeshletVertices.isValid() &&
+               vertex.gMeshletTriangles.isValid() && vertex.gVisibleClusters.isValid();
     }
 };
 
@@ -181,7 +197,6 @@ struct GeometryPassData
     PipelineHandle pipeline{};
     ShaderAssetHandle vertexShader{};
     ShaderAssetHandle pixelShader{};
-    gp::rhi::pipeline::SamplerState* sampler{ nullptr };
     RDGBufferHandle indirectArgs{};
     RDGBufferHandle indirectCounts{};
     SceneGeometryViews geometry{};
@@ -438,26 +453,37 @@ static_assert(
 /// @param[in] data Pass data built at setup.
 void drawSceneGeometry(const RDGPassExecutionContext& ctx, const GeometryPassData& data) noexcept;
 
-/// @brief Declares a vertex-stage read of the GPU Scene buffers and the vertex streams, and returns their views.
-/// @param[in,out] passBuilder Builder of the reading raster pass.
+/// @brief Creates the scene views every raster pass binds: GPU Scene buffers, vertex streams and the material table.
+/// @details Declares no edge: each pass declares its reads through `declareSceneGeometry()`.
+/// @param[in,out] builder Graph the views belong to.
 /// @param[in] culling Culling output; its handles are invalid when the frame has no shaded view.
+/// @param[in] materialSampler Sampler of the material textures.
 /// @return Views of the pass, all invalid when `culling` carries no scene.
-[[nodiscard]] SceneGeometryViews readSceneGeometry(RDGPassBuilder& passBuilder, const CullingData& culling) noexcept;
+[[nodiscard]] SceneGeometryViews createSceneGeometryViews(
+    gp::rdg::RDGBuilder& builder, const CullingData& culling, gp::rhi::pipeline::SamplerState* materialSampler
+) noexcept;
 
-/// @brief Declares cluster rasterization SRVs on `passBuilder` into `views` (`GeometryPasses.cpp` /
-/// `ShadowPasses.cpp`).
-/// @param[in,out] passBuilder Builder of the reading cluster raster pass.
+/// @brief Adds the cluster rasterization views to `views` (`GeometryPasses.cpp` / `ShadowPasses.cpp`).
+/// @param[in,out] builder Graph the views belong to.
 /// @param[in] culling Culling output containing cluster arenas and `visibleClusters`.
 /// @param[in] drawClusterArgsBuffer Indirect draw args buffer (bound as SRV on mesh shader path).
 /// @param[in] useMeshShader True when binding for `VK_EXT_mesh_shader`.
 /// @param[in,out] views Target views populated with cluster SRVs.
-void readClusterGeometryViews(
-    RDGPassBuilder& passBuilder,
+void createClusterGeometryViews(
+    gp::rdg::RDGBuilder& builder,
     const CullingData& culling,
     RDGBufferHandle drawClusterArgsBuffer,
     bool useMeshShader,
     SceneGeometryViews& views
 ) noexcept;
+
+/// @brief Declares a scene raster pass's shader reads from `data.geometry`, through the vertex and pixel binding
+///        tables.
+/// @details A member is rejected when null only if the pass will draw with every view it needs; otherwise null
+///          members are skipped, as on frames without a view or without page streaming.
+/// @param[in,out] passBuilder Setup builder of the raster pass.
+/// @param[in] data Pass data of the raster pass.
+void declareSceneGeometry(RDGPassBuilder& passBuilder, const GeometryPassData& data) noexcept;
 
 /// @brief Describes a UAV over mip 0 of a 2D texture.
 /// @return View description.

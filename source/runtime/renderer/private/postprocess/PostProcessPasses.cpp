@@ -9,15 +9,21 @@
 ///          graph and re-imports the previous one, rotated here before any pass reads it.
 
 #include "builder/RDGBuilder.hpp"
-#include "commands/CommandList.hpp"
+#include "commands/CommandList.hpp"   // IWYU pragma: keep
+#include "deferred/ClearingComputePass.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
+#include "dispatch/RDGComputePass.hpp"
 #include "execution/RDGHost.hpp"
-#include "maths/vector/Vector4.hpp"
-#include "memory/Memory.hpp"   // IWYU pragma: keep
+#include "maths/vector/Vector4.hpp"            // IWYU pragma: keep
+#include "memory/Memory.hpp"                   // IWYU pragma: keep
 #include "resources/RDGResourcePool.hpp"
-#include "resources/RDGResourceResolver.hpp"
-#include "shaders/ComputeShader.hpp"
-#include "shaders/ShaderParameters.hpp"
+#include "resources/RDGResourceResolver.hpp"   // IWYU pragma: keep
+#include "shaders/ComputeShader.hpp"           // IWYU pragma: keep
+#include "shaders/RDGShaderBindingTable.hpp"   // IWYU pragma: keep
+#include "shaders/RDGShaderParameterMacros.hpp"
+#include "shaders/RuntimePSOCache.hpp"         // IWYU pragma: keep
+#include "shaders/RuntimeShaderRegistry.hpp"   // IWYU pragma: keep
+#include "shaders/ShaderParameters.hpp"        // IWYU pragma: keep
 #include "transfer/RDGClearPasses.hpp"
 
 namespace gp::renderer::deferred
@@ -62,64 +68,39 @@ struct BloomGlobals
     gp::Float32 params[4];
 };
 
-/// @brief Pass data of the TAA resolve pass.
-struct TAAPassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
-    RDGTextureHandle currentColor{};
-    RDGTextureHandle sceneDepth{};
-    RDGTextureHandle velocity{};
-    RDGTextureHandle historyColor{};
-    RDGUAVHandle output{};
-    TAAGlobals globals{};
-    gp::UInt32 width{ 0u };
-    gp::UInt32 height{ 0u };
-};
+/// @brief Shader parameters of `TAA.hlsl`.
+GP_BEGIN_SHADER_PARAMS(TAAParams)
+GP_CONSTANTS(TAAGlobals, globals)
+GP_TEXTURE(gCurrentColor)
+GP_TEXTURE(gSceneDepth)
+GP_TEXTURE(gVelocity)
+GP_TEXTURE(gHistoryColor)
+GP_SAMPLER(gLinearClampSampler)
+GP_UAV_TEXTURE(gOutputColor)
+GP_END_SHADER_PARAMS()
 
-/// @brief Pass data of the luminance histogram pass.
-struct HistogramPassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    RDGTextureHandle sceneColor{};
-    RDGUAVHandle histogram{};
-    gp::UInt32 width{ 0u };
-    gp::UInt32 height{ 0u };
-};
+/// @brief Shader parameters of `LuminanceHistogram.hlsl`.
+GP_BEGIN_SHADER_PARAMS(HistogramParams)
+GP_CONSTANTS(HistogramGlobals, globals)
+GP_TEXTURE(gSceneColor)
+GP_UAV_BUFFER(gHistogram)
+GP_END_SHADER_PARAMS()
 
-/// @brief Pass data of the auto-exposure reduction & adaptation pass.
-struct AutoExposurePassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    RDGSRVHandle histogram{};
-    RDGSRVHandle prevExposure{};
-    RDGUAVHandle outputExposure{};
-    AutoExposureGlobals globals{};
-};
+/// @brief Shader parameters of `AutoExposure.hlsl`.
+GP_BEGIN_SHADER_PARAMS(AutoExposureParams)
+GP_CONSTANTS(AutoExposureGlobals, globals)
+GP_SRV_BUFFER(gHistogram)
+GP_SRV_BUFFER(gPrevExposure)
+GP_UAV_BUFFER(gExposureOut)
+GP_END_SHADER_PARAMS()
 
-/// @brief Pass data of each bloom pass (downsample and upsample).
-struct BloomPassData
-{
-    PassResources resources{};
-    const ShadedView* view{ nullptr };
-    PipelineHandle pipeline{};
-    ShaderAssetHandle computeShader{};
-    gp::rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
-    RDGTextureHandle source{};
-    RDGUAVHandle output{};
-    BloomGlobals globals{};
-    gp::UInt32 outWidth{ 0u };
-    gp::UInt32 outHeight{ 0u };
-};
+/// @brief Shader parameters of `Bloom.hlsl` (downsample and upsample entry points).
+GP_BEGIN_SHADER_PARAMS(BloomParams)
+GP_CONSTANTS(BloomGlobals, globals)
+GP_TEXTURE(gSource)
+GP_SAMPLER(gLinearClampSampler)
+GP_UAV_TEXTURE(gOutput)
+GP_END_SHADER_PARAMS()
 
 }   // namespace
 
@@ -268,309 +249,127 @@ void DeferredRenderer::addPostProcessPasses(
     );
 
     // Wave 5: Temporal Anti-Aliasing (TAA) -> Extracted History
-    static_cast<void>(builder.addPass<TAAPassData>(
-        "TAA",
-        RDGPassFlags::Compute,
-        [&renderer,
-         &passResources,
-         shadedView,
-         &unjitteredInvVP,
-         &prevUnjitteredVP,
-         useCameraJitter,
-         sceneColorHDR,
-         sceneDepth,
-         velocityBuffer,
-         taaHistoryPrev,
-         hasValidTaaHistory,
-         sceneColorTAA,
-         width,
-         height,
-         &settings](RDGPassBuilder& passBuilder, TAAPassData& passData) -> void
     {
-        static_cast<void>(passBuilder.readTexture(sceneColorHDR, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.readTexture(sceneDepth, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.readTexture(velocityBuffer, ResourceAccess::SRVCompute));
-        if (hasValidTaaHistory)
-        {
-            static_cast<void>(passBuilder.readTexture(taaHistoryPrev, ResourceAccess::SRVCompute));
-        }
-        static_cast<void>(passBuilder.writeTexture(sceneColorTAA, ResourceAccess::UAVCompute));
-
-        passData.resources = passResources;
-        passData.view = shadedView;
-        passData.pipeline = renderer.m_taaPipeline;
-        passData.computeShader = settings.shaders.taaCS;
-        passData.linearClampSampler = renderer.m_clampLinearSampler.get();
-        passData.currentColor = sceneColorHDR;
-        passData.sceneDepth = sceneDepth;
-        passData.velocity = velocityBuffer;
-        passData.historyColor = hasValidTaaHistory ? taaHistoryPrev : sceneColorHDR;
-        passData.output = passBuilder.createUAV(sceneColorTAA, makeTexture2DUAVDesc());
+        TAAParams taa{};
         // Use unjittered inverse VP for sky reprojection so a static camera produces exact zero sky velocity.
-        rendercore::toGpuColumnMajor(unjitteredInvVP, passData.globals.inverseViewProjection);
-        rendercore::toGpuColumnMajor(prevUnjitteredVP, passData.globals.prevViewProjection);
-        passData.globals.params[0] = static_cast<gp::Float32>(width);
-        passData.globals.params[1] = static_cast<gp::Float32>(height);
-        passData.globals.params[2] = 0.1f;
-        passData.globals.params[3] =
+        rendercore::toGpuColumnMajor(unjitteredInvVP, taa.globals.inverseViewProjection);
+        rendercore::toGpuColumnMajor(prevUnjitteredVP, taa.globals.prevViewProjection);
+        taa.globals.params[0] = static_cast<gp::Float32>(width);
+        taa.globals.params[1] = static_cast<gp::Float32>(height);
+        taa.globals.params[2] = 0.1f;
+        taa.globals.params[3] =
             (useCameraJitter && hasValidTaaHistory && shadedView != nullptr && shadedView->hasPrevViewProjection)
                 ? 1.0f
                 : 0.0f;
-        passData.width = width;
-        passData.height = height;
-    },
-        [](const RDGPassExecutionContext& ctx, const TAAPassData& passData) -> void
-    {
-        gp::rhi::pipeline::ComputePipelineState* const pipeline =
-            (passData.view != nullptr) ? passData.resources.pipelines->resolveComputePipeline(passData.pipeline)
-                                       : nullptr;
-        gp::rhi::shader::ComputeShader* const shader =
-            (pipeline != nullptr)
-                ? passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader)
-                : nullptr;
-        if (shader == nullptr)
-        {
-            ctx.cmdList.clearUAVFloat(
-                ctx.resources.getUAV(passData.output), gp::math::Vector4<gp::Float32>(0.0f, 0.0f, 0.0f, 1.0f)
-            );
-            return;
-        }
-
-        ctx.cmdList.setComputePipelineState(pipeline);
-        gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-        params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.globals)), &passData.globals);
-        params.setShaderTexture(1u, ctx.resources.getTexture(passData.currentColor));
-        params.setShaderTexture(2u, ctx.resources.getTexture(passData.sceneDepth));
-        params.setShaderTexture(3u, ctx.resources.getTexture(passData.velocity));
-        params.setShaderTexture(4u, ctx.resources.getTexture(passData.historyColor));
-        params.setShaderSampler(5u, passData.linearClampSampler);
-        params.setUAVParameter(6u, ctx.resources.getUAV(passData.output));
-        ctx.cmdList.setBatchedShaderParameters(shader, params);
-        ctx.cmdList.dispatchComputeShader(getGroupCount(passData.width, 8u), getGroupCount(passData.height, 8u), 1u);
+        taa.gCurrentColor = sceneColorHDR;
+        taa.gSceneDepth = sceneDepth;
+        taa.gVelocity = velocityBuffer;
+        taa.gHistoryColor = hasValidTaaHistory ? taaHistoryPrev : sceneColorHDR;
+        taa.gLinearClampSampler = renderer.m_clampLinearSampler.get();
+        taa.gOutputColor = builder.createUAV(sceneColorTAA, makeTexture2DUAVDesc());
+        const gp::rdg::RDGComputeShader taaShader{
+            passResources.shaders, passResources.pipelines, settings.shaders.taaCS, renderer.m_taaPipeline
+        };
+        const gp::rdg::RDGGroupCount taaGroups{ (shadedView != nullptr) ? getGroupCount(width, 8u) : 0u,
+                                                getGroupCount(height, 8u),
+                                                1u };
+        static_cast<void>(addClearingComputePass(builder, "TAA", taa, taaShader, taaGroups, &TAAParams::gOutputColor));
     }
-    ));
 
     // 7. Wave 6-8: Auto-Exposure Histogram (Async Compute) || Bloom (Graphics Compute)
     static_cast<void>(gp::rdg::addClearUavPass(builder, luminanceHistogram, 0u, RDGPassFlags::AsyncCompute));
-
-    static_cast<void>(builder.addPass<HistogramPassData>(
-        "LuminanceHistogram",
-        RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
-        [&renderer, &passResources, shadedView, sceneColorTAA, luminanceHistogram, width, height, &settings](
-            RDGPassBuilder& passBuilder, HistogramPassData& passData
-        ) -> void
+    // No view: the edges stay declared and the empty dispatches record nothing.
+    const bool hasView = shadedView != nullptr;
     {
-        static_cast<void>(passBuilder.readTexture(sceneColorTAA, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.writeBuffer(luminanceHistogram, ResourceAccess::UAVCompute));
-        passData.resources = passResources;
-        passData.view = shadedView;
-        passData.pipeline = renderer.m_histogramPipeline;
-        passData.computeShader = settings.shaders.histogramCS;
-        passData.sceneColor = sceneColorTAA;
-        passData.histogram = passBuilder.createUAV(
+        HistogramParams histogram{};
+        histogram.globals.params[0] = static_cast<gp::Float32>(width);
+        histogram.globals.params[1] = static_cast<gp::Float32>(height);
+        histogram.globals.params[2] = kHistogramMinLog2Lum;
+        histogram.globals.params[3] = 1.0f / kHistogramLog2LumRange;
+        histogram.gSceneColor = sceneColorTAA;
+        histogram.gHistogram = builder.createUAV(
             luminanceHistogram,
             makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kHistogramBinCount)
         );
-        passData.width = width;
-        passData.height = height;
-    },
-        [](const RDGPassExecutionContext& ctx, const HistogramPassData& passData) -> void
-    {
-        if (passData.view == nullptr)
-        {
-            return;
-        }
-        gp::rhi::pipeline::ComputePipelineState* const pipeline =
-            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-        gp::rhi::shader::ComputeShader* const shader =
-            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-        if (pipeline == nullptr || shader == nullptr)
-        {
-            return;
-        }
-
-        HistogramGlobals globals{};
-        globals.params[0] = static_cast<gp::Float32>(passData.width);
-        globals.params[1] = static_cast<gp::Float32>(passData.height);
-        globals.params[2] = kHistogramMinLog2Lum;
-        globals.params[3] = 1.0f / kHistogramLog2LumRange;
-
-        ctx.cmdList.setComputePipelineState(pipeline);
-        gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-        params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(globals)), &globals);
-        params.setShaderTexture(1u, ctx.resources.getTexture(passData.sceneColor));
-        params.setUAVParameter(2u, ctx.resources.getUAV(passData.histogram));
-        ctx.cmdList.setBatchedShaderParameters(shader, params);
-        ctx.cmdList.dispatchComputeShader(getTileCount(passData.width), getTileCount(passData.height), 1u);
+        const gp::rdg::RDGComputeShader histogramShader{
+            passResources.shaders, passResources.pipelines, settings.shaders.histogramCS, renderer.m_histogramPipeline
+        };
+        const gp::rdg::RDGGroupCount histogramGroups{ hasView ? getTileCount(width) : 0u, getTileCount(height), 1u };
+        static_cast<void>(gp::rdg::addComputePass(
+            builder, "LuminanceHistogram", histogram, histogramShader, histogramGroups, RDGPassFlags::AsyncCompute
+        ));
     }
-    ));
-
-    static_cast<void>(builder.addPass<AutoExposurePassData>(
-        "AutoExposure",
-        RDGPassFlags::Compute | RDGPassFlags::AsyncCompute,
-        [&renderer,
-         &passResources,
-         shadedView,
-         luminanceHistogram,
-         exposureHistoryPrev,
-         hasValidExposureHistory,
-         exposureBuffer,
-         &settings](RDGPassBuilder& passBuilder, AutoExposurePassData& passData) -> void
     {
-        static_cast<void>(passBuilder.readBuffer(luminanceHistogram, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.readBuffer(exposureHistoryPrev, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.writeBuffer(exposureBuffer, ResourceAccess::UAVCompute));
-        passData.resources = passResources;
-        passData.view = shadedView;
-        passData.pipeline = renderer.m_autoExposurePipeline;
-        passData.computeShader = settings.shaders.autoExposureCS;
-        passData.histogram = passBuilder.createSRV(
+        AutoExposureParams exposure{};
+        const gp::Float32 dt = hasView ? shadedView->deltaTime : (1.0f / 60.0f);
+        exposure.globals.params0[0] = kHistogramMinLog2Lum;
+        exposure.globals.params0[1] = kHistogramLog2LumRange;
+        exposure.globals.params0[2] = dt * settings.autoExposureSpeed;
+        exposure.globals.params0[3] = hasValidExposureHistory ? 1.0f : 0.0f;
+        exposure.globals.params1[0] = settings.autoExposureMinLuminance;
+        exposure.globals.params1[1] = settings.autoExposureMaxLuminance;
+        exposure.globals.params1[2] = 0.18f;
+        exposure.globals.params1[3] = 0.0f;
+        exposure.gHistogram = builder.createSRV(
             luminanceHistogram,
             makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::UInt32)), kHistogramBinCount)
         );
-        passData.prevExposure = passBuilder.createSRV(
+        exposure.gPrevExposure = builder.createSRV(
             exposureHistoryPrev, makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::Float32)), 2u)
         );
-        passData.outputExposure = passBuilder.createUAV(
+        exposure.gExposureOut = builder.createUAV(
             exposureBuffer, makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(gp::Float32)), 2u)
         );
-        const gp::Float32 dt = (shadedView != nullptr) ? shadedView->deltaTime : (1.0f / 60.0f);
-        passData.globals.params0[0] = kHistogramMinLog2Lum;
-        passData.globals.params0[1] = kHistogramLog2LumRange;
-        passData.globals.params0[2] = dt * settings.autoExposureSpeed;
-        passData.globals.params0[3] = hasValidExposureHistory ? 1.0f : 0.0f;
-        passData.globals.params1[0] = settings.autoExposureMinLuminance;
-        passData.globals.params1[1] = settings.autoExposureMaxLuminance;
-        passData.globals.params1[2] = 0.18f;
-        passData.globals.params1[3] = 0.0f;
-    },
-        [](const RDGPassExecutionContext& ctx, const AutoExposurePassData& passData) -> void
-    {
-        if (passData.view == nullptr)
-        {
-            return;
-        }
-        gp::rhi::pipeline::ComputePipelineState* const pipeline =
-            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-        gp::rhi::shader::ComputeShader* const shader =
-            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-        if (pipeline == nullptr || shader == nullptr)
-        {
-            return;
-        }
-
-        ctx.cmdList.setComputePipelineState(pipeline);
-        gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-        params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.globals)), &passData.globals);
-        params.setShaderResourceViewParameter(1u, ctx.resources.getSRV(passData.histogram));
-        params.setShaderResourceViewParameter(2u, ctx.resources.getSRV(passData.prevExposure));
-        params.setUAVParameter(3u, ctx.resources.getUAV(passData.outputExposure));
-        ctx.cmdList.setBatchedShaderParameters(shader, params);
-        ctx.cmdList.dispatchComputeShader(1u, 1u, 1u);
+        const gp::rdg::RDGComputeShader exposureShader{ passResources.shaders,
+                                                        passResources.pipelines,
+                                                        settings.shaders.autoExposureCS,
+                                                        renderer.m_autoExposurePipeline };
+        static_cast<void>(gp::rdg::addComputePass(
+            builder,
+            "AutoExposure",
+            exposure,
+            exposureShader,
+            gp::rdg::RDGGroupCount{ hasView ? 1u : 0u, 1u, 1u },
+            RDGPassFlags::AsyncCompute
+        ));
     }
-    ));
-
-    static_cast<void>(builder.addPass<BloomPassData>(
-        "BloomDownsample",
-        RDGPassFlags::Compute,
-        [&renderer, &passResources, shadedView, sceneColorTAA, bloomQuarter, bloomQuarterW, bloomQuarterH, &settings](
-            RDGPassBuilder& passBuilder, BloomPassData& passData
-        ) -> void
     {
-        static_cast<void>(passBuilder.readTexture(sceneColorTAA, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.writeTexture(bloomQuarter, ResourceAccess::UAVCompute));
-        passData.resources = passResources;
-        passData.view = shadedView;
-        passData.pipeline = renderer.m_bloomDownsamplePipeline;
-        passData.computeShader = settings.shaders.bloomDownsampleCS;
-        passData.linearClampSampler = renderer.m_clampLinearSampler.get();
-        passData.source = sceneColorTAA;
-        passData.output = passBuilder.createUAV(bloomQuarter, makeTexture2DUAVDesc());
-        passData.globals.params[0] = static_cast<gp::Float32>(bloomQuarterW);
-        passData.globals.params[1] = static_cast<gp::Float32>(bloomQuarterH);
-        passData.globals.params[2] = settings.bloomThreshold;
-        passData.globals.params[3] = 0.5f;
-        passData.outWidth = bloomQuarterW;
-        passData.outHeight = bloomQuarterH;
-    },
-        [](const RDGPassExecutionContext& ctx, const BloomPassData& passData) -> void
-    {
-        if (passData.view == nullptr)
-        {
-            return;
-        }
-        gp::rhi::pipeline::ComputePipelineState* const pipeline =
-            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-        gp::rhi::shader::ComputeShader* const shader =
-            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-        if (pipeline == nullptr || shader == nullptr)
-        {
-            return;
-        }
-
-        ctx.cmdList.setComputePipelineState(pipeline);
-        gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-        params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.globals)), &passData.globals);
-        params.setShaderTexture(1u, ctx.resources.getTexture(passData.source));
-        params.setShaderSampler(2u, passData.linearClampSampler);
-        params.setUAVParameter(3u, ctx.resources.getUAV(passData.output));
-        ctx.cmdList.setBatchedShaderParameters(shader, params);
-        ctx.cmdList.dispatchComputeShader(
-            getGroupCount(passData.outWidth, 8u), getGroupCount(passData.outHeight, 8u), 1u
+        BloomParams downsample{};
+        downsample.globals.params[0] = static_cast<gp::Float32>(bloomQuarterW);
+        downsample.globals.params[1] = static_cast<gp::Float32>(bloomQuarterH);
+        downsample.globals.params[2] = settings.bloomThreshold;
+        downsample.globals.params[3] = 0.5f;
+        downsample.gSource = sceneColorTAA;
+        downsample.gLinearClampSampler = renderer.m_clampLinearSampler.get();
+        downsample.gOutput = builder.createUAV(bloomQuarter, makeTexture2DUAVDesc());
+        const gp::rdg::RDGComputeShader downsampleShader{ passResources.shaders,
+                                                          passResources.pipelines,
+                                                          settings.shaders.bloomDownsampleCS,
+                                                          renderer.m_bloomDownsamplePipeline };
+        const gp::rdg::RDGGroupCount downsampleGroups{ hasView ? getGroupCount(bloomQuarterW, 8u) : 0u,
+                                                       getGroupCount(bloomQuarterH, 8u),
+                                                       1u };
+        static_cast<void>(
+            gp::rdg::addComputePass(builder, "BloomDownsample", downsample, downsampleShader, downsampleGroups)
         );
-    }
-    ));
 
-    static_cast<void>(builder.addPass<BloomPassData>(
-        "BloomUpsample",
-        RDGPassFlags::Compute,
-        [&renderer, &passResources, shadedView, bloomQuarter, bloomHalf, bloomHalfW, bloomHalfH, &settings](
-            RDGPassBuilder& passBuilder, BloomPassData& passData
-        ) -> void
-    {
-        static_cast<void>(passBuilder.readTexture(bloomQuarter, ResourceAccess::SRVCompute));
-        static_cast<void>(passBuilder.writeTexture(bloomHalf, ResourceAccess::UAVCompute));
-        passData.resources = passResources;
-        passData.view = shadedView;
-        passData.pipeline = renderer.m_bloomUpsamplePipeline;
-        passData.computeShader = settings.shaders.bloomUpsampleCS;
-        passData.linearClampSampler = renderer.m_clampLinearSampler.get();
-        passData.source = bloomQuarter;
-        passData.output = passBuilder.createUAV(bloomHalf, makeTexture2DUAVDesc());
-        passData.globals.params[0] = static_cast<gp::Float32>(bloomHalfW);
-        passData.globals.params[1] = static_cast<gp::Float32>(bloomHalfH);
-        passData.globals.params[2] = 1.5f;
-        passData.globals.params[3] = 0.0f;
-        passData.outWidth = bloomHalfW;
-        passData.outHeight = bloomHalfH;
-    },
-        [](const RDGPassExecutionContext& ctx, const BloomPassData& passData) -> void
-    {
-        if (passData.view == nullptr)
-        {
-            return;
-        }
-        gp::rhi::pipeline::ComputePipelineState* const pipeline =
-            passData.resources.pipelines->resolveComputePipeline(passData.pipeline);
-        gp::rhi::shader::ComputeShader* const shader =
-            passData.resources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.computeShader);
-        if (pipeline == nullptr || shader == nullptr)
-        {
-            return;
-        }
-
-        ctx.cmdList.setComputePipelineState(pipeline);
-        gp::rhi::shader::BatchedShaderParameters& params = ctx.cmdList.getScratchShaderParameters();
-        params.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(passData.globals)), &passData.globals);
-        params.setShaderTexture(1u, ctx.resources.getTexture(passData.source));
-        params.setShaderSampler(2u, passData.linearClampSampler);
-        params.setUAVParameter(3u, ctx.resources.getUAV(passData.output));
-        ctx.cmdList.setBatchedShaderParameters(shader, params);
-        ctx.cmdList.dispatchComputeShader(
-            getGroupCount(passData.outWidth, 8u), getGroupCount(passData.outHeight, 8u), 1u
-        );
+        BloomParams upsample{};
+        upsample.globals.params[0] = static_cast<gp::Float32>(bloomHalfW);
+        upsample.globals.params[1] = static_cast<gp::Float32>(bloomHalfH);
+        upsample.globals.params[2] = 1.5f;
+        upsample.globals.params[3] = 0.0f;
+        upsample.gSource = bloomQuarter;
+        upsample.gLinearClampSampler = renderer.m_clampLinearSampler.get();
+        upsample.gOutput = builder.createUAV(bloomHalf, makeTexture2DUAVDesc());
+        const gp::rdg::RDGComputeShader upsampleShader{ passResources.shaders,
+                                                        passResources.pipelines,
+                                                        settings.shaders.bloomUpsampleCS,
+                                                        renderer.m_bloomUpsamplePipeline };
+        const gp::rdg::RDGGroupCount upsampleGroups{ hasView ? getGroupCount(bloomHalfW, 8u) : 0u,
+                                                     getGroupCount(bloomHalfH, 8u),
+                                                     1u };
+        static_cast<void>(gp::rdg::addComputePass(builder, "BloomUpsample", upsample, upsampleShader, upsampleGroups));
     }
-    ));
 
     PostProcessData& post = builder.getBlackboard().create<PostProcessData>();
     post.sceneColorTAA = sceneColorTAA;

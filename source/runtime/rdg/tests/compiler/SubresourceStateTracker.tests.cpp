@@ -126,6 +126,51 @@ TEST(SubresourceStateTrackerTest, ReadReadNoOpAndSubsetPreservation)
     EXPECT_EQ(diffs[0u].producerPass, 2u);
 }
 
+TEST(SubresourceStateTrackerTest, ExactStateNarrowsAWiderReadState)
+{
+    SubresourceStateTracker tracker;
+    tracker.initialize(
+        SubresourceLayout::forBuffer(),
+        rhi::sync::ResourceAccess::SRVCompute | rhi::sync::ResourceAccess::SRVGraphicsNonPixel,
+        rhi::sync::PipelineStage::Graphics
+    );
+    gp::Vector<SubresourceTransitionDiff> diffs;
+
+    // The graph epilogue: the next import expects exactly SRVGraphicsNonPixel, so the covered subset still transitions.
+    EXPECT_EQ(
+        tracker.transition(
+            rhi::sync::SubresourceRange{},
+            rhi::sync::ResourceAccess::SRVGraphicsNonPixel,
+            rhi::sync::PipelineStage::Graphics,
+            0u,
+            diffs,
+            RDGEdgeFlags::ExactState
+        ),
+        1u
+    );
+    ASSERT_EQ(diffs.size(), 1u);
+    EXPECT_EQ(
+        diffs[0u].accessBefore, rhi::sync::ResourceAccess::SRVCompute | rhi::sync::ResourceAccess::SRVGraphicsNonPixel
+    );
+    EXPECT_EQ(diffs[0u].accessAfter, rhi::sync::ResourceAccess::SRVGraphicsNonPixel);
+    EXPECT_EQ(tracker.getUniformState().access, rhi::sync::ResourceAccess::SRVGraphicsNonPixel);
+
+    // Already exact: still a no-op.
+    diffs.clear();
+    EXPECT_EQ(
+        tracker.transition(
+            rhi::sync::SubresourceRange{},
+            rhi::sync::ResourceAccess::SRVGraphicsNonPixel,
+            rhi::sync::PipelineStage::Graphics,
+            1u,
+            diffs,
+            RDGEdgeFlags::ExactState
+        ),
+        0u
+    );
+    EXPECT_TRUE(diffs.isEmpty());
+}
+
 TEST(SubresourceStateTrackerTest, RawWarWawAndUavBarrierDiffs)
 {
     SubresourceStateTracker tracker;

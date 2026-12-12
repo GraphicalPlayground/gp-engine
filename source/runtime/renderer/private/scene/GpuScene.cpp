@@ -734,6 +734,19 @@ bool GpuScene::findDrawRange(const UInt32 sceneInstanceIndex, UInt32& outFirstDr
     return true;
 }
 
+void GpuScene::packLod0InstanceData(
+    const RenderScene& scene,
+    const UInt32 sceneInstanceIndex,
+    const UInt32 localSectionIndex,
+    const GpuResourceManager& resources,
+    GpuSceneInstanceData& outInstanceData
+) const noexcept
+{
+    GpuSceneInstance packed{};
+    packInstanceSection(scene, sceneInstanceIndex, localSectionIndex, resources, m_materialCapacity, packed, 0u);
+    outInstanceData = packed.instanceData;
+}
+
 UInt32 GpuScene::getDirtyCount() const noexcept
 {
     return m_dirtyCount;

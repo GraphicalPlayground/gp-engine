@@ -31,6 +31,7 @@
 #include "scene/SandboxScene.hpp"
 #include "style/ImGuiDesign.hpp"
 #include "style/ImGuiTheme.hpp"
+#include "virtualgeometry/streaming/GeometryPagePool.hpp"
 #include "widgets/ImGuiColorWidgets.hpp"   // IWYU pragma: keep
 #include "widgets/ImGuiEditorWidgets.hpp"
 #include "widgets/ImGuiPropertyGrid.hpp"
@@ -183,7 +184,7 @@ void EditorUI::update(const EditorUIFrame& frame) noexcept
     }
     if (m_showScenePanel)
     {
-        drawScenePanel(*frame.scene, frame.rendererSettings, frame.lodStats, frame.dagStats);
+        drawScenePanel(*frame.scene, frame.rendererSettings, frame.lodStats, frame.dagStats, frame.resources);
     }
     if (m_showStatsPanel)
     {
@@ -821,7 +822,8 @@ void EditorUI::drawScenePanel(
     SandboxScene& scene,
     gp::renderer::DeferredRendererSettings* const rendererSettings,
     const gp::renderer::GpuSceneLodStats* const lodStats,
-    const gp::renderer::ClusterDagLiveStats* const dagStats
+    const gp::renderer::ClusterDagLiveStats* const dagStats,
+    const gp::renderer::GpuResourceManager* const resources
 ) noexcept
 {
     // Initial layout sizes are authored at 100 % and multiplied by the DPI-driven UI scale.
@@ -963,7 +965,9 @@ void EditorUI::drawScenePanel(
                 ImGui::EndPropertyGrid();
             }
 
-            if (lodStats != nullptr && lodStats->instanceCount > 0u)
+            // Per-instance LOD counts describe the discrete LOD path; the DAG cut replaces it and reports below.
+            const bool isDagActive = dagStats != nullptr && dagStats->isActive;
+            if (lodStats != nullptr && lodStats->instanceCount > 0u && !isDagActive)
             {
                 const gp::Float32 triSaved =
                     (lodStats->lod0TriangleCount > 0u)
@@ -1026,6 +1030,23 @@ void EditorUI::drawScenePanel(
                         overflowColor, "DAG Visible Clusters Dropped: %u", dag.traverse.visibleClustersDropped
                     );
                 }
+                if (resources != nullptr && resources->getPagePool().isValid())
+                {
+                    // A full pool is the steady state of an LRU cache. Only a pool whose every slot is pinned cannot
+                    // evict, so finer pages never land and the cut stays on the resident coarse LODs.
+                    const gp::renderer::PagePoolStats pool = resources->getPagePool().getStats();
+                    const bool isPoolStarved = pool.pinnedPhysicalPages >= pool.maxPhysicalPages;
+                    const ImVec4 poolColor =
+                        isPoolStarved ? overflowColor : ImGui::GetStyle().Colors[ImGuiCol_TextDisabled];
+                    ImGui::TextColored(
+                        poolColor,
+                        "Page Pool: %u / %u slots (pinned %u, evictions %u)",
+                        pool.usedPhysicalPages,
+                        pool.maxPhysicalPages,
+                        pool.pinnedPhysicalPages,
+                        pool.evictionCount
+                    );
+                }
                 gp::imgui::popThemeFont();
             }
         }
@@ -1055,6 +1076,10 @@ void EditorUI::drawScenePanel(
             {
                 gp::renderer::setPathTracingReferenceMode(rendererSettings->pathTracingReferenceMode);
             }
+            ImGui::PropertyRow("Debug First Bounce");
+            ImGui::ToggleSwitch("##ptdebugbounce", &rendererSettings->pathTracingDebugBounce);
+            ImGui::PropertyRow("Debug Raw Indirect");
+            ImGui::ToggleSwitch("##ptdebugindirect", &rendererSettings->pathTracingDebugIndirect);
             ImGui::EndPropertyGrid();
         }
 

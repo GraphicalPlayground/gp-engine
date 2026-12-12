@@ -14,6 +14,7 @@
 #include "RDGForward.hpp"   // IWYU pragma: export
 #include "resources/BufferDesc.hpp"
 #include "resources/TextureDesc.hpp"
+#include "shaders/RDGShaderParameterTable.hpp"
 #include "sync/SyncEnums.hpp"
 #include "sync/TransitionDesc.hpp"
 #include "views/ViewDesc.hpp"
@@ -164,6 +165,58 @@ public:
     /// @return True if the edge was recorded or merged, false if rejected.
     bool useIndirectArgsBuffer(RDGBufferHandle buffer) noexcept;
 
+    /// @section View Edges
+
+    /// @brief Declares a read-only access to the resource behind `srv`, limited to the subresources the view covers.
+    /// @details A buffer SRV reads the whole buffer. A texture SRV reads one mip when it covers exactly one mip and one
+    ///          array slice when it covers exactly one slice; any wider range declares every mip or slice of that axis.
+    /// @param[in] srv SRV handle from the active graph.
+    /// @param[in] access Read-only access state (`SRVCompute`, `SRVGraphics`, ...).
+    /// @return True if the edge was recorded or merged, false if rejected.
+    bool readSRV(RDGSRVHandle srv, rhi::sync::ResourceAccess access) noexcept;
+
+    /// @brief Declares a writable access to the resource behind `uav`, limited to the subresources the view covers.
+    /// @details A buffer UAV writes the whole buffer; a texture UAV writes its single mip (and its slice when it covers
+    ///          exactly one array slice).
+    /// @param[in] uav UAV handle from the active graph.
+    /// @param[in] access Writable access state (`UAVCompute`, `UAVGraphics`).
+    /// @return True if the edge was recorded or collapsed, false if rejected.
+    bool writeUAV(RDGUAVHandle uav, rhi::sync::ResourceAccess access) noexcept;
+
+    /// @section Shader Parameter Edges
+
+    /// @brief Declares the edge of every resource member of a shader parameter struct.
+    /// @details One declaration drives both the graph and the bindings: SRV and texture members become read edges, UAV
+    ///          members write edges, with `SRVCompute` / `UAVCompute` in `Compute` / `AsyncCompute` passes and
+    ///          `SRVGraphics` / `UAVGraphics` otherwise. Constants and samplers declare nothing.
+    ///
+    ///          With `shaderBindings`, a member whose name the shader does not expose is unused: it declares no edge
+    ///          and may stay null, so the compiler's dead-binding stripping also trims the graph. Every member the
+    ///          shader does use is required: a null handle or sampler, or an SRV/UAV over the wrong resource kind for
+    ///          its `GP_*` macro, rejects the pass. `RDGNullParameterPolicy::Skip` relaxes the null rule for a pass
+    ///          that keeps its place in the graph but records no dispatch this frame.
+    /// @tparam InParams Struct declared with `GP_BEGIN_SHADER_PARAMS`.
+    /// @param[in] params Struct instance whose handles were created in the active graph.
+    /// @param[in] shaderBindings Binding table of the shader the pass dispatches, or `nullptr` to treat every member
+    ///            as used.
+    /// @param[in] nullPolicy Whether a null member the shader uses rejects the pass or is skipped.
+    /// @return True if every edge was recorded; false if any member was rejected.
+    template <IsShaderParameterStruct InParams>
+    bool declareShaderParameters(
+        const InParams& params,
+        const RDGShaderBindingTable* const shaderBindings = nullptr,
+        const RDGNullParameterPolicy nullPolicy = RDGNullParameterPolicy::Reject
+    ) noexcept
+    {
+        return declareShaderParameterTable(InParams::getShaderParameterTable(), &params, shaderBindings, nullPolicy);
+    }
+
+    /// @section Pass Queries
+
+    /// @brief Returns the flags the pass being set up was added with.
+    /// @return Execution domain and scheduling flags.
+    [[nodiscard]] RDGPassFlags getPassFlags() const noexcept;
+
     /// @brief Declares a `BVHRead` access (ray dispatch / inline ray query).
     /// @param[in] bvh Acceleration structure handle from the active graph.
     /// @return True if the edge was recorded or merged, false if rejected.
@@ -190,6 +243,19 @@ private:
     /// @param[in] isWrite True to record into the write list, false for the read list.
     /// @return True if recorded or merged, false if rejected.
     bool addEdge(const RDGResourceAccessEdge& edge, bool isWrite) noexcept;
+
+    /// @brief Type-erased body of `declareShaderParameters()`.
+    /// @param[in] table Member table of the struct.
+    /// @param[in] params Pointer to the struct instance described by `table`.
+    /// @param[in] shaderBindings Binding table of the dispatched shader, or `nullptr`.
+    /// @param[in] nullPolicy Whether a null member the shader uses rejects the pass or is skipped.
+    /// @return True if every edge was recorded.
+    bool declareShaderParameterTable(
+        RDGShaderParameterTable table,
+        const void* params,
+        const RDGShaderBindingTable* shaderBindings,
+        RDGNullParameterPolicy nullPolicy
+    ) noexcept;
 
     /// @brief Flags the pass as invalid and returns `false` (shared rejection path).
     /// @return Always false.

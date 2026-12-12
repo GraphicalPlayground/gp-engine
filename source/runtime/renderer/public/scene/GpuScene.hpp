@@ -278,6 +278,22 @@ public:
     [[nodiscard]] bool
         findDrawRange(const UInt32 sceneInstanceIndex, UInt32& outFirstDraw, UInt32& outDrawCount) const noexcept;
 
+    /// @brief Packs a draw slot's instance data at LOD 0, whatever LOD the raster currently draws.
+    /// @details Ray tracing builds its BLAS from LOD 0: a hit's primitive index only resolves against LOD 0 index
+    ///          and vertex offsets, while `GpuSceneBuffer::InstanceData` follows the raster's LOD selection.
+    /// @param[in] scene Scene holding the instance.
+    /// @param[in] sceneInstanceIndex Dense `RenderScene` instance index.
+    /// @param[in] localSectionIndex Section within LOD 0 (the draw slot is `findDrawRange()` first + this).
+    /// @param[in] resources Resolves the instance's mesh and material table index.
+    /// @param[out] outInstanceData Receives the LOD 0 instance data.
+    void packLod0InstanceData(
+        const RenderScene& scene,
+        UInt32 sceneInstanceIndex,
+        UInt32 localSectionIndex,
+        const GpuResourceManager& resources,
+        GpuSceneInstanceData& outInstanceData
+    ) const noexcept;
+
 private:
     /// @brief Contiguous range of GPU draw slots owned by one `RenderScene` instance.
     struct InstanceDrawRange

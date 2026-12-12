@@ -128,19 +128,20 @@ void initializeState(TestShaderCompilerState& state) noexcept
 
 }   // namespace
 
-gp::Vector<gp::UInt8> compileTestShader(
+bool compileTestShaderResult(
     const gp::StringView path,
     const gp::StringView entryPoint,
     const gp::rhi::shader::ShaderFrequency frequency,
     const gp::shaderc::ShaderModel shaderModel,
-    const gp::StringView defineName
+    const gp::StringView defineName,
+    gp::shaderc::ShaderCompileResult& outResult
 ) noexcept
 {
     TestShaderCompilerState& state = getState();
     if (!state.isReady)
     {
         ADD_FAILURE() << "Test shader compiler unavailable: " << state.errorMessage.cString();
-        return gp::Vector<gp::UInt8>{};
+        return false;
     }
 
     gp::shaderc::ShaderCompileRequest request{};
@@ -163,15 +164,35 @@ gp::Vector<gp::UInt8> compileTestShader(
         request.macros.define(defineName, "1");
     }
 
-    gp::shaderc::ShaderCompileResult result{};
-    if (!state.compilerManager.compileSync(request, result) || !result.isValid())
+    if (!state.compilerManager.compileSync(request, outResult) || !outResult.isValid())
     {
         ADD_FAILURE() << "Failed to compile " << request.virtualPath.cString() << ":" << request.entryPoint.cString()
                       << "\n"
-                      << result.diagnostics.formatAll().cString();
+                      << outResult.diagnostics.formatAll().cString();
+        return false;
+    }
+    return true;
+}
+
+gp::Vector<gp::UInt8> compileTestShader(
+    const gp::StringView path,
+    const gp::StringView entryPoint,
+    const gp::rhi::shader::ShaderFrequency frequency,
+    const gp::shaderc::ShaderModel shaderModel,
+    const gp::StringView defineName
+) noexcept
+{
+    gp::shaderc::ShaderCompileResult result{};
+    if (!compileTestShaderResult(path, entryPoint, frequency, shaderModel, defineName, result))
+    {
         return gp::Vector<gp::UInt8>{};
     }
     return std::move(result.bytecode);
+}
+
+bool findTestRepoRoot(gp::String& outRepoRoot) noexcept
+{
+    return findRepoRoot(outRepoRoot);
 }
 
 }   // namespace gp::renderer::tests

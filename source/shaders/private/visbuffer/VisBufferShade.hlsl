@@ -54,6 +54,7 @@ LightGridParams uLightGrid;
 [[vk::binding(25)]] StructuredBuffer<PageResidencyEntry> gPageResidencyTable;
 [[vk::binding(26)]] StructuredBuffer<uint> gLightGridIndices;
 [[vk::binding(27)]] StructuredBuffer<GpuLight> gLights;
+[[vk::binding(28)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gAovEmissive;   // Read by the path tracer.
 [[vk::binding(1, 5)]] Texture2D gBindlessTextures[];
 
 float4 sampleBindlessGrad(uint slot, float2 uv, float2 ddxUv, float2 ddyUv)
@@ -239,4 +240,5 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     gAovRoughnessMetallic[pixel] = float4(metallic, roughness, bakedAO, 1.0f);
     gAovLinearDepth[pixel] = cameraDist;
     gAovMotionVectors[pixel] = motionVector;
+    gAovEmissive[pixel] = float4(emissive, 1.0f);
 }

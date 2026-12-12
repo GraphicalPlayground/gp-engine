@@ -59,7 +59,8 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
     result.primitiveId = 0xFFFFFFFFu;
     if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
     {
-        const uint instanceId = q.CommittedInstanceID();
+        // The BLAS holds one geometry per LOD 0 section, and each section owns the next draw slot.
+        const uint instanceId = q.CommittedInstanceID() + q.CommittedGeometryIndex();
         const uint primitiveId = q.CommittedPrimitiveIndex();
         const SceneInstanceData instance = gInstanceData[instanceId];
         const RayHitSurface surface = reconstructRayHitSurfaceBda(

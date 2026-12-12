@@ -364,6 +364,16 @@ struct DeferredRendererSettings
     /// move.
     bool pathTracingReferenceMode{ false };
 
+    /// @brief True to replace the path traced image by the outcome of each pixel's first bounce ray.
+    /// @details Green: escaped to the sky. Red: hit a surface. Magenta: hit a surface closer than 5 cm (the ray left
+    ///          from under the ray tracing mesh). Blue: hit an instance outside the GPU scene. Yellow: no bounce
+    ///          sampled.
+    bool pathTracingDebugBounce{ false };
+
+    /// @brief True to show only this frame's indirect light (everything past the first surface's direct light), before
+    ///        temporal accumulation and denoising.
+    bool pathTracingDebugIndirect{ false };
+
     /// @brief Shaders to draw with (all invalid: the passes record clears instead of shading).
     DeferredRendererShaders shaders{};
 };

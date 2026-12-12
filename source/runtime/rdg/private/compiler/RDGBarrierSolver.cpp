@@ -1341,8 +1341,9 @@ RDGCompileStatus compileGraphStageB(
                 finalAccess,
                 kHomePipeline,
                 kInvalidPassOrder,
-                // The epilogue only changes state; a subresource already in its final UAV state needs no barrier.
-                RDGEdgeFlags::NoUAVBarrier,
+                // The epilogue only changes state: a subresource already in its final UAV state needs no barrier, and
+                // a wider read state must still narrow to the declared final access the next import assumes.
+                RDGEdgeFlags::NoUAVBarrier | RDGEdgeFlags::ExactState,
                 &emitDiff,
                 &emitContext
             ));

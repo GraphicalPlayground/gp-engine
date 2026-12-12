@@ -91,7 +91,13 @@ enum class RDGEdgeFlags : gp::UInt16
     RenderTarget = 1u << 3u,
 
     /// @brief Edge binds the texture as the depth-stencil attachment in `RenderPassInfo`.
-    DepthStencil = 1u << 4u
+    DepthStencil = 1u << 4u,
+
+    /// @brief The transition must land on exactly the requested access, even when a wider read state already covers it.
+    /// @details Inside a graph a read that is a subset of the current read state needs no barrier. The graph epilogue
+    ///          sets this flag because the next graph imports the resource at its declared final access and expects
+    ///          that exact state.
+    ExactState = 1u << 5u
 };
 
 /// @brief Result code produced by `RDGBuilder::compile()`.

@@ -18,6 +18,8 @@ static const uint kLivePtFlagEnableRestir   = (1u << 0u);
 static const uint kLivePtFlagEnableDenoiser = (1u << 1u);
 static const uint kLivePtFlagReferenceMode  = (1u << 2u);
 static const uint kLivePtFlagHasHistory     = (1u << 3u);
+static const uint kLivePtFlagDebugBounce    = (1u << 4u);
+static const uint kLivePtFlagDebugIndirect  = (1u << 5u);
 
 float4x4 uInvViewProj;
 float4 uCameraPosition;       // xyz: camera position, w: sun intensity
@@ -25,7 +27,11 @@ float4 uSunDirection;         // xyz: unit sun direction, w: sky IBL mip count
 uint4 uViewportAndFrame;      // xy: width/height, z: frameIndex, w: accumFrameCount
 uint4 uPathParams;            // x: maxBounces, y: spp, z: tlasIndex, w: flags
 uint4 uLightParams;           // x: emitterCount, y: analyticLightCount, z: instanceCount, w: materialCount
+float4 uRayParams;            // x: raster LOD error in pixels, yzw: unused
 GeometryPoolBda uGeometryPool;
+
+/// Origin offset of rays leaving an exact ray traced hit.
+static const float kLivePtHitOffset = 2e-3f;
 
 [[vk::binding(1)]] Texture2D<float> gSceneDepth;
 [[vk::binding(2)]] Texture2D<float4> gGBufferA;       // sqrt(albedo)
@@ -42,6 +48,7 @@ GeometryPoolBda uGeometryPool;
 [[vk::binding(13)]] StructuredBuffer<LightAliasEntry> gAliasTable;
 [[vk::binding(14)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutSceneColorHDR;
 [[vk::binding(15)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> gOutHistory;
+[[vk::binding(16)]] Texture2D<float4> gPrimaryEmissive;   // Linear HDR emissive of the primary surface.
 
 [[vk::binding(1, 5)]] Texture2D gBindlessTextures[];
 [[vk::binding(6, 5)]] RaytracingAccelerationStructure gTLAS[] : register(t6, space5);
@@ -75,6 +82,7 @@ float3 livePtEvaluateDirect(
     float roughness,
     uint tlasIdx,
     bool useRestir,
+    float rayOffset,
     inout PtRngState rng
 )
 {
@@ -93,7 +101,7 @@ float3 livePtEvaluateDirect(
         const float a = kPtTwoPi * diskU.y;
         const float3 L = normalize(sunDir + sT * (r * cos(a)) + sB * (r * sin(a)));
         const float NoL = dot(N, L);
-        if (NoL > 0.0f && livePtTraceVisibility(tlasIdx, pos + N * 2e-3f, L, 1e4f))
+        if (NoL > 0.0f && livePtTraceVisibility(tlasIdx, pos + N * rayOffset, L, 1e4f))
         {
             float3 brdf;
             float pdf;
@@ -175,7 +183,7 @@ float3 livePtEvaluateDirect(
         if (chosenIdx != 0xFFFFFFFFu && chosenPHat > 1e-12f)
         {
             const float W = chosenWeightSum / (float(candidates) * chosenPHat);
-            if (livePtTraceVisibility(tlasIdx, pos + N * 2e-3f, chosenL, chosenDist))
+            if (livePtTraceVisibility(tlasIdx, pos + N * rayOffset, chosenL, chosenDist))
             {
                 direct += chosenContrib * W;
             }
@@ -218,6 +226,12 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
     const float primaryMetallic = saturate(mr.x);
     const float primaryRoughness = clamp(mr.y, 0.04f, 1.0f);
 
+    // The raster draws a LOD up to `uRayParams.x` pixels off the LOD0 ray tracing mesh: rays leaving the primary
+    // surface clear that error, else they start under the traced surface and hit it (self-shadowing, no bounce light).
+    const float3 neighborPos = reconstructWorldPosition(tid.xy + uint2(1u, 0u), targetSize, depth, uInvViewProj);
+    const float pixelWorldSize = length(neighborPos - primaryPos);
+    const float primaryRayOffset = max(kLivePtHitOffset, pixelWorldSize * uRayParams.x);
+
     const uint maxBounces = clamp(uPathParams.x, 1u, 6u);
     const uint spp = clamp(uPathParams.y, 1u, 8u);
     const uint tlasIdx = uPathParams.z;
@@ -229,6 +243,9 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
     const uint pixelIdx = tid.y * width + tid.x;
 
     float3 accumRadiance = float3(0.0f, 0.0f, 0.0f);
+    // First bounce outcome of sample 0 for the debug view; yellow until a bounce ray is traced.
+    float3 debugBounce = float3(1.0f, 1.0f, 0.0f);
+    float3 accumIndirect = float3(0.0f, 0.0f, 0.0f);
 
     for (uint s = 0u; s < spp; ++s)
     {
@@ -247,10 +264,17 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
 
         float3 radiance = float3(0.0f, 0.0f, 0.0f);
         float3 throughput = float3(1.0f, 1.0f, 1.0f);
+        float rayOffset = primaryRayOffset;
 
         for (uint bounce = 0u; bounce < maxBounces; ++bounce)
         {
-            radiance += throughput * livePtEvaluateDirect(pos, N, V, albedo, metallic, roughness, tlasIdx, useRestir, rng);
+            const float3 directLight =
+                throughput * livePtEvaluateDirect(pos, N, V, albedo, metallic, roughness, tlasIdx, useRestir, rayOffset, rng);
+            radiance += directLight;
+            if (bounce == 0u)
+            {
+                accumIndirect -= directLight;
+            }
 
             if (bounce + 1u >= maxBounces)
             {
@@ -306,7 +330,7 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
             }
 
             RayDesc secRay;
-            secRay.Origin    = pos + N * 2e-3f;
+            secRay.Origin    = pos + N * rayOffset;
             secRay.Direction = wi;
             secRay.TMin      = 1e-3f;
             secRay.TMax      = 500.0f;
@@ -315,13 +339,25 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
             q.TraceRayInline(gTLAS[NonUniformResourceIndex(tlasIdx)], RAY_FLAG_NONE, 0xFFu, secRay);
             q.Proceed();
 
+            const bool isFirstBounce = (s == 0u) && (bounce == 0u);
             if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
             {
+                if (isFirstBounce)
+                {
+                    debugBounce = float3(0.0f, 1.0f, 0.0f);
+                }
                 radiance += throughput * livePtSampleSky(wi);
                 break;
             }
 
-            const uint instId = q.CommittedInstanceID();
+            // The BLAS holds one geometry per LOD 0 section, and each section owns the next draw slot.
+            const uint instId = q.CommittedInstanceID() + q.CommittedGeometryIndex();
+            if (isFirstBounce)
+            {
+                debugBounce = (instId >= uLightParams.z) ? float3(0.0f, 0.0f, 1.0f)
+                            : (q.CommittedRayT() < 0.05f) ? float3(1.0f, 0.0f, 1.0f)
+                                                          : float3(1.0f, 0.0f, 0.0f);
+            }
             if (instId >= uLightParams.z)
             {
                 break;
@@ -336,6 +372,7 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
 
             // Exact world-space hit point directly from hardware `CommittedRayT()` (immune to LOD drift).
             pos = secRay.Origin + secRay.Direction * q.CommittedRayT();
+            rayOffset = kLivePtHitOffset;
             V = -wi;
             N = normalize(hitSurf.worldNormal);
             if (dot(N, V) < 0.0f)
@@ -354,9 +391,25 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
         }
 
         accumRadiance += radiance;
+        accumIndirect += radiance;
     }
 
-    const float3 sampleHdr = accumRadiance / float(spp);
+    if ((flags & kLivePtFlagDebugIndirect) != 0u)
+    {
+        const float3 rawIndirect = accumIndirect / float(spp);
+        gOutSceneColorHDR[tid.xy] = float4(rawIndirect, 1.0f);
+        gOutHistory[tid.xy]       = float4(rawIndirect, 1.0f);
+        return;
+    }
+    if ((flags & kLivePtFlagDebugBounce) != 0u)
+    {
+        gOutSceneColorHDR[tid.xy] = float4(debugBounce, 1.0f);
+        gOutHistory[tid.xy]       = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    // Emission is noise-free: add it once after averaging the traced samples.
+    const float3 sampleHdr = accumRadiance / float(spp) + gPrimaryEmissive.Load(loc).rgb;
 
     // Temporal accumulation: unbiased 1/N in ReferenceMode, or motion-reprojected + disocclusion-clamped blend.
     float3 finalHdr = sampleHdr;

@@ -7,7 +7,9 @@
 #include "builder/RDGPass.hpp"
 #include "core/RDGTypes.hpp"
 #include "diagnostics/Assert.hpp"   // IWYU pragma: keep
+#include "resources/RDGResources.hpp"
 #include "RHIPixelFormat.hpp"
+#include "shaders/RDGShaderBindingTable.hpp"
 
 namespace gp::rdg
 {
@@ -67,6 +69,33 @@ using rhi::sync::SubresourceRange;
     edge.subresource = range;
     edge.access = access;
     return edge;
+}
+
+/// @brief Builds the edge a view declares on its parent resource.
+/// @details Buffers are always declared whole. Textures narrow to one mip and one slice when the view covers exactly
+///          one; a wider range widens to the whole axis, the only multi-index range `SubresourceRange` expresses.
+/// @param[in] view View node of the active graph.
+/// @param[in] access Access to declare.
+/// @return Edge on the view's parent resource.
+[[nodiscard]] RDGResourceAccessEdge makeViewEdge(const RDGViewNode& view, const ResourceAccess access) noexcept
+{
+    if (view.parentKind != RDGResourceKind::Texture)
+    {
+        return makeEdge(view.parentKind, view.parentIndex, access);
+    }
+    const rhi::view::ViewDesc::Texture& texture =
+        view.desc.isSRV() ? static_cast<const rhi::view::ViewDesc::Texture&>(view.desc.texture.srv)
+                          : static_cast<const rhi::view::ViewDesc::Texture&>(view.desc.texture.uav);
+    const gp::UInt32 mip = (texture.mipRange.num == 1u) ? texture.mipRange.first : SubresourceRange::kAllSubresources;
+    const gp::UInt32 slice =
+        (texture.arrayRange.num == 1u) ? texture.arrayRange.first : SubresourceRange::kAllSubresources;
+    return makeEdge(
+        RDGResourceKind::Texture,
+        view.parentIndex,
+        access,
+        RDGEdgeFlags::None,
+        SubresourceRange(mip, slice, SubresourceRange::kAllSubresources)
+    );
 }
 
 }   // namespace
@@ -275,6 +304,112 @@ bool RDGPassBuilder::useIndirectArgsBuffer(const RDGBufferHandle buffer) noexcep
         makeEdge(RDGResourceKind::Buffer, buffer.getIndex(), ResourceAccess::IndirectArgs, RDGEdgeFlags::IndirectArgs),
         false
     );
+}
+
+bool RDGPassBuilder::readSRV(const RDGSRVHandle srv, const ResourceAccess access) noexcept
+{
+    const RDGViewNode* const view = srv.isValid() ? m_builder.getViewNode(srv) : nullptr;
+    if (view == nullptr)
+    {
+        return reject();
+    }
+    return addEdge(makeViewEdge(*view, access), false);
+}
+
+bool RDGPassBuilder::writeUAV(const RDGUAVHandle uav, const ResourceAccess access) noexcept
+{
+    const RDGViewNode* const view = uav.isValid() ? m_builder.getViewNode(uav) : nullptr;
+    if (view == nullptr)
+    {
+        return reject();
+    }
+    return addEdge(makeViewEdge(*view, access), true);
+}
+
+bool RDGPassBuilder::declareShaderParameterTable(
+    const RDGShaderParameterTable table,
+    const void* const params,
+    const RDGShaderBindingTable* const shaderBindings,
+    const RDGNullParameterPolicy nullPolicy
+) noexcept
+{
+    const bool isCompute = (m_pass.flags & (RDGPassFlags::Compute | RDGPassFlags::AsyncCompute)) != RDGPassFlags::None;
+    const ResourceAccess srvAccess = isCompute ? ResourceAccess::SRVCompute : ResourceAccess::SRVGraphics;
+    const ResourceAccess uavAccess = isCompute ? ResourceAccess::UAVCompute : ResourceAccess::UAVGraphics;
+    const gp::UInt8* const bytes = static_cast<const gp::UInt8*>(params);
+
+    bool isValid = true;
+    for (const RDGShaderParameterMember& member: table)
+    {
+        if (member.kind == RDGShaderParameterKind::Constants ||
+            (shaderBindings != nullptr && shaderBindings->findByHash(member.nameHash) == nullptr))
+        {
+            continue;
+        }
+
+        RDGSRVHandle srv{};
+        RDGUAVHandle uav{};
+        RDGTextureHandle texture{};
+        rhi::pipeline::SamplerState* sampler = nullptr;
+        bool isRecorded = false;
+        bool isNull = false;
+        switch (member.kind)
+        {
+        case RDGShaderParameterKind::BufferSRV:
+        case RDGShaderParameterKind::TextureSRV:
+        {
+            gp::memory::copyMemory(&srv, bytes + member.offset, sizeof(srv));
+            isNull = !srv.isValid();
+            const RDGViewNode* const view = srv.isValid() ? m_builder.getViewNode(srv) : nullptr;
+            const RDGResourceKind expected =
+                (member.kind == RDGShaderParameterKind::BufferSRV) ? RDGResourceKind::Buffer : RDGResourceKind::Texture;
+            isRecorded = view != nullptr && view->parentKind == expected && readSRV(srv, srvAccess);
+            break;
+        }
+        case RDGShaderParameterKind::BufferUAV:
+        case RDGShaderParameterKind::TextureUAV:
+        {
+            gp::memory::copyMemory(&uav, bytes + member.offset, sizeof(uav));
+            isNull = !uav.isValid();
+            const RDGViewNode* const view = uav.isValid() ? m_builder.getViewNode(uav) : nullptr;
+            const RDGResourceKind expected =
+                (member.kind == RDGShaderParameterKind::BufferUAV) ? RDGResourceKind::Buffer : RDGResourceKind::Texture;
+            isRecorded = view != nullptr && view->parentKind == expected && writeUAV(uav, uavAccess);
+            break;
+        }
+        case RDGShaderParameterKind::Texture:
+            gp::memory::copyMemory(&texture, bytes + member.offset, sizeof(texture));
+            isNull = !texture.isValid();
+            isRecorded = texture.isValid() && readTexture(texture, srvAccess);
+            break;
+        case RDGShaderParameterKind::Sampler:
+            gp::memory::copyMemory(&sampler, bytes + member.offset, sizeof(rhi::pipeline::SamplerState*));
+            isNull = sampler == nullptr;
+            isRecorded = !isNull;
+            break;
+        default:
+            break;
+        }
+
+        if (isNull && nullPolicy == RDGNullParameterPolicy::Skip)
+        {
+            continue;
+        }
+        // A null member is reported once here by name; the handle lookups above are skipped for it.
+        GP_CHECKF(
+            isRecorded, "Shader parameter '%s' is used by the shader but null or of the wrong kind.", member.name
+        );
+        if (!isRecorded)
+        {
+            isValid = reject();
+        }
+    }
+    return isValid;
+}
+
+RDGPassFlags RDGPassBuilder::getPassFlags() const noexcept
+{
+    return m_pass.flags;
 }
 
 bool RDGPassBuilder::readAccelerationStructure(const RDGAccelStructHandle bvh) noexcept
