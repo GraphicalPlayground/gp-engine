@@ -10,6 +10,7 @@
 #include "geometry/ClusterPage.hpp"
 #include "geometry/Meshlet.hpp"
 #include "memory/Memory.hpp"
+#include "Renderer.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "sync/SyncEnums.hpp"
 
@@ -213,6 +214,16 @@ bool GeometryPool::allocate(
             allocator != nullptr ? allocator->allocate(count) : memory::OffsetAllocation{};
         if (!range.isValid())
         {
+            const memory::OffsetAllocatorStorageReport report =
+                allocator != nullptr ? allocator->storageReport() : memory::OffsetAllocatorStorageReport{};
+            GP_LOG_ERROR(
+                LogRenderer,
+                "{} is full: {} elements requested, {} free ({} in the largest region).",
+                kArenaInfos[i].debugName,
+                count,
+                report.totalFreeSpace,
+                report.largestFreeRegion
+            );
             free(outAllocation);   // All or nothing.
             return false;
         }

@@ -288,13 +288,12 @@ TEST(PathTracerDenoiserTest, SvgFReblurConvergesSmoothlyPreservesEdgesAndRejects
 
             cmdList.setComputePipelineState(atrousPSO.get());
             rhi::shader::BatchedShaderParameters& b = cmdList.getScratchShaderParameters();
+            // Slots are packed per entry point: the wavelet pass never reads `gPrevSurfaces` or `gNoisyRadiance`.
             b.setShaderParameter(0u, 0u, sizeof(params), &params);
             b.setShaderResourceViewParameter(1u, currSurfSrv.get());
-            b.setShaderResourceViewParameter(2u, prevSurfSrv.get());
-            b.setShaderResourceViewParameter(3u, noisySrv.get());
-            b.setShaderResourceViewParameter(4u, readFromB ? histBSrv.get() : histASrv.get());
-            b.setUAVParameter(5u, readFromB ? histAUav.get() : histBUav.get());
-            b.setUAVParameter(6u, outHdrUav.get());
+            b.setShaderResourceViewParameter(2u, readFromB ? histBSrv.get() : histASrv.get());
+            b.setUAVParameter(3u, readFromB ? histAUav.get() : histBUav.get());
+            b.setUAVParameter(4u, outHdrUav.get());
             cmdList.setBatchedShaderParameters(atrousCS.get(), b);
             cmdList.dispatchComputeShader(kW / 8u, kH / 8u, 1u);
 
