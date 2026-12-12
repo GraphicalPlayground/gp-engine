@@ -259,6 +259,8 @@
       "hotreload": "trigger",
       "reflection": "meta",
       "fibers": "tasks",
+      "dispatch": "api",
+      "transfer": "contract",
       "sync": "ci",
       "lists": "queue",
       "sinks": "filter",
