@@ -240,6 +240,7 @@
       "zstd": "archive",
       ".sanitizers": "review",
       "window": "desktop",
+      "golden": "favicon",
       "hardware": "core",
       "targets": "target",
       "linkers": "contract",
