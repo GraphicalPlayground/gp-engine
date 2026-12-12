@@ -1,0 +1,130 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#include "deferred/DeferredRendererShaderManifest.hpp"
+#include "device/RHIGlobals.hpp"
+
+namespace gp::renderer
+{
+
+namespace
+{
+
+using gp::rhi::shader::ShaderFrequency;
+using Shaders = DeferredRendererShaders;
+using Requirement = DeferredShaderRequirement;
+
+/// @brief The renderer's shaders, in the order hosts register them.
+constexpr DeferredRendererShaderEntry kManifest[] = {
+    { &Shaders::depthPrePassVS, "deferred/DepthPrePass.hlsl", "mainVS", ShaderFrequency::Vertex },
+    { &Shaders::depthPrePassPS, "deferred/DepthPrePass.hlsl", "mainPS", ShaderFrequency::Pixel },
+    { &Shaders::gbufferVS, "deferred/GBuffer.hlsl", "mainVS", ShaderFrequency::Vertex },
+    { &Shaders::gbufferPS, "deferred/GBuffer.hlsl", "mainPS", ShaderFrequency::Pixel },
+    { &Shaders::velocityVS, "deferred/Velocity.hlsl", "mainVS", ShaderFrequency::Vertex },
+    { &Shaders::velocityPS, "deferred/Velocity.hlsl", "mainPS", ShaderFrequency::Pixel },
+    { &Shaders::skyIBLCS, "lighting/SkyIBL.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::lightGridCountCS, "lighting/LightGridBuild.hlsl", "countCS", ShaderFrequency::Compute },
+    { &Shaders::lightGridPrefixSumCS, "lighting/LightGridBuild.hlsl", "prefixSumCS", ShaderFrequency::Compute },
+    { &Shaders::lightGridScatterCS, "lighting/LightGridBuild.hlsl", "scatterCS", ShaderFrequency::Compute },
+    { &Shaders::ssaoCS, "postprocess/SSAO.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::ssaoBlurCS, "postprocess/SSAOBlur.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::lightingCS, "lighting/DeferredLighting.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::taaCS, "postprocess/TAA.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::histogramCS, "postprocess/LuminanceHistogram.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::autoExposureCS, "postprocess/AutoExposure.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::bloomDownsampleCS, "postprocess/Bloom.hlsl", "downsampleCS", ShaderFrequency::Compute },
+    { &Shaders::bloomUpsampleCS, "postprocess/Bloom.hlsl", "upsampleCS", ShaderFrequency::Compute },
+    { &Shaders::buildHzbCS, "culling/BuildHZB.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::sceneScatterUploadCS, "scene/SceneScatterUpload.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::instanceCullCS, "culling/InstanceCull.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::clusterCullCS, "virtualgeometry/ClusterCull.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::clusterDagSeedCS,
+     "virtualgeometry/ClusterDagTraverse.hlsl", "seedCS",
+     ShaderFrequency::Compute,
+     false, "GP_DAG_ENTRY_SEED" },
+    { &Shaders::clusterDagTraverseCS,
+     "virtualgeometry/ClusterDagTraverse.hlsl", "traverseNodeCS",
+     ShaderFrequency::Compute },
+    { &Shaders::clusterGeometryVS, "virtualgeometry/ClusterGeometry.hlsl", "mainVS", ShaderFrequency::Vertex },
+    { &Shaders::clusterVelocityVS, "virtualgeometry/ClusterVelocity.hlsl", "mainVS", ShaderFrequency::Vertex },
+    { &Shaders::visBufferVS, "visbuffer/VisBufferRaster.hlsl", "mainVS", ShaderFrequency::Vertex },
+    { &Shaders::visBufferPS, "visbuffer/VisBufferRaster.hlsl", "mainPS", ShaderFrequency::Pixel },
+    { &Shaders::visTileClearCS, "visbuffer/VisBufferTileClassify.hlsl", "clearCS", ShaderFrequency::Compute, true },
+    { &Shaders::visTileClassifyCS, "visbuffer/VisBufferTileClassify.hlsl", "mainCS", ShaderFrequency::Compute, true },
+    { &Shaders::visBufferShadeCS, "visbuffer/VisBufferShade.hlsl", "mainCS", ShaderFrequency::Compute, true },
+    { &Shaders::swRasterClearCS,
+     "virtualgeometry/MicropolyRaster.hlsl", "clearCS",
+     ShaderFrequency::Compute,
+     true, nullptr,
+     Requirement::BufferAtomicInt64 },
+    { &Shaders::swRasterCS,
+     "virtualgeometry/MicropolyRaster.hlsl", "mainCS",
+     ShaderFrequency::Compute,
+     true, nullptr,
+     Requirement::BufferAtomicInt64 },
+    { &Shaders::visBufferMergePS,
+     "visbuffer/VisBufferMerge.hlsl", "mainPS",
+     ShaderFrequency::Pixel,
+     true, nullptr,
+     Requirement::BufferAtomicInt64 },
+    { &Shaders::clusterGeometryMS,
+     "virtualgeometry/ClusterGeometry.hlsl", "mainMS",
+     ShaderFrequency::Mesh,
+     true, nullptr,
+     Requirement::MeshShaders },
+    { &Shaders::clusterVelocityMS,
+     "virtualgeometry/ClusterVelocity.hlsl", "mainMS",
+     ShaderFrequency::Mesh,
+     true, nullptr,
+     Requirement::MeshShaders },
+    { &Shaders::visBufferMS,
+     "visbuffer/VisBufferRaster.hlsl", "mainMS",
+     ShaderFrequency::Mesh,
+     true, nullptr,
+     Requirement::MeshShaders },
+    { &Shaders::visBufferMeshPS,
+     "visbuffer/VisBufferRaster.hlsl", "mainPSMesh",
+     ShaderFrequency::Pixel,
+     false, nullptr,
+     Requirement::MeshShaders },
+    { &Shaders::pathTraceLiveCS,
+     "pathtracing/DeferredPathTrace.hlsl", "mainCS",
+     ShaderFrequency::Compute,
+     true, nullptr,
+     Requirement::InlineRayTracing },
+    { &Shaders::tonemapVS, "postprocess/Tonemap.hlsl", "mainVS", ShaderFrequency::Vertex },
+    { &Shaders::tonemapPS, "postprocess/Tonemap.hlsl", "mainPS", ShaderFrequency::Pixel },
+    { &Shaders::bufferVisualizationPS, "debug/BufferVisualization.hlsl", "mainPS", ShaderFrequency::Pixel },
+    { &Shaders::debugInspectPS, "debug/DebugInspect.hlsl", "mainPS", ShaderFrequency::Pixel },
+    { &Shaders::selectionOutlinePS, "editor/SelectionOutline.hlsl", "mainPS", ShaderFrequency::Pixel },
+    { &Shaders::selectionMaskResolvePS, "editor/SelectionOutline.hlsl", "resolvePS", ShaderFrequency::Pixel },
+};
+
+}   // namespace
+
+gp::ConstVectorView<DeferredRendererShaderEntry> getDeferredRendererShaderManifest() noexcept
+{
+    return gp::ConstVectorView<DeferredRendererShaderEntry>(kManifest, sizeof(kManifest) / sizeof(kManifest[0]));
+}
+
+bool isShaderRequirementMet(const DeferredShaderRequirement requirement) noexcept
+{
+    const gp::rhi::RHIGlobals& globals = gp::rhi::getRHIGlobals();
+    switch (requirement)
+    {
+    case DeferredShaderRequirement::None:
+        return true;
+    case DeferredShaderRequirement::BufferAtomicInt64:
+        return globals.supportsBufferAtomicInt64;
+    case DeferredShaderRequirement::MeshShaders:
+        return globals.supportsMeshShadersTier0;
+    case DeferredShaderRequirement::InlineRayTracing:
+        return globals.rayTracing.supported && globals.rayTracing.supportsInlineRayTracing;
+    default:
+        break;
+    }
+    return false;
+}
+
+}   // namespace gp::renderer
