@@ -3,8 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "EditorShaderLibrary.hpp"
+#include "deferred/DeferredRendererShaderManifest.hpp"
 #include "device/DynamicRHI.hpp"
-#include "device/RHIGlobals.hpp"
 #include "EditorLog.hpp"
 #include "execution/RDGHost.hpp"
 #include "modules/ModuleManager.hpp"
@@ -185,94 +185,20 @@ bool EditorShaderLibrary::initialize(
 
     using gp::rhi::shader::ShaderFrequency;
     gp::renderer::DeferredRendererShaders& shaders = m_deferredShaders;
-    shaders.depthPrePassVS = compileAndRegister("deferred/DepthPrePass.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.depthPrePassPS = compileAndRegister("deferred/DepthPrePass.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.gbufferVS = compileAndRegister("deferred/GBuffer.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.gbufferPS = compileAndRegister("deferred/GBuffer.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.velocityVS = compileAndRegister("deferred/Velocity.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.velocityPS = compileAndRegister("deferred/Velocity.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.skyIBLCS = compileAndRegister("lighting/SkyIBL.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.lightGridCountCS = compileAndRegister("lighting/LightGridBuild.hlsl", "countCS", ShaderFrequency::Compute);
-    shaders.lightGridPrefixSumCS =
-        compileAndRegister("lighting/LightGridBuild.hlsl", "prefixSumCS", ShaderFrequency::Compute);
-    shaders.lightGridScatterCS =
-        compileAndRegister("lighting/LightGridBuild.hlsl", "scatterCS", ShaderFrequency::Compute);
-    shaders.ssaoCS = compileAndRegister("postprocess/SSAO.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.ssaoBlurCS = compileAndRegister("postprocess/SSAOBlur.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.lightingCS = compileAndRegister("lighting/DeferredLighting.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.taaCS = compileAndRegister("postprocess/TAA.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.histogramCS = compileAndRegister("postprocess/LuminanceHistogram.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.autoExposureCS = compileAndRegister("postprocess/AutoExposure.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.bloomDownsampleCS = compileAndRegister("postprocess/Bloom.hlsl", "downsampleCS", ShaderFrequency::Compute);
-    shaders.bloomUpsampleCS = compileAndRegister("postprocess/Bloom.hlsl", "upsampleCS", ShaderFrequency::Compute);
-    shaders.buildHzbCS = compileAndRegister("culling/BuildHZB.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.sceneScatterUploadCS =
-        compileAndRegister("scene/SceneScatterUpload.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.instanceCullCS = compileAndRegister("culling/InstanceCull.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.clusterCullCS = compileAndRegister("virtualgeometry/ClusterCull.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.clusterDagSeedCS = compileAndRegister(
-        "virtualgeometry/ClusterDagTraverse.hlsl",
-        "seedCS",
-        ShaderFrequency::Compute,
-        gp::shaderc::ShaderModel::SM_6_0,
-        "GP_DAG_ENTRY_SEED"
-    );
-    shaders.clusterDagTraverseCS =
-        compileAndRegister("virtualgeometry/ClusterDagTraverse.hlsl", "traverseNodeCS", ShaderFrequency::Compute);
-    shaders.clusterGeometryVS =
-        compileAndRegister("virtualgeometry/ClusterGeometry.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.clusterVelocityVS =
-        compileAndRegister("virtualgeometry/ClusterVelocity.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.visBufferVS = compileAndRegister("visbuffer/VisBufferRaster.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.visBufferPS = compileAndRegister("visbuffer/VisBufferRaster.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.visTileClearCS = compileAndRegister(
-        "visbuffer/VisBufferTileClassify.hlsl", "clearCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
-    );
-    shaders.visTileClassifyCS = compileAndRegister(
-        "visbuffer/VisBufferTileClassify.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
-    );
-    shaders.visBufferShadeCS = compileAndRegister(
-        "visbuffer/VisBufferShade.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
-    );
-    if (gp::rhi::getRHIGlobals().supportsBufferAtomicInt64)
+    for (const gp::renderer::DeferredRendererShaderEntry& entry: gp::renderer::getDeferredRendererShaderManifest())
     {
-        shaders.swRasterClearCS = compileAndRegister(
-            "virtualgeometry/MicropolyRaster.hlsl",
-            "clearCS",
-            ShaderFrequency::Compute,
-            gp::shaderc::ShaderModel::SM_6_6
-        );
-        shaders.swRasterCS = compileAndRegister(
-            "virtualgeometry/MicropolyRaster.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
-        );
-        shaders.visBufferMergePS = compileAndRegister(
-            "visbuffer/VisBufferMerge.hlsl", "mainPS", ShaderFrequency::Pixel, gp::shaderc::ShaderModel::SM_6_6
+        if (!gp::renderer::isShaderRequirementMet(entry.requirement))
+        {
+            continue;
+        }
+        shaders.*entry.slot = compileAndRegister(
+            entry.path,
+            entry.entryPoint,
+            entry.frequency,
+            entry.requiresShaderModel66 ? gp::shaderc::ShaderModel::SM_6_6 : gp::shaderc::ShaderModel::SM_6_0,
+            (entry.defineName != nullptr) ? gp::StringView(entry.defineName) : gp::StringView{}
         );
     }
-    if (gp::rhi::getRHIGlobals().supportsMeshShadersTier0)
-    {
-        shaders.clusterGeometryMS =
-            compileAndRegister("virtualgeometry/ClusterGeometry.hlsl", "mainMS", ShaderFrequency::Mesh);
-        shaders.clusterVelocityMS =
-            compileAndRegister("virtualgeometry/ClusterVelocity.hlsl", "mainMS", ShaderFrequency::Mesh);
-        shaders.visBufferMS = compileAndRegister("visbuffer/VisBufferRaster.hlsl", "mainMS", ShaderFrequency::Mesh);
-        shaders.visBufferMeshPS =
-            compileAndRegister("visbuffer/VisBufferRaster.hlsl", "mainPSMesh", ShaderFrequency::Pixel);
-    }
-    if (gp::rhi::getRHIGlobals().rayTracing.supported && gp::rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing)
-    {
-        shaders.pathTraceLiveCS = compileAndRegister(
-            "pathtracing/DeferredPathTrace.hlsl", "mainCS", ShaderFrequency::Compute, gp::shaderc::ShaderModel::SM_6_6
-        );
-    }
-    shaders.tonemapVS = compileAndRegister("postprocess/Tonemap.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.tonemapPS = compileAndRegister("postprocess/Tonemap.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.bufferVisualizationPS =
-        compileAndRegister("debug/BufferVisualization.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.debugInspectPS = compileAndRegister("debug/DebugInspect.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.selectionOutlinePS = compileAndRegister("editor/SelectionOutline.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.selectionMaskResolvePS =
-        compileAndRegister("editor/SelectionOutline.hlsl", "resolvePS", ShaderFrequency::Pixel);
     m_gizmoVertexShader = compileAndRegister("editor/EditorGizmo.hlsl", "mainVS", ShaderFrequency::Vertex);
     m_gizmoPixelShader = compileAndRegister("editor/EditorGizmo.hlsl", "mainPS", ShaderFrequency::Pixel);
     if (!shaders.isComplete() || !m_gizmoVertexShader.isValid() || !m_gizmoPixelShader.isValid())
@@ -343,7 +269,8 @@ void EditorShaderLibrary::pollReloadEvents(gp::Vector<gp::rdg::ShaderReloadEvent
         event.shader = asset;
         event.bytecode = gp::ConstVectorView<gp::UInt8>(reload.result.bytecode.data(), reload.result.bytecode.size());
         event.hash = reload.result.codeHash;
-        outEvents.pushBack(event);
+        gp::shaderc::ShaderReflectionBridge::buildBindingTable(reload.result.reflection, event.bindings);
+        outEvents.pushBack(std::move(event));
         GP_LOG_INFO(
             LogEditor,
             "Hot-reloaded shader '{}' (gen={}, {} bytes).",
@@ -403,9 +330,14 @@ gp::rdg::ShaderAssetHandle EditorShaderLibrary::compileAndRegister(
         return gp::rdg::ShaderAssetHandle{};
     }
 
+    gp::rdg::RDGShaderBindingTable bindings{};
+    gp::shaderc::ShaderReflectionBridge::buildBindingTable(result.reflection, bindings);
     gp::rdg::RuntimeShaderRegistry& registry = m_host->getShaderRegistry();
     const gp::rdg::ShaderAssetHandle asset = registry.registerShader(
-        frequency, gp::ConstVectorView<gp::UInt8>(result.bytecode.data(), result.bytecode.size()), result.codeHash
+        frequency,
+        gp::ConstVectorView<gp::UInt8>(result.bytecode.data(), result.bytecode.size()),
+        result.codeHash,
+        bindings
     );
     gp::rhi::shader::Shader* const shader = registry.getShader(asset);
     if (shader == nullptr)
