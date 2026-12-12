@@ -65,4 +65,25 @@
     </Expand>
   </Type>
 
+  <Type Name="gp::Queue&lt;*&gt;">
+    <DisplayString>{{ size={m_size}, capacity={m_capacity} }}</DisplayString>
+    <Expand>
+      <Item Name="[size]">m_size</Item>
+      <Item Name="[capacity]">m_capacity</Item>
+      <Item Name="[head]">m_head</Item>
+      <Item Name="[linear]">m_size == 0 || (m_head + m_size) &lt;= m_capacity</Item>
+      <Item Name="[allocator]">m_allocator</Item>
+      <CustomListItems MaxItemsPerView="5000" ExcludeView="Test">
+        <Variable Name="i" InitialValue="0" />
+        <Variable Name="mask" InitialValue="m_capacity > 0 ? (m_capacity - 1) : 0" />
+        <Size>m_size</Size>
+        <Loop>
+          <Break Condition="i >= m_size" />
+          <Item>m_data[(m_head + i) &amp; mask]</Item>
+          <Exec>i++</Exec>
+        </Loop>
+      </CustomListItems>
+    </Expand>
+  </Type>
+
 </AutoVisualizer>

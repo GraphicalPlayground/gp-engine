@@ -311,6 +311,13 @@ lock-free architectures.
   > twelve containers integrate sized `gp::concepts::IsAllocator` arenas
   > ([ADR-0042](./ADR-0042.md)), separate `InHash` / `InEqual` / `InAllocator` template parameters,
   > and zero-allocation heterogeneous lookup over `gp::hashing::hashOf`.
+- [**ADR-0070**: Allocator-Aware Contiguous Ring-Buffer FIFO Queue (`gp::Queue`)](./ADR-0070.md)
+  > Establishes `gp::Queue<InT, InAllocator>` (`gp::Queue`, `gp::ScratchQueue`, `gp::InlineQueue`,
+  > `gp::FixedQueue`, `gp::PolymorphicQueue`, `gp::AlignedQueue`) as a standalone 32-byte
+  > power-of-two circular ring-buffer FIFO container in `gp::core`, integrating sized
+  > `gp::concepts::IsAllocator` arenas ([ADR-0042](./ADR-0042.md)), bitwise relocation
+  > (`gp::concepts::IsRelocatable`), zero-copy `gp::VectorView` ring spans
+  > ([ADR-0056](./ADR-0056.md)), and split-ring bulk enqueue, dequeue, and discard operations.
 
 ### Math & Core Types
 
