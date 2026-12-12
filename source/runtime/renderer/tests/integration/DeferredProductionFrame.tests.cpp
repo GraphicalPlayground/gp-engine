@@ -6,6 +6,7 @@
 #include "../support/GoldenImage.hpp"
 #include "../support/RendererTestRHI.hpp"
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
+#include "device/RHIGlobals.hpp"
 #include "memory/pointers/UniquePtr.hpp"
 #include <gtest/gtest.h>
 
@@ -29,6 +30,8 @@ struct ProductionFrameCase
 
     /// @brief Graph texture shown by the texture inspector instead of the frame, or null.
     const char* inspectTexture{ nullptr };
+    /// @brief True to replace the lit frame by the live path tracer (needs inline ray tracing).
+    bool enablesPathTracing{ false };
 };
 
 /// @brief Frames rendered before the readback: lets TAA and auto-exposure settle.
@@ -75,6 +78,15 @@ TEST_P(DeferredProductionFrameTest, MatchesGoldenWithoutValidationErrors)
     {
         view.debugInspectTexture = gp::Name(frameCase.inspectTexture);
     }
+    if (frameCase.enablesPathTracing)
+    {
+        const gp::rhi::RHIGlobals& globals = gp::rhi::getRHIGlobals();
+        if (!globals.rayTracing.supported || !globals.rayTracing.supportsInlineRayTracing)
+        {
+            GTEST_SKIP() << "Inline ray tracing unavailable on this device.";
+        }
+        m_harness->getSettings().enablePathTracing = true;
+    }
 
     ASSERT_TRUE(m_harness->renderFrames(kSettleFrameCount));
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
@@ -120,7 +132,8 @@ INSTANTIATE_TEST_SUITE_P(
         ProductionFrameCase{ BufferVisualization::ShadowMask, "ShadowMask", 2u },
         // shortcut: no selection-outline case, the mask resolves cluster IDs and harness meshes carry no meshlets;
         // add one once the harness uploads cooked meshes.
-        ProductionFrameCase{ BufferVisualization::Off, "InspectSceneDepth", 8u, "SceneDepth" }
+        ProductionFrameCase{ BufferVisualization::Off, "InspectSceneDepth", 8u, "SceneDepth" },
+        ProductionFrameCase{ BufferVisualization::Off, "PathTracing", 64u, nullptr, true }
     ),
     [](const ::testing::TestParamInfo<ProductionFrameCase>& info) -> std::string
 {
