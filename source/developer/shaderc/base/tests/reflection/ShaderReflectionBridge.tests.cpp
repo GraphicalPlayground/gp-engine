@@ -7,6 +7,7 @@
 #include "core/ResourceEnums.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"
 #include "reflection/ShaderReflectionData.hpp"
+#include "shaders/RDGShaderBindingTable.hpp"
 #include "shaders/Shader.hpp"
 #include <gtest/gtest.h>
 
@@ -164,6 +165,82 @@ TEST(ShaderReflectionBridgeTest, PopulateShaderValidationDataAppliesDebugAndVali
 #endif
     }
     rhi::resource::ResourceDeletionQueue::flushPendingDeletes(true);
+}
+
+TEST(ShaderReflectionBridgeTest, ToBindingTypeMapsEveryReflectedClass)
+{
+    using rdg::RDGShaderBindingType;
+    EXPECT_EQ(ShaderReflectionBridge::toBindingType(ReflectedBindingClass::Unknown), RDGShaderBindingType::Unknown);
+    EXPECT_EQ(
+        ShaderReflectionBridge::toBindingType(ReflectedBindingClass::UniformBuffer), RDGShaderBindingType::UniformBuffer
+    );
+    EXPECT_EQ(ShaderReflectionBridge::toBindingType(ReflectedBindingClass::Sampler), RDGShaderBindingType::Sampler);
+    EXPECT_EQ(
+        ShaderReflectionBridge::toBindingType(ReflectedBindingClass::SampledTexture),
+        RDGShaderBindingType::SampledTexture
+    );
+    EXPECT_EQ(
+        ShaderReflectionBridge::toBindingType(ReflectedBindingClass::StorageTexture),
+        RDGShaderBindingType::StorageTexture
+    );
+    EXPECT_EQ(
+        ShaderReflectionBridge::toBindingType(ReflectedBindingClass::ReadOnlyBuffer),
+        RDGShaderBindingType::ReadOnlyBuffer
+    );
+    EXPECT_EQ(
+        ShaderReflectionBridge::toBindingType(ReflectedBindingClass::StorageBuffer), RDGShaderBindingType::StorageBuffer
+    );
+    EXPECT_EQ(
+        ShaderReflectionBridge::toBindingType(ReflectedBindingClass::InputAttachment),
+        RDGShaderBindingType::InputAttachment
+    );
+    EXPECT_EQ(
+        ShaderReflectionBridge::toBindingType(ReflectedBindingClass::AccelerationStructure),
+        RDGShaderBindingType::AccelerationStructure
+    );
+}
+
+TEST(ShaderReflectionBridgeTest, BuildBindingTableKeysEveryNamedBindingByItsHash)
+{
+    ShaderReflectionData reflection{};
+    ReflectedResourceBinding globals{};
+    globals.name = gp::String("$Globals");
+    globals.binding = 0u;
+    globals.bindingClass = ReflectedBindingClass::UniformBuffer;
+    reflection.bindings.pushBack(globals);
+    ReflectedResourceBinding textures{};
+    textures.name = gp::String("gTextures");
+    textures.set = 1u;
+    textures.binding = 2u;
+    textures.arrayCount = 4u;
+    textures.bindingClass = ReflectedBindingClass::SampledTexture;
+    reflection.bindings.pushBack(textures);
+    ReflectedResourceBinding bindless{};
+    bindless.name = gp::String("gBindless");
+    bindless.isBindless = true;
+    reflection.bindings.pushBack(bindless);
+    reflection.bindings.pushBack(ReflectedResourceBinding{});
+
+    rdg::RDGShaderBindingTable table{};
+    static_cast<void>(
+        table.addBinding(rdg::RDGShaderBinding{ rdg::hashShaderParameterName("gStale"), 0u, 9u, 1u, {} })
+    );
+    ShaderReflectionBridge::buildBindingTable(reflection, table);
+
+    // Bindless and unnamed entries are not addressable by name; the stale entry was cleared.
+    ASSERT_EQ(table.getBindingCount(), 2u);
+    EXPECT_EQ(table.findByHash(rdg::hashShaderParameterName("gStale")), nullptr);
+    EXPECT_EQ(table.findByHash(rdg::hashShaderParameterName("gBindless")), nullptr);
+    const rdg::RDGShaderBinding* const ub =
+        table.findByHash(rdg::hashShaderParameterName(rdg::kShaderGlobalConstantsName));
+    ASSERT_NE(ub, nullptr);
+    EXPECT_EQ(ub->type, rdg::RDGShaderBindingType::UniformBuffer);
+    const rdg::RDGShaderBinding* const array = table.findByHash(rdg::hashShaderParameterName("gTextures"));
+    ASSERT_NE(array, nullptr);
+    EXPECT_EQ(array->set, 1u);
+    EXPECT_EQ(array->binding, 2u);
+    EXPECT_EQ(array->arrayCount, 4u);
+    EXPECT_EQ(array->type, rdg::RDGShaderBindingType::SampledTexture);
 }
 
 }   // namespace gp::shaderc::tests
