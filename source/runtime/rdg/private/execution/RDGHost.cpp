@@ -329,7 +329,7 @@ gp::UInt32 RDGHost::tickHotReload(const gp::UInt64 timestampNs) noexcept
     gp::UInt32 swapped = 0u;
     for (const ShaderReloadEvent& event: m_reloadEvents)
     {
-        if (m_shaderRegistry.replaceShader(event.shader, event.bytecode, event.hash))
+        if (m_shaderRegistry.replaceShader(event.shader, event.bytecode, event.hash, event.bindings))
         {
             ++swapped;
         }
