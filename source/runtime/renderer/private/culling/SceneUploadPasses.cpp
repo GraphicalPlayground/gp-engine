@@ -1,0 +1,348 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+/// @file SceneUploadPasses.cpp
+/// @brief Scene data entering the frame's graph: the GPU Scene imports, `SceneUpload` (dirty data + per-frame counter
+///        reset), `SceneScatterUpload` (records into every GPU Scene buffer) and the `GeometryPool` imports.
+
+#include "culling/SceneUploadPasses.hpp"
+#include "builder/RDGBuilder.hpp"
+#include "commands/CommandList.hpp"
+#include "memory/Memory.hpp"
+#include "resources/RDGResourceResolver.hpp"
+#include "shaders/RDGShaderParameterMacros.hpp"
+
+namespace gp::renderer::deferred
+{
+
+namespace
+{
+
+/// @brief Threads per `SceneScatterUpload.hlsl` workgroup: one upload record each.
+constexpr gp::UInt32 kSceneScatterGroupSize = 64u;
+
+/// @brief `$Globals` of `SceneScatterUpload.hlsl`.
+struct SceneScatterUploadGlobals
+{
+    gp::UInt32 scatterParams[4];   ///< x: record count.
+};
+
+/// @brief Shader parameters of `SceneScatterUpload.hlsl`; the four targets follow `GpuSceneBuffer` order.
+GP_BEGIN_SHADER_PARAMS(SceneScatterUploadParams)
+GP_CONSTANTS(SceneScatterUploadGlobals, globals)
+GP_SRV_BUFFER(gUploadRecords)
+GP_UAV_BUFFER(gInstanceBounds)
+GP_UAV_BUFFER(gWorldFromLocal)
+GP_UAV_BUFFER(gPrevWorldFromLocal)
+GP_UAV_BUFFER(gInstanceData)
+GP_END_SHADER_PARAMS()
+
+/// @brief Pass data of the GPU Scene + material table upload and per-frame counter reset.
+struct SceneUploadPassData
+{
+    GpuScene* scene{ nullptr };
+    RDGBufferHandle upload{};
+    RDGBufferHandle materialTable{};
+    RDGBufferHandle dagInstances{};
+    RDGBufferHandle indirectCounts{};
+    RDGBufferHandle pass1OccludedCount{};
+    RDGBufferHandle hzbSpdCounter{};
+    RDGBufferHandle clusterIndirectCounts{};
+    RDGBufferHandle pass1OccludedClusterCount{};
+    RDGBufferHandle clusterStats{};
+    RDGBufferHandle swIndirectArgs{};
+    SceneUploadCounts counts{};
+};
+
+/// @brief Maps the first `byteCount` bytes of a graph buffer write-only for the current pass.
+/// @param[in] ctx Pass execution context.
+/// @param[in] handle Buffer to map.
+/// @param[in] byteCount Bytes to map.
+/// @param[out] outBuffer Receives the resolved buffer (null when it does not exist).
+/// @return The mapped pointer, or null when the buffer is missing or cannot be mapped.
+[[nodiscard]] void* lockForWrite(
+    const RDGPassExecutionContext& ctx,
+    const RDGBufferHandle handle,
+    const gp::UInt32 byteCount,
+    gp::rhi::resource::Buffer*& outBuffer
+) noexcept
+{
+    outBuffer = ctx.resources.getBuffer(handle);
+    if (outBuffer == nullptr)
+    {
+        return nullptr;
+    }
+    return ctx.cmdList.lockBuffer(outBuffer, 0u, byteCount, gp::rhi::resource::ResourceLockMode::WriteOnly);
+}
+
+/// @brief Writes `byteCount` bytes from `source` (or zeros when null) at the start of a graph buffer.
+/// @param[in] ctx Pass execution context.
+/// @param[in] handle Buffer to write; a missing buffer is skipped.
+/// @param[in] source Bytes to copy, or null to zero.
+/// @param[in] byteCount Bytes to write.
+void writeBufferPrefix(
+    const RDGPassExecutionContext& ctx,
+    const RDGBufferHandle handle,
+    const void* const source,
+    const gp::UInt32 byteCount
+) noexcept
+{
+    gp::rhi::resource::Buffer* buffer = nullptr;
+    void* const mapped = lockForWrite(ctx, handle, byteCount, buffer);
+    if (mapped == nullptr)
+    {
+        return;
+    }
+    if (source != nullptr)
+    {
+        gp::memory::copyMemory(mapped, source, byteCount);
+    }
+    else
+    {
+        gp::memory::setMemory(mapped, 0, byteCount);
+    }
+    ctx.cmdList.unlockBuffer(buffer);
+}
+
+/// @brief Execute body of `SceneUpload`: counter resets first, then the dirty GPU Scene data.
+/// @param[in] ctx Pass execution context.
+/// @param[in] passData Buffers and counts recorded by the setup.
+void executeSceneUpload(const RDGPassExecutionContext& ctx, const SceneUploadPassData& passData) noexcept
+{
+    constexpr gp::UInt32 kUIntBytes = static_cast<gp::UInt32>(sizeof(gp::UInt32));
+    // Two VkDrawMeshTasksIndirectCommandEXT triples: `{ 0, 1, 1, 0, 1, 1 }`.
+    constexpr gp::UInt32 kClusterCountsReset[kClusterCullCountSlotCount] = { 0u, 1u, 1u, 0u, 1u, 1u };
+
+    writeBufferPrefix(ctx, passData.indirectCounts, nullptr, kIndirectCountSlotCount * kUIntBytes);
+    writeBufferPrefix(ctx, passData.pass1OccludedCount, nullptr, kUIntBytes);
+    writeBufferPrefix(ctx, passData.hzbSpdCounter, nullptr, kUIntBytes);
+    writeBufferPrefix(ctx, passData.clusterIndirectCounts, kClusterCountsReset, sizeof(kClusterCountsReset));
+    writeBufferPrefix(ctx, passData.pass1OccludedClusterCount, nullptr, kUIntBytes);
+    writeBufferPrefix(ctx, passData.clusterStats, nullptr, kClusterCullStatsCounterCount * kUIntBytes);
+    writeBufferPrefix(ctx, passData.swIndirectArgs, kSwClusterIndirectArgsReset, sizeof(kSwClusterIndirectArgsReset));
+
+    gp::rhi::resource::Buffer* buffer = nullptr;
+    if (passData.counts.recordCount > 0u)
+    {
+        void* const records = lockForWrite(
+            ctx,
+            passData.upload,
+            passData.counts.recordCount * static_cast<gp::UInt32>(sizeof(GpuSceneUploadRecord)),
+            buffer
+        );
+        if (records != nullptr)
+        {
+            passData.scene->writeUploadRecords(static_cast<GpuSceneUploadRecord*>(records));
+            ctx.cmdList.unlockBuffer(buffer);
+        }
+    }
+    if (passData.counts.materialCount > 0u)
+    {
+        void* const materials = lockForWrite(
+            ctx,
+            passData.materialTable,
+            passData.counts.materialCount * static_cast<gp::UInt32>(sizeof(GpuMaterial)),
+            buffer
+        );
+        if (materials != nullptr)
+        {
+            passData.scene->writeMaterialTable(static_cast<GpuMaterial*>(materials));
+            ctx.cmdList.unlockBuffer(buffer);
+        }
+    }
+    if (passData.counts.dagInstanceCount > 0u)
+    {
+        void* const dagRecords = lockForWrite(
+            ctx,
+            passData.dagInstances,
+            passData.counts.dagInstanceCount * static_cast<gp::UInt32>(sizeof(rendercore::ClusterDagInstanceRecord)),
+            buffer
+        );
+        if (dagRecords != nullptr)
+        {
+            passData.scene->writeDagInstances(static_cast<rendercore::ClusterDagInstanceRecord*>(dagRecords));
+            ctx.cmdList.unlockBuffer(buffer);
+        }
+    }
+}
+
+}   // namespace
+
+RDGBufferHandle importGpuScene(gp::rdg::RDGBuilder& builder, GpuScene& gpuScene, CullingData& outCulling) noexcept
+{
+    const bool isNew = gpuScene.consumeIsNew();
+    const bool isMaterialTableNew = gpuScene.consumeIsMaterialTableNew();
+    const bool isDagInstancesNew = gpuScene.consumeIsDagInstanceBufferNew();
+    for (gp::UInt32 i = 0u; i < static_cast<gp::UInt32>(GpuSceneBuffer::Count); ++i)
+    {
+        const GpuSceneBuffer buffer = static_cast<GpuSceneBuffer>(i);
+        // Rest state = the state of the buffer's last reader: culling (compute) or the scene vertex stages.
+        const ResourceAccess restAccess =
+            (buffer == GpuSceneBuffer::Bounds) ? ResourceAccess::SRVCompute : ResourceAccess::SRVGraphicsNonPixel;
+        outCulling.gpuScene[i] = builder.importExternalBuffer(
+            GpuScene::getName(buffer),
+            gpuScene.getBuffer(buffer),
+            isNew ? ResourceAccess::Discard : restAccess,
+            restAccess
+        );
+    }
+    outCulling.materialTable = builder.importExternalBuffer(
+        "GpuMaterialTable",
+        gpuScene.getMaterialTableBuffer(),
+        isMaterialTableNew ? ResourceAccess::Discard : ResourceAccess::SRVGraphicsPixel,
+        ResourceAccess::SRVGraphicsPixel
+    );
+    outCulling.dagInstances = builder.importExternalBuffer(
+        "GpuSceneDagInstances",
+        gpuScene.getDagInstanceBuffer(),
+        isDagInstancesNew ? ResourceAccess::Discard : ResourceAccess::SRVCompute,
+        ResourceAccess::SRVCompute
+    );
+    return builder.importExternalBuffer(
+        "GpuSceneUpload",
+        gpuScene.getUploadBuffer(),
+        isNew ? ResourceAccess::Discard : ResourceAccess::SRVCompute,
+        ResourceAccess::SRVCompute
+    );
+}
+
+void addSceneUploadPass(
+    gp::rdg::RDGBuilder& builder,
+    GpuScene& gpuScene,
+    const RDGBufferHandle upload,
+    const CullingData& culling,
+    const SceneUploadCounts& counts
+) noexcept
+{
+    SceneUploadPassData uploadData{};
+    uploadData.scene = &gpuScene;
+    uploadData.upload = upload;
+    uploadData.materialTable = culling.materialTable;
+    uploadData.dagInstances = culling.dagInstances;
+    uploadData.indirectCounts = culling.indirectDrawCounts;
+    uploadData.pass1OccludedCount = culling.pass1OccludedCount;
+    uploadData.hzbSpdCounter = culling.hzbSpdCounter;
+    uploadData.clusterIndirectCounts = culling.clusterIndirectCounts;
+    uploadData.pass1OccludedClusterCount = culling.pass1OccludedClusterCount;
+    uploadData.clusterStats = culling.clusterStats;
+    uploadData.swIndirectArgs = culling.swIndirectArgs;
+    uploadData.counts = counts;
+
+    static_cast<void>(builder.addPass<SceneUploadPassData>(
+        "SceneUpload",
+        RDGPassFlags::Copy,
+        [uploadData](RDGPassBuilder& passBuilder, SceneUploadPassData& passData) -> void
+    {
+        static_cast<void>(passBuilder.writeBuffer(uploadData.upload, ResourceAccess::CopyDest));
+        static_cast<void>(passBuilder.writeBuffer(uploadData.materialTable, ResourceAccess::CopyDest));
+        if (uploadData.dagInstances.isValid() && uploadData.counts.dagInstanceCount > 0u)
+        {
+            static_cast<void>(passBuilder.writeBuffer(uploadData.dagInstances, ResourceAccess::CopyDest));
+        }
+        static_cast<void>(passBuilder.writeBuffer(uploadData.indirectCounts, ResourceAccess::CopyDest));
+        static_cast<void>(passBuilder.writeBuffer(uploadData.pass1OccludedCount, ResourceAccess::CopyDest));
+        static_cast<void>(passBuilder.writeBuffer(uploadData.hzbSpdCounter, ResourceAccess::CopyDest));
+        static_cast<void>(passBuilder.writeBuffer(uploadData.clusterIndirectCounts, ResourceAccess::CopyDest));
+        static_cast<void>(passBuilder.writeBuffer(uploadData.pass1OccludedClusterCount, ResourceAccess::CopyDest));
+        static_cast<void>(passBuilder.writeBuffer(uploadData.clusterStats, ResourceAccess::CopyDest));
+        static_cast<void>(passBuilder.writeBuffer(uploadData.swIndirectArgs, ResourceAccess::CopyDest));
+        passData = uploadData;
+    },
+        [](const RDGPassExecutionContext& ctx, const SceneUploadPassData& passData) -> void
+    {
+        executeSceneUpload(ctx, passData);
+    }
+    ));
+}
+
+void addSceneScatterUploadPass(
+    gp::rdg::RDGBuilder& builder,
+    const gp::rdg::RDGComputeShader& shader,
+    const RDGBufferHandle upload,
+    const gp::UInt32 recordCount,
+    const CullingData& culling
+) noexcept
+{
+    SceneScatterUploadParams scatter{};
+    scatter.globals.scatterParams[0] = recordCount;
+    scatter.gUploadRecords = builder.createSRV(
+        upload,
+        makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(GpuSceneUploadRecord)), culling.gpuSceneCapacity)
+    );
+    gp::rdg::RDGUAVHandle* const targets[] = {
+        &scatter.gInstanceBounds, &scatter.gWorldFromLocal, &scatter.gPrevWorldFromLocal, &scatter.gInstanceData
+    };
+    static_assert(sizeof(targets) / sizeof(targets[0]) == static_cast<gp::UInt32>(GpuSceneBuffer::Count));
+    for (gp::UInt32 i = 0u; i < static_cast<gp::UInt32>(GpuSceneBuffer::Count); ++i)
+    {
+        *targets[i] = builder.createUAV(
+            culling.gpuScene[i],
+            makeStructuredBufferUAVDesc(GpuScene::getStride(static_cast<GpuSceneBuffer>(i)), culling.gpuSceneCapacity)
+        );
+    }
+    const gp::rdg::RDGGroupCount groups{ (recordCount > 0u) ? getGroupCount(recordCount, kSceneScatterGroupSize) : 0u,
+                                         1u,
+                                         1u };
+    static_cast<void>(gp::rdg::addComputePass(builder, "SceneScatterUpload", scatter, shader, groups));
+}
+
+void importGeometryPool(gp::rdg::RDGBuilder& builder, const GeometryPool& pool, CullingData& outCulling) noexcept
+{
+    constexpr ResourceAccess kPoolRestAccess = ResourceAccess::SRVGraphicsNonPixel;
+    const auto importArena =
+        [&builder](const char* const name, gp::rhi::resource::Buffer* const buffer) -> RDGBufferHandle
+    {
+        return builder.importExternalBuffer(name, buffer, kPoolRestAccess, kPoolRestAccess);
+    };
+
+    gp::rhi::resource::Buffer* const positions = pool.getBuffer(GeometryArena::Position);
+    gp::rhi::resource::Buffer* const tangentFrames = pool.getBuffer(GeometryArena::TangentFrame);
+    gp::rhi::resource::Buffer* const uv0 = pool.getBuffer(GeometryArena::UV0);
+    if (positions != nullptr && tangentFrames != nullptr && uv0 != nullptr)
+    {
+        outCulling.positions = importArena("GeometryPool.Position", positions);
+        outCulling.tangentFrames = importArena("GeometryPool.TangentFrame", tangentFrames);
+        outCulling.uv0 = importArena("GeometryPool.UV0", uv0);
+    }
+
+    gp::rhi::resource::Buffer* const meshlets = pool.getBuffer(GeometryArena::Meshlet);
+    gp::rhi::resource::Buffer* const meshletBounds = pool.getBuffer(GeometryArena::MeshletBounds);
+    gp::rhi::resource::Buffer* const meshletVertices = pool.getBuffer(GeometryArena::MeshletVertex);
+    gp::rhi::resource::Buffer* const meshletTriangles = pool.getBuffer(GeometryArena::MeshletTriangle);
+    if (meshlets != nullptr && meshletBounds != nullptr)
+    {
+        outCulling.meshlets = importArena("GeometryPool.Meshlet", meshlets);
+        outCulling.meshletBounds = importArena("GeometryPool.MeshletBounds", meshletBounds);
+        outCulling.meshletCapacity =
+            static_cast<gp::UInt32>(meshlets->getSize() / GeometryPool::getArenaStride(GeometryArena::Meshlet));
+    }
+    if (meshletVertices != nullptr && meshletTriangles != nullptr)
+    {
+        outCulling.meshletVertices = importArena("GeometryPool.MeshletVertex", meshletVertices);
+        outCulling.meshletTriangles = importArena("GeometryPool.MeshletTriangle", meshletTriangles);
+    }
+
+    gp::rhi::resource::Buffer* const clusterNodes = pool.getBuffer(GeometryArena::ClusterNode);
+    gp::rhi::resource::Buffer* const clusterGroups = pool.getBuffer(GeometryArena::ClusterGroup);
+    gp::rhi::resource::Buffer* const clusterSourceGroups = pool.getBuffer(GeometryArena::ClusterSourceGroup);
+    gp::rhi::resource::Buffer* const clusterPageFixups = pool.getBuffer(GeometryArena::ClusterPageFixup);
+    if (clusterNodes != nullptr && clusterGroups != nullptr && clusterSourceGroups != nullptr)
+    {
+        outCulling.clusterNodes = importArena("GeometryPool.ClusterNode", clusterNodes);
+        outCulling.clusterGroups = importArena("GeometryPool.ClusterGroup", clusterGroups);
+        outCulling.clusterSourceGroups = importArena("GeometryPool.ClusterSourceGroup", clusterSourceGroups);
+        if (clusterPageFixups != nullptr)
+        {
+            outCulling.clusterPageFixups = importArena("GeometryPool.ClusterPageFixup", clusterPageFixups);
+            outCulling.clusterPageFixupCapacity = outCulling.meshletCapacity;
+        }
+        outCulling.clusterNodeCapacity =
+            static_cast<gp::UInt32>(clusterNodes->getSize() / GeometryPool::getArenaStride(GeometryArena::ClusterNode));
+        outCulling.clusterGroupCapacity = static_cast<gp::UInt32>(
+            clusterGroups->getSize() / GeometryPool::getArenaStride(GeometryArena::ClusterGroup)
+        );
+    }
+}
+
+}   // namespace gp::renderer::deferred
