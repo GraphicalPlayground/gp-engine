@@ -12,17 +12,10 @@
 //                (`shaderBufferInt64Atomics`), leveraging Reverse-Z so closer fragments win without locks.
 
 #define GP_VISBUFFER_ENABLE_INT64
+#include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
 #include "/Engine/Shaders/private/scene/GpuScene.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisibilityBuffer.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/SwRasterArgs.hlsli"
-
-struct VisibleCluster
-{
-    uint instanceIndex;
-    uint meshletIndex;
-    uint materialIndex;
-    uint flags;
-};
 
 float4x4 uViewProj;
 uint4 uRasterParams;   // x: width, y: height, z: cullBackfaces (0/1), w: uint offset of the pass record in gSwRasterArgs.
@@ -52,13 +45,6 @@ void clearCS(uint3 dtid : SV_DispatchThreadID)
 }
 
 groupshared float4 sScreenVerts[GP_MAX_MESHLET_VERTICES];
-
-uint loadMeshletTriangleByte(uint byteOffset)
-{
-    const uint alignedWord = gMeshletTriangles.Load(byteOffset & ~3u);
-    const uint shift = (byteOffset & 3u) * 8u;
-    return (alignedWord >> shift) & 0xFFu;
-}
 
 // Top-left edge rule in Y-down Vulkan screen space for triangles normalized to `area2 > 0` (CW in Y-down):
 // left edges go up (`d.y < 0`) and top horizontal edges go right (`d.y == 0 && d.x > 0`).
@@ -153,9 +139,9 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     else
     {
         const uint triByteBase = inst.meshletRange.w + m.triangleOffset + triId * GP_MESHLET_TRIANGLE_STRIDE;
-        i0 = loadMeshletTriangleByte(triByteBase + 0u);
-        i1 = loadMeshletTriangleByte(triByteBase + 1u);
-        i2 = loadMeshletTriangleByte(triByteBase + 2u);
+        i0 = loadMeshletTriangleByte(gMeshletTriangles, triByteBase + 0u);
+        i1 = loadMeshletTriangleByte(gMeshletTriangles, triByteBase + 1u);
+        i2 = loadMeshletTriangleByte(gMeshletTriangles, triByteBase + 2u);
     }
 
     float4 sv0 = sScreenVerts[i0];

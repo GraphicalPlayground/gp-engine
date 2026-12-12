@@ -8,23 +8,9 @@
 // Both entry points emit the exact same `VelocityVSOutput` as `Velocity.hlsl` so they pair directly with the existing
 // `Velocity.hlsl:mainPS` pixel shader with bit-exact depth/motion-vector parity.
 
+#include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
+#include "/Engine/RenderCore/culling/DrawIndirectArgs.hlsli"
 #include "/Engine/Shaders/private/scene/GpuScene.hlsli"
-
-struct DrawIndirectArgs
-{
-    uint vertexCountPerInstance;
-    uint instanceCount;
-    uint startVertexLocation;
-    uint startInstanceLocation;
-};
-
-struct VisibleCluster
-{
-    uint instanceIndex;
-    uint meshletIndex;
-    uint materialIndex;
-    uint flags;
-};
 
 struct VelocityVSOutput
 {
@@ -49,12 +35,6 @@ float4x4 uPrevUnjitteredViewProj;
 [[vk::binding(8)]] ByteAddressBuffer gMeshletTriangles;
 [[vk::binding(9)]] StructuredBuffer<VisibleCluster> gVisibleClusters;
 [[vk::binding(10)]] StructuredBuffer<DrawIndirectArgs> gDrawClusterArgs;
-
-uint loadMeshletTriangleByte(uint byteOffset)
-{
-    const uint word = gMeshletTriangles.Load(byteOffset & ~3u);
-    return (word >> ((byteOffset & 3u) * 8u)) & 0xFFu;
-}
 
 VelocityVSOutput evaluateClusterVelocityVertex(
     SceneInstanceData instance,
@@ -94,7 +74,7 @@ VelocityVSOutput mainVS(ClusterVSInput input)
 
     const uint triIndex = input.vertexId / 3u;
     const uint corner = input.vertexId - triIndex * 3u;
-    const uint localVert = loadMeshletTriangleByte(instance.meshletRange.w + m.triangleOffset + triIndex * 3u + corner);
+    const uint localVert = loadMeshletTriangleByte(gMeshletTriangles, instance.meshletRange.w + m.triangleOffset + triIndex * 3u + corner);
     const uint meshLocalVertexId = gMeshletVertices.Load((instance.meshletRange.z + m.vertexOffset + localVert) * 4u);
 
     return evaluateClusterVelocityVertex(instance, worldFromLocal, prevWorldFromLocal, meshLocalVertexId);
@@ -131,9 +111,9 @@ void mainMS(
     for (uint t = gtid.x; t < triCount; t += 64u)
     {
         const uint baseByte = instance.meshletRange.w + m.triangleOffset + t * 3u;
-        const uint i0 = loadMeshletTriangleByte(baseByte + 0u);
-        const uint i1 = loadMeshletTriangleByte(baseByte + 1u);
-        const uint i2 = loadMeshletTriangleByte(baseByte + 2u);
+        const uint i0 = loadMeshletTriangleByte(gMeshletTriangles, baseByte + 0u);
+        const uint i1 = loadMeshletTriangleByte(gMeshletTriangles, baseByte + 1u);
+        const uint i2 = loadMeshletTriangleByte(gMeshletTriangles, baseByte + 2u);
         outTris[t] = uint3(i0, i1, i2);
     }
 }

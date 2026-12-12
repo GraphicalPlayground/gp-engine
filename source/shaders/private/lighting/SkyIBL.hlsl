@@ -5,10 +5,11 @@
 // Procedural atmospheric sky & prefiltered image-based lighting (IBL) atlas (async compute).
 // Generates a 256x256 RGBA16F texture partitioned into four 128x128 octahedral quadrants:
 //   Quadrant 0 (top-left)    : Roughness 0.00 (sharp sky + sun disk + horizon + ground bounce)
-//   Quadrant 1 (top-right)   : Roughness 0.33 (GGX-prefiltered specular environment)
-//   Quadrant 2 (bottom-left) : Roughness 0.66 (GGX-prefiltered specular environment)
+//   Quadrant 1 (top-right)   : Roughness 0.35 (GGX-prefiltered specular environment)
+//   Quadrant 2 (bottom-left) : Roughness 0.70 (GGX-prefiltered specular environment)
 //   Quadrant 3 (bottom-right): Diffuse cosine-weighted irradiance
 
+#include "/Engine/RenderCore/lighting/SkyLighting.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 
 float4 uSunDirection;   // xyz: normalized direction toward sun, w: sun illuminance.
@@ -127,7 +128,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
     else
     {
         // GGX importance-sampled prefiltered specular radiance.
-        const float roughness = (quadrant == 1u) ? 0.35f : 0.70f;
+        const float roughness = (quadrant == 1u) ? kSkyIblRoughnessBand1 : kSkyIblRoughnessBand2;
         static const uint kSpecularSamples = 32u;
         float totalWeight = 0.0f;
         for (uint i = 0u; i < kSpecularSamples; ++i)

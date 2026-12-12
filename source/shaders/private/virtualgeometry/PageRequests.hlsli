@@ -13,7 +13,7 @@
 // cluster draws in its place. Parent and child read the identical predicate, so exactly one of them draws (no overlap,
 // no hole), and a group split across pages never draws half loaded.
 //
-// Feedback ring slot layout (mirrors `PageFeedbackHeader` / `PageFeedbackEntry` in `PageStreamingManager.hpp`):
+// Feedback ring slot layout (`/Engine/RenderCore/geometry/ClusterPageFeedback.hlsli`):
 //   [0]                    uint  requestCount         Atomic append cursor (may run past `capacity`).
 //   [4]                    uint  capacity             Entries that fit in this slot.
 //   [8]                    uint  droppedCount         Appends that did not fit.
@@ -26,13 +26,7 @@
 #define GP_VIRTUALGEOMETRY_PAGE_REQUESTS_HLSLI
 
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
-
-static const uint kPageFeedbackHeaderBytes = 16u;
-static const uint kPageFeedbackEntryBytes = 8u;
-static const uint kPageFeedbackRequestCountOffset = 0u;
-static const uint kPageFeedbackCapacityOffset = 4u;
-static const uint kPageFeedbackDroppedCountOffset = 8u;
-static const uint kPageFeedbackMaskWordCountOffset = 12u;
+#include "/Engine/RenderCore/geometry/ClusterPageFeedback.hlsli"
 
 // Priority is `projectedError / threshold` in 24.8 fixed point; the ratio is clamped so the CPU's `priority + 1` per
 // parent level can never wrap.
@@ -116,9 +110,9 @@ PageRequestCounts requestPageRange(RWByteAddressBuffer ring, PageRange range, ui
         return counts;
     }
 
-    const uint capacity = ring.Load(kPageFeedbackCapacityOffset);
-    const uint maskWordCount = ring.Load(kPageFeedbackMaskWordCountOffset);
-    const uint maskByteOffset = kPageFeedbackHeaderBytes + capacity * kPageFeedbackEntryBytes;
+    const uint capacity = ring.Load(GP_PAGE_FEEDBACK_CAPACITY_OFFSET);
+    const uint maskWordCount = ring.Load(GP_PAGE_FEEDBACK_MASK_WORD_COUNT_OFFSET);
+    const uint maskByteOffset = GP_PAGE_FEEDBACK_HEADER_BYTES + capacity * GP_PAGE_FEEDBACK_ENTRY_BYTES;
     for (uint i = 0u; i < range.pageCount; ++i)
     {
         const uint virtualPageId = range.firstPage + i;
@@ -138,15 +132,15 @@ PageRequestCounts requestPageRange(RWByteAddressBuffer ring, PageRange range, ui
         }
 
         uint slot = 0u;
-        ring.InterlockedAdd(kPageFeedbackRequestCountOffset, 1u, slot);
+        ring.InterlockedAdd(GP_PAGE_FEEDBACK_REQUEST_COUNT_OFFSET, 1u, slot);
         if (slot < capacity)
         {
-            ring.Store2(kPageFeedbackHeaderBytes + slot * kPageFeedbackEntryBytes, uint2(virtualPageId, priority));
+            ring.Store2(GP_PAGE_FEEDBACK_HEADER_BYTES + slot * GP_PAGE_FEEDBACK_ENTRY_BYTES, uint2(virtualPageId, priority));
         }
         else
         {
             uint ignored = 0u;
-            ring.InterlockedAdd(kPageFeedbackDroppedCountOffset, 1u, ignored);
+            ring.InterlockedAdd(GP_PAGE_FEEDBACK_DROPPED_COUNT_OFFSET, 1u, ignored);
             ++counts.ringOverflows;
         }
     }

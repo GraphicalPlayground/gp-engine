@@ -3,14 +3,17 @@
 // mailto:support AT graphical-playground DOT com
 
 // Shared constants and helpers of the deferred pipeline. The constants mirror `DeferredRenderer.cpp` one-to-one.
+// `kPi`, the NDC <-> UV convention and `GP_SHADOW_CASCADE_COUNT` come from the `rendercore` headers below, so every
+// pass that includes this file keeps them.
 
 #pragma once
 
+#include "/Engine/RenderCore/lighting/ShadowSampling.hlsli"
+#include "/Engine/RenderCore/math/MathConstants.hlsli"
+#include "/Engine/RenderCore/scene/ScreenSpace.hlsli"
+
 // Thread-group edge (pixels) of the full-screen lighting dispatches and the luminance histogram tiles.
 #define GP_SCREEN_TILE_SIZE 16
-
-// Directional shadow cascades rendered per frame.
-#define GP_SHADOW_CASCADE_COUNT 4
 
 // Log2-luminance histogram bins used by auto-exposure.
 #define GP_HISTOGRAM_BIN_COUNT 256
@@ -18,61 +21,10 @@
 // Maximum opaque draws handled by the GPU indirect culling pass (main view + 4 shadow cascades).
 #define GP_MAX_CULLED_DRAWS 256
 
-static const float kPi = 3.14159265f;
-
 // Rec. 709 linear RGB relative luminance.
 float computeLuminance(float3 color)
 {
     return dot(color, float3(0.2126f, 0.7152f, 0.0722f));
-}
-
-// Encodes a unit direction onto [0, 1]^2 using equal-area octahedral mapping.
-float2 octahedralEncode(float3 n)
-{
-    const float invL1 = 1.0f / max(abs(n.x) + abs(n.y) + abs(n.z), 0.00001f);
-    float2 p = n.xz * invL1;
-    if (n.y < 0.0f)
-    {
-        const float2 signNotZero = float2(p.x >= 0.0f ? 1.0f : -1.0f, p.y >= 0.0f ? 1.0f : -1.0f);
-        p = (1.0f - abs(p.yx)) * signNotZero;
-    }
-    return p * 0.5f + 0.5f;
-}
-
-// Decodes an octahedral UV in [0, 1]^2 back to a unit world direction.
-float3 octahedralDecode(float2 uv)
-{
-    const float2 f = uv * 2.0f - 1.0f;
-    float3 n = float3(f.x, 1.0f - abs(f.x) - abs(f.y), f.y);
-    if (n.y < 0.0f)
-    {
-        const float2 signNotZero = float2(n.x >= 0.0f ? 1.0f : -1.0f, n.z >= 0.0f ? 1.0f : -1.0f);
-        n.xz = (1.0f - abs(n.zx)) * signNotZero;
-    }
-    return normalize(n);
-}
-
-// Maps a local octahedral UV in [0, 1]^2 into one quadrant of the 2x2 SkyIBL atlas, inset by half a texel to prevent
-// bilinear bleeding across quadrant boundaries.
-float2 getIBLAtlasUV(float2 octUV, uint quadrant, float quadrantTexels)
-{
-    const float2 qOrigin = float2(float(quadrant & 1u), float(quadrant >> 1u)) * 0.5f;
-    const float pad = 0.5f / quadrantTexels;
-    const float2 clamped = lerp(pad, 1.0f - pad, saturate(octUV));
-    return qOrigin + clamped * 0.5f;
-}
-
-// Converts top-left framebuffer UV [0, 1]^2 to clip/NDC [-1, 1]^2 matching Vulkan's negated-height viewport
-// (`VulkanPendingGfxState`: ndc.y = +1 maps to top row uv.y = 0, ndc.y = -1 maps to bottom row uv.y = 1).
-float2 uvToNDC(float2 uv)
-{
-    return float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
-}
-
-// Converts clip/NDC [-1, 1]^2 to top-left framebuffer UV [0, 1]^2 (inverse of `uvToNDC`).
-float2 ndcToUV(float2 ndc)
-{
-    return float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
 }
 
 // Rebuilds a world position from a pixel center and its Reverse-Z hardware depth (`1.0` near, `0.0` far). Matches the

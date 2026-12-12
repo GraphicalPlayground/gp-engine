@@ -18,6 +18,8 @@
 #ifndef GP_VIRTUALGEOMETRY_CLUSTER_DAG_QUEUE_HLSLI
 #define GP_VIRTUALGEOMETRY_CLUSTER_DAG_QUEUE_HLSLI
 
+#include "/Engine/RenderCore/culling/CullingTypes.hlsli"
+
 static const uint kDagQueueArgsGroupCountX = 0u;
 static const uint kDagQueueArgsGroupCountY = 1u;
 static const uint kDagQueueArgsGroupCountZ = 2u;
@@ -34,13 +36,6 @@ static const uint kDagFrontierCapacity = 64u;
 // `ClusterDagTraverseParams::queueLimits[2]` bits (mirrors `ClusterDagDispatchFlags`).
 static const uint kDagDispatchFlagInstanceInput = 1u << 0u;   // Input is `gDagInstances`, not a node queue.
 static const uint kDagDispatchFlagLastDispatch = 1u << 1u;    // No dispatch follows: the frontier cannot be stored.
-
-/// One queued BVH node (8 bytes, mirrors `ClusterDagQueueItem` in `ClusterDagTraversal.hpp`).
-struct ClusterDagQueueItem
-{
-    uint dagInstanceIndex;   // Index into `gDagInstances` (instance slot, material, section count, root node).
-    uint nodeIndex;          // Global `ClusterHierarchyNode` index.
-};
 
 /// Builds a queue item.
 ClusterDagQueueItem makeDagQueueItem(uint dagInstanceIndex, uint nodeIndex)

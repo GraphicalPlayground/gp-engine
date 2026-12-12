@@ -8,16 +8,9 @@
 //                appends the tile coordinate to each active bin's compacted worklist (`gTileWorklists`) while
 //                atomically incrementing `gTileIndirectArgs[bin * 3]` for `dispatchIndirectComputeShader`.
 
+#include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
 #include "/Engine/Shaders/private/scene/GpuScene.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisibilityBuffer.hlsli"
-
-struct VisibleCluster
-{
-    uint instanceIndex;
-    uint meshletIndex;
-    uint materialIndex;
-    uint flags;
-};
 
 uint4 uParams;   // x: target width, y: target height, z: maxTilesPerBin, w: unused.
 

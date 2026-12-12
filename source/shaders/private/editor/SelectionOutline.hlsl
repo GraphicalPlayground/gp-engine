@@ -12,15 +12,8 @@
 // 2. `mainPS` (`SelectionOutline`, over the final display-referred image): every pixel whose resolved mask is below
 //    one half, within `kRadius` of a pixel above it, becomes the outline.
 
+#include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisibilityBuffer.hlsli"
-
-struct VisibleCluster
-{
-    uint instanceIndex;   // GPU draw slot (one per mesh section).
-    uint meshletIndex;
-    uint materialIndex;
-    uint flags;
-};
 
 float4 uColor;      // Outline color, already in the target's encoding (`mainPS`).
 float4 uParams;     // xy: render pixels per target pixel, z: 1 if the history is valid, w: history blend factor.
