@@ -12,7 +12,8 @@ namespace gp::rdg
 {
 
 /// @brief Checks whether passes flagged `RDGPassFlags::AsyncCompute` may run on the async compute queue.
-/// @details True only when the active RHI reports `supportsAsyncCompute` and `r.RDG.AsyncCompute` is non-zero.
+/// @details True only when the active RHI reports `supportsAsyncCompute`, `r.RDG.AsyncCompute` is non-zero, and no
+///          serialized debug mode is active (`isSerializedExecutionEnabled()`).
 ///          Otherwise every pass falls back to the graphics queue and the graph compiles exactly as single-queue.
 /// @note Sampled once per compile (Stage B), so toggling the CVar takes effect on the next graph.
 /// @return True if async compute scheduling is active.

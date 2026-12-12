@@ -16,6 +16,7 @@
 #include "resources/RDGTransientAllocator.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "sync/Transition.hpp"
+#include "validation/RDGDebugModes.hpp"
 #include "views/ShaderResourceView.hpp"    // IWYU pragma: keep
 #include "views/UnorderedAccessView.hpp"   // IWYU pragma: keep
 #include <new>                             // IWYU pragma: keep
@@ -951,6 +952,8 @@ RDGCompileStatus compileGraphStageB(
         input.passes[i].pipeline = kHomePipeline;
     }
     const bool isAsyncEnabled = isAsyncComputeEnabled();
+    // Serialized debug modes wait or bisect between passes: no barrier half or render pass may span a pass boundary.
+    const bool isSerialized = isSerializedExecutionEnabled();
     for (gp::UInt32 order = 0u; order < graph.livePassCount; ++order)
     {
         RDGPassNode& pass = input.passes[graph.passOrder[order]];
@@ -1187,6 +1190,7 @@ RDGCompileStatus compileGraphStageB(
     DiffEmitContext emitContext{};
     emitContext.scratch = &scratch;
     emitContext.splitScratch = &splitScratch;
+    emitContext.allowSamePipelineSplit = !isSerialized;
     const auto solveEdge = [&input, &trackers, &emitContext](
                                const RDGResourceAccessEdge& edge,
                                const rhi::sync::ResourceAccess access,
@@ -1420,7 +1424,7 @@ RDGCompileStatus compileGraphStageB(
         RDGPassNode& pass = input.passes[graph.passOrder[order]];
         const bool hasBoundaryBarrier =
             hasSplitBoundary[order] || hasAliasingOps[order] || !isAttachmentSelfBarrierOnly(pass);
-        if (canMergeRasterPasses(input.passes[graph.passOrder[order - 1u]], pass, hasBoundaryBarrier))
+        if (!isSerialized && canMergeRasterPasses(input.passes[graph.passOrder[order - 1u]], pass, hasBoundaryBarrier))
         {
             outTransitionCount -= static_cast<gp::UInt32>(pass.prologueTransitionInfos.size());
             retireTransition(pass.prologueTransition, pass.pipeline, pass.pipeline);
