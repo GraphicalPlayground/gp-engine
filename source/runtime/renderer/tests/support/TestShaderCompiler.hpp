@@ -4,9 +4,11 @@
 
 #pragma once
 
-#include "containers/views/StringView.hpp"
-#include "CoreMinimal.hpp"   // IWYU pragma: keep
+#include "containers/strings/String.hpp"     // IWYU pragma: keep
+#include "containers/views/StringView.hpp"   // IWYU pragma: keep
+#include "CoreMinimal.hpp"                   // IWYU pragma: keep
 #include "ShaderCEnums.hpp"
+#include "ShaderCompileDesc.hpp"
 #include "shaders/ShaderEnums.hpp"
 
 namespace gp::renderer::tests
@@ -42,5 +44,28 @@ inline constexpr gp::StringView kRendererTestsShaderMount = "/Engine/RendererTes
     gp::shaderc::ShaderModel shaderModel = gp::shaderc::ShaderModel::SM_6_0,
     gp::StringView defineName = gp::StringView{}
 ) noexcept;
+
+/// @brief Compiles a live engine shader like `compileTestShader`, keeping the whole result (bytecode, reflection).
+/// @details Hosts that register the shader with RDG need the reflection to build its `RDGShaderBindingTable`.
+/// @param[in] path Same as `compileTestShader`.
+/// @param[in] entryPoint HLSL entry point name.
+/// @param[in] frequency Pipeline stage of the entry point.
+/// @param[in] shaderModel Target shader model (mesh and amplification stages are forced to SM 6.6).
+/// @param[in] defineName Optional macro defined to `1`.
+/// @param[out] outResult Receives the compile result; untouched diagnostics are reported as a test failure.
+/// @return True when `outResult` holds valid bytecode.
+[[nodiscard]] bool compileTestShaderResult(
+    gp::StringView path,
+    gp::StringView entryPoint,
+    gp::rhi::shader::ShaderFrequency frequency,
+    gp::shaderc::ShaderModel shaderModel,
+    gp::StringView defineName,
+    gp::shaderc::ShaderCompileResult& outResult
+) noexcept;
+
+/// @brief Finds the repository root by walking up from the test executable.
+/// @param[out] outRepoRoot Receives the root, without a trailing slash.
+/// @return True if a checkout containing `source/shaders/private/deferred/GBuffer.hlsl` was found.
+[[nodiscard]] bool findTestRepoRoot(gp::String& outRepoRoot) noexcept;
 
 }   // namespace gp::renderer::tests
