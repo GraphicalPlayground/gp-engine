@@ -6,6 +6,7 @@
 #include "../support/ClusterDagGpuRunner.hpp"
 #include "../support/CubeSphereClusterDag.hpp"
 #include "../support/RendererTestRHI.hpp"
+#include "maths/vector/Vector3.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"
 #include <gtest/gtest.h>
 
@@ -162,6 +163,104 @@ TEST(ClusterDagTraversalTest, FullVisibleListCountsDroppedClusters)
 
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
         << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+namespace
+{
+
+/// @brief A DAG view: 1080p, 60 degrees vertical FOV, 10-mip Hi-Z.
+[[nodiscard]] CullingViewParams makeDagTraverseView() noexcept
+{
+    CullingViewParams view{};
+    const math::Matrix4x4F lookAt = math::Matrix4x4F::lookAtRH(
+        math::Vector3F{ 1.0f, 2.0f, 6.0f }, math::Vector3F{ 0.0f, 0.0f, 0.0f }, math::Vector3F{ 0.0f, 1.0f, 0.0f }
+    );
+    view.viewProj = math::Matrix4x4F::perspectiveReverseZRH(1.0f, 1.5f, 0.1f, 50.0f) * lookAt;
+    view.hzbViewProj = lookAt;
+    view.cameraPosition[0] = 1.0f;
+    view.cameraPosition[1] = 2.0f;
+    view.cameraPosition[2] = 6.0f;
+    view.tanHalfFov = 0.57735f;
+    view.viewportWidth = 1920u;
+    view.viewportHeight = 1080u;
+    view.hzbWidth = 960u;
+    view.hzbHeight = 540u;
+    view.hzbMipCount = 10u;
+    return view;
+}
+
+}   // namespace
+
+TEST(ClusterDagTraverseParamsTest, PacksViewLikeTheFlatCull)
+{
+    const CullingViewParams view = makeDagTraverseView();
+    const ClusterDagTraverseParams params =
+        makeClusterDagTraverseParams(view, ClusterCullFlags::All, 1.0f, 512u, 3u, 4096u, CullPass::Pass1);
+    const ClusterCullParams flat = makeClusterCullGlobals(view, ClusterCullFlags::All, 4096u, CullPass::Pass1);
+    for (UInt32 i = 0u; i < 16u; ++i)
+    {
+        EXPECT_FLOAT_EQ(params.viewProj[i], flat.viewProj[i]);
+        EXPECT_FLOAT_EQ(params.hzbViewProj[i], flat.hzbViewProj[i]);
+    }
+    for (UInt32 p = 0u; p < 6u; ++p)
+    {
+        for (UInt32 c = 0u; c < 4u; ++c)
+        {
+            EXPECT_FLOAT_EQ(params.frustumPlanes[p][c], flat.frustumPlanes[p][c]);
+        }
+    }
+    for (UInt32 i = 0u; i < 4u; ++i)
+    {
+        EXPECT_FLOAT_EQ(params.cameraPosition[i], flat.cameraPosition[i]);
+        EXPECT_FLOAT_EQ(params.viewportSize[i], flat.viewportSize[i]);
+        EXPECT_EQ(params.cullFlags[i], flat.cullFlags[i]);
+    }
+}
+
+TEST(ClusterDagTraverseParamsTest, ProjectionScaleIsHalfViewportHeightOverTanHalfFov)
+{
+    const ClusterDagTraverseParams params = makeClusterDagTraverseParams(
+        makeDagTraverseView(), ClusterCullFlags::None, 1.0f, 512u, 3u, 4096u, CullPass::Pass1
+    );
+    EXPECT_NEAR(params.lodParams[0], 1080.0f / (2.0f * 0.57735f), 1e-2f);
+    EXPECT_FLOAT_EQ(params.lodParams[1], 1.0f);
+}
+
+TEST(ClusterDagTraverseParamsTest, DegenerateProjectionFallsBackToFixedScale)
+{
+    CullingViewParams view = makeDagTraverseView();
+    view.tanHalfFov = 0.0f;
+    const ClusterDagTraverseParams noFov =
+        makeClusterDagTraverseParams(view, ClusterCullFlags::None, 1.0f, 512u, 3u, 4096u, CullPass::Pass1);
+    EXPECT_FLOAT_EQ(noFov.lodParams[0], kClusterDagFallbackProjScale);
+
+    view = makeDagTraverseView();
+    view.viewportHeight = 0u;
+    const ClusterDagTraverseParams noViewport =
+        makeClusterDagTraverseParams(view, ClusterCullFlags::None, 1.0f, 512u, 3u, 4096u, CullPass::Pass1);
+    EXPECT_FLOAT_EQ(noViewport.lodParams[0], kClusterDagFallbackProjScale);
+}
+
+TEST(ClusterDagTraverseParamsTest, PixelErrorThresholdIsClampedToTheMinimum)
+{
+    const ClusterDagTraverseParams params = makeClusterDagTraverseParams(
+        makeDagTraverseView(), ClusterCullFlags::None, 0.0f, 512u, 3u, 4096u, CullPass::Pass1
+    );
+    EXPECT_FLOAT_EQ(params.lodParams[1], kClusterDagMinPixelsPerEdge);
+}
+
+TEST(ClusterDagTraverseParamsTest, QueueLimitsAndPassAreCarried)
+{
+    const ClusterDagTraverseParams pass2 = makeClusterDagTraverseParams(
+        makeDagTraverseView(), ClusterCullFlags::HZB, 2.0f, 512u, 3u, 4096u, CullPass::Pass2
+    );
+    EXPECT_EQ(pass2.queueLimits[0], 512u);
+    EXPECT_EQ(pass2.queueLimits[1], 3u);
+    EXPECT_EQ(pass2.queueLimits[2], 0u);
+    EXPECT_EQ(pass2.queueLimits[3], 0u);
+    EXPECT_EQ(pass2.cullFlags[0], static_cast<UInt32>(ClusterCullFlags::HZB));
+    EXPECT_EQ(pass2.cullFlags[2], 4096u);
+    EXPECT_EQ(pass2.cullFlags[3], 1u);
 }
 
 }   // namespace gp::renderer::tests

@@ -271,6 +271,15 @@ struct DeferredViewData
     /// @brief Previous frame's unjittered view-projection (current when there is none).
     math::Matrix4x4F prevUnjitteredViewProj{};
 
+    /// @brief Unjittered view-projection culling tests against: the frozen camera's while `settings.freezeCulling`.
+    math::Matrix4x4F cullViewProj{};
+
+    /// @brief World-space position of the culling and LOD camera (frozen like `cullViewProj`).
+    gp::Float32 cullCameraPosition[3]{};
+
+    /// @brief Tangent of half the vertical FOV of the culling and LOD camera (frozen like `cullViewProj`).
+    gp::Float32 cullTanHalfFov{ 0.57735f };
+
     /// @brief Light view-projection of each shadow cascade (also used by GPU culling, which runs before the shadows).
     math::Matrix4x4F cascadeViewProj[DeferredRenderer::kShadowCascadeCount]{};
 

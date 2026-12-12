@@ -376,6 +376,45 @@ struct DeferredRendererSettings
 
     /// @brief Shaders to draw with (all invalid: the passes record clears instead of shading).
     DeferredRendererShaders shaders{};
+
+    /// @brief Checks whether these settings let culling test against a Hi-Z pyramid.
+    /// @details A frozen culling camera never tests Hi-Z: the pyramid follows the live camera, not the frozen one.
+    /// @return True when GPU culling and Hi-Z occlusion are on and culling is not frozen.
+    [[nodiscard]] bool canCullWithHzb() const noexcept
+    {
+        return enableGPUCulling && enableHZBOcclusion && !freezeCulling;
+    }
+
+    /// @brief Returns the cluster tests these settings enable (frustum, normal cone, subpixel, Hi-Z).
+    /// @param[in] hasUsableHzb True when the pass binds a Hi-Z it may test against (Pass 1: a valid history built
+    ///            with a known previous view-projection).
+    /// @return The test flags; `None` when GPU culling is off. Raster routing bits (`SplitSwRaster`,
+    ///         `PageStreaming`) are frame state, added by the caller.
+    [[nodiscard]] ClusterCullFlags getClusterCullFlags(const bool hasUsableHzb) const noexcept
+    {
+        ClusterCullFlags flags = ClusterCullFlags::None;
+        if (!enableGPUCulling)
+        {
+            return flags;
+        }
+        if (enableClusterFrustumCull)
+        {
+            flags |= ClusterCullFlags::Frustum;
+        }
+        if (enableClusterConeCull)
+        {
+            flags |= ClusterCullFlags::NormalCone;
+        }
+        if (enableClusterSubpixelCull)
+        {
+            flags |= ClusterCullFlags::Subpixel;
+        }
+        if (hasUsableHzb && canCullWithHzb())
+        {
+            flags |= ClusterCullFlags::HZB;
+        }
+        return flags;
+    }
 };
 
 /// @brief Classic deferred shading pipeline, contributed to `RDGHost` as a hot-reloadable render feature.
@@ -385,10 +424,10 @@ struct DeferredRendererSettings
 ///          | Stage (`private/...`)            | Passes                                         | Publishes          |
 ///          | :------------------------------- | :--------------------------------------------- | :----------------- |
 ///          | Frame setup (`DeferredRenderer`) | none: jitter, cascade matrices, pipelines       | `DeferredViewData` |
-///          | Culling (`passes/Culling`)       | `SceneUpload`, `SceneScatterUpload`, `InstanceCull` | `CullingData` |
+///          | Culling (`culling/`)             | `SceneUpload`, `InstanceCull`, `ClusterCull`   | `CullingData`      |
 ///          | Shadow (`passes/Shadow`)         | `ShadowCascade0..3`                            | `ShadowData`       |
 ///          | Geometry (`passes/Geometry`)     | `DepthPrePass`, `GBuffer`, `Velocity`          | `SceneTextures`    |
-///          | Hi-Z (`passes/Culling`)          | `BuildHZB` (next frame's occlusion)            |                    |
+///          | Hi-Z (`culling/HzbPasses`)       | `BuildHZB` (next frame's occlusion)            |                    |
 ///          | Lighting (`passes/Lighting`)     | `SkyIBL`, `RasterLights`, `LightGrid*`, `SSAO`, `SSAOBlur`,
 ///          `DeferredLighting` | `LightingData` | | Post (`passes/PostProcess`)      | `TAA`, luminance histogram,
 ///          `AutoExposure`, bloom | `PostProcessData` | | Output (`passes/DebugOutput`)    | `Tonemap`,
@@ -499,7 +538,8 @@ private:
     static void
         addFrameSetup(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
 
-    /// @brief Stage 2 (`passes/CullingPasses.cpp`): rotates the Hi-Z history and adds `InstanceCull`.
+    /// @brief Stage 2 (`culling/CullingPasses.cpp`): rotates the Hi-Z history, uploads the GPU Scene, and adds the
+    ///        Pass 1 instance and cluster culling.
     /// @copydetails addFrameSetup()
     static void
         addCullingPasses(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
@@ -514,12 +554,13 @@ private:
     static void
         addGeometryPasses(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
 
-    /// @brief Stage 5 (`passes/CullingPasses.cpp`): adds final `BuildHZB` and queues the pyramid for the next frame.
+    /// @brief Stage 5 (`culling/HzbPasses.cpp`): adds final `BuildHZB` and queues the pyramid for the next frame.
     /// @copydetails addFrameSetup()
     static void
         addHZBPasses(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
 
-    /// @brief Adds one single-pass full-chain Hi-Z downsample (`BuildHZB.hlsl`) over `sceneDepth`.
+    /// @brief Adds one single-pass full-chain Hi-Z downsample (`BuildHZB.hlsl`) over `sceneDepth`
+    ///        (`culling/HzbPasses.cpp`).
     /// @param[in,out] builder Active frame graph builder.
     /// @param[in,out] renderer Renderer owning the Hi-Z compute pipeline and history dimensions.
     /// @param[in] sceneDepth Depth texture (`D32_Float`) to downsample.
@@ -536,7 +577,8 @@ private:
         gp::rdg::RDGPooledTextureHandle* outExtractTarget
     ) noexcept;
 
-    /// @brief Adds Pass 2 Hi-Z disocclusion re-test (`InstanceCullPass2`) against `hzbPass1`.
+    /// @brief Adds Pass 2 Hi-Z disocclusion re-test (`InstanceCullPass2`) against `hzbPass1`
+    ///        (`culling/InstanceCullingPasses.cpp`).
     /// @details Re-tests only Pass-1-occluded instances against current-frame `hzbPass1`, emitting newly disoccluded
     ///          draws into both `DisoccludedIndirectArgs` (for `DepthPrePassPass2`) and `IndirectDrawArgs` view 0 (for
     ///          `GBuffer` and `Velocity`).
@@ -547,8 +589,10 @@ private:
         gp::rdg::RDGBuilder& builder, DeferredRenderer& renderer, gp::rdg::RDGTextureHandle hzbPass1
     ) noexcept;
 
-    /// @brief Adds Pass 2 two-level cluster culling (`ClusterCullPass2`) against `hzbPass1`.
-    /// @details Expands Pass-2-disoccluded instances and re-tests Pass-1-occluded clusters against current-frame
+    /// @brief Adds Pass 2 cluster culling against `hzbPass1` (`virtualgeometry/ClusterCullingPasses.cpp`): the cluster
+    ///        DAG's Pass 2 traversal when the DAG is active, else the flat `ClusterCullPass2`.
+    /// @details The flat cull expands Pass-2-disoccluded instances and re-tests Pass-1-occluded clusters against
+    /// current-frame
     ///          `hzbPass1`, appending surviving clusters to `VisibleClusters` / `ClusterIndirectArgs` (count slot 0)
     ///          and `DisoccludedClusterArgs` (count slot 1).
     /// @param[in,out] builder Active frame graph builder.
@@ -663,7 +707,16 @@ private:
         getClusterDagTraversalShaders(const DeferredRendererSettings& settings) const noexcept;
 
     /// @brief Runs GPU Cluster DAG traversal for one directional shadow cascade view (`NG-502`), producing compacted
-    ///        `VisibleCluster` + `DrawIndirectParameters` + `ClusterIndirectCounts` buffers for `ShadowCascade{c}`.
+    ///        `VisibleCluster` + `DrawIndirectParameters` + `ClusterIndirectCounts` buffers for `ShadowCascade{c}`
+    ///        (`virtualgeometry/ClusterDagPasses.cpp`).
+    /// @param[in,out] builder Active frame graph builder.
+    /// @param[in] viewData Frame view contract.
+    /// @param[in] culling Frame culling buffers; the cascade gets its own copy of the traversal outputs.
+    /// @param[in] cascadeIndex Cascade index (relaxes the LOD error of farther cascades).
+    /// @param[in] cascadeViewProj Light view-projection of the cascade.
+    /// @param[out] outVisibleClusters Receives the cascade's visible-cluster list (untouched when the DAG is off).
+    /// @param[out] outIndirectArgs Receives the cascade's cluster draw args (untouched when the DAG is off).
+    /// @param[out] outIndirectCounts Receives the cascade's cluster draw counts (untouched when the DAG is off).
     void addClusterDagShadowViewPass(
         gp::rdg::RDGBuilder& builder,
         const deferred::DeferredViewData& viewData,
