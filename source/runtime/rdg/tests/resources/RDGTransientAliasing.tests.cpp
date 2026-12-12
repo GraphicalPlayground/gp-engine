@@ -2,6 +2,7 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "../support/RDGDeviceTestFixture.hpp"
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
@@ -287,6 +288,33 @@ protected:
 };
 
 }   // namespace
+
+static_assert(isTransientEvictFrameAgeSafe(kMaxFramesInFlight), "The frames in flight themselves must be safe.");
+static_assert(!isTransientEvictFrameAgeSafe(kMaxFramesInFlight - 1u), "Fewer frames than in flight must be unsafe.");
+
+TEST(RDGTransientAllocatorEvictionTest, EvictFrameAgeMustCoverTheFramesInFlight)
+{
+    EXPECT_FALSE(isTransientEvictFrameAgeSafe(0u));
+    EXPECT_FALSE(isTransientEvictFrameAgeSafe(kMaxFramesInFlight - 1u));
+    EXPECT_TRUE(isTransientEvictFrameAgeSafe(kMaxFramesInFlight));
+    EXPECT_TRUE(isTransientEvictFrameAgeSafe(kDefaultPoolEvictFrameAge));
+}
+
+TEST(RDGTransientAllocatorEvictionTest, UnsafeEvictFrameAgeTripsTheCheck)
+{
+    const ScopedCheckCapture capture;
+    RDGTransientAllocator allocator(kDefaultPoolEvictFrameAge);
+    EXPECT_EQ(ScopedCheckCapture::s_hitCount, 0u);
+
+    allocator.setEvictFrameAge(kMaxFramesInFlight);
+    EXPECT_EQ(ScopedCheckCapture::s_hitCount, 0u);
+
+    allocator.setEvictFrameAge(1u);
+    const RDGTransientAllocator unsafe(0u);
+#if GP_DO_CHECK
+    EXPECT_EQ(ScopedCheckCapture::s_hitCount, 2u);
+#endif
+}
 
 TEST(RDGTransientAliasingPackerTest, DisjointLifetimesShareBytesAndOverlappingOnesNever)
 {

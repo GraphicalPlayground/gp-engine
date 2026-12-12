@@ -53,6 +53,50 @@ struct ScopedCheckCapture final
     }
 };
 
+/// @brief Sets a console variable for one scope and restores its previous value on exit.
+/// @note Publishes the render-thread snapshot after each change, since RDG samples CVars on the render thread.
+class ScopedConsoleVariable final
+{
+public:
+    /// @brief Sets `name` to `value`, remembering the current value.
+    /// @param[in] name Registered console variable name.
+    /// @param[in] value New value, parsed by the variable.
+    ScopedConsoleVariable(const gp::StringView name, const gp::StringView value) noexcept
+        : m_variable(gp::console::IConsoleManager::get().findConsoleVariable(name))
+    {
+        if (m_variable != nullptr)
+        {
+            m_previous = m_variable->getString();
+            static_cast<void>(m_variable->setFromString(value));
+            static_cast<void>(gp::console::IConsoleManager::get().syncRenderThreadValues());
+        }
+    }
+
+    /// @brief Restores the remembered value.
+    ~ScopedConsoleVariable() noexcept
+    {
+        if (m_variable != nullptr)
+        {
+            static_cast<void>(m_variable->setFromString(m_previous.view()));
+            static_cast<void>(gp::console::IConsoleManager::get().syncRenderThreadValues());
+        }
+    }
+
+    ScopedConsoleVariable(const ScopedConsoleVariable&) = delete;
+    ScopedConsoleVariable& operator=(const ScopedConsoleVariable&) = delete;
+
+    /// @brief Checks whether the variable was found.
+    /// @return True if `name` is registered.
+    [[nodiscard]] bool isValid() const noexcept
+    {
+        return m_variable != nullptr;
+    }
+
+private:
+    gp::console::IConsoleVariable* m_variable{ nullptr };
+    gp::console::ConsoleString m_previous{};
+};
+
 /// @brief Counts error-level records of the Vulkan backend, which is where validation-layer errors are routed.
 class RDGVulkanErrorSink final : public gp::log::ILogSink
 {
