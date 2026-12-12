@@ -5,6 +5,7 @@
 #pragma once
 
 #include "CoreMinimal.hpp"
+#include "dispatch/RDGGroupCount.hpp"
 #include "geometry/VisibleCluster.hpp"   // IWYU pragma: export
 #include "templates/Enums.hpp"
 #include <type_traits>
@@ -39,8 +40,10 @@ inline constexpr UInt32 kSwRasterArgsUintsPerPass = 4u;
 /// @brief `UInt32` index of the cluster count inside one pass's SW raster record.
 inline constexpr UInt32 kSwRasterArgsClusterCountIndex = 3u;
 
-/// @brief Largest X group count of one SW raster dispatch: the Vulkan minimum for `maxComputeWorkGroupCount[0]`.
-inline constexpr UInt32 kSwRasterMaxGroupsX = 65535u;
+/// @brief Largest X group count of one SW raster dispatch (mirrored as `kSwRasterMaxGroupsX` in `SwRasterArgs.hlsli`).
+/// @details One 128-lane group rasterizes one cluster, so the SW dispatch of `n` clusters is
+///          `rdg::computeGroupCountWrapped(n, 1)` and a group's list slot is `rdg::getWrappedGroupIndex(gx, gy)`.
+inline constexpr UInt32 kSwRasterMaxGroupsX = rdg::kMaxDispatchGroupsPerDimension;
 
 /// @brief Number of `UInt32` entries in `SwRasterIndirectArgs`: one record for Pass 1 (byte 0) and one for Pass 2
 ///        (byte 16) (`RND-1101` / `NG-402`).
@@ -54,33 +57,6 @@ inline constexpr UInt32 kSwClusterPass2IndirectByteOffset =
 inline constexpr UInt32 kSwClusterIndirectArgsReset[kSwClusterIndirectArgsUintCount] = {
     0u, 1u, 1u, 0u, 0u, 1u, 1u, 0u
 };
-
-/// @brief Wrapped group grid of one SW raster dispatch (one 128-lane group per cluster).
-struct SwRasterDispatchGroups
-{
-    UInt32 x{ 0u };   ///< `min(count, kSwRasterMaxGroupsX)`.
-    UInt32 y{ 1u };   ///< `ceil(count / kSwRasterMaxGroupsX)`, at least 1.
-};
-
-/// @brief Computes the group grid the GPU appends of `SwRasterArgs.hlsli` leave for `clusterCount` clusters.
-/// @param[in] clusterCount Clusters stored in the pass's SW index list.
-/// @return `{ min(n, 65535), max(1, ceil(n / 65535)) }`; `X * Y - n` trailing groups are padding.
-[[nodiscard]] constexpr SwRasterDispatchGroups getSwRasterDispatchGroups(const UInt32 clusterCount) noexcept
-{
-    SwRasterDispatchGroups groups{};
-    groups.x = clusterCount < kSwRasterMaxGroupsX ? clusterCount : kSwRasterMaxGroupsX;
-    groups.y = clusterCount == 0u ? 1u : (clusterCount - 1u) / kSwRasterMaxGroupsX + 1u;
-    return groups;
-}
-
-/// @brief Linear SW list slot of a wrapped dispatch group (`getSwRasterClusterSlot` in `SwRasterArgs.hlsli`).
-/// @param[in] groupX `SV_GroupID.x`.
-/// @param[in] groupY `SV_GroupID.y`.
-/// @return `groupY * kSwRasterMaxGroupsX + groupX`; the group is padding when it is not below the cluster count.
-[[nodiscard]] constexpr UInt32 getSwRasterClusterSlot(const UInt32 groupX, const UInt32 groupY) noexcept
-{
-    return groupY * kSwRasterMaxGroupsX + groupX;
-}
 
 /// @brief Default maximum estimated projected triangle edge length (in pixels) routed to compute software
 /// rasterization.

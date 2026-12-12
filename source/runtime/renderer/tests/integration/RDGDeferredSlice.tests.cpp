@@ -130,7 +130,7 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     const gp::rdg::RDGPassHandle ssaoBlur = findPass(builder, "SSAOBlur");
     const gp::rdg::RDGPassHandle lighting = findPass(builder, "DeferredLighting");
     const gp::rdg::RDGPassHandle taa = findPass(builder, "TAA");
-    const gp::rdg::RDGPassHandle histClear = findPass(builder, "LuminanceHistogramClear");
+    const gp::rdg::RDGPassHandle histClear = findPass(builder, "ClearBufferUAV");
     const gp::rdg::RDGPassHandle hist = findPass(builder, "LuminanceHistogram");
     const gp::rdg::RDGPassHandle autoExposure = findPass(builder, "AutoExposure");
     const gp::rdg::RDGPassHandle bloomDown = findPass(builder, "BloomDownsample");

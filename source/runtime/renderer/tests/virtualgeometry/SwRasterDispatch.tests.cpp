@@ -36,44 +36,8 @@ static_assert(kSwClusterIndirectArgsReset[2] == 1u && kSwClusterIndirectArgsRese
 static_assert(kSwClusterIndirectArgsReset[4] == 0u && kSwClusterIndirectArgsReset[5] == 1u);
 static_assert(kSwClusterIndirectArgsReset[6] == 1u && kSwClusterIndirectArgsReset[7] == 0u);
 
-static_assert(getSwRasterDispatchGroups(0u).x == 0u && getSwRasterDispatchGroups(0u).y == 1u);
-static_assert(getSwRasterDispatchGroups(1u).x == 1u && getSwRasterDispatchGroups(1u).y == 1u);
-static_assert(getSwRasterDispatchGroups(65535u).x == 65535u && getSwRasterDispatchGroups(65535u).y == 1u);
-static_assert(getSwRasterDispatchGroups(65536u).x == 65535u && getSwRasterDispatchGroups(65536u).y == 2u);
-static_assert(getSwRasterDispatchGroups(70000u).x == 65535u && getSwRasterDispatchGroups(70000u).y == 2u);
-static_assert(getSwRasterDispatchGroups(131071u).y == 3u);
-
-static_assert(getSwRasterClusterSlot(0u, 0u) == 0u);
-static_assert(getSwRasterClusterSlot(65534u, 0u) == 65534u);
-static_assert(getSwRasterClusterSlot(0u, 1u) == 65535u);
-static_assert(getSwRasterClusterSlot(4464u, 1u) == 69999u);
-
-/// @brief Every list slot maps to exactly one group of the wrapped grid, and padding stays below one row.
-TEST(SwRasterDispatchTest, WrappedGridCoversEveryClusterOnce)
-{
-    const gp::UInt32 counts[] = { 1u, 128u, 65534u, 65535u, 65536u, 70000u, 131070u, 131071u, 200000u };
-    for (const gp::UInt32 count: counts)
-    {
-        const SwRasterDispatchGroups groups = getSwRasterDispatchGroups(count);
-        ASSERT_LE(groups.x, kSwRasterMaxGroupsX);
-        ASSERT_GE(groups.x * groups.y, count);
-        EXPECT_LT(groups.x * groups.y - count, groups.x) << "count " << count;
-
-        gp::UInt32 covered = 0u;
-        gp::UInt32 expectedSlot = 0u;
-        for (gp::UInt32 y = 0u; y < groups.y; ++y)
-        {
-            for (gp::UInt32 x = 0u; x < groups.x; ++x)
-            {
-                const gp::UInt32 slot = getSwRasterClusterSlot(x, y);
-                ASSERT_EQ(slot, expectedSlot);
-                ++expectedSlot;
-                covered += slot < count ? 1u : 0u;
-            }
-        }
-        EXPECT_EQ(covered, count);
-    }
-}
+// The CPU wrap math is `rdg::computeGroupCountWrapped` (tested in rdg); these tests check the GPU appends agree.
+static_assert(kSwRasterMaxGroupsX == 65535u, "Must match `kSwRasterMaxGroupsX` in SwRasterArgs.hlsli.");
 
 namespace
 {
@@ -385,7 +349,7 @@ TEST(SwRasterDispatchTest, SeventyThousandClustersAllRasterizeThroughWrappedDisp
 
     gp::UInt32 args[kSwRasterArgsUintsPerPass]{};
     readTestBuffer(swArgsBuf.get(), args, sizeof(args));
-    const SwRasterDispatchGroups expectedGroups = getSwRasterDispatchGroups(kClusterCount);
+    const rdg::RDGGroupCount expectedGroups = rdg::computeGroupCountWrapped(kClusterCount, 1u);
     EXPECT_EQ(args[0], expectedGroups.x);
     EXPECT_EQ(args[1], expectedGroups.y);
     EXPECT_EQ(args[1], 2u);
