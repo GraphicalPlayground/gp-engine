@@ -35,6 +35,16 @@ struct RDGComputeShader
     PipelineHandle pipeline{};
 };
 
+/// @brief Where an indirect dispatch reads its `{ groupsX, groupsY, groupsZ }` record.
+struct RDGIndirectDispatch
+{
+    /// @brief Argument buffer; a null handle means "no work this frame".
+    RDGBufferHandle args{};
+
+    /// @brief Byte offset of the record in `args`.
+    gp::UInt32 byteOffset{ 0u };
+};
+
 namespace detail
 {
 
@@ -63,6 +73,23 @@ GP_RDG_API void executeComputePass(
     const RDGPassExecutionContext& ctx,
     const RDGComputeShader& shader,
     RDGGroupCount groupCount,
+    RDGShaderParameterTable table,
+    const void* params
+) noexcept;
+
+/// @brief Records one indirect compute dispatch: pipeline, shader parameters bound by name, then
+///        `dispatchIndirectComputeShader`.
+/// @details Records nothing when `dispatch.args` is null or does not resolve, or when the pipeline, the shader or its
+///          binding table does not resolve, as `executeComputePass()` does.
+/// @param[in] ctx Execution context of the pass.
+/// @param[in] shader Compute shader reference.
+/// @param[in] dispatch Argument buffer and byte offset.
+/// @param[in] table Member table of the parameter struct.
+/// @param[in] params Pointer to the parameter struct described by `table`.
+GP_RDG_API void executeIndirectComputePass(
+    const RDGPassExecutionContext& ctx,
+    const RDGComputeShader& shader,
+    RDGIndirectDispatch dispatch,
     RDGShaderParameterTable table,
     const void* params
 ) noexcept;
@@ -126,6 +153,71 @@ RDGPassHandle addComputePass(
     {
         detail::executeComputePass(
             ctx, data.shader, data.groupCount, InParams::getShaderParameterTable(), &data.params
+        );
+    }
+    );
+}
+
+/// @brief Adds a compute pass dispatched from GPU-written arguments, whose graph edges and shader bindings both come
+///        from one parameter struct.
+/// @details Same contract as `addComputePass()`, with the group grid read from `dispatch.args` at
+///          `dispatch.byteOffset`: setup declares `dispatch.args` as indirect arguments (it may also be a member of
+///          `params`: both reads merge into one edge), then the members. A null `dispatch.args` keeps the pass without
+///          a dispatch and skips null members, as an empty group count does.
+/// @tparam InParams Struct declared with `GP_BEGIN_SHADER_PARAMS`.
+/// @param[in,out] builder Graph builder with an active graph.
+/// @param[in] name Interned diagnostic name.
+/// @param[in] params Parameter struct; its handles must belong to the active graph.
+/// @param[in] shader Compute shader reference.
+/// @param[in] dispatch Argument buffer and byte offset of the dispatch record.
+/// @param[in] extraFlags Flags added to `Compute` (`AsyncCompute`, `NeverCull`).
+/// @param[in] nullPolicy Policy for null members the shader uses when the pass dispatches. `Skip` suits members that
+///            are optional by design, such as views of a feature turned off this frame.
+/// @return Handle of the pass, or invalid if the pass could not be added.
+template <IsShaderParameterStruct InParams>
+RDGPassHandle addIndirectComputePass(
+    RDGBuilder& builder,
+    const gp::Name name,
+    const InParams& params,
+    const RDGComputeShader& shader,
+    const RDGIndirectDispatch dispatch,
+    const RDGPassFlags extraFlags = RDGPassFlags::None,
+    const RDGNullParameterPolicy nullPolicy = RDGNullParameterPolicy::Reject
+) noexcept
+{
+    /// @brief Arena payload of one indirect dispatch.
+    struct PassData
+    {
+        /// @brief Copy of the caller's parameter struct.
+        InParams params;
+
+        /// @brief Shader and pipeline to dispatch.
+        RDGComputeShader shader;
+
+        /// @brief Argument buffer and byte offset.
+        RDGIndirectDispatch dispatch;
+    };
+
+    const RDGShaderBindingTable* const bindings = detail::findComputeBindings(shader);
+    const RDGNullParameterPolicy effectivePolicy = dispatch.args.isValid() ? nullPolicy : RDGNullParameterPolicy::Skip;
+    return builder.addPass<PassData>(
+        name,
+        RDGPassFlags::Compute | extraFlags,
+        [&params, &shader, dispatch, bindings, effectivePolicy](RDGPassBuilder& passBuilder, PassData& data) -> void
+    {
+        data.params = params;
+        data.shader = shader;
+        data.dispatch = dispatch;
+        if (dispatch.args.isValid())
+        {
+            static_cast<void>(passBuilder.useIndirectArgsBuffer(dispatch.args));
+        }
+        static_cast<void>(passBuilder.declareShaderParameters(params, bindings, effectivePolicy));
+    },
+        [](const RDGPassExecutionContext& ctx, const PassData& data) -> void
+    {
+        detail::executeIndirectComputePass(
+            ctx, data.shader, data.dispatch, InParams::getShaderParameterTable(), &data.params
         );
     }
     );

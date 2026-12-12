@@ -86,6 +86,37 @@ protected:
         );
         return params;
     }
+
+    /// @brief Creates a buffer holding indirect dispatch records.
+    [[nodiscard]] RDGBufferHandle createArgsBuffer() noexcept
+    {
+        return m_builder.createBuffer(
+            "DispatchArgs",
+            rhi::resource::BufferCreateDesc::create(
+                "DispatchArgs",
+                32u,
+                4u,
+                BufferUsageFlags::StructuredBuffer | BufferUsageFlags::ShaderResource |
+                    BufferUsageFlags::UnorderedAccess | BufferUsageFlags::DrawIndirect
+            )
+        );
+    }
+
+    /// @brief Adds a pass that writes `args`, standing in for the GPU pass that publishes the dispatch record.
+    void addArgsProducer(const RDGBufferHandle args) noexcept
+    {
+        static_cast<void>(m_builder.addPass<RDGIndirectDispatch>(
+            "WriteArgs",
+            RDGPassFlags::Compute,
+            [args](RDGPassBuilder& passBuilder, RDGIndirectDispatch&) -> void
+        {
+            static_cast<void>(passBuilder.writeBuffer(args, ResourceAccess::UAVCompute));
+        },
+            [](const RDGPassExecutionContext&, const RDGIndirectDispatch&) -> void
+        {
+        }
+        ));
+    }
 };
 
 }   // namespace
@@ -235,6 +266,172 @@ TEST_F(RDGComputePassTest, UnresolvablePipelineSkipsTheDispatch)
                     m_builder, "NoPipeline", params, computeShader, RDGGroupCount{ 1u, 1u, 1u }, RDGPassFlags::NeverCull
     )
                     .isValid());
+
+    ASSERT_TRUE(executeGraph());
+    EXPECT_EQ(pipelines.getBuildCount(), 0ULL);
+    EXPECT_EQ(getReportedErrorCount(), 0u) << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+TEST_F(RDGComputePassTest, IndirectSetupDeclaresTheArgsAndTheMembersTheShaderUses)
+{
+    RuntimeShaderRegistry registry{};
+    RuntimePSOCache pipelines(registry);
+    const ShaderAssetHandle shader =
+        registry.registerShader(rhi::shader::ShaderFrequency::Compute, {}, {}, makeReflectedTable());
+    const RDGComputeShader computeShader{ &registry, &pipelines, shader, pipelines.registerComputePipeline(shader) };
+    RDGBufferHandle input{};
+    RDGBufferHandle output{};
+    const ComputeTestParams params = makeParams(input, output);
+    const RDGBufferHandle args = createArgsBuffer();
+
+    const RDGPassHandle pass = addIndirectComputePass(
+        m_builder, "Traverse", params, computeShader, RDGIndirectDispatch{ args, 12u }, RDGPassFlags::NeverCull
+    );
+
+    const RDGPassNode* const node = m_builder.getPassNode(pass);
+    ASSERT_NE(node, nullptr);
+    EXPECT_EQ(node->flags, RDGPassFlags::Compute | RDGPassFlags::NeverCull);
+    EXPECT_FALSE(node->hasValidationError);
+    ASSERT_EQ(node->reads.size(), 2u);
+    EXPECT_EQ(node->reads[0].resourceIndex, args.getIndex());
+    EXPECT_EQ(node->reads[0].access, ResourceAccess::IndirectArgs);
+    EXPECT_EQ(node->reads[1].resourceIndex, input.getIndex());
+    EXPECT_EQ(node->reads[1].access, ResourceAccess::SRVCompute);
+    ASSERT_EQ(node->writes.size(), 1u);
+    EXPECT_EQ(node->writes[0].resourceIndex, output.getIndex());
+}
+
+TEST_F(RDGComputePassTest, IndirectArgsAlsoBoundAsAMemberMergeIntoOneRead)
+{
+    RuntimeShaderRegistry registry{};
+    RuntimePSOCache pipelines(registry);
+    const ShaderAssetHandle shader =
+        registry.registerShader(rhi::shader::ShaderFrequency::Compute, {}, {}, makeReflectedTable());
+    const RDGComputeShader computeShader{ &registry, &pipelines, shader, pipelines.registerComputePipeline(shader) };
+    RDGBufferHandle input{};
+    RDGBufferHandle output{};
+    ComputeTestParams params = makeParams(input, output);
+    const RDGBufferHandle args = createArgsBuffer();
+    params.gInput = m_builder.createSRV(
+        args,
+        rhi::view::ViewDesc::createBufferSRV().setType(rhi::view::BufferViewType::Structured).setStride(4u).asViewDesc()
+    );
+
+    const RDGPassHandle pass =
+        addIndirectComputePass(m_builder, "ReadsItsArgs", params, computeShader, RDGIndirectDispatch{ args, 0u });
+
+    const RDGPassNode* const node = m_builder.getPassNode(pass);
+    ASSERT_NE(node, nullptr);
+    EXPECT_FALSE(node->hasValidationError);
+    ASSERT_EQ(node->reads.size(), 1u);
+    EXPECT_EQ(node->reads[0].resourceIndex, args.getIndex());
+    EXPECT_EQ(node->reads[0].access, ResourceAccess::IndirectArgs | ResourceAccess::SRVCompute);
+}
+
+TEST_F(RDGComputePassTest, NullIndirectArgsSkipNullMembersAndDispatchNothing)
+{
+    RuntimeShaderRegistry registry{};
+    RuntimePSOCache pipelines(registry);
+    const ShaderAssetHandle shader =
+        registry.registerShader(rhi::shader::ShaderFrequency::Compute, {}, {}, makeReflectedTable());
+    const RDGComputeShader computeShader{ &registry, &pipelines, shader, pipelines.registerComputePipeline(shader) };
+    RDGBufferHandle input{};
+    RDGBufferHandle output{};
+    ComputeTestParams params = makeParams(input, output);
+    params.gInput = RDGSRVHandle{};
+    RDGPooledBufferHandle extracted{};
+    m_builder.queueBufferExtraction(output, &extracted, ResourceAccess::SRVCompute);
+
+    const RDGPassHandle pass =
+        addIndirectComputePass(m_builder, "NoWork", params, computeShader, RDGIndirectDispatch{});
+
+    const RDGPassNode* const node = m_builder.getPassNode(pass);
+    ASSERT_NE(node, nullptr);
+    EXPECT_FALSE(node->hasValidationError);
+    EXPECT_EQ(node->reads.size(), 0u);
+    ASSERT_EQ(node->writes.size(), 1u);
+
+    ASSERT_TRUE(executeGraph());
+    EXPECT_EQ(pipelines.getBuildCount(), 0ULL);
+    EXPECT_EQ(getReportedErrorCount(), 0u) << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+TEST_F(RDGComputePassTest, SkipPolicyAcceptsANullMemberOfAnIndirectDispatch)
+{
+    ScopedCheckCapture capture{};
+    RuntimeShaderRegistry registry{};
+    RuntimePSOCache pipelines(registry);
+    const ShaderAssetHandle shader =
+        registry.registerShader(rhi::shader::ShaderFrequency::Compute, {}, {}, makeReflectedTable());
+    const RDGComputeShader computeShader{ &registry, &pipelines, shader, pipelines.registerComputePipeline(shader) };
+    RDGBufferHandle input{};
+    RDGBufferHandle output{};
+    ComputeTestParams params = makeParams(input, output);
+    params.gInput = RDGSRVHandle{};
+    const RDGBufferHandle args = createArgsBuffer();
+
+    const RDGPassHandle pass = addIndirectComputePass(
+        m_builder,
+        "OptionalInput",
+        params,
+        computeShader,
+        RDGIndirectDispatch{ args, 0u },
+        RDGPassFlags::None,
+        RDGNullParameterPolicy::Skip
+    );
+
+    const RDGPassNode* const node = m_builder.getPassNode(pass);
+    ASSERT_NE(node, nullptr);
+    EXPECT_FALSE(node->hasValidationError);
+    EXPECT_EQ(ScopedCheckCapture::s_hitCount, 0u);
+    ASSERT_EQ(node->reads.size(), 1u);
+    EXPECT_EQ(node->reads[0].resourceIndex, args.getIndex());
+}
+
+TEST_F(RDGComputePassTest, RecordsTheIndirectDispatchWithoutValidationErrors)
+{
+    RuntimeShaderRegistry registry{};
+    RuntimePSOCache pipelines(registry);
+    const ShaderAssetHandle shader =
+        registry.registerShader(rhi::shader::ShaderFrequency::Compute, {}, {}, makeReflectedTable());
+    const RDGComputeShader computeShader{ &registry, &pipelines, shader, pipelines.registerComputePipeline(shader) };
+    RDGBufferHandle input{};
+    RDGBufferHandle output{};
+    const ComputeTestParams params = makeParams(input, output);
+    const RDGBufferHandle args = createArgsBuffer();
+    addArgsProducer(args);
+    RDGPooledBufferHandle extracted{};
+    m_builder.queueBufferExtraction(output, &extracted, ResourceAccess::SRVCompute);
+
+    ASSERT_TRUE(
+        addIndirectComputePass(m_builder, "Indirect", params, computeShader, RDGIndirectDispatch{ args, 12u }).isValid()
+    );
+
+    ASSERT_TRUE(executeGraph());
+    EXPECT_EQ(m_builder.getCompiledGraph().livePassCount, 2u);
+    EXPECT_EQ(pipelines.getBuildCount(), 1ULL);
+    EXPECT_EQ(getReportedErrorCount(), 0u) << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+TEST_F(RDGComputePassTest, UnresolvablePipelineSkipsTheIndirectDispatch)
+{
+    RuntimeShaderRegistry registry{};
+    RuntimePSOCache pipelines(registry);
+    const ShaderAssetHandle shader =
+        registry.registerShader(rhi::shader::ShaderFrequency::Compute, {}, {}, makeReflectedTable());
+    const RDGComputeShader computeShader{ &registry, &pipelines, shader, PipelineHandle{} };
+    RDGBufferHandle input{};
+    RDGBufferHandle output{};
+    const ComputeTestParams params = makeParams(input, output);
+    const RDGBufferHandle args = createArgsBuffer();
+    addArgsProducer(args);
+
+    ASSERT_TRUE(
+        addIndirectComputePass(
+            m_builder, "NoPipeline", params, computeShader, RDGIndirectDispatch{ args, 0u }, RDGPassFlags::NeverCull
+        )
+            .isValid()
+    );
 
     ASSERT_TRUE(executeGraph());
     EXPECT_EQ(pipelines.getBuildCount(), 0ULL);
