@@ -17,6 +17,7 @@
 #include "resources/TextureUploadDesc.hpp"
 #include "texture/TextureLayout.hpp"
 #include "vfs/VirtualFileSystem.hpp"
+#include "virtualgeometry/streaming/GeometryPagePool.hpp"
 #include <utility>
 
 namespace gp::engine
@@ -624,10 +625,13 @@ bool RenderAssetBridge::onMeshLoaded(
         return false;
     }
 
-    // NG-303: If `ChunkType::ClusterPages` is present, pin Root Page 0 immediately (zero startup hitch) and register
-    // streaming pages 1..N-1 for on-demand async `AssetIOThread` ranged reads.
+    // NG-303: If `ChunkType::ClusterPages` holds more than the root page, pin Root Page 0 immediately (zero startup
+    // hitch) and register streaming pages 1..N-1 for on-demand async `AssetIOThread` ranged reads. A mesh whose root
+    // page is its only page has nothing to stream: it draws from the resident `GeometryPool` copy and keeps its pool
+    // slot free for the pages of meshes that do stream.
     UInt32 registeredPagedMeshId = 0u;
-    if (hasPages && self->m_pageStreamer != nullptr && self->m_pageStreamer->isValid())
+    if (hasPages && parsedPages.header.pageCount > 1u && self->m_pageStreamer != nullptr &&
+        self->m_pageStreamer->isValid())
     {
         renderer::VirtualPageRange pageRange{};
         const UInt32 streamingMeshId = self->m_nextPagedMeshId++;
@@ -663,6 +667,19 @@ bool RenderAssetBridge::onMeshLoaded(
             {
                 self->m_pageStreamer->unregisterMesh(pageRange);
             }
+        }
+        if (registeredPagedMeshId == 0u)
+        {
+            // The mesh still draws, from its resident copy, but at full cost and without streaming: say so.
+            const renderer::PagePoolStats poolStats = self->m_resources->getPagePool().getStats();
+            GP_LOG_WARNING(
+                LogRenderAssetBridge,
+                "Mesh {:016x} does not stream: no page pool room for its root page ({} / {} slots used, {} pinned).",
+                id,
+                poolStats.usedPhysicalPages,
+                poolStats.maxPhysicalPages,
+                poolStats.pinnedPhysicalPages
+            );
         }
     }
 
