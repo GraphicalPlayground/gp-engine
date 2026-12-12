@@ -46,6 +46,7 @@ constexpr gp::UInt32 kSubresourceStateAlignment = static_cast<gp::UInt32>(
 {
     const bool discardBefore = (edgeFlags & RDGEdgeFlags::DiscardBefore) != RDGEdgeFlags::None;
     const bool noUAVBarrier = (edgeFlags & RDGEdgeFlags::NoUAVBarrier) != RDGEdgeFlags::None;
+    const bool isExactState = (edgeFlags & RDGEdgeFlags::ExactState) != RDGEdgeFlags::None;
 
     const rhi::sync::ResourceAccess prevAccess = state.access;
     const rhi::sync::PipelineStage prevPipeline = state.pipeline;
@@ -68,7 +69,7 @@ constexpr gp::UInt32 kSubresourceStateAlignment = static_cast<gp::UInt32>(
     // Same-pipeline read-only -> read-only subset is a zero-barrier no-op (e.g., SRVGraphics -> SRVGraphicsPixel).
     if (samePipeline && prevIsReadOnly && reqIsReadOnly && !discardBefore)
     {
-        if ((prevAccess & requiredAccess) == requiredAccess)
+        if ((prevAccess & requiredAccess) == requiredAccess && (!isExactState || prevAccess == requiredAccess))
         {
             state.lastAccessPass = passOrder;
             return false;
