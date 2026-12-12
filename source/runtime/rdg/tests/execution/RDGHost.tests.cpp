@@ -139,8 +139,8 @@ TEST_F(RDGHostTest, ImportsTheSwapchainBackBufferAndPresentsWithoutValidationErr
 
 TEST_F(RDGHostTest, RotatesThreeFrameArenasAndResetsEachOnlyWhenItComesBack)
 {
-    gp::USize usedAtEnd[RDGHost::kMaxFramesInFlight]{};
-    for (gp::UInt32 frame = 0u; frame < RDGHost::kMaxFramesInFlight; ++frame)
+    gp::USize usedAtEnd[kMaxFramesInFlight]{};
+    for (gp::UInt32 frame = 0u; frame < kMaxFramesInFlight; ++frame)
     {
         ClearRecord record{};
         RDGBuilder& builder = m_host.beginFrame();
