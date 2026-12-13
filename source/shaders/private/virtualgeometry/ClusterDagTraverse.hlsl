@@ -28,6 +28,7 @@
 #include "/Engine/Shaders/private/virtualgeometry/ClusterDagQueue.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/SwRasterArgs.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/SwRasterClassify.hlsli"
+#include "/Engine/Shaders/private/debug/GpuMessaging.hlsli"
 
 static const uint kDagLeafSourceGroup = 0xFFFFFFFFu;
 static const uint kClusterCountSlotVisible = 0u;
@@ -137,6 +138,7 @@ uint4 uCullFlags;       // x: enableMask, y: hzbMaxMip, z: maxVisibleClusters, w
 [[vk::binding(24)]] RWByteAddressBuffer gPageFeedbackRing;
 [[vk::binding(25)]] RWStructuredBuffer<uint> gDisoccludedSwClusterIndices;
 [[vk::binding(26)]] StructuredBuffer<ClusterDagInstanceRecord> gDagInstances;
+[[vk::binding(27)]] RWStructuredBuffer<uint> gGpuMessages;
 
 // Per-group state of one input node's walk (one 64-lane group owns one input node at a time).
 groupshared uint sFrontier[2][kDagFrontierCapacity];   // Ping-pong node indices of the current and next level.
@@ -172,6 +174,9 @@ void recordPageRequestCounts(PageRequestCounts counts)
     if (counts.ringOverflows != 0u)
     {
         InterlockedAdd(gDagStats[kStatPageRingOverflows], counts.ringOverflows, ignored);
+        gpuMessageSendOncePerFrame(
+            gGpuMessages, kGpuMessageClusterDagPageRingOverflow, uint3(counts.ringOverflows, 0u, 0u)
+        );
     }
 }
 
@@ -292,6 +297,7 @@ void emitVisibleCluster(
         // Only this check can fail: the HW, SW and disoccluded lists hold at most as many entries as this one.
         uint ignoredDrop = 0u;
         InterlockedAdd(gDagStats[kStatVisibleClustersDropped], 1u, ignoredDrop);
+        gpuMessageSendOncePerFrame(gGpuMessages, kGpuMessageClusterDagVisibleClusterOverflow, uint3(uCullFlags.z, 0u, 0u));
         return;
     }
 
@@ -624,6 +630,12 @@ void traverseNodeCS(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupTh
         uint ignored = 0u;
         InterlockedAdd(gDagStats[kStatNodeQueueWriteTotal], sQueueWriteTotal, ignored);
         InterlockedAdd(gDagStats[kStatNodeQueueStored], sQueueStored, ignored);
+        if (sQueueStored < sQueueWriteTotal)
+        {
+            gpuMessageSendOncePerFrame(
+                gGpuMessages, kGpuMessageClusterDagNodeQueueOverflow, uint3(sQueueWriteTotal, sQueueStored, 0u)
+            );
+        }
     }
 }
 

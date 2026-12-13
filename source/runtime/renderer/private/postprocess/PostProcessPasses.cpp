@@ -115,6 +115,7 @@ void DeferredRenderer::addPostProcessPasses(
     gp::rdg::RDGBuilder& builder, [[maybe_unused]] const RDGTextureHandle backBuffer, void* const userData
 ) noexcept
 {
+    GP_RDG_EVENT_SCOPE(builder, "PostProcess");
     DeferredRenderer& renderer = *static_cast<DeferredRenderer*>(userData);
     const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
     const DeferredRendererSettings& settings = viewData.settings;

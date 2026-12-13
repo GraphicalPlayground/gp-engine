@@ -150,6 +150,9 @@ struct SandboxScene
 
     /// @brief RDG texture currently selected in the Render Graph panel for live fullscreen inspection (none = off).
     gp::Name debugInspectTexture{};
+
+    /// @brief Version of `debugInspectTexture` shown (`name@version`); 0 shows its final contents.
+    gp::UInt32 debugInspectVersion{ 0u };
 };
 
 }   // namespace gp::editor

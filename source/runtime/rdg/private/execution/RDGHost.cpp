@@ -6,6 +6,7 @@
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "debug/RDGDebugDumper.hpp"
+#include "debug/RDGGraphSnapshot.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
 #include "diagnostics/AssertionMacros.hpp"
@@ -266,6 +267,7 @@ RDGHost::PassTimingFrame* RDGHost::armPassTimings() noexcept
             }
         }
     }
+    resolveSnapshotScopeTimings(m_graphSnapshot);
 
     PassTimingFrame& frame = m_passTimingFrames[m_frameIndex % kMaxFramesInFlight];
     if (frame.isPending)

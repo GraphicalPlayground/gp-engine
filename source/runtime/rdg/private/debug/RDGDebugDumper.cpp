@@ -397,6 +397,13 @@ void RDGDebugDumper::captureSnapshot(
     out.gpuFrameSpanMilliseconds = -1.0f;
     out.passes.clear();
     out.accesses.clear();
+    out.scopes.clear();
+    for (const RDGEventScope& scope: builder.getEventScopes().getScopes())
+    {
+        RDGSnapshotScope entry{};
+        entry.scope = scope;
+        out.scopes.pushBack(entry);
+    }
 
     const auto appendPass = [&builder, &out](const RDGPassNode& pass) -> void
     {
@@ -409,6 +416,8 @@ void RDGDebugDumper::captureSnapshot(
         entry.accessOffset = static_cast<gp::UInt32>(out.accesses.size());
         entry.isAsyncCompute = isAsync(pass);
         entry.isMergedWithPrevious = pass.isMergedWithPrevious;
+        entry.declarationIndex = pass.handle.getIndex();
+        entry.eventScope = pass.eventScope;
         const auto appendAccess = [&builder, &out](const RDGResourceAccessEdge& edge, const bool isWrite) -> void
         {
             RDGSnapshotAccess access{};

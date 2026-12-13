@@ -203,6 +203,7 @@ void DeferredRenderer::addHZBPasses(
     gp::rdg::RDGBuilder& builder, [[maybe_unused]] const RDGTextureHandle backBuffer, void* const userData
 ) noexcept
 {
+    GP_RDG_EVENT_SCOPE(builder, "HZB");
     DeferredRenderer& renderer = *static_cast<DeferredRenderer*>(userData);
     const RDGTextureHandle sceneDepth = builder.getBlackboard().get<SceneTextures>().sceneDepth;
     static_cast<void>(addBuildHzbPass(builder, renderer, sceneDepth, "BuildHZB", "HZB", &renderer.m_pendingHzbHistory));

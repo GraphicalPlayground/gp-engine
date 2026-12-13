@@ -106,6 +106,7 @@ GP_SRV_BUFFER(gPageResidencyTable)
 GP_UAV_BUFFER(gPageFeedbackRing)
 GP_UAV_BUFFER(gDisoccludedSwClusterIndices)
 GP_SRV_BUFFER(gDagInstances)
+GP_UAV_BUFFER(gGpuMessages)
 GP_END_SHADER_PARAMS()
 
 /// @brief Node buffers one dispatch binds, resolved from its `ClusterDagDispatchStep`.
@@ -301,6 +302,8 @@ void addTraverseDispatchPass(
             gp::math::max(culling.dagInstanceCount, 1u)
         )
     );
+    shaderParams.gGpuMessages =
+        builder.createUAV(culling.gpuMessages, makeStructuredBufferUAVDesc(kUintStride, kGpuMessageBufferWords));
 
     // `gInQueueArgs` is both this dispatch's group count and an SRV the shader reads: both reads merge into one edge.
     static_cast<void>(gp::rdg::addIndirectComputePass(

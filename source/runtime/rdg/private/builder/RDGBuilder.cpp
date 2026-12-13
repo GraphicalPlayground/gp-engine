@@ -38,6 +38,8 @@ void RDGBuilder::beginGraph(gp::memory::IAllocator& frameArena, const gp::UInt64
     m_frameIndex = frameIndex;
     m_graphEpoch = advanceRDGGraphEpoch(m_graphEpoch);
     m_blackboard.initialize(frameArena);
+    // Scopes outlive `endGraph()`: execution breadcrumbs and snapshots read them until the next graph starts.
+    m_eventScopes.reset();
 }
 
 void RDGBuilder::endGraph() noexcept
@@ -71,6 +73,8 @@ void RDGBuilder::endGraph() noexcept
     destroyNodes(m_accelStructs);
     destroyNodes(m_views);
     m_blackboard.reset();
+    m_passObserver = nullptr;
+    m_passObserverUserData = nullptr;
     m_frameArena = nullptr;
 }
 
@@ -372,6 +376,10 @@ RDGCompileResult RDGBuilder::compile() noexcept
                                  .bufferCount = m_buffers.count,
                                  .accelStructCount = m_accelStructs.count };
     result.status = compileGraphStageA(input, *m_frameArena, m_compiledGraph);
+    GP_CHECKF(m_eventScopes.getOpenCount() == 0u, "RDGBuilder::compile() called with an event scope still open.");
+    const gp::ConstVectorView<RDGEventScope> eventScopes = m_eventScopes.getScopes();
+    m_compiledGraph.eventScopes = eventScopes.data();
+    m_compiledGraph.eventScopeCount = static_cast<gp::UInt32>(eventScopes.size());
     if (result.isSuccess())
     {
         result.livePassCount = m_compiledGraph.livePassCount;
@@ -458,6 +466,7 @@ RDGPassNode* RDGBuilder::beginPass(
     pass->flags = flags;
     pass->handle = RDGPassHandle::make(m_passes.count - 1u, m_graphEpoch);
     pass->payload = payload;
+    pass->eventScope = m_eventScopes.getCurrent();
 
     m_pendingReads.count = 0u;
     m_pendingWrites.count = 0u;
@@ -497,7 +506,34 @@ RDGPassHandle RDGBuilder::endPass(RDGPassNode& pass) noexcept
 
     pass.reads = freezeEdges(m_pendingReads);
     pass.writes = freezeEdges(m_pendingWrites);
-    return pass.handle;
+
+    // `pass` may move if the observer adds passes, so keep its handle first.
+    const RDGPassHandle handle = pass.handle;
+    if (m_passObserver != nullptr && !m_isNotifyingPassObserver)
+    {
+        m_isNotifyingPassObserver = true;
+        m_passObserver(*this, handle, m_passObserverUserData);
+        m_isNotifyingPassObserver = false;
+    }
+    return handle;
+}
+
+void RDGBuilder::setPassObserver(const RDGPassObserverFn observer, void* const userData) noexcept
+{
+    m_passObserver = observer;
+    m_passObserverUserData = userData;
+}
+
+void RDGBuilder::pushEventScope(const gp::Name name) noexcept
+{
+    GP_CHECKF(isGraphActive(), "RDGBuilder::pushEventScope() called before beginGraph().");
+    GP_CHECKF(m_recordingPass == nullptr, "RDGBuilder::pushEventScope() called from inside a pass setup callback.");
+    static_cast<void>(m_eventScopes.push(name));
+}
+
+void RDGBuilder::popEventScope() noexcept
+{
+    m_eventScopes.pop();
 }
 
 RDGResourceAccessEdge* RDGBuilder::appendPendingEdge(const bool isWrite) noexcept

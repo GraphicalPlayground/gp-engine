@@ -9,6 +9,7 @@
 #include "core/RDGEnums.hpp"
 #include "core/RDGTypes.hpp"
 #include "CoreMinimal.hpp"
+#include "debug/RDGEventScope.hpp"
 #include "sync/SyncEnums.hpp"
 
 namespace gp::rdg
@@ -60,6 +61,12 @@ struct RDGSnapshotPass
     /// @brief Number of entries of this pass in `RDGGraphSnapshot::accesses` (reads first, then writes).
     gp::UInt32 accessCount{ 0u };
 
+    /// @brief Position among all passes in the order they were added (`RDGPassHandle::getIndex()`).
+    gp::UInt32 declarationIndex{ 0u };
+
+    /// @brief Innermost event scope (`RDGGraphSnapshot::scopes` index), or `kInvalidEventScope`.
+    gp::UInt32 eventScope{ kInvalidEventScope };
+
     /// @brief GPU time of the pass's commands in milliseconds, from the latest frame the GPU finished (a few frames
     ///        behind the snapshot, matched by pass name), or a negative value when no timing is available.
     gp::Float32 gpuMilliseconds{ -1.0f };
@@ -86,6 +93,24 @@ struct RDGSnapshotPass
     }
 };
 
+/// @brief One event scope of a snapshot, with the GPU time of its passes.
+struct RDGSnapshotScope
+{
+    /// @brief Name, path, parent and depth, as recorded by the builder.
+    RDGEventScope scope{};
+
+    /// @brief GPU span of the scope in milliseconds (first begin to last end of its passes, nested scopes included),
+    ///        or negative when none of its passes has a timing.
+    /// @note A span, not a sum: work outside the scope that overlaps it (async compute) is included.
+    gp::Float32 gpuMilliseconds{ -1.0f };
+
+    /// @brief Start offset in milliseconds on the same clock as `RDGSnapshotPass::gpuBeginMilliseconds`, or negative.
+    gp::Float32 gpuBeginMilliseconds{ -1.0f };
+
+    /// @brief End offset in milliseconds on the same clock as `RDGSnapshotPass::gpuEndMilliseconds`, or negative.
+    gp::Float32 gpuEndMilliseconds{ -1.0f };
+};
+
 /// @brief Copy of a compiled render graph that outlives the frame, for editor and debug views.
 /// @details The live graph lives in a frame arena and is gone after `RDGBuilder::endGraph()`; this copy keeps the
 ///          passes (live ones in execution order, then culled ones in declaration order) and their accesses. Names
@@ -110,6 +135,26 @@ struct RDGGraphSnapshot
 
     /// @brief Resource accesses of every pass, sliced by `RDGSnapshotPass::accessOffset / accessCount`.
     gp::Vector<RDGSnapshotAccess> accesses{};
+
+    /// @brief Event scopes in the order they were opened, indexed by `RDGSnapshotPass::eventScope`.
+    gp::Vector<RDGSnapshotScope> scopes{};
 };
+
+/// @brief Recomputes every scope's GPU span from the timings of its passes.
+/// @details A pass's span widens its scope and every ancestor scope; a scope with no timed pass is set to negative.
+///          Run after pass timings change.
+/// @param[in,out] snapshot Snapshot whose `scopes` timings are rewritten.
+GP_RDG_API void resolveSnapshotScopeTimings(RDGGraphSnapshot& snapshot) noexcept;
+
+/// @brief Returns which version of a texture a pass writes.
+/// @details Version `k` is the texture's contents after the `k`-th pass (in the order passes were added, culled passes
+///          included) that writes it, matching what the visualize-texture tool captures for `name@k`.
+/// @param[in] snapshot Snapshot to search.
+/// @param[in] passIndex Index of the writing pass in `snapshot.passes`.
+/// @param[in] textureIndex Texture declaration index (`RDGSnapshotAccess::resourceIndex`).
+/// @return Version `>= 1`, or `0` when the pass does not write that texture or `passIndex` is out of range.
+[[nodiscard]] GP_RDG_API gp::UInt32 findSnapshotTextureVersion(
+    const RDGGraphSnapshot& snapshot, gp::UInt32 passIndex, gp::UInt32 textureIndex
+) noexcept;
 
 }   // namespace gp::rdg

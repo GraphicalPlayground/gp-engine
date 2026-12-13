@@ -8,6 +8,7 @@
 #include "compiler/RDGCompiler.hpp"
 #include "console/AutoConsoleVariable.hpp"
 #include "containers/strings/CharTraits.hpp"
+#include "debug/RDGEventScope.hpp"
 #include "diagnostics/AssertionMacros.hpp"
 #include "diagnostics/Breadcrumbs.hpp"
 #include "execution/RDGWorkerCommandPool.hpp"
@@ -183,7 +184,15 @@ void recordPassRange(
                 // CPU zone for the recording cost; the breadcrumb marks the GPU work (crash dumps and GPUProfiler).
                 GP_PROFILE_SCOPE_N("RDG::Pass");
                 GP_PROFILE_ZONE_TEXT(pass.name.baseCString(), gp::CharTraits<char>::length(pass.name.baseCString()));
-                GP_RHI_BREADCRUMB_EVENT_F(cmdList, "RDGPass", "{}", pass.name);
+                // The breadcrumb carries the scope path (`Culling/ClusterDag/Pass1/ClusterDagTraverse0`) so a GPU
+                // crash report names the scope as well as the pass.
+                [[maybe_unused]] const RDGEventScope* const eventScope =
+                    (pass.eventScope < graph.eventScopeCount) ? &graph.eventScopes[pass.eventScope] : nullptr;
+                [[maybe_unused]] const gp::StringView scopePath =
+                    (eventScope != nullptr) ? eventScope->path.view() : gp::StringView{};
+                [[maybe_unused]] const gp::StringView scopeSeparator =
+                    (eventScope != nullptr) ? gp::StringView("/") : gp::StringView{};
+                GP_RHI_BREADCRUMB_EVENT_F(cmdList, "RDGPass", "{}{}{}", scopePath, scopeSeparator, pass.name);
                 if (timestamps != nullptr)
                 {
                     cmdList.endRenderQuery(timestamps[2u * orderIndex]);

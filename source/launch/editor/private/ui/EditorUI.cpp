@@ -194,11 +194,12 @@ void EditorUI::update(const EditorUIFrame& frame) noexcept
     {
         drawDetailsPanel(frame);
     }
+    RenderGraphInspectTarget inspectTarget{ frame.scene->debugInspectTexture, frame.scene->debugInspectVersion };
     m_isRenderGraphPanelVisible =
         m_showRenderGraphPanel && frame.renderGraph != nullptr &&
-        m_renderGraphPanel.draw(
-            *frame.renderGraph, m_showRenderGraphPanel, m_layer.getUIScale(), &frame.scene->debugInspectTexture
-        );
+        m_renderGraphPanel.draw(*frame.renderGraph, m_showRenderGraphPanel, m_layer.getUIScale(), &inspectTarget);
+    frame.scene->debugInspectTexture = inspectTarget.texture;
+    frame.scene->debugInspectVersion = inspectTarget.version;
     if (m_showImGuiDemo)
     {
         ImGui::ShowDemoWindow(&m_showImGuiDemo);
@@ -378,6 +379,7 @@ void EditorUI::drawToolbar(SandboxScene& scene) noexcept
                 {
                     scene.bufferVisualization = mode;
                     scene.debugInspectTexture = gp::Name{};
+                    scene.debugInspectVersion = 0u;
                 }
                 if (index == 1u || index == 7u)
                 {
@@ -468,10 +470,11 @@ void EditorUI::drawViewportPanel(const EditorUIFrame& frame) noexcept
         {
             (void)gp::log::formatTo(
                 readout,
-                "{} x {}  |  Inspect: {}",
+                "{} x {}  |  Inspect: {}@{}",
                 m_viewportPixelWidth,
                 m_viewportPixelHeight,
-                frame.scene->debugInspectTexture.baseCString()
+                frame.scene->debugInspectTexture.baseCString(),
+                frame.scene->debugInspectVersion
             );
         }
         else
@@ -915,6 +918,7 @@ void EditorUI::drawScenePanel(
                 {
                     scene.bufferVisualization = mode;
                     scene.debugInspectTexture = gp::Name{};
+                    scene.debugInspectVersion = 0u;
                 }
                 if (active)
                 {

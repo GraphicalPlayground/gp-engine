@@ -32,6 +32,10 @@ struct ProductionFrameCase
     const char* inspectTexture{ nullptr };
     /// @brief True to replace the lit frame by the live path tracer (needs inline ray tracing).
     bool enablesPathTracing{ false };
+    /// @brief True to run the shader print overlay passes on top of the output.
+    bool enablesShaderPrint{ false };
+    /// @brief Golden file stem when it differs from `name`, or null.
+    const char* golden{ nullptr };
 };
 
 /// @brief Frames rendered before the readback: lets TAA and auto-exposure settle.
@@ -87,6 +91,8 @@ TEST_P(DeferredProductionFrameTest, MatchesGoldenWithoutValidationErrors)
         }
         m_harness->getSettings().enablePathTracing = true;
     }
+    m_harness->getSettings().enableShaderPrint = frameCase.enablesShaderPrint;
+    const char* const golden = (frameCase.golden != nullptr) ? frameCase.golden : frameCase.name;
 
     ASSERT_TRUE(m_harness->renderFrames(kSettleFrameCount));
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
@@ -100,12 +106,7 @@ TEST_P(DeferredProductionFrameTest, MatchesGoldenWithoutValidationErrors)
 
     GoldenComparison comparison{};
     ASSERT_TRUE(compareWithGolden(
-        frameCase.name,
-        pixels,
-        DeferredFrameHarness::kWidth,
-        DeferredFrameHarness::kHeight,
-        GoldenTolerance{},
-        comparison
+        golden, pixels, DeferredFrameHarness::kWidth, DeferredFrameHarness::kHeight, GoldenTolerance{}, comparison
     ));
     if (comparison.isRecorded)
     {
@@ -113,7 +114,7 @@ TEST_P(DeferredProductionFrameTest, MatchesGoldenWithoutValidationErrors)
     }
     EXPECT_TRUE(comparison.isMatch) << frameCase.name << ": " << comparison.differingPixelCount
                                     << " pixels differ (max channel delta " << comparison.maxChannelDelta
-                                    << "); see .cache/renderer-golden/" << frameCase.name << ".diff.png";
+                                    << "); see .cache/renderer-golden/" << golden << ".diff.png";
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -133,7 +134,9 @@ INSTANTIATE_TEST_SUITE_P(
         // shortcut: no selection-outline case, the mask resolves cluster IDs and harness meshes carry no meshlets;
         // add one once the harness uploads cooked meshes.
         ProductionFrameCase{ BufferVisualization::Off, "InspectSceneDepth", 8u, "SceneDepth" },
-        ProductionFrameCase{ BufferVisualization::Off, "PathTracing", 64u, nullptr, true }
+        ProductionFrameCase{ BufferVisualization::Off, "PathTracing", 64u, nullptr, true },
+        // Nothing prints in production yet: the overlay passes run, bind and composite without changing a pixel.
+        ProductionFrameCase{ BufferVisualization::Off, "ShaderPrintEmpty", 64u, nullptr, false, true, "Lit" }
     ),
     [](const ::testing::TestParamInfo<ProductionFrameCase>& info) -> std::string
 {

@@ -50,6 +50,10 @@ struct RDGPassNode
     /// @brief Set when any setup declaration was rejected; `compile()` reports `ValidationFailed` for such graphs.
     bool hasValidationError{ false };
 
+    /// @brief Innermost event scope open when the pass was added (`RDGCompiledGraph::eventScopes` index), or
+    ///        `kInvalidEventScope`.
+    gp::UInt32 eventScope{ kInvalidEventScope };
+
     /// @brief Read-only resource edges declared during setup (contiguous frame-arena slice).
     gp::ConstVectorView<RDGResourceAccessEdge> reads{};
 

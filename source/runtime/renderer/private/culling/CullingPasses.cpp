@@ -42,6 +42,7 @@ void DeferredRenderer::addCullingPasses(
     gp::rdg::RDGBuilder& builder, [[maybe_unused]] const RDGTextureHandle backBuffer, void* const userData
 ) noexcept
 {
+    GP_RDG_EVENT_SCOPE(builder, "Culling");
     DeferredRenderer& renderer = *static_cast<DeferredRenderer*>(userData);
     const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
     const DeferredRendererSettings& settings = viewData.settings;
@@ -105,6 +106,7 @@ void DeferredRenderer::addCullingPasses(
     createClusterCullingBuffers(builder, instanceCount, culling);
     culling.gpuSceneCapacity = hasGpuScene ? gpuScene.getCapacity() : GpuScene::kInitialCapacity;
     culling.materialTableCapacity = hasGpuScene ? gpuScene.getMaterialCapacity() : GpuScene::kInitialMaterialCapacity;
+    culling.gpuMessages = viewData.gpuMessages;
 
     bool hasHzbHistory = false;
     const RDGTextureHandle hzbHistory = importHzbHistory(builder, pool, renderer.m_hzbHistory, hasHzbHistory);

@@ -15,6 +15,7 @@
 #include "core/RDGHandle.hpp"
 #include "core/ResourceForward.hpp"
 #include "CoreMinimal.hpp"
+#include "debug/RDGEventScope.hpp"
 #include "memory/allocators/IAllocator.hpp"
 #include "RDGBase.hpp"
 #include "RDGForward.hpp"   // IWYU pragma: export
@@ -31,6 +32,12 @@ namespace gp::rdg
 {
 
 struct RDGStageBInput;   // Private compile Stage B input (`private/RDGBarrierSolver.hpp`).
+
+/// @brief Callback run once each pass's setup finished, so debug tools can follow the graph as it is built.
+/// @param[in,out] builder Builder that recorded the pass; the callback may add passes (they are not observed).
+/// @param[in] pass Handle of the pass just recorded.
+/// @param[in] userData Pointer given to `RDGBuilder::setPassObserver()`.
+using RDGPassObserverFn = void (*)(RDGBuilder& builder, RDGPassHandle pass, void* userData) noexcept;
 
 /// @brief Per-frame Render Dependency Graph builder (Phase 1: setup-phase resource registration).
 /// @details Every node table and the blackboard live exclusively in the caller-provided frame arena, so registration
@@ -186,6 +193,31 @@ public:
     /// @return Valid pass handle, or invalid if no graph is active, setup is re-entered, or the arena is exhausted.
     template <typename InPassData, typename InSetupFn, typename InExecuteFn>
     RDGPassHandle addPass(gp::Name name, RDGPassFlags flags, InSetupFn&& setupFn, InExecuteFn&& executeFn) noexcept;
+
+    /// @brief Installs the callback run after each later `addPass()` of the active graph.
+    /// @details One observer at a time; passes the observer adds itself are not reported to it, so it can insert a
+    ///          pass right after the one it watches (a copy of a texture version, for example).
+    /// @note `endGraph()` removes the observer, so a callback never outlives the frame that installed it.
+    /// @param[in] observer Callback, or `nullptr` to remove the current one.
+    /// @param[in] userData Pointer handed back to `observer`.
+    void setPassObserver(RDGPassObserverFn observer, void* userData) noexcept;
+
+    /// @section Event Scopes
+
+    /// @brief Opens a GPU event scope: every pass added until the matching `popEventScope()` belongs to it.
+    /// @details Prefer `GP_RDG_EVENT_SCOPE`, which closes the scope at the end of the C++ block.
+    /// @param[in] name Scope name.
+    void pushEventScope(gp::Name name) noexcept;
+
+    /// @brief Closes the innermost open event scope.
+    void popEventScope() noexcept;
+
+    /// @brief Returns the event scopes of the active graph.
+    /// @return Scope stack; its scopes stay readable until the next `beginGraph()`.
+    [[nodiscard]] const RDGEventScopeStack& getEventScopes() const noexcept
+    {
+        return m_eventScopes;
+    }
 
     /// @section Compilation
 
@@ -423,6 +455,10 @@ private:
     /// @brief Pool bound by the last successful Stage B; `nullptr` when the graph is not executable.
     RDGResourcePool* m_executablePool{ nullptr };
     RDGBlackboard m_blackboard{};
+    RDGEventScopeStack m_eventScopes{};
+    RDGPassObserverFn m_passObserver{ nullptr };
+    void* m_passObserverUserData{ nullptr };
+    bool m_isNotifyingPassObserver{ false };
 };
 
 template <typename InPassData, typename InSetupFn, typename InExecuteFn>

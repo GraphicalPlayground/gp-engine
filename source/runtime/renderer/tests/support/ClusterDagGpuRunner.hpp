@@ -6,6 +6,7 @@
 
 #include "containers/arrays/Vector.hpp"        // IWYU pragma: keep
 #include "CoreMinimal.hpp"                     // IWYU pragma: keep
+#include "debug/GpuMessageProtocol.hpp"        // IWYU pragma: keep
 #include "maths/vector/Vector3.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
 #include "pipeline/SamplerState.hpp"           // IWYU pragma: keep
@@ -55,6 +56,7 @@ public:
     gp::UInt32 occludedNodes{ 0u };                     ///< Nodes queued for pass 2.
     gp::UInt32 hwCount{ 0u };                           ///< Clusters routed to the hardware rasterizer.
     gp::UInt32 swCount{ 0u };                           ///< Clusters routed to the software rasterizer.
+    gp::Vector<gp::UInt32> messages{};                  ///< GPU message ring words (`GpuMessageProtocol.hpp`).
 };
 
 /// @brief Creates a GPU buffer filled with `data` (or zeros) and transitions it to `finalAccess`.
@@ -171,6 +173,7 @@ private:
     RwBuffer m_stats{};
     RwBuffer m_swIdx{};
     RwBuffer m_swArgs{};
+    RwBuffer m_messages{};
 };
 
 }   // namespace gp::renderer::tests

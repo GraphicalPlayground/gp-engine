@@ -379,6 +379,7 @@ void EditorApplication::buildSceneView(const gp::Float32 deltaSeconds) noexcept
     view.isWireframe = m_scene.isWireframe;
     view.visualization = m_scene.bufferVisualization;
     view.debugInspectTexture = m_scene.debugInspectTexture;
+    view.debugInspectVersion = m_scene.debugInspectVersion;
     const engine::RenderInstanceLink* const selectedInstance =
         world.get<engine::RenderInstanceLink>(m_ui.getSelectedEntity());
     view.selectedInstance = (selectedInstance != nullptr) ? selectedInstance->handle : renderer::RenderInstanceHandle{};

@@ -282,6 +282,7 @@ ClusterDagGpuRunner::ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag, con
     createRwBuffer("DagStats", 4u, kClusterDagStatsCounterCount, m_stats);
     createRwBuffer("DagSwClusterIndices", 4u, maxVisible, m_swIdx);
     createRwBuffer("DagSwIndirectArgs", 4u, kSwClusterIndirectArgsUintCount, m_swArgs);
+    createRwBuffer("DagGpuMessages", 4u, kGpuMessageBufferWords, m_messages);
 }
 
 bool ClusterDagGpuRunner::isValid() const noexcept
@@ -406,6 +407,9 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
         transition(levelArgs, kUav);
         cmdList.clearUAVUint(levelArgs.uav.get(), rhi::resource::UIntVector4{ 0u, 0u, 0u, 0u });
     }
+    // One run is one frame of the message ring.
+    transition(m_messages, kUav);
+    cmdList.clearUAVUint(m_messages.uav.get(), rhi::resource::UIntVector4{ 0u, 0u, 0u, 0u });
 
     // Same binding plan as `ClusterDagTraversalPasses.cpp:resolveDispatchBuffers`.
     const ClusterDagNodeList source =
@@ -475,6 +479,7 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
             tp.setUAVParameter(24u, ringUav.get());
         }
         tp.setShaderResourceViewParameter(26u, m_instSrv.get());
+        tp.setUAVParameter(27u, m_messages.uav.get());
         cmdList.setBatchedShaderParameters(m_traverseCS.get(), tp);
         cmdList.dispatchIndirectComputeShader(inArgs->buffer.get(), 0u);
     }
@@ -484,7 +489,11 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
     transition(m_stats, rhi::sync::ResourceAccess::CopySrc);
     transition(m_occArgs, rhi::sync::ResourceAccess::CopySrc);
     transition(m_swArgs, rhi::sync::ResourceAccess::CopySrc);
+    transition(m_messages, rhi::sync::ResourceAccess::CopySrc);
     cmdList.blockUntilGPUIdle(true);
+
+    outResult.messages.resize(kGpuMessageBufferWords);
+    readBack(m_messages.buffer.get(), outResult.messages.data(), kGpuMessageBufferWords * 4u);
 
     gp::UInt32 counts[kClusterCullCountSlotCount]{};
     readBack(m_visCounts.buffer.get(), counts, sizeof(counts));

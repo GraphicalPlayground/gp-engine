@@ -149,6 +149,10 @@ struct RenderView
     /// @brief Optional RDG texture name shown fullscreen instead of the final image (none: disabled).
     gp::Name debugInspectTexture{};
 
+    /// @brief Version of `debugInspectTexture` to show: its content after its `k`-th writer pass (`0`: the final
+    ///        content).
+    gp::UInt32 debugInspectVersion{ 0u };
+
     /// @brief Instance outlined by the `SelectionOutline` pass (invalid: no outline).
     /// @note Needs the Visibility Buffer (`r.Renderer.UseVisBuffer`); without it no outline is drawn.
     RenderInstanceHandle selectedInstance{};
