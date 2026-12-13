@@ -10,40 +10,25 @@
 #include "builder/RDGBuilder.hpp"
 #include "geometry/ClusterPageResidency.hpp"
 #include "resources/GeometryPool.hpp"
-#include "virtualgeometry/streaming/GeometryPagePool.hpp"
-#include "virtualgeometry/streaming/PageStreamingManager.hpp"
+#include "virtualgeometry/streaming/PageStreamingFrameData.hpp"
 
 namespace gp::renderer::deferred
 {
 
-void importPageStreaming(
-    gp::rdg::RDGBuilder& builder,
-    const GeometryPagePool& pagePool,
-    PageStreamingManager* const pageStreamer,
-    CullingData& outCulling
+void bindPageStreaming(
+    gp::rdg::RDGBuilder& builder, const PageStreamingFrameData* const streaming, CullingData& outCulling
 ) noexcept
 {
-    constexpr ResourceAccess kPageReadAccess = ResourceAccess::SRVCompute | ResourceAccess::SRVGraphicsNonPixel;
-    if (pagePool.isValid())
+    if (streaming != nullptr)
     {
-        outCulling.pagePoolBuffer = builder.importExternalBuffer(
-            "GeometryPagePool.Pages", pagePool.getPageBuffer(), kPageReadAccess, kPageReadAccess
-        );
-        outCulling.pageResidencyTable = builder.importExternalBuffer(
-            "GeometryPagePool.Residency", pagePool.getResidencyBuffer(), kPageReadAccess, kPageReadAccess
-        );
-        outCulling.pageResidencyCapacity = pagePool.getStats().maxVirtualPages;
-    }
-    if (pageStreamer != nullptr && pageStreamer->isValid() && pageStreamer->getActiveFeedbackBuffer() != nullptr)
-    {
-        outCulling.pageFeedbackRing = builder.importExternalBuffer(
-            "PageStreaming.FeedbackRing",
-            pageStreamer->getActiveFeedbackBuffer(),
-            ResourceAccess::UAVCompute,
-            ResourceAccess::UAVCompute
-        );
-        outCulling.usePageStreaming = outCulling.clusterPageFixups.isValid() && outCulling.pagePoolBuffer.isValid() &&
-                                      outCulling.pageResidencyTable.isValid() && outCulling.pageFeedbackRing.isValid();
+        outCulling.pagePoolBuffer = streaming->pagePool;
+        outCulling.pageResidencyTable = streaming->residencyTable;
+        if (streaming->residencyTable.isValid())
+        {
+            outCulling.pageResidencyCapacity = streaming->residencyCapacity;
+        }
+        outCulling.pageFeedbackRing = streaming->feedbackRing;
+        outCulling.usePageStreaming = streaming->canStream() && outCulling.clusterPageFixups.isValid();
     }
 
     if (!outCulling.pageResidencyTable.isValid())
