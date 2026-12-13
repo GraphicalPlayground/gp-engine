@@ -239,7 +239,7 @@ private:
     /// @return True if recorded successfully.
     [[nodiscard]] bool dispatchBufferUpload(UInt32 slotIndex, const PendingUpload& upload) noexcept;
 
-    /// @brief Dispatches one texture mip upload via `updateTexture2D`.
+    /// @brief Dispatches one texture mip upload, every layer or slice, via `recordTextureMipUpload`.
     /// @param[in] upload Pending texture mip upload item.
     /// @return True if recorded successfully.
     [[nodiscard]] bool dispatchTextureMipUpload(const PendingUpload& upload) noexcept;

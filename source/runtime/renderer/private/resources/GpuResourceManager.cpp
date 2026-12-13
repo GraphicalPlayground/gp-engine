@@ -9,8 +9,7 @@
 #include "memory/Memory.hpp"
 #include "RDGBase.hpp"
 #include "resources/MeshUploadValidation.hpp"
-#include "resources/TextureCreateDesc.hpp"
-#include "resources/TextureInitializer.hpp"
+#include "resources/TextureUpload.hpp"
 #include "sync/SyncEnums.hpp"
 #include "views/ViewDesc.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
@@ -145,58 +144,6 @@ void rebaseClusterDag(
     outAllocDesc.clusterVertexCount = static_cast<UInt32>(desc.dagClusterVertices.size());
     outAllocDesc.clusterTriangleByteCount = static_cast<UInt32>(desc.dagClusterTriangles.size());
     return true;
-}
-
-/// @brief Checks a cooked texture's layout and every provided mip size (trust boundary).
-/// @param[in] desc Texture to check.
-/// @return True if the texture is well formed and supported.
-[[nodiscard]] bool isValidTextureUpload(const TextureUploadDesc& desc) noexcept
-{
-    const rendercore::TextureLayoutHeader& layout = desc.layout;
-    // shortcut: 2D textures only; add arrays, cubes and volumes when the cooker emits them (IBL, decals).
-    if (layout.dimension != rendercore::TextureDimension::Texture2D || layout.depthOrArraySize != 1u ||
-        layout.format == math::PixelFormat::Unknown || !math::isValidPixelFormat(layout.format))
-    {
-        return false;
-    }
-
-    const UInt32 fullMipCount =
-        rendercore::computeFullMipCount(layout.dimension, layout.width, layout.height, layout.depthOrArraySize);
-    if (layout.mipCount == 0u || layout.mipCount > fullMipCount || desc.mips.size() != layout.mipCount)
-    {
-        return false;
-    }
-
-    for (UInt32 mip = 0u; mip < layout.mipCount; ++mip)
-    {
-        const gp::USize size = desc.mips[mip].size();
-        if (size != 0u && size != rendercore::computeMipByteSize(layout, mip))
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
-/// @brief Records the upload of one tightly packed 2D mip.
-/// @param[in] texture Target texture.
-/// @param[in] layout Its layout.
-/// @param[in] mipIndex Mip to write.
-/// @param[in] bytes Mip data, already size-checked.
-void recordMipUpload(
-    rhi::resource::Texture* const texture,
-    const rendercore::TextureLayoutHeader& layout,
-    const UInt32 mipIndex,
-    const gp::ConstVectorView<UInt8> bytes
-) noexcept
-{
-    const math::PixelFormatInfo& info = math::getPixelFormatInfo(layout.format);
-    const UInt32 width = layout.width >> mipIndex > 0u ? layout.width >> mipIndex : 1u;
-    const UInt32 height = layout.height >> mipIndex > 0u ? layout.height >> mipIndex : 1u;
-    const UInt32 rowPitch = static_cast<UInt32>(info.getBlockCountForWidth(width) * info.blockBytes);
-    rhi::command::getImmediateCommandList().updateTexture2D(
-        texture, mipIndex, rhi::resource::UpdateTextureRegion2D(0u, 0u, 0, 0, width, height), rowPitch, bytes.data()
-    );
 }
 
 /// @brief Makes the RHI thread consume every recorded upload, so the caller's byte views can be freed.
@@ -362,21 +309,10 @@ TextureHandle GpuResourceManager::createTexture(const TextureUploadDesc& desc) n
     }
 
     const rendercore::TextureLayoutHeader& layout = desc.layout;
-    rhi::resource::TextureCreateFlags flags = rhi::resource::TextureCreateFlags::ShaderResource;
-    if ((layout.flags & rendercore::TextureLayoutFlags::SRGB) != rendercore::TextureLayoutFlags::None)
-    {
-        flags = flags | rhi::resource::TextureCreateFlags::SRGB;
-    }
+    rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
     GpuTexture texture{};
     texture.layout = layout;
-    texture.texture = rhi::command::getImmediateCommandList().createTexture(
-        rhi::resource::TextureCreateDesc::create2D(
-            desc.debugName, static_cast<Int32>(layout.width), static_cast<Int32>(layout.height), layout.format
-        )
-            .setNumMips(layout.mipCount)
-            .setFlags(flags)
-            .setInitialState(rhi::sync::ResourceAccess::SRVGraphics)
-    );
+    texture.texture = cmdList.createTexture(makeTextureCreateDesc(desc.debugName, layout));
     if (!texture.texture.isValid())
     {
         return TextureHandle::invalid();
@@ -384,13 +320,11 @@ TextureHandle GpuResourceManager::createTexture(const TextureUploadDesc& desc) n
 
     for (UInt32 mip = 0u; mip < layout.mipCount; ++mip)
     {
-        if (desc.mips[mip].size() != 0u)
+        const bool isUploaded = desc.mips[mip].size() != 0u &&
+                                recordTextureMipUpload(cmdList, texture.texture.get(), layout, mip, desc.mips[mip]);
+        if (isUploaded && mip < texture.minResidentMip)
         {
-            recordMipUpload(texture.texture.get(), layout, mip, desc.mips[mip]);
-            if (mip < texture.minResidentMip)
-            {
-                texture.minResidentMip = mip;
-            }
+            texture.minResidentMip = mip;
         }
     }
     flushUploads();
@@ -408,12 +342,13 @@ bool GpuResourceManager::uploadTextureMip(
 ) noexcept
 {
     GpuTexture* const texture = m_textures.get(handle);
-    if (texture == nullptr || isFallbackTexture(handle) || mipIndex >= texture->layout.mipCount ||
-        bytes.size() != rendercore::computeMipByteSize(texture->layout, mipIndex))
+    if (texture == nullptr || isFallbackTexture(handle) ||
+        !recordTextureMipUpload(
+            rhi::command::getImmediateCommandList(), texture->texture.get(), texture->layout, mipIndex, bytes
+        ))
     {
         return false;
     }
-    recordMipUpload(texture->texture.get(), texture->layout, mipIndex, bytes);
     flushUploads();
     if (mipIndex < texture->minResidentMip)
     {
@@ -665,20 +600,8 @@ UploadTicket GpuResourceManager::populateTexture(
     }
 
     const rendercore::TextureLayoutHeader& layout = desc.layout;
-    rhi::resource::TextureCreateFlags flags = rhi::resource::TextureCreateFlags::ShaderResource;
-    if ((layout.flags & rendercore::TextureLayoutFlags::SRGB) != rendercore::TextureLayoutFlags::None)
-    {
-        flags = flags | rhi::resource::TextureCreateFlags::SRGB;
-    }
-
-    rhi::resource::TextureRef rhiTexture = rhi::command::getImmediateCommandList().createTexture(
-        rhi::resource::TextureCreateDesc::create2D(
-            desc.debugName, static_cast<Int32>(layout.width), static_cast<Int32>(layout.height), layout.format
-        )
-            .setNumMips(layout.mipCount)
-            .setFlags(flags)
-            .setInitialState(rhi::sync::ResourceAccess::SRVGraphics)
-    );
+    rhi::resource::TextureRef rhiTexture =
+        rhi::command::getImmediateCommandList().createTexture(makeTextureCreateDesc(desc.debugName, layout));
     if (!rhiTexture.isValid())
     {
         return kInvalidUploadTicket;
