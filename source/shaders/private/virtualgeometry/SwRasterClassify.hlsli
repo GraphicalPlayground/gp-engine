@@ -14,7 +14,12 @@
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
 
 static const float kSwRasterMaxTriEdgePxSq = 16.0f;      // 4.0 px ^ 2 (sub-pixel / 1-4 px triangles -> SW).
-static const float kSwRasterMaxClusterBoundsPx = 64.0f;  // Max cluster screen-space extent for SW compute raster.
+// Max cluster screen-space extent for SW compute raster. Every triangle lies inside the cluster's projected bounds, so
+// this also caps every SW triangle at 32 px: half the 64 px exact range of `raster/RasterTriangle.hlsli`, and small
+// enough that one large triangle cannot stall its wave. Larger triangles go to the HW rasterizer.
+// shortcut: bounds-based, so a wide cluster of tiny triangles also goes to HW; store a cooked per-cluster max edge
+// length if the SW share drops on real scenes.
+static const float kSwRasterMaxClusterBoundsPx = 32.0f;
 
 /// True when a projected bounding-cube corner is behind the eye or past the Reverse-Z near plane (`z > w`).
 bool isClipCornerBeforeNearPlane(float4 clip)

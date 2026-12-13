@@ -3,13 +3,13 @@
 // mailto:support AT graphical-playground DOT com
 
 // Compute Software Rasterizer for Micropolygons (RND-1102):
-//   - `clearCS`: `[numthreads(8, 8, 1)]` zeroes `gSwVisBuffer64` (`uint64_t` buffer, 1 word per pixel).
-//   - `mainCS` : `[numthreads(128, 1, 1)]` dispatched via `dispatchIndirectComputeShader(gSwIndirectArgs, 0 or 16)` (1
+//   - `clearCS`: 8x8 lanes per group, zeroes `gSwVisBuffer64` (`uint64_t` buffer, 1 word per pixel).
+//   - `mainCS` : 128 lanes per group, dispatched via `dispatchIndirectComputeShader(gSwIndirectArgs, 0 or 16)` (1
 //                workgroup per SW-classified cluster from `gSwClusterIndices`, wrapped into Y past 65,535 groups; see
-//                `SwRasterArgs.hlsli`). Transforms up to 64 cluster vertices into LDS, then
-//                evaluates exact screen-space edge equations with Vulkan top-left fill tie-breaking and writes
-//                `((uint64_t)asuint(depth) << 32) | visId` into `gSwVisBuffer64` via lock-free 64-bit `InterlockedMax`
-//                (`shaderBufferInt64Atomics`), leveraging Reverse-Z so closer fragments win without locks.
+//                `SwRasterArgs.hlsli`). Transforms up to 64 cluster vertices into LDS (snapped to 16.8 fixed point),
+//                then rasterizes one triangle per lane with the exact integer rasterizer of `RasterTriangle.hlsli`
+//                and writes `((uint64_t)asuint(depth) << 32) | visId` into `gSwVisBuffer64` via lock-free 64-bit
+//                `InterlockedMax` (`shaderBufferInt64Atomics`), leveraging Reverse-Z so closer fragments win.
 
 #define GP_VISBUFFER_ENABLE_INT64
 #include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
@@ -34,6 +34,17 @@ uint4 uRasterParams;   // x: width, y: height, z: cullBackfaces (0/1), w: uint o
 [[vk::binding(12)]] StructuredBuffer<PageResidencyEntry> gPageResidencyTable;
 [[vk::binding(13)]] StructuredBuffer<uint> gSwRasterArgs;   // The indirect args buffer itself, read for the count.
 
+/// `RasterTriangle.hlsli` callback: keeps the closest fragment per pixel; `visId` is the triangle's visibility id.
+void writeRasterTrianglePixel(uint2 pixel, float depth, uint visId)
+{
+    if (depth > 0.0f && depth <= 1.0f)
+    {
+        InterlockedMax(gSwVisBuffer64[pixel.y * uRasterParams.x + pixel.x], packVisBuffer64(asuint(depth), visId));
+    }
+}
+
+#include "/Engine/Shaders/private/virtualgeometry/raster/RasterTriangle.hlsli"
+
 [numthreads(8, 8, 1)]
 void clearCS(uint3 dtid : SV_DispatchThreadID)
 {
@@ -44,15 +55,8 @@ void clearCS(uint3 dtid : SV_DispatchThreadID)
     gSwVisBuffer64[dtid.y * uRasterParams.x + dtid.x] = uint64_t(0);
 }
 
-groupshared float4 sScreenVerts[GP_MAX_MESHLET_VERTICES];
-
-// Top-left edge rule in Y-down Vulkan screen space for triangles normalized to `area2 > 0` (CW in Y-down):
-// left edges go up (`d.y < 0`) and top horizontal edges go right (`d.y == 0 && d.x > 0`).
-bool isTopLeftEdge(float2 a, float2 b)
-{
-    const float2 d = b - a;
-    return (d.y < 0.0f) || (d.y == 0.0f && d.x > 0.0f);
-}
+groupshared int2 sVertexSubpixels[GP_MAX_MESHLET_VERTICES];   // Snapped 16.8 screen position (`snapToSubpixel`).
+groupshared float2 sVertexDepthW[GP_MAX_MESHLET_VERTICES];     // `x`: Reverse-Z NDC depth, `y`: clip W.
 
 [numthreads(128, 1, 1)]
 void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
@@ -92,7 +96,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const uint triangleCount = getMeshletTriangleCount(m);
     const float2 targetSize = float2(float(uRasterParams.x), float(uRasterParams.y));
 
-    // Phase A: Transform all cluster vertices (<= 64) into LDS screen space (`xy`: pixel coords, `z`: Reverse-Z, `w`: clipW).
+    // Phase A: Transform all cluster vertices (<= 64) into LDS screen space.
     if (gtid.x < vertexCount)
     {
         float3 localPos;
@@ -111,10 +115,9 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         const float4 clipPos = mul(uViewProj, float4(worldPos, 1.0f));
         const float invW = (clipPos.w > 1.0e-6f) ? (1.0f / clipPos.w) : 0.0f;
         const float3 ndc = clipPos.xyz * invW;
-        // Snap screen coordinates to 1/256 px (8-bit sub-pixel precision matching hardware rasterizers).
         const float2 screenPos = float2((ndc.x * 0.5f + 0.5f) * targetSize.x, (0.5f - ndc.y * 0.5f) * targetSize.y);
-        const float2 snappedPos = round(screenPos * 256.0f) * (1.0f / 256.0f);
-        sScreenVerts[gtid.x] = float4(snappedPos, ndc.z, clipPos.w);
+        sVertexSubpixels[gtid.x] = snapToSubpixel(screenPos);
+        sVertexDepthW[gtid.x] = float2(ndc.z, clipPos.w);
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -144,120 +147,28 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         i2 = loadMeshletTriangleByte(gMeshletTriangles, triByteBase + 2u);
     }
 
-    float4 sv0 = sScreenVerts[i0];
-    float4 sv1 = sScreenVerts[i1];
-    float4 sv2 = sScreenVerts[i2];
-
     // No clipping: `isClusterSwRasterCandidate` keeps near-plane straddling clusters on HW; this guards bad input only.
-    if (sv0.w <= 1.0e-6f || sv1.w <= 1.0e-6f || sv2.w <= 1.0e-6f)
+    const float2 dw0 = sVertexDepthW[i0];
+    const float2 dw1 = sVertexDepthW[i1];
+    const float2 dw2 = sVertexDepthW[i2];
+    if (dw0.y <= 1.0e-6f || dw1.y <= 1.0e-6f || dw2.y <= 1.0e-6f)
     {
         return;
     }
 
-    float2 p0 = sv0.xy;
-    float2 p1 = sv1.xy;
-    float2 p2 = sv2.xy;
-    float z0 = sv0.z;
-    float z1 = sv1.z;
-    float z2 = sv2.z;
-
-    // Early screen-space frustum & sub-pixel bounding-box culling before edge-equation setup (NG-402).
-    const float2 minF = min(p0, min(p1, p2));
-    const float2 maxF = max(p0, max(p1, p2));
-    if (maxF.x < 0.5f || maxF.y < 0.5f || minF.x >= (targetSize.x - 0.5f) || minF.y >= (targetSize.y - 0.5f))
-    {
-        return;
-    }
-
-    // Pixel centers lie at `(x + 0.5, y + 0.5)`; reject sub-pixel triangles covering zero pixel centers.
-    const int minX = max(int(ceil(minF.x - 0.5f)), 0);
-    const int minY = max(int(ceil(minF.y - 0.5f)), 0);
-    const int maxX = min(int(floor(maxF.x - 0.5f)), int(uRasterParams.x) - 1);
-    const int maxY = min(int(floor(maxF.y - 0.5f)), int(uRasterParams.y) - 1);
-    if (minX > maxX || minY > maxY)
-    {
-        return;
-    }
-
-    // Zero-area & backface culling before edge setup.
-    float area2 = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
-    if (abs(area2) < 1.0e-8f)
-    {
-        return;
-    }
-
-    // In Y-down screen space, CCW front-facing triangles have `area2 < 0`.
+    // In Y-down screen space, CCW front-facing triangles have a negative signed area: cull the positive ones.
     const bool isDoubleSided = (vc.flags & GP_MESHLET_FLAG_DOUBLE_SIDED) != 0u;
-    if (uRasterParams.z != 0u && !isDoubleSided && area2 > 0.0f)
+    const RasterTriangle tri = setupRasterTriangle(
+        int4(0, 0, int(uRasterParams.x), int(uRasterParams.y)),
+        sVertexSubpixels[i0],
+        sVertexSubpixels[i1],
+        sVertexSubpixels[i2],
+        float3(dw0.x, dw1.x, dw2.x),
+        uRasterParams.z != 0u && !isDoubleSided
+    );
+    if (!tri.isValid)
     {
         return;
     }
-
-    // Normalize orientation so `area2 > 0` (CCW in Y-down) and inside is uniformly `E >= 0`.
-    if (area2 < 0.0f)
-    {
-        const float2 tmpP = p1;
-        p1 = p2;
-        p2 = tmpP;
-        const float tmpZ = z1;
-        z1 = z2;
-        z2 = tmpZ;
-        area2 = -area2;
-    }
-
-    // Edge equations: E0(P) for (p1 -> p2), E1(P) for (p2 -> p0), E2(P) for (p0 -> p1).
-    const float2 d0 = p2 - p1;
-    const float2 d1 = p0 - p2;
-    const float2 d2 = p1 - p0;
-
-    const bool tl0 = isTopLeftEdge(p1, p2);
-    const bool tl1 = isTopLeftEdge(p2, p0);
-    const bool tl2 = isTopLeftEdge(p0, p1);
-
-    const float invArea2 = 1.0f / area2;
-    const uint visId = packVisBufferId(visibleClusterSlot, triId);
-    const uint width = uRasterParams.x;
-
-    const float startX = float(minX) + 0.5f;
-    const float startY = float(minY) + 0.5f;
-
-    float e0Row = d0.x * (startY - p1.y) - d0.y * (startX - p1.x);
-    float e1Row = d1.x * (startY - p2.y) - d1.y * (startX - p2.x);
-    float e2Row = d2.x * (startY - p0.y) - d2.y * (startX - p0.x);
-
-    // Precompute incremental scanline depth gradients (`dz/dx`, `dz/dy`) to avoid per-pixel barycentric division.
-    const float dz0 = z0 - z2;
-    const float dz1 = z1 - z2;
-    float zRow = z2 + (e0Row * dz0 + e1Row * dz1) * invArea2;
-    const float dzDx = (-d0.y * dz0 - d1.y * dz1) * invArea2;
-    const float dzDy = (d0.x * dz0 + d1.x * dz1) * invArea2;
-
-    for (int py = minY; py <= maxY; ++py)
-    {
-        float e0 = e0Row;
-        float e1 = e1Row;
-        float e2 = e2Row;
-        float depth = zRow;
-
-        for (int px = minX; px <= maxX; ++px)
-        {
-            const bool inside =
-                (e0 > 0.0f || (e0 == 0.0f && tl0)) &&
-                (e1 > 0.0f || (e1 == 0.0f && tl1)) &&
-                (e2 > 0.0f || (e2 == 0.0f && tl2));
-            if (inside && depth > 0.0f && depth <= 1.0f)
-            {
-                const uint64_t packed64 = packVisBuffer64(asuint(depth), visId);
-                InterlockedMax(gSwVisBuffer64[uint(py) * width + uint(px)], packed64);
-            }
-            e0 -= d0.y;
-            e1 -= d1.y;
-            e2 -= d2.y;
-            depth += dzDx;
-        }
-        e0Row += d0.x;
-        e1Row += d1.x;
-        e2Row += d2.x;
-        zRow += dzDy;
-    }
+    rasterizeTriangle(tri, packVisBufferId(visibleClusterSlot, triId));
 }
