@@ -5,7 +5,8 @@
 /// @file DebugOutputPasses.cpp
 /// @brief Output stage: exactly one fullscreen pass writes the frame's output target. It is `DebugTextureInspect` when
 ///        an RDG texture is picked, `BufferVisualization` when a debug view is on, and `Tonemap` otherwise; after
-///        `Tonemap`, `SelectionMaskResolve` + `SelectionOutline` draw the editor selection's outline over it.
+///        `Tonemap`, `SelectionMaskResolve` + `SelectionOutline` draw the editor selection's outline over it. Shader
+///        print's overlay is composited last, and the frame's GPU messages are queued for readback.
 /// @details Runs last because it reads every other contract (and may inspect any texture by name). The target is
 ///          `SceneViewOutput::colorTarget`, else the backbuffer, else (headless) a transient `SceneColorLDR` kept alive
 ///          with `NeverCull`. It completes `SceneTextures::sceneColor` for callbacks registered after the renderer.
@@ -13,6 +14,7 @@
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandList.hpp"   // IWYU pragma: keep
 #include "core/ClearValueBinding.hpp"
+#include "debug/ShaderPrint.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
 #include "deferred/FullscreenDraw.hpp"
 #include "execution/RDGHost.hpp"
@@ -124,6 +126,12 @@ GP_TEXTURE(gInspectTexture)
 GP_SAMPLER(gPointClampSampler)
 GP_END_SHADER_PARAMS()
 
+/// @brief Shader parameters of `ShaderPrintDraw.hlsl:compositePS`.
+GP_BEGIN_SHADER_PARAMS(ShaderPrintCompositeParams)
+GP_CONSTANTS(ShaderPrintDrawGlobals, globals)
+GP_TEXTURE(gShaderPrintOverlayTexture)
+GP_END_SHADER_PARAMS()
+
 /// @brief Selects the `DebugInspect.hlsl` visualization mode matching `format`.
 [[nodiscard]] gp::Float32 selectDebugInspectMode(const gp::rhi::PixelFormat format) noexcept
 {
@@ -156,6 +164,7 @@ void DeferredRenderer::addOutputPasses(
     gp::rdg::RDGBuilder& builder, const RDGTextureHandle backBuffer, void* const userData
 ) noexcept
 {
+    GP_RDG_EVENT_SCOPE(builder, "Output");
     DeferredRenderer& renderer = *static_cast<DeferredRenderer*>(userData);
     const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
     const DeferredRendererSettings& settings = viewData.settings;
@@ -214,9 +223,13 @@ void DeferredRenderer::addOutputPasses(
 
     RDGTextureHandle debugInspectTarget{};
     gp::Float32 debugInspectMode = 0.0f;
+    renderer.m_visualizeCapture.end(builder);
     if (hasDebugInspectRequest)
     {
-        const RDGTextureHandle candidate = builder.findTextureByName(view->debugInspectTexture);
+        // A requested version is the capture taken after its writer; version 0 is the texture's final content.
+        const RDGTextureHandle candidate = (view->debugInspectVersion > 0u)
+                                               ? renderer.m_visualizeCapture.getCapture()
+                                               : builder.findTextureByName(view->debugInspectTexture);
         const gp::rdg::RDGTextureNode* const candidateNode =
             candidate.isValid() ? builder.getTextureNode(candidate) : nullptr;
         if (candidateNode != nullptr && candidate != output &&
@@ -556,6 +569,40 @@ void DeferredRenderer::addOutputPasses(
         static_cast<void>(
             addFullscreenPass(builder, "SelectionOutline", outlineDraw, outline, output, RenderTargetLoadAction::Load)
         );
+    }
+
+    if (viewData.shaderPrint.isValid() && writesEveryPixel)
+    {
+        const ShaderPrintDrawGlobals printGlobals = makeShaderPrintDrawGlobals(
+            view->viewProjection, outputDraw.outputWidth, outputDraw.outputHeight, tonemapGlobals.params[3] < 0.5f
+        );
+        const ShaderPrintShaders printShaders{
+            gp::rdg::RDGComputeShader{ passResources.shaders,
+                                      passResources.pipelines,
+                                      settings.shaders.shaderPrintLinesCS,
+                                      renderer.m_shaderPrintLinesPipeline },
+            gp::rdg::RDGComputeShader{ passResources.shaders,
+                                      passResources.pipelines,
+                                      settings.shaders.shaderPrintGlyphsCS,
+                                      renderer.m_shaderPrintGlyphsPipeline },
+        };
+        ShaderPrintCompositeParams composite{};
+        composite.globals = printGlobals;
+        composite.gShaderPrintOverlayTexture =
+            addShaderPrintOverlayPasses(builder, printShaders, viewData.shaderPrint, printGlobals);
+        FullscreenDraw compositeDraw = outputDraw;
+        compositeDraw.pipeline = renderer.findOrRegisterOutputPipeline(
+            outputNode->desc.format, outputNode->desc.flags, settings.shaders.shaderPrintCompositePS
+        );
+        compositeDraw.pixelShader = settings.shaders.shaderPrintCompositePS;
+        static_cast<void>(addFullscreenPass(
+            builder, "ShaderPrintComposite", compositeDraw, composite, output, RenderTargetLoadAction::Load
+        ));
+    }
+
+    if (viewData.gpuMessages.isValid())
+    {
+        static_cast<void>(renderer.m_gpuMessaging.endFrame(builder, viewData.gpuMessages));
     }
 
     sceneTextures.sceneColor = output;
