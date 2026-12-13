@@ -54,47 +54,35 @@ public:
     UInt32 visibleClustersDropped{ 0u };   ///< Selected clusters that did not fit in `gVisibleClusters`.
 };
 
-/// @brief Uniform buffer payload matching `$Globals` of `ClusterDagTraverse.hlsl` (304 bytes).
+/// @brief Uniform buffer payload matching `$Globals` of `ClusterDagTraverse.hlsl` (32 bytes).
+/// @details Only traversal-wide limits live here: everything per view (matrices, LOD scale, Hi-Z, tests) is read from
+///          the `PackedView` list (`ClusterDagViews.hpp`), so one traversal serves every view it is seeded for.
 struct ClusterDagTraverseParams
 {
 public:
-    Float32 viewProj[16]{};          ///< Current unjittered view-projection.
-    Float32 hzbViewProj[16]{};       ///< Pass 1: previous unjittered VP; Pass 2: current unjittered VP.
-    Float32 frustumPlanes[6][4]{};   ///< 6 normalized inward-pointing Reverse-Z frustum planes.
-    Float32 cameraPosition[4]{};     ///< `xyz`: world-space camera position, `w`: unused.
-    Float32 viewportSize[4]{};       ///< `xy`: render width/height in pixels, `zw`: HZB mip-0 width/height.
-    Float32 lodParams[4]{};          ///< `x`: `projScale`, `y`: `pixelErrorThreshold` (e.g. 1.0), `zw`: unused.
-    UInt32 queueLimits[4]{};   ///< `x`: `maxQueueItems`, `y`: `instanceCount`, `z`: `ClusterDagDispatchFlags`, `w`: 0.
-    UInt32 cullFlags[4]{};   ///< `x`: `ClusterCullFlags`, `y`: `hzbMaxMip`, `z`: `maxVisibleClusters`, `w`: `cullPass`
-                             ///< (0/1).
+    UInt32 queueLimits[4]{};    ///< `x`: `maxQueueItems`, `y`: `instanceCount`, `z`: `ClusterDagDispatchFlags`,
+                                ///< `w`: `viewCount`.
+    UInt32 outputLimits[4]{};   ///< `x`: visible-list capacity (all views), `y`: draws per view, `z`: `cullPass`
+                                ///< (0/1), `w`: 0.
 };
 
-/// @brief Lower bound of the LOD pixel-error threshold: finer cuts would traverse to the leaves on every node.
-inline constexpr Float32 kClusterDagMinPixelsPerEdge = 0.05f;
-
-/// @brief LOD projection scale used when the view has no usable field of view or height (pixels per world unit).
-inline constexpr Float32 kClusterDagFallbackProjScale = 500.0f;
-
 /// @brief Packs the `ClusterDagTraverse.hlsl` constants of one traversal (`queueLimits.z` is set per dispatch).
-/// @details `lodParams.x` is the screen projection scale `viewportHeight / (2 * tanHalfFov)` (or
-///          `kClusterDagFallbackProjScale` for a degenerate view); `lodParams.y` clamps `maxPixelsPerEdge` to at least
-///          `kClusterDagMinPixelsPerEdge`.
+/// @details Every view owns `drawsPerView` hardware draw arguments (`viewIndex * drawsPerView` onwards) and shares the
+///          visible-cluster list, whose `visibleCapacity` is the total over all views.
 /// @note Pure CPU math: no allocation, no GPU state.
-/// @param[in] view Camera, viewport and Hi-Z of the traversal.
-/// @param[in] flags Enabled cluster tests.
-/// @param[in] maxPixelsPerEdge Projected geometric error, in pixels, a selected cluster may show.
 /// @param[in] maxQueueItems Capacity of each node queue.
-/// @param[in] dagInstanceCount Instances seeded into the traversal.
-/// @param[in] maxVisibleClusters Capacity of the visible-cluster list.
+/// @param[in] dagInstanceCount Instances seeded into the traversal, once per view.
+/// @param[in] viewCount Views in the `PackedView` list, in `[1, kClusterDagMaxViews]`.
+/// @param[in] visibleCapacity Capacity of the shared visible-cluster list.
+/// @param[in] drawsPerView Hardware draw arguments of one view's slice.
 /// @param[in] pass Pass 1 or Pass 2.
 /// @return The constants block.
 [[nodiscard]] GP_RENDERER_API ClusterDagTraverseParams makeClusterDagTraverseParams(
-    const CullingViewParams& view,
-    ClusterCullFlags flags,
-    Float32 maxPixelsPerEdge,
     UInt32 maxQueueItems,
     UInt32 dagInstanceCount,
-    UInt32 maxVisibleClusters,
+    UInt32 viewCount,
+    UInt32 visibleCapacity,
+    UInt32 drawsPerView,
     CullPass pass
 ) noexcept;
 
@@ -102,7 +90,7 @@ static_assert(
     sizeof(ClusterDagTraverseStats) == kClusterDagStatsCounterCount * sizeof(UInt32),
     "ClusterDagTraverseStats must hold exactly kClusterDagStatsCounterCount counters."
 );
-static_assert(sizeof(ClusterDagTraverseParams) == 304u, "ClusterDagTraverseParams must match $Globals (304 bytes).");
+static_assert(sizeof(ClusterDagTraverseParams) == 32u, "ClusterDagTraverseParams must match $Globals (32 bytes).");
 static_assert(std::is_trivially_copyable_v<ClusterDagTraverseStats>);
 static_assert(std::is_trivially_copyable_v<ClusterDagTraverseParams>);
 
