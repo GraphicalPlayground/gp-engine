@@ -26,6 +26,22 @@ inline constexpr UInt32 kVisibleClusterLodShift = 20u;
 /// @brief Mask of the DAG LOD level after shifting by `kVisibleClusterLodShift` (`GP_VISIBLE_CLUSTER_LOD_MASK`).
 inline constexpr UInt32 kVisibleClusterLodMask = 0xFu;
 
+/// @brief Bit position of the 8-bit `PackedView` index in `VisibleCluster::flags` (`GP_VISIBLE_CLUSTER_VIEW_SHIFT`).
+/// @details A multi-view traversal writes every view's clusters into one list; the view index says which view a
+///          record belongs to. Single-view culling leaves it 0.
+inline constexpr UInt32 kVisibleClusterViewShift = 24u;
+
+/// @brief Mask of the view index after shifting by `kVisibleClusterViewShift` (`GP_VISIBLE_CLUSTER_VIEW_MASK`).
+inline constexpr UInt32 kVisibleClusterViewMask = 0xFFu;
+
+/// @brief Returns the `PackedView` index packed into `VisibleCluster::flags`.
+/// @param[in] flags `VisibleCluster::flags`.
+/// @return The view index, 0 for clusters of a single-view cull.
+[[nodiscard]] constexpr UInt32 getVisibleClusterViewIndex(const UInt32 flags) noexcept
+{
+    return (flags >> kVisibleClusterViewShift) & kVisibleClusterViewMask;
+}
+
 /// @brief One cluster that survived culling this frame (16 bytes, std430).
 /// @details Culling and DAG traversal append these to `gVisibleClusters`; every downstream cluster pass (hardware and
 ///          software raster, visibility-buffer resolve, shading, debug views) reads them. Cluster draws carry the
@@ -37,7 +53,7 @@ public:
     UInt32 instanceIndex{ 0u };   ///< GPU Scene draw slot (`gWorldFromLocal[instanceIndex]`).
     UInt32 meshletIndex{ 0u };    ///< Global `Meshlet` index inside the geometry pool.
     UInt32 materialIndex{ 0u };   ///< Resolved global material table index.
-    UInt32 flags{ 0u };           ///< `MeshletFlags` in the low 16 bits, `kVisibleClusterFlag*` and LOD above.
+    UInt32 flags{ 0u };           ///< `MeshletFlags` in the low 16 bits; `kVisibleClusterFlag*`, LOD and view above.
 };
 
 static_assert(sizeof(VisibleCluster) == 16u, "VisibleCluster must match ClusterCommon.hlsli (16 bytes).");
