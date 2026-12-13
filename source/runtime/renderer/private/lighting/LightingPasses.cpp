@@ -508,7 +508,7 @@ void DeferredRenderer::addLightingPasses(
         const RDGSRVHandle visibleClusters = builder.createSRV(
             culling.visibleClusters,
             makeStructuredBufferSRVDesc(
-                static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+                static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.getVisibleClusterCapacity()
             )
         );
         const RDGSRVHandle materialTable =
