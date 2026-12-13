@@ -10,6 +10,7 @@
 #include "memory/Memory.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/GpuResourceManager.hpp"
+#include "resources/TextureUpload.hpp"
 #include "sync/TransitionDesc.hpp"
 #include "texture/TextureLayout.hpp"
 #include <utility>
@@ -530,20 +531,13 @@ bool GpuUploader::dispatchTextureMipUpload(const PendingUpload& upload) noexcept
         return false;
     }
 
-    const rendercore::TextureLayoutHeader& layout = texRecord->layout;
-    const math::PixelFormatInfo& info = math::getPixelFormatInfo(layout.format);
-    const UInt32 width = (layout.width >> upload.mipIndex) > 0u ? (layout.width >> upload.mipIndex) : 1u;
-    const UInt32 height = (layout.height >> upload.mipIndex) > 0u ? (layout.height >> upload.mipIndex) : 1u;
-    const UInt32 rowPitch = static_cast<UInt32>(info.getBlockCountForWidth(width) * info.blockBytes);
-
-    rhi::command::getImmediateCommandList().updateTexture2D(
+    return recordTextureMipUpload(
+        rhi::command::getImmediateCommandList(),
         texRecord->texture.get(),
+        texRecord->layout,
         upload.mipIndex,
-        rhi::resource::UpdateTextureRegion2D(0u, 0u, 0, 0, width, height),
-        rowPitch,
-        upload.bytes.data()
+        gp::ConstVectorView<UInt8>(upload.bytes.data(), upload.bytes.size())
     );
-    return true;
 }
 
 }   // namespace gp::renderer
