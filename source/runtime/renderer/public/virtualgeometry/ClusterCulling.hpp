@@ -65,7 +65,10 @@ inline constexpr UInt32 kSwClusterIndirectArgsReset[kSwClusterIndirectArgsUintCo
 inline constexpr Float32 kSwRasterDefaultMaxTriEdgePx = 4.0f;
 
 /// @brief Default maximum projected cluster bounding-box extent (in pixels) routed to compute software rasterization.
-inline constexpr Float32 kSwRasterDefaultMaxClusterBoundsPx = 64.0f;
+/// @details Every triangle lies inside its cluster's projected bounds, so this also caps every SW triangle at 32 px,
+///          half the 64 px exact integer range of `RasterTriangle.hlsli`. Mirrors `kSwRasterMaxClusterBoundsPx` in
+///          `SwRasterClassify.hlsli`.
+inline constexpr Float32 kSwRasterDefaultMaxClusterBoundsPx = 32.0f;
 
 /// @brief Default per-frame capacity for compacted visible clusters and Pass-1-occluded cluster records.
 inline constexpr UInt32 kDefaultMaxVisibleClusters = 1u << 18u;
@@ -120,7 +123,7 @@ struct ClusterCullParams
 /// @details Mirrors `isClusterSwRasterCandidate` in `ClusterCull.hlsl` and `ClusterDagTraverse.hlsl`. Estimates
 ///          characteristic projected triangle edge length `sqrt(2 * clusterAreaPx / triangleCount)` and checks it
 ///          against `maxTriEdgePx` (default 4 px) while ensuring the cluster bounding box fits within
-///          `maxClusterBoundsPx` (default 64 px) and is not alpha-masked.
+///          `maxClusterBoundsPx` (default 32 px, which bounds every triangle too) and is not alpha-masked.
 /// @param[in] screenExtentX Projected screen-space bounding box width in pixels.
 /// @param[in] screenExtentY Projected screen-space bounding box height in pixels.
 /// @param[in] triangleCount Cluster triangle count (`1..124`).

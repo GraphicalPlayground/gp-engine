@@ -178,8 +178,12 @@ TEST(ClusterDagCutTest, ClassifyClusterSwRasterRoutesSmallAndLargeTriangles)
     EXPECT_TRUE(classifyClusterSwRaster(0.5f, 0.5f, 32u, false));      // sub-pixel
 
     // Large-triangle clusters -> HW.
-    EXPECT_FALSE(classifyClusterSwRaster(120.0f, 120.0f, 64u, false));   // > 64 px bounds & large tris
+    EXPECT_FALSE(classifyClusterSwRaster(120.0f, 120.0f, 64u, false));   // > 32 px bounds & large tris
     EXPECT_FALSE(classifyClusterSwRaster(40.0f, 40.0f, 16u, false));     // avg edge ~14 px > 4 px
+
+    // A thin cluster with a small average edge may still hold one triangle wider than 32 px -> HW (P3.2).
+    EXPECT_TRUE(classifyClusterSwRaster(32.0f, 10.0f, 124u, false));    // bounds at the cap: every triangle <= 32 px
+    EXPECT_FALSE(classifyClusterSwRaster(40.0f, 10.0f, 124u, false));   // avg edge ~2.5 px, but bounds > 32 px
 
     // Alpha-masked clusters always route to HW regardless of small screen size.
     EXPECT_FALSE(classifyClusterSwRaster(8.0f, 8.0f, 64u, true));

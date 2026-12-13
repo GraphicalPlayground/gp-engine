@@ -646,10 +646,10 @@ TEST(RenderCoreReflectionTest, VirtualGeometryShadersCompileToValidSpirv)
         nullptr
     ));
     EXPECT_TRUE(compileEngineShader(
-        "virtualgeometry/MicropolyRaster.hlsl", "clearCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr
+        "virtualgeometry/raster/MicropolyRaster.hlsl", "clearCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr
     ));
     EXPECT_TRUE(compileEngineShader(
-        "virtualgeometry/MicropolyRaster.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr
+        "virtualgeometry/raster/MicropolyRaster.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr
     ));
     EXPECT_TRUE(compileEngineShader(
         "visbuffer/VisBufferRaster.hlsl", "mainVS", ShaderFrequency::Vertex, ShaderModel::SM_6_0, nullptr

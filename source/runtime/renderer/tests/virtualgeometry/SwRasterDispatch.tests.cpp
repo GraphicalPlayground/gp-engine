@@ -149,9 +149,9 @@ TEST(SwRasterDispatchTest, SeventyThousandClustersAllRasterizeThroughWrappedDisp
         "/Engine/RendererTests/virtualgeometry/SwRasterAppendProbe.hlsl", "mainCS", shaderc::ShaderModel::SM_6_6
     );
     const rhi::shader::ComputeShaderRef clearCS =
-        createTestComputeShader("virtualgeometry/MicropolyRaster.hlsl", "clearCS", shaderc::ShaderModel::SM_6_6);
+        createTestComputeShader("virtualgeometry/raster/MicropolyRaster.hlsl", "clearCS", shaderc::ShaderModel::SM_6_6);
     const rhi::shader::ComputeShaderRef rasterCS =
-        createTestComputeShader("virtualgeometry/MicropolyRaster.hlsl", "mainCS", shaderc::ShaderModel::SM_6_6);
+        createTestComputeShader("virtualgeometry/raster/MicropolyRaster.hlsl", "mainCS", shaderc::ShaderModel::SM_6_6);
     ASSERT_TRUE(appendCS.isValid() && clearCS.isValid() && rasterCS.isValid());
     rhi::DynamicRHI* const rhi = rhi::getDynamicRHI();
     const rhi::pipeline::ComputePipelineStateRef appendPso = rhi->createComputePipelineState(appendCS.get());

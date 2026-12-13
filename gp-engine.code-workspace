@@ -267,6 +267,7 @@
       "sinks": "filter",
       "hashing": "secure",
       "manifest": "meta",
+      "raster": "trigger",
       "actions": "tasks",
       "streaming": "packages",
       "renderpass": "environment",
