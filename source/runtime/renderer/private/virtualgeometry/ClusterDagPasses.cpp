@@ -3,8 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 /// @file ClusterDagPasses.cpp
-/// @brief Cluster DAG culling policy of the deferred renderer: which traversal runs for the main view (Pass 1 and
-///        Pass 2) and each shadow cascade, with which constants and buffers, plus the stats readback.
+/// @brief Cluster DAG culling policy of the deferred renderer: which views the traversal serves (the main camera in
+///        Pass 1 and Pass 2, plus the shadow cascades), with which constants and buffers, plus the stats readback.
 /// @details The traversal mechanics (queues, seed, level-batched dispatches) live in `ClusterDagTraversalPasses.cpp`;
 ///          this TU only decides what to traverse, through the single `addClusterDagCullPasses` entry.
 
@@ -12,7 +12,7 @@
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
-#include "commands/CommandTypes.hpp"
+#include "commands/CommandTypes.hpp"           // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"     // IWYU pragma: keep
 #include "memory/Memory.hpp"
 #include "transfer/RDGCopyPasses.hpp"
@@ -25,12 +25,6 @@ namespace gp::renderer::deferred
 namespace
 {
 
-constexpr gp::UInt32 kUintStride = static_cast<gp::UInt32>(sizeof(gp::UInt32));
-constexpr gp::UInt32 kClusterIndirectStride = static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndirectParameters));
-
-/// @brief Extra pixel error each farther shadow cascade tolerates (cascade `c` uses `1 + c * scale`).
-constexpr gp::Float32 kShadowCascadeErrorScaleStep = 0.75f;
-
 /// @brief Packed GPU readback layout matching `ClusterDagLiveStats` (traverse counters, then HW and SW counts).
 struct ClusterDagStatsReadbackPayload
 {
@@ -41,55 +35,30 @@ struct ClusterDagStatsReadbackPayload
 
 static_assert(sizeof(ClusterDagStatsReadbackPayload) == sizeof(ClusterDagTraverseStats) + 2u * sizeof(gp::UInt32));
 
-/// @brief Gives a shadow cascade its own traversal outputs so its cull never clobbers the main view's lists.
-/// @param[in,out] builder Graph the buffers are created in.
-/// @param[in,out] inOutCulling Copy of the frame's culling data; its cluster outputs and queues are replaced.
-void createShadowClusterDagBuffers(gp::rdg::RDGBuilder& builder, CullingData& inOutCulling) noexcept
+/// @brief Packs shadow cascade `cascadeIndex` as a DAG view.
+/// @details Cascade LOD follows the live main camera with a relaxed pixel error on distant cascades, so shadows and
+///          the main view select matching cuts; the frustum test runs against the cascade. No Hi-Z: shadow casters
+///          hidden from the camera still cast.
+/// @param[in] viewData Frame view contract.
+/// @param[in] cascadeIndex Cascade in `[0, kShadowCascadeCount)`.
+/// @return The cascade's view.
+[[nodiscard]] rendercore::PackedView
+    makeShadowCascadeView(const DeferredViewData& viewData, const gp::UInt32 cascadeIndex) noexcept
 {
-    const gp::UInt32 maxClusters = inOutCulling.maxVisibleClusters;
-    const gp::UInt32 maxQueue = inOutCulling.maxDagQueueItems;
-    inOutCulling.visibleClusters = builder.createBuffer(
-        "ShadowDagVisibleClusters",
-        gp::rhi::resource::BufferCreateDesc::create(
-            "ShadowDagVisibleClusters",
-            maxClusters * static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)),
-            static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)),
-            kStructuredRW
-        )
+    const DeferredRendererSettings& settings = viewData.settings;
+    CullingViewParams view{};
+    view.viewProj = viewData.cascadeViewProj[cascadeIndex];
+    view.hzbViewProj = viewData.cascadeViewProj[cascadeIndex];
+    gp::memory::copyMemory(view.cameraPosition, viewData.view->cameraPosition, sizeof(view.cameraPosition));
+    view.tanHalfFov = viewData.view->tanHalfFov;
+    view.viewportWidth = viewData.shadowMapSize;
+    view.viewportHeight = viewData.shadowMapSize;
+    const ClusterCullFlags flags = (settings.enableGPUCulling && settings.enableClusterFrustumCull)
+                                       ? ClusterCullFlags::Frustum
+                                       : ClusterCullFlags::None;
+    return makeClusterDagPackedView(
+        view, flags, getClusterDagCascadeMaxPixelsPerEdge(settings.clusterDagMaxPixelsPerEdge, cascadeIndex), 0u
     );
-    inOutCulling.clusterIndirectArgs = builder.createBuffer(
-        "ShadowDagIndirectArgs",
-        gp::rhi::resource::BufferCreateDesc::create(
-            "ShadowDagIndirectArgs", maxClusters * kClusterIndirectStride, kClusterIndirectStride, kIndirectRW
-        )
-    );
-    inOutCulling.disoccludedClusterArgs = inOutCulling.clusterIndirectArgs;
-    inOutCulling.clusterIndirectCounts = builder.createBuffer(
-        "ShadowDagIndirectCounts",
-        gp::rhi::resource::BufferCreateDesc::create(
-            "ShadowDagIndirectCounts", kClusterCullCountSlotCount * kUintStride, kUintStride, kIndirectRW
-        )
-    );
-    inOutCulling.clusterStats = builder.createBuffer(
-        "ShadowDagStats",
-        gp::rhi::resource::BufferCreateDesc::create(
-            "ShadowDagStats", kClusterDagStatsCounterCount * kUintStride, kUintStride, kStructuredRW
-        )
-    );
-    inOutCulling.swClusterIndices = builder.createBuffer(
-        "ShadowDagSwIndices",
-        gp::rhi::resource::BufferCreateDesc::create(
-            "ShadowDagSwIndices", maxClusters * kUintStride, kUintStride, kStructuredRW
-        )
-    );
-    inOutCulling.disoccludedSwClusterIndices = inOutCulling.swClusterIndices;
-    inOutCulling.swIndirectArgs = builder.createBuffer(
-        "ShadowDagSwIndirectArgs",
-        gp::rhi::resource::BufferCreateDesc::create(
-            "ShadowDagSwIndirectArgs", kSwClusterIndirectArgsUintCount * kUintStride, kUintStride, kIndirectRW
-        )
-    );
-    createClusterDagQueueBuffers(builder, ClusterDagTraversalView::Shadow, maxQueue, inOutCulling);
 }
 
 }   // namespace
@@ -98,20 +67,24 @@ void addClusterDagCullPasses(
     gp::rdg::RDGBuilder& builder, const CullingData& culling, const ClusterDagCullDesc& desc, const CullPass pass
 ) noexcept
 {
+    ClusterDagViewSet views{};
+    views.count = desc.viewCount;
+    views.buffer = addClusterDagViewsUploadPass(builder, desc.views, desc.viewCount);
+    views.hzb = desc.hzb;
+
     const ClusterDagTraverseParams params = makeClusterDagTraverseParams(
-        desc.view,
-        desc.flags,
-        desc.maxPixelsPerEdge,
         culling.maxDagQueueItems,
         culling.dagInstanceCount,
+        desc.viewCount,
+        culling.getVisibleClusterCapacity(),
         culling.maxVisibleClusters,
         pass
     );
     if (pass == CullPass::Pass1)
     {
-        const char* const seedName =
-            (desc.traversalView == ClusterDagTraversalView::Shadow) ? "ShadowClusterDagSeed" : "ClusterDagSeed";
-        addClusterDagSeedPass(builder, seedName, desc.shaders, desc.passResources, desc.shadedView, culling, params);
+        addClusterDagSeedPass(
+            builder, "ClusterDagSeed", desc.shaders, desc.passResources, desc.shadedView, culling, params
+        );
     }
     addClusterDagTraversalPasses(
         builder,
@@ -119,7 +92,7 @@ void addClusterDagCullPasses(
         desc.passResources,
         desc.shadedView,
         culling,
-        desc.hzb,
+        views,
         params,
         (pass == CullPass::Pass1) ? ClusterDagNodeList::Instances : ClusterDagNodeList::OccludedNodes
     );
@@ -138,15 +111,24 @@ ClusterDagCullDesc makeMainClusterDagCullDesc(
     desc.shaders = shaders;
     desc.passResources = viewData.resources;
     desc.shadedView = viewData.view;
-    desc.view = view;
-    desc.flags = getMainClusterCullFlags(viewData, hasUsableHzb);
+    desc.hzb = hzb;
+
+    ClusterCullFlags flags = getMainClusterCullFlags(viewData, hasUsableHzb);
     if (culling.usePageStreaming)
     {
-        desc.flags |= ClusterCullFlags::PageStreaming;
+        flags |= ClusterCullFlags::PageStreaming;
     }
-    desc.maxPixelsPerEdge = viewData.settings.clusterDagMaxPixelsPerEdge;
-    desc.hzb = hzb;
-    desc.traversalView = ClusterDagTraversalView::Main;
+    desc.views[0] = makeClusterDagPackedView(
+        view, flags, viewData.settings.clusterDagMaxPixelsPerEdge, rendercore::kPackedViewFlagSwRaster
+    );
+    desc.viewCount = 1u;
+    if (culling.useClusterDagShadows && viewData.view != nullptr)
+    {
+        for (gp::UInt32 c = 0u; c < DeferredRenderer::kShadowCascadeCount; ++c)
+        {
+            desc.views[desc.viewCount++] = makeShadowCascadeView(viewData, c);
+        }
+    }
     return desc;
 }
 
@@ -217,56 +199,6 @@ ClusterDagTraversalShaders
     shaders.traverseShader = settings.shaders.clusterDagTraverseCS;
     shaders.pointClampSampler = m_clampPointSampler.get();
     return shaders;
-}
-
-void DeferredRenderer::addClusterDagShadowViewPass(
-    gp::rdg::RDGBuilder& builder,
-    const DeferredViewData& viewData,
-    const CullingData& culling,
-    const gp::UInt32 cascadeIndex,
-    const math::Matrix4x4F& cascadeViewProj,
-    RDGBufferHandle& outVisibleClusters,
-    RDGBufferHandle& outIndirectArgs,
-    RDGBufferHandle& outIndirectCounts
-) noexcept
-{
-    const DeferredRendererSettings& settings = viewData.settings;
-    const ShadedView* const shadedView = viewData.view;
-    if (shadedView == nullptr || !culling.useClusterDag)
-    {
-        return;
-    }
-
-    CullingData shadowCulling = culling;
-    createShadowClusterDagBuffers(builder, shadowCulling);
-
-    // VSM-style shadow LOD: select clusters relative to the live main camera with relaxed pixel error on distant
-    // cascades, frustum-culled tightly against `cascadeViewProj` (no Hi-Z: the 1x1 dummy is never sampled).
-    ClusterDagCullDesc desc{};
-    desc.shaders = getClusterDagTraversalShaders(settings);
-    desc.passResources = viewData.resources;
-    desc.shadedView = shadedView;
-    desc.view.viewProj = cascadeViewProj;
-    desc.view.hzbViewProj = cascadeViewProj;
-    gp::memory::copyMemory(desc.view.cameraPosition, shadedView->cameraPosition, sizeof(desc.view.cameraPosition));
-    desc.view.tanHalfFov = shadedView->tanHalfFov;
-    desc.view.viewportWidth = viewData.shadowMapSize;
-    desc.view.viewportHeight = viewData.shadowMapSize;
-    if (settings.enableGPUCulling && settings.enableClusterFrustumCull)
-    {
-        desc.flags |= ClusterCullFlags::Frustum;
-    }
-    desc.maxPixelsPerEdge = settings.clusterDagMaxPixelsPerEdge *
-                            (1.0f + static_cast<gp::Float32>(cascadeIndex) * kShadowCascadeErrorScaleStep);
-    desc.hzb = builder.createTexture(
-        "ShadowDagDummyHZB", makeTargetDesc("ShadowDagDummyHZB", 1u, 1u, gp::rhi::PixelFormat::R32_Float, kStorage)
-    );
-    desc.traversalView = ClusterDagTraversalView::Shadow;
-    addClusterDagCullPasses(builder, shadowCulling, desc, CullPass::Pass1);
-
-    outVisibleClusters = shadowCulling.visibleClusters;
-    outIndirectArgs = shadowCulling.clusterIndirectArgs;
-    outIndirectCounts = shadowCulling.clusterIndirectCounts;
 }
 
 }   // namespace gp::renderer

@@ -22,7 +22,7 @@ TEST(LayoutsClusterDagTest, InstanceRecordGoldenBytes)
 
 TEST(LayoutsClusterDagTest, QueueItemGoldenBytes)
 {
-    GoldenBytes().u32(9u).u32(0x00ABCDEFu).expectMatches(ClusterDagQueueItem{ 9u, 0x00ABCDEFu });
+    GoldenBytes().u32(9u).u32(0x00ABCDEFu).u32(4u).expectMatches(ClusterDagQueueItem{ 9u, 0x00ABCDEFu, 4u });
 }
 
 }   // namespace gp::rendercore::tests

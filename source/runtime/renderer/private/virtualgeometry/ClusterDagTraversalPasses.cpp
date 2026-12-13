@@ -13,6 +13,8 @@
 #include "commands/CommandList.hpp"
 #include "commands/CommandTypes.hpp"
 #include "dispatch/RDGComputePass.hpp"
+#include "maths/base/Arithmetic.hpp"
+#include "memory/Memory.hpp"
 #include "resources/GpuResourceManager.hpp"                     // IWYU pragma: keep
 #include "resources/RDGResourceResolver.hpp"
 #include "resources/Texture.hpp"                                // IWYU pragma: keep
@@ -30,35 +32,21 @@ constexpr gp::UInt32 kUintStride = static_cast<gp::UInt32>(sizeof(gp::UInt32));
 constexpr gp::UInt32 kQueueArgsBytes = kClusterDagQueueArgsUintCount * kUintStride;
 constexpr gp::UInt32 kClusterIndirectStride = static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndirectParameters));
 
-/// @brief Debug names of one view's traversal buffers (RDG keeps the pointers, so they are static).
-struct ClusterDagQueueNames
-{
-    const char* queueA;
-    const char* queueB;
-    const char* instanceArgs;
-    const char* occludedNodes;
-    const char* occludedNodeArgs;
-    const char* levelArgs[kClusterDagTraverseDispatchCount];
-};
+constexpr gp::UInt32 kPackedViewStride = static_cast<gp::UInt32>(sizeof(rendercore::PackedView));
 
 static_assert(kClusterDagTraverseDispatchCount == 4u, "Update the level args debug names.");
 
-constexpr ClusterDagQueueNames kMainQueueNames{
-    "ClusterDagQueueA",
-    "ClusterDagQueueB",
-    "ClusterDagInstanceArgs",
-    "ClusterDagPass1OccludedNodes",
-    "ClusterDagPass1OccludedNodeArgs",
-    { "ClusterDagLevelArgs0", "ClusterDagLevelArgs1", "ClusterDagLevelArgs2", "ClusterDagLevelArgs3" }
+/// @brief Debug names of the level args records (RDG keeps the pointers, so they are static).
+constexpr const char* kLevelArgsNames[kClusterDagTraverseDispatchCount]{
+    "ClusterDagLevelArgs0", "ClusterDagLevelArgs1", "ClusterDagLevelArgs2", "ClusterDagLevelArgs3"
 };
 
-constexpr ClusterDagQueueNames kShadowQueueNames{
-    "ShadowDagQueueA",
-    "ShadowDagQueueB",
-    "ShadowDagInstanceArgs",
-    "ShadowDagUnusedOccNodes",
-    "ShadowDagUnusedOccArgs",
-    { "ShadowDagLevelArgs0", "ShadowDagLevelArgs1", "ShadowDagLevelArgs2", "ShadowDagLevelArgs3" }
+/// @brief Pass data of the `PackedView` upload that opens every traversal.
+struct ClusterDagViewsUploadPassData
+{
+    RDGBufferHandle views{};
+    rendercore::PackedView source[kClusterDagMaxViews]{};
+    gp::UInt32 count{ 0u };
 };
 
 /// @brief Shader parameters of `ClusterDagTraverse.hlsl:seedCS`.
@@ -107,6 +95,7 @@ GP_UAV_BUFFER(gPageFeedbackRing)
 GP_UAV_BUFFER(gDisoccludedSwClusterIndices)
 GP_SRV_BUFFER(gDagInstances)
 GP_UAV_BUFFER(gGpuMessages)
+GP_SRV_BUFFER(gPackedViews)
 GP_END_SHADER_PARAMS()
 
 /// @brief Node buffers one dispatch binds, resolved from its `ClusterDagDispatchStep`.
@@ -199,14 +188,15 @@ void addTraverseDispatchPass(
     const PassResources& passResources,
     const ShadedView* const shadedView,
     const CullingData& culling,
-    const RDGTextureHandle hzb,
+    const ClusterDagViewSet& views,
     const ClusterDagTraverseParams& params,
     const ClusterDagDispatchBuffers& buffers
 ) noexcept
 {
+    const gp::UInt32 visibleCapacity = culling.getVisibleClusterCapacity();
     ClusterDagTraverseShaderParams shaderParams{};
     shaderParams.globals = params;
-    shaderParams.gHZB = hzb;
+    shaderParams.gHZB = views.hzb;
     shaderParams.gPointClampSampler = shaders.pointClampSampler;
     shaderParams.gInQueue =
         builder.createSRV(buffers.inQueue, makeStructuredBufferSRVDesc(kQueueItemStride, culling.maxDagQueueItems));
@@ -255,15 +245,13 @@ void addTraverseDispatchPass(
     );
     shaderParams.gVisibleClusters = builder.createUAV(
         culling.visibleClusters,
-        makeStructuredBufferUAVDesc(
-            static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
-        )
+        makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), visibleCapacity)
     );
     shaderParams.gClusterIndirectArgs = builder.createUAV(
-        culling.clusterIndirectArgs, makeStructuredBufferUAVDesc(kClusterIndirectStride, culling.maxVisibleClusters)
+        culling.clusterIndirectArgs, makeStructuredBufferUAVDesc(kClusterIndirectStride, visibleCapacity)
     );
     shaderParams.gClusterIndirectCounts = builder.createUAV(
-        culling.clusterIndirectCounts, makeStructuredBufferUAVDesc(kUintStride, kClusterCullCountSlotCount)
+        culling.clusterIndirectCounts, makeStructuredBufferUAVDesc(kUintStride, kClusterDagCountSlotCount)
     );
     shaderParams.gDagStats =
         builder.createUAV(culling.clusterStats, makeStructuredBufferUAVDesc(kUintStride, kClusterDagStatsCounterCount));
@@ -304,6 +292,8 @@ void addTraverseDispatchPass(
     );
     shaderParams.gGpuMessages =
         builder.createUAV(culling.gpuMessages, makeStructuredBufferUAVDesc(kUintStride, kGpuMessageBufferWords));
+    shaderParams.gPackedViews =
+        builder.createSRV(views.buffer, makeStructuredBufferSRVDesc(kPackedViewStride, gp::math::max(views.count, 1u)));
 
     // `gInQueueArgs` is both this dispatch's group count and an SRV the shader reads: both reads merge into one edge.
     static_cast<void>(gp::rdg::addIndirectComputePass(
@@ -320,13 +310,9 @@ void addTraverseDispatchPass(
 }   // namespace
 
 void createClusterDagQueueBuffers(
-    gp::rdg::RDGBuilder& builder,
-    const ClusterDagTraversalView view,
-    const gp::UInt32 queueCapacity,
-    CullingData& outCulling
+    gp::rdg::RDGBuilder& builder, const gp::UInt32 queueCapacity, CullingData& outCulling
 ) noexcept
 {
-    const ClusterDagQueueNames& names = (view == ClusterDagTraversalView::Shadow) ? kShadowQueueNames : kMainQueueNames;
     const gp::UInt32 queueBytes = queueCapacity * kQueueItemStride;
     const auto createQueue = [&builder, queueBytes](const char* const name) -> RDGBufferHandle
     {
@@ -342,15 +328,56 @@ void createClusterDagQueueBuffers(
     };
 
     outCulling.maxDagQueueItems = queueCapacity;
-    outCulling.dagQueueA = createQueue(names.queueA);
-    outCulling.dagQueueB = createQueue(names.queueB);
-    outCulling.pass1OccludedNodes = createQueue(names.occludedNodes);
-    outCulling.dagInstanceArgs = createArgs(names.instanceArgs);
-    outCulling.pass1OccludedNodeArgs = createArgs(names.occludedNodeArgs);
+    outCulling.dagQueueA = createQueue("ClusterDagQueueA");
+    outCulling.dagQueueB = createQueue("ClusterDagQueueB");
+    outCulling.pass1OccludedNodes = createQueue("ClusterDagPass1OccludedNodes");
+    outCulling.dagInstanceArgs = createArgs("ClusterDagInstanceArgs");
+    outCulling.pass1OccludedNodeArgs = createArgs("ClusterDagPass1OccludedNodeArgs");
     for (gp::UInt32 i = 0u; i < kClusterDagTraverseDispatchCount; ++i)
     {
-        outCulling.dagLevelArgs[i] = createArgs(names.levelArgs[i]);
+        outCulling.dagLevelArgs[i] = createArgs(kLevelArgsNames[i]);
     }
+}
+
+RDGBufferHandle addClusterDagViewsUploadPass(
+    gp::rdg::RDGBuilder& builder, const rendercore::PackedView* const views, const gp::UInt32 viewCount
+) noexcept
+{
+    const gp::UInt32 count = gp::math::min(viewCount, kClusterDagMaxViews);
+    const RDGBufferHandle buffer = builder.createBuffer(
+        "ClusterDagViews",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "ClusterDagViews", gp::math::max(count, 1u) * kPackedViewStride, kPackedViewStride, kStructuredRW
+        )
+    );
+    static_cast<void>(builder.addPass<ClusterDagViewsUploadPassData>(
+        "ClusterDagViews",
+        RDGPassFlags::Copy,
+        [buffer, views, count](RDGPassBuilder& passBuilder, ClusterDagViewsUploadPassData& passData) -> void
+    {
+        static_cast<void>(passBuilder.writeBuffer(buffer, ResourceAccess::CopyDest));
+        passData.views = buffer;
+        passData.count = count;
+        // Copied into the arena-owned pass data: the caller's array may die before the graph executes.
+        gp::memory::copyMemory(passData.source, views, count * sizeof(rendercore::PackedView));
+    },
+        [](const RDGPassExecutionContext& ctx, const ClusterDagViewsUploadPassData& passData) -> void
+    {
+        gp::rhi::resource::Buffer* const target = ctx.resources.getBuffer(passData.views);
+        if (target == nullptr || passData.count == 0u)
+        {
+            return;
+        }
+        const gp::UInt32 bytes = passData.count * kPackedViewStride;
+        void* const mapped = ctx.cmdList.lockBuffer(target, 0u, bytes, gp::rhi::resource::ResourceLockMode::WriteOnly);
+        if (mapped != nullptr)
+        {
+            gp::memory::copyMemory(mapped, passData.source, bytes);
+            ctx.cmdList.unlockBuffer(target);
+        }
+    }
+    ));
+    return buffer;
 }
 
 void addClusterDagSeedPass(
@@ -369,7 +396,7 @@ void addClusterDagSeedPass(
         culling.dagInstanceArgs, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
     );
     shaderParams.gClusterIndirectCounts = builder.createUAV(
-        culling.clusterIndirectCounts, makeStructuredBufferUAVDesc(kUintStride, kClusterCullCountSlotCount)
+        culling.clusterIndirectCounts, makeStructuredBufferUAVDesc(kUintStride, kClusterDagCountSlotCount)
     );
     shaderParams.gPass1OccludedNodeArgs = builder.createUAV(
         culling.pass1OccludedNodeArgs, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
@@ -395,7 +422,7 @@ void addClusterDagTraversalPasses(
     const PassResources& passResources,
     const ShadedView* const shadedView,
     const CullingData& culling,
-    const RDGTextureHandle hzb,
+    const ClusterDagViewSet& views,
     const ClusterDagTraverseParams& params,
     const ClusterDagNodeList source
 ) noexcept
@@ -412,7 +439,7 @@ void addClusterDagTraversalPasses(
         ClusterDagTraverseParams dispatchParams = params;
         dispatchParams.queueLimits[2] = static_cast<gp::UInt32>(step.flags);
         addTraverseDispatchPass(
-            builder, passName, shaders, passResources, shadedView, culling, hzb, dispatchParams, buffers
+            builder, passName, shaders, passResources, shadedView, culling, views, dispatchParams, buffers
         );
     }
 }

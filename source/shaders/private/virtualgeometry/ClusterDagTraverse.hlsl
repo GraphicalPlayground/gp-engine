@@ -17,6 +17,11 @@
 //
 // Bounded memory, no holes: a node the queue cannot hold (or the frontier of the last dispatch) is replaced by its
 // instance's root group, which always lives in the resident root page. The instance loses LOD, never surface.
+//
+// Multi-view: every queue item carries a view index into `gPackedViews` (`PackedView.hlsli`). The seed publishes one
+// root per (instance, view), so the main camera and the shadow cascades share one seed and one set of dispatches.
+// Views share the visible-cluster list (the view index rides in its flags); each view owns one slice of the hardware
+// draw args and one count slot (`getClusterDagViewCountSlot`).
 
 #include "/Engine/RenderCore/culling/CullingCommon.hlsli"
 #include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
@@ -24,6 +29,7 @@
 #include "/Engine/RenderCore/culling/DrawIndirectArgs.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
+#include "/Engine/RenderCore/scene/PackedView.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/PageRequests.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/ClusterDagQueue.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/SwRasterArgs.hlsli"
@@ -33,6 +39,8 @@
 static const uint kDagLeafSourceGroup = 0xFFFFFFFFu;
 static const uint kClusterCountSlotVisible = 0u;
 static const uint kClusterCountSlotDisoccluded = 3u;
+static const uint kClusterCountSlotHeader = 6u;   // Mirrors `kClusterCullCountSlotCount`.
+static const uint kDagMaxViews = 8u;              // Mirrors `kClusterDagMaxViews`.
 static const uint kInstanceSectionCountMask = 0xFFFFu;
 static const uint kDagMaxRootWalkDepth = 32u;   // Bounds the root-group walk on a malformed BVH.
 
@@ -59,16 +67,17 @@ static const uint kStatNodeQueueStored = 12u;
 static const uint kStatVisibleClustersDropped = 13u;
 static const uint kStatCount = 14u;   // Mirrors `kClusterDagStatsCounterCount`.
 
-#if defined(GP_DAG_ENTRY_SEED)
+/// Returns the `gClusterIndirectCounts` slot of view `viewIndex`'s hardware draw count. View 0 keeps the single-view
+/// slot; later views follow the header. Mirrors `getClusterDagViewCountSlot` in `ClusterDagViews.hpp`.
+uint getClusterDagViewCountSlot(uint viewIndex)
+{
+    return (viewIndex == 0u) ? kClusterCountSlotVisible : (kClusterCountSlotHeader + viewIndex - 1u);
+}
 
-float4x4 uViewProj;
-float4x4 uHzbViewProj;
-float4 uFrustumPlanes[6];
-float4 uCameraPosition;
-float4 uViewportSize;
-float4 uLodParams;
-uint4 uQueueLimits;
-uint4 uCullFlags;
+uint4 uQueueLimits;    // x: maxQueueItems, y: instanceCount, z: `kDagDispatchFlag*` bits, w: viewCount.
+uint4 uOutputLimits;   // x: visible-list capacity (all views), y: draws per view, z: cullPass (0/1).
+
+#if defined(GP_DAG_ENTRY_SEED)
 
 [[vk::binding(1)]] RWStructuredBuffer<uint> gDagInstanceArgs;
 [[vk::binding(2)]] RWStructuredBuffer<uint> gClusterIndirectCounts;
@@ -81,7 +90,7 @@ uint4 uCullFlags;
 [numthreads(1, 1, 1)]
 void seedCS()
 {
-    writeDagQueueArgs(gDagInstanceArgs, uQueueLimits.y);
+    writeDagQueueArgs(gDagInstanceArgs, uQueueLimits.y * uQueueLimits.w);
     clearDagQueueArgs(gPass1OccludedNodeArgs);
 
     gClusterIndirectCounts[0] = 0u;
@@ -90,6 +99,11 @@ void seedCS()
     gClusterIndirectCounts[3] = 0u;
     gClusterIndirectCounts[4] = 1u;
     gClusterIndirectCounts[5] = 1u;
+    [unroll]
+    for (uint v = 1u; v < kDagMaxViews; ++v)
+    {
+        gClusterIndirectCounts[getClusterDagViewCountSlot(v)] = 0u;
+    }
 
     resetSwRasterArgs(gSwIndirectArgs, 0u);
     resetSwRasterArgs(gSwIndirectArgs, kSwRasterArgsPass2Offset);
@@ -102,15 +116,6 @@ void seedCS()
 }
 
 #else
-
-float4x4 uViewProj;
-float4x4 uHzbViewProj;
-float4 uFrustumPlanes[6];
-float4 uCameraPosition;
-float4 uViewportSize;
-float4 uLodParams;      // x: projScale, y: pixelErrorThreshold.
-uint4 uQueueLimits;     // x: maxQueueItems, y: instanceCount, z: `kDagDispatchFlag*` bits.
-uint4 uCullFlags;       // x: enableMask, y: hzbMaxMip, z: maxVisibleClusters, w: cullPass (0/1).
 
 [[vk::binding(1)]] Texture2D<float> gHZB;
 [[vk::binding(2)]] SamplerState gPointClampSampler;
@@ -139,6 +144,7 @@ uint4 uCullFlags;       // x: enableMask, y: hzbMaxMip, z: maxVisibleClusters, w
 [[vk::binding(25)]] RWStructuredBuffer<uint> gDisoccludedSwClusterIndices;
 [[vk::binding(26)]] StructuredBuffer<ClusterDagInstanceRecord> gDagInstances;
 [[vk::binding(27)]] RWStructuredBuffer<uint> gGpuMessages;
+[[vk::binding(28)]] StructuredBuffer<PackedView> gPackedViews;
 
 // Per-group state of one input node's walk (one 64-lane group owns one input node at a time).
 groupshared uint sFrontier[2][kDagFrontierCapacity];   // Ping-pong node indices of the current and next level.
@@ -147,15 +153,23 @@ groupshared uint sNeedsRootFallback;                    // Set when part of the 
 groupshared uint sQueueWriteTotal;                      // Queue appends attempted by this group (flushed once).
 groupshared uint sQueueStored;                          // Queue appends stored by this group (flushed once).
 
-/// Everything the traversal needs about one DAG instance, loaded once per input node.
-struct DagInstanceContext
+/// Everything the traversal needs about one queue item (its DAG instance and its view), loaded once per input node.
+struct DagWalkContext
 {
-    uint instanceIndex;   // GPU Scene slot of section 0.
-    uint materialIndex;   // Material of section 0.
-    uint sectionCount;    // At least 1.
-    uint rootNodeIndex;   // BVH root, start of the root-group walk.
+    uint dagInstanceIndex;   // Index into `gDagInstances`.
+    uint instanceIndex;      // GPU Scene slot of section 0.
+    uint materialIndex;      // Material of section 0.
+    uint sectionCount;       // At least 1.
+    uint rootNodeIndex;      // BVH root, start of the root-group walk.
     PackedTransform3x4 worldFromLocal;
     float maxScale;
+    uint viewIndex;          // Index into `gPackedViews`, carried by every queue item and visible cluster.
+    CullingViewParams view;  // Matrices, viewport and Hi-Z of the view.
+    float projScale;         // LOD projection scale of the view.
+    float pixelThreshold;    // LOD pixel error of the view.
+    uint cullFlags;          // `kCullFlag*` tests of the view.
+    bool canTestHzb;         // The view enables the Hi-Z test and has a Hi-Z.
+    bool canRouteSwRaster;   // Small clusters of the view go to the software rasterizer.
 };
 
 /// Adds one `requestPageRange` result to the stats counters (skips the atomics when nothing was requested).
@@ -188,36 +202,30 @@ float getTransformMaxScale(PackedTransform3x4 worldFromLocal)
     return max(length(col0), max(length(col1), length(col2)));
 }
 
-float evaluateWorldProjectedError(
-    PackedTransform3x4 worldFromLocal, float maxScale, float3 localCenter, float localRadius, float localError
-)
+/// Projects a local-space error sphere of the instance to screen pixels of the walk's view.
+float evaluateWorldProjectedError(DagWalkContext ctx, float3 localCenter, float localRadius, float localError)
 {
-    const float3 worldCenter = transformPoint(worldFromLocal, localCenter);
-    const float worldRadius = localRadius * maxScale;
-    const float distToCenter = length(worldCenter - uCameraPosition.xyz);
+    const float3 worldCenter = transformPoint(ctx.worldFromLocal, localCenter);
+    const float worldRadius = localRadius * ctx.maxScale;
+    const float distToCenter = length(worldCenter - ctx.view.cameraPosition);
     const float distToSurface = max(distToCenter - worldRadius, 0.0f);
-    const float worldError = (localError >= 3.4e38f) ? localError : (localError * maxScale);
-    return computeProjectedClusterError(worldError, distToSurface, uLodParams.x);
+    const float worldError = (localError >= 3.4e38f) ? localError : (localError * ctx.maxScale);
+    return computeProjectedClusterError(worldError, distToSurface, ctx.projScale);
 }
 
-/// Culling inputs of this dispatch, read from `$Globals` (`CullingCommon.hlsli`).
-CullingViewParams getCullingView()
+DagWalkContext loadDagWalkContext(ClusterDagQueueItem item)
 {
-    CullingViewParams view = (CullingViewParams)0;
-    view.viewProj = uViewProj;
-    view.hzbViewProj = uHzbViewProj;
-    view.frustumPlanes = uFrustumPlanes;
-    view.cameraPosition = uCameraPosition.xyz;
-    view.viewportSize = uViewportSize.xy;
-    view.hzbSize = uViewportSize.zw;
-    view.hzbMaxMip = float(uCullFlags.y);
-    return view;
-}
-
-DagInstanceContext loadDagInstanceContext(uint dagInstanceIndex)
-{
-    const ClusterDagInstanceRecord record = gDagInstances[dagInstanceIndex];
-    DagInstanceContext ctx;
+    const ClusterDagInstanceRecord record = gDagInstances[item.dagInstanceIndex];
+    const PackedView packedView = gPackedViews[item.viewIndex];
+    DagWalkContext ctx;
+    ctx.dagInstanceIndex = item.dagInstanceIndex;
+    ctx.viewIndex = item.viewIndex;
+    ctx.view = makePackedViewCulling(packedView);
+    ctx.projScale = packedView.lodParams.x;
+    ctx.pixelThreshold = packedView.lodParams.y;
+    ctx.cullFlags = packedView.cullFlags;
+    ctx.canTestHzb = ((packedView.cullFlags & kCullFlagHZB) != 0u) && hasPackedViewHzb(packedView);
+    ctx.canRouteSwRaster = (packedView.viewFlags & GP_PACKED_VIEW_FLAG_SW_RASTER) != 0u;
     ctx.instanceIndex = record.instanceIndex;
     ctx.materialIndex = record.materialIndex;
     ctx.sectionCount = max(record.reserved & kInstanceSectionCountMask, 1u);
@@ -245,11 +253,12 @@ uint findDagRootGroup(uint rootNodeIndex)
     return 0u;
 }
 
-/// Appends `count` consecutive nodes of one instance to a bounded queue; returns true when all of them were stored.
+/// Appends `count` consecutive nodes of the walk's instance and view to a bounded queue; returns true when all of
+/// them were stored.
 bool appendDagNodes(
     RWStructuredBuffer<ClusterDagQueueItem> queue,
     RWStructuredBuffer<uint> queueArgs,
-    uint dagInstanceIndex,
+    DagWalkContext ctx,
     uint firstNode,
     uint count
 )
@@ -258,7 +267,7 @@ bool appendDagNodes(
     const uint stored = reserveDagQueueSlots(queueArgs, count, uQueueLimits.x, base);
     for (uint k = 0u; k < stored; ++k)
     {
-        queue[base + k] = makeDagQueueItem(dagInstanceIndex, firstNode + k);
+        queue[base + k] = makeDagQueueItem(ctx.dagInstanceIndex, firstNode + k, ctx.viewIndex);
     }
 
     uint ignored = 0u;
@@ -268,15 +277,16 @@ bool appendDagNodes(
 }
 
 /// Hands nodes to the next dispatch. Nodes nobody will read (last dispatch or full queue) are covered by the root group.
-void spillDagNodes(uint dagInstanceIndex, uint firstNode, uint count, bool isLastDispatch)
+void spillDagNodes(DagWalkContext ctx, uint firstNode, uint count, bool isLastDispatch)
 {
-    if (isLastDispatch || !appendDagNodes(gOutQueue, gOutQueueArgs, dagInstanceIndex, firstNode, count))
+    if (isLastDispatch || !appendDagNodes(gOutQueue, gOutQueueArgs, ctx, firstNode, count))
     {
         sNeedsRootFallback = 1u;
     }
 }
 
 void emitVisibleCluster(
+    DagWalkContext ctx,
     uint instanceIndex,
     uint clusterIndex,
     uint materialIndex,
@@ -286,18 +296,22 @@ void emitVisibleCluster(
     bool isSwRaster
 )
 {
-    const bool splitSwOnly = ((uCullFlags.x & kCullFlagSplitSwRaster) != 0u) && isSwRaster;
+    const uint visibleCapacity = uOutputLimits.x;
+    const uint drawsPerView = uOutputLimits.y;
+    const bool isPass2 = uOutputLimits.z != 0u;
+    const bool splitSwOnly = ((ctx.cullFlags & kCullFlagSplitSwRaster) != 0u) && isSwRaster;
     const uint packedFlags = meshletFlags | (isSwRaster ? GP_VISIBLE_CLUSTER_FLAG_SW_RASTER : 0u) |
-                             ((lodLevel & GP_VISIBLE_CLUSTER_LOD_MASK) << GP_VISIBLE_CLUSTER_LOD_SHIFT);
+                             ((lodLevel & GP_VISIBLE_CLUSTER_LOD_MASK) << GP_VISIBLE_CLUSTER_LOD_SHIFT) |
+                             ((ctx.viewIndex & GP_VISIBLE_CLUSTER_VIEW_MASK) << GP_VISIBLE_CLUSTER_VIEW_SHIFT);
 
     uint outSlot = 0u;
     InterlockedAdd(gDagStats[kStatClustersSelected], 1u, outSlot);
-    if (outSlot >= uCullFlags.z)
+    if (outSlot >= visibleCapacity)
     {
-        // Only this check can fail: the HW, SW and disoccluded lists hold at most as many entries as this one.
+        // The shared list holds every view's slice, so it fills no sooner than any one view's HW, SW or disoccluded list.
         uint ignoredDrop = 0u;
         InterlockedAdd(gDagStats[kStatVisibleClustersDropped], 1u, ignoredDrop);
-        gpuMessageSendOncePerFrame(gGpuMessages, kGpuMessageClusterDagVisibleClusterOverflow, uint3(uCullFlags.z, 0u, 0u));
+        gpuMessageSendOncePerFrame(gGpuMessages, kGpuMessageClusterDagVisibleClusterOverflow, uint3(visibleCapacity, 0u, 0u));
         return;
     }
 
@@ -313,18 +327,18 @@ void emitVisibleCluster(
 
     if (isSwRaster)
     {
-        if (uCullFlags.w != 0u)
+        if (isPass2)
         {
-            const uint swSlot = appendSwRasterCluster(gSwIndirectArgs, kSwRasterArgsPass2Offset, uCullFlags.z);
-            if (swSlot < uCullFlags.z)
+            const uint swSlot = appendSwRasterCluster(gSwIndirectArgs, kSwRasterArgsPass2Offset, drawsPerView);
+            if (swSlot < drawsPerView)
             {
                 gDisoccludedSwClusterIndices[swSlot] = outSlot;
             }
         }
         else
         {
-            const uint swSlot = appendSwRasterCluster(gSwIndirectArgs, 0u, uCullFlags.z);
-            if (swSlot < uCullFlags.z)
+            const uint swSlot = appendSwRasterCluster(gSwIndirectArgs, 0u, drawsPerView);
+            if (swSlot < drawsPerView)
             {
                 gSwClusterIndices[swSlot] = outSlot;
             }
@@ -340,17 +354,19 @@ void emitVisibleCluster(
         drawArgs.startInstanceLocation = outSlot;
 
         uint hwSlot = 0u;
-        InterlockedAdd(gClusterIndirectCounts[kClusterCountSlotVisible], 1u, hwSlot);
-        if (hwSlot < uCullFlags.z)
+        InterlockedAdd(gClusterIndirectCounts[getClusterDagViewCountSlot(ctx.viewIndex)], 1u, hwSlot);
+        if (hwSlot < drawsPerView)
         {
-            gClusterIndirectArgs[hwSlot] = drawArgs;
+            gClusterIndirectArgs[ctx.viewIndex * drawsPerView + hwSlot] = drawArgs;
         }
 
-        if (uCullFlags.w != 0u)
+        // shortcut: one disoccluded list, fed by every view reaching pass 2; only the main view has a Hi-Z today, so
+        // only it does. Give it per-view slices when a second view gets one.
+        if (isPass2)
         {
             uint disSlot = 0u;
             InterlockedAdd(gClusterIndirectCounts[kClusterCountSlotDisoccluded], 1u, disSlot);
-            if (disSlot < uCullFlags.z)
+            if (disSlot < drawsPerView)
             {
                 gDisoccludedClusterArgs[disSlot] = drawArgs;
             }
@@ -359,9 +375,9 @@ void emitVisibleCluster(
 }
 
 /// Applies the per-cluster frustum, cone, subpixel and pass-2 Hi-Z tests to one selected cluster and emits survivors.
-void cullAndEmitCluster(DagInstanceContext ctx, uint clusterIdx, uint lodLevel)
+void cullAndEmitCluster(DagWalkContext ctx, uint clusterIdx, uint lodLevel)
 {
-    const uint enableMask = uCullFlags.x;
+    const uint enableMask = ctx.cullFlags;
     uint ignored = 0u;
 
     bool isPagedCluster = false;
@@ -376,23 +392,24 @@ void cullAndEmitCluster(DagInstanceContext ctx, uint clusterIdx, uint lodLevel)
     const float cWorldRadius = mb.radius * ctx.maxScale;
     const uint meshletFlags = getMeshletFlags(meshlet);
 
-    if ((enableMask & kCullFlagFrustum) != 0u && !isSphereInFrustum(getCullingView(), cWorldCenter, cWorldRadius))
+    if ((enableMask & kCullFlagFrustum) != 0u && !isSphereInFrustum(ctx.view, cWorldCenter, cWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
         return;
     }
     if ((enableMask & kCullFlagNormalCone) != 0u && (meshletFlags & GP_MESHLET_FLAG_DOUBLE_SIDED) == 0u &&
-        isConeBackfacing(getCullingView(), ctx.worldFromLocal, cWorldCenter, cWorldRadius, mb.coneAxis, mb.coneCutoff))
+        isConeBackfacing(ctx.view, ctx.worldFromLocal, cWorldCenter, cWorldRadius, mb.coneAxis, mb.coneCutoff))
     {
         InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
         return;
     }
-    if ((enableMask & kCullFlagSubpixel) != 0u && isSphereSubpixel(getCullingView(), cWorldCenter, cWorldRadius))
+    if ((enableMask & kCullFlagSubpixel) != 0u && isSphereSubpixel(ctx.view, cWorldCenter, cWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
         return;
     }
-    if ((enableMask & kCullFlagHZB) != 0u && uCullFlags.w != 0u && isSphereOccludedByHZB(getCullingView(), gHZB, gPointClampSampler, cWorldCenter, cWorldRadius))
+    if (ctx.canTestHzb && uOutputLimits.z != 0u &&
+        isSphereOccludedByHZB(ctx.view, gHZB, gPointClampSampler, cWorldCenter, cWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
         return;
@@ -400,11 +417,12 @@ void cullAndEmitCluster(DagInstanceContext ctx, uint clusterIdx, uint lodLevel)
 
     const uint triCount = getMeshletTriangleCount(meshlet);
     const uint emitFlags = meshletFlags | (isPagedCluster ? GP_VISIBLE_CLUSTER_FLAG_PAGED : 0u);
-    const bool isSwRaster = isClusterSwRasterCandidate(
-        uViewProj, uViewportSize.xy, cWorldCenter, cWorldRadius, triCount, meshletFlags
+    const bool isSwRaster = ctx.canRouteSwRaster && isClusterSwRasterCandidate(
+        ctx.view.viewProj, ctx.view.viewportSize, cWorldCenter, cWorldRadius, triCount, meshletFlags
     );
     const uint sectionOffset = min(meshlet.materialSlot, ctx.sectionCount - 1u);
     emitVisibleCluster(
+        ctx,
         ctx.instanceIndex + sectionOffset,
         clusterIdx,
         ctx.materialIndex + sectionOffset,
@@ -416,17 +434,16 @@ void cullAndEmitCluster(DagInstanceContext ctx, uint clusterIdx, uint lodLevel)
 }
 
 /// Emits the clusters of one leaf-node group that belong to the crack-free LOD cut.
-void emitGroupCut(DagInstanceContext ctx, uint groupIndex)
+void emitGroupCut(DagWalkContext ctx, uint groupIndex)
 {
-    const float pixelThreshold = uLodParams.y;
-    const bool pageStreamingEnabled = (uCullFlags.x & kCullFlagPageStreaming) != 0u;
+    const float pixelThreshold = ctx.pixelThreshold;
+    const bool pageStreamingEnabled = (ctx.cullFlags & kCullFlagPageStreaming) != 0u;
     const ClusterGroup group = gClusterGroups[groupIndex];
     uint ignored = 0u;
     InterlockedAdd(gDagStats[kStatGroupsEvaluated], 1u, ignored);
 
-    const float projParentErr = evaluateWorldProjectedError(
-        ctx.worldFromLocal, ctx.maxScale, group.parentBoundsCenter, group.parentBoundsRadius, group.parentError
-    );
+    const float projParentErr =
+        evaluateWorldProjectedError(ctx, group.parentBoundsCenter, group.parentBoundsRadius, group.parentError);
     if (projParentErr <= pixelThreshold)
     {
         return;
@@ -452,11 +469,7 @@ void emitGroupCut(DagInstanceContext ctx, uint groupIndex)
         {
             const ClusterGroup srcGroup = gClusterGroups[srcGroupIdx];
             projSelfErr = evaluateWorldProjectedError(
-                ctx.worldFromLocal,
-                ctx.maxScale,
-                srcGroup.parentBoundsCenter,
-                srcGroup.parentBoundsRadius,
-                srcGroup.parentError
+                ctx, srcGroup.parentBoundsCenter, srcGroup.parentBoundsRadius, srcGroup.parentError
             );
 
             // The cluster wants its children: request the child group's whole page range, resident or not (the CPU
@@ -481,7 +494,7 @@ void emitGroupCut(DagInstanceContext ctx, uint groupIndex)
 
 /// Tests one BVH node. A surviving internal node returns its child count (children are contiguous from
 /// `outFirstChild`); a surviving leaf emits its groups' cut clusters and returns 0, as does a rejected node.
-uint visitDagNode(DagInstanceContext ctx, uint dagInstanceIndex, uint nodeIndex, out uint outFirstChild)
+uint visitDagNode(DagWalkContext ctx, uint nodeIndex, out uint outFirstChild)
 {
     outFirstChild = 0u;
     uint ignored = 0u;
@@ -490,31 +503,29 @@ uint visitDagNode(DagInstanceContext ctx, uint dagInstanceIndex, uint nodeIndex,
     const ClusterHierarchyNode node = gClusterNodes[nodeIndex];
     const float3 nodeWorldCenter = transformPoint(ctx.worldFromLocal, node.boundsCenter);
     const float nodeWorldRadius = node.boundsRadius * ctx.maxScale;
-    const uint enableMask = uCullFlags.x;
+    const uint enableMask = ctx.cullFlags;
 
     // 1. Conservative LOD pruning: if even `maxParentError` projects <= threshold, a coarser ancestor won.
-    const float maxProjParentErr = evaluateWorldProjectedError(
-        ctx.worldFromLocal, ctx.maxScale, node.boundsCenter, node.boundsRadius, node.maxParentError
-    );
-    if (maxProjParentErr <= uLodParams.y)
+    const float maxProjParentErr =
+        evaluateWorldProjectedError(ctx, node.boundsCenter, node.boundsRadius, node.maxParentError);
+    if (maxProjParentErr <= ctx.pixelThreshold)
     {
         InterlockedAdd(gDagStats[kStatNodesPrunedByError], 1u, ignored);
         return 0u;
     }
 
     // 2. Frustum culling.
-    if ((enableMask & kCullFlagFrustum) != 0u && !isSphereInFrustum(getCullingView(), nodeWorldCenter, nodeWorldRadius))
+    if ((enableMask & kCullFlagFrustum) != 0u && !isSphereInFrustum(ctx.view, nodeWorldCenter, nodeWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatNodesFrustumCulled], 1u, ignored);
         return 0u;
     }
 
     // 3. Two-Pass Reverse-Z Hi-Z occlusion: pass 1 hands the node to pass 2, which re-tests it against this frame.
-    if ((enableMask & kCullFlagHZB) != 0u && isSphereOccludedByHZB(getCullingView(), gHZB, gPointClampSampler, nodeWorldCenter, nodeWorldRadius))
+    if (ctx.canTestHzb && isSphereOccludedByHZB(ctx.view, gHZB, gPointClampSampler, nodeWorldCenter, nodeWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatNodesHzbCulled], 1u, ignored);
-        if (uCullFlags.w == 0u &&
-            !appendDagNodes(gPass1OccludedNodes, gPass1OccludedNodeArgs, dagInstanceIndex, nodeIndex, 1u))
+        if (uOutputLimits.z == 0u && !appendDagNodes(gPass1OccludedNodes, gPass1OccludedNodeArgs, ctx, nodeIndex, 1u))
         {
             sNeedsRootFallback = 1u;
         }
@@ -543,7 +554,8 @@ void traverseNodeCS(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupTh
     const uint lane = groupThreadId.x;
     const bool isInstanceInput = (uQueueLimits.z & kDagDispatchFlagInstanceInput) != 0u;
     const bool isLastDispatch = (uQueueLimits.z & kDagDispatchFlagLastDispatch) != 0u;
-    const uint inputCapacity = isInstanceInput ? uQueueLimits.y : uQueueLimits.x;
+    const uint instanceCount = max(uQueueLimits.y, 1u);
+    const uint inputCapacity = isInstanceInput ? (uQueueLimits.y * uQueueLimits.w) : uQueueLimits.x;
     const uint inputCount = getDagQueueStoredCount(gInQueueArgs[kDagQueueArgsWriteTotal], inputCapacity);
 
     if (lane == 0u)
@@ -557,13 +569,17 @@ void traverseNodeCS(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupTh
         ClusterDagQueueItem item;
         if (isInstanceInput)
         {
-            item = makeDagQueueItem(inputIndex, gDagInstances[inputIndex].rootNodeIndex);
+            // Roots are view-major: inputs `[v * instanceCount, (v + 1) * instanceCount)` are view `v`'s instances.
+            const uint dagInstanceIndex = inputIndex % instanceCount;
+            item = makeDagQueueItem(
+                dagInstanceIndex, gDagInstances[dagInstanceIndex].rootNodeIndex, inputIndex / instanceCount
+            );
         }
         else
         {
             item = gInQueue[inputIndex];
         }
-        const DagInstanceContext ctx = loadDagInstanceContext(item.dagInstanceIndex);
+        const DagWalkContext ctx = loadDagWalkContext(item);
 
         if (lane == 0u)
         {
@@ -582,10 +598,10 @@ void traverseNodeCS(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupTh
             if (lane < min(sFrontierCount[cur], kDagFrontierCapacity))
             {
                 uint firstChild = 0u;
-                const uint childCount = visitDagNode(ctx, item.dagInstanceIndex, sFrontier[cur][lane], firstChild);
+                const uint childCount = visitDagNode(ctx, sFrontier[cur][lane], firstChild);
                 if (childCount != 0u && isLastLevel)
                 {
-                    spillDagNodes(item.dagInstanceIndex, firstChild, childCount, isLastDispatch);
+                    spillDagNodes(ctx, firstChild, childCount, isLastDispatch);
                 }
                 else if (childCount != 0u)
                 {
@@ -599,7 +615,7 @@ void traverseNodeCS(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupTh
                     // Unreachable with the 4-wide BVH (16 nodes at most before the last level); kept for wider BVHs.
                     if (kept < childCount)
                     {
-                        spillDagNodes(item.dagInstanceIndex, firstChild + kept, childCount - kept, isLastDispatch);
+                        spillDagNodes(ctx, firstChild + kept, childCount - kept, isLastDispatch);
                     }
                 }
             }

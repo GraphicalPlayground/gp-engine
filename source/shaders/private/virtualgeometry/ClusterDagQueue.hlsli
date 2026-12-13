@@ -37,12 +37,13 @@ static const uint kDagFrontierCapacity = 64u;
 static const uint kDagDispatchFlagInstanceInput = 1u << 0u;   // Input is `gDagInstances`, not a node queue.
 static const uint kDagDispatchFlagLastDispatch = 1u << 1u;    // No dispatch follows: the frontier cannot be stored.
 
-/// Builds a queue item.
-ClusterDagQueueItem makeDagQueueItem(uint dagInstanceIndex, uint nodeIndex)
+/// Builds a queue item: node `nodeIndex` of instance `dagInstanceIndex`, tested against view `viewIndex`.
+ClusterDagQueueItem makeDagQueueItem(uint dagInstanceIndex, uint nodeIndex, uint viewIndex)
 {
     ClusterDagQueueItem item;
     item.dagInstanceIndex = dagInstanceIndex;
     item.nodeIndex = nodeIndex;
+    item.viewIndex = viewIndex;
     return item;
 }
 

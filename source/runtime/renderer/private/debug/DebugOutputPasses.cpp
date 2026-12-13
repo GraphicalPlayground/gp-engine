@@ -395,7 +395,7 @@ void DeferredRenderer::addOutputPasses(
         visualization.gVisibleClusters = builder.createSRV(
             culling.visibleClusters,
             makeStructuredBufferSRVDesc(
-                static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+                static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.getVisibleClusterCapacity()
             )
         );
         const bool hasPageStreaming = culling.clusterPageFixups.isValid() && culling.pageResidencyTable.isValid();
@@ -530,7 +530,7 @@ void DeferredRenderer::addOutputPasses(
         resolve.gVisibleClusters = builder.createSRV(
             culling.visibleClusters,
             makeStructuredBufferSRVDesc(
-                static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+                static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.getVisibleClusterCapacity()
             )
         );
         resolve.gVelocity = velocityBuffer;

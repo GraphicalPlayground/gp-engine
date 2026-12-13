@@ -45,10 +45,11 @@ public:
 ///        `outCulling`.
 /// @param[in,out] builder Graph the buffers are created in.
 /// @param[in] instanceCount Live GPU Scene draws; 0 shrinks every list to one entry.
+/// @param[in] viewSlices Views the visible list and its draw args are sized for (1 + cascades for DAG shadows).
 /// @param[out] outCulling Receives the visible-cluster list, its draw args and counts, the Pass-1-occluded list, the
-///             stats, the software-raster lists and `maxVisibleClusters`.
+///             stats, the software-raster lists, `maxVisibleClusters` and `clusterViewSlices`.
 void createClusterCullingBuffers(
-    gp::rdg::RDGBuilder& builder, gp::UInt32 instanceCount, CullingData& outCulling
+    gp::rdg::RDGBuilder& builder, gp::UInt32 instanceCount, gp::UInt32 viewSlices, CullingData& outCulling
 ) noexcept;
 
 /// @brief Adds one flat `ClusterCull.hlsl` dispatch: expands visible instances into compacted visible clusters.

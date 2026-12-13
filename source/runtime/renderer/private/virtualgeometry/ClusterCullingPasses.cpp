@@ -15,6 +15,7 @@
 #include "resources/GpuResourceManager.hpp"
 #include "shaders/RDGShaderParameterMacros.hpp"
 #include "virtualgeometry/ClusterDagPasses.hpp"
+#include "virtualgeometry/ClusterDagViews.hpp"
 
 namespace gp::renderer::deferred
 {
@@ -146,25 +147,27 @@ GP_END_SHADER_PARAMS()
 }   // namespace
 
 void createClusterCullingBuffers(
-    gp::rdg::RDGBuilder& builder, const gp::UInt32 instanceCount, CullingData& outCulling
+    gp::rdg::RDGBuilder& builder, const gp::UInt32 instanceCount, const gp::UInt32 viewSlices, CullingData& outCulling
 ) noexcept
 {
     constexpr gp::rhi::resource::BufferUsageFlags kStatic = gp::rhi::resource::BufferUsageFlags::Static;
     const gp::UInt32 maxVisibleClusters = (instanceCount > 0u) ? kDefaultMaxVisibleClusters : 1u;
     outCulling.maxVisibleClusters = maxVisibleClusters;
+    outCulling.clusterViewSlices = gp::math::max(viewSlices, 1u);
+    const gp::UInt32 visibleCapacity = outCulling.getVisibleClusterCapacity();
     outCulling.visibleClusters = createArrayBuffer(
         builder,
         "VisibleClusters",
         static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)),
-        maxVisibleClusters,
+        visibleCapacity,
         kStructuredRW
     );
     outCulling.clusterIndirectArgs =
-        createArrayBuffer(builder, "ClusterIndirectArgs", kClusterIndirectStride, maxVisibleClusters, kIndirectRW);
+        createArrayBuffer(builder, "ClusterIndirectArgs", kClusterIndirectStride, visibleCapacity, kIndirectRW);
     outCulling.disoccludedClusterArgs =
         createArrayBuffer(builder, "DisoccludedClusterArgs", kClusterIndirectStride, maxVisibleClusters, kIndirectRW);
     outCulling.clusterIndirectCounts = createArrayBuffer(
-        builder, "ClusterIndirectCounts", kUIntStride, kClusterCullCountSlotCount, kStatic | kIndirectRW
+        builder, "ClusterIndirectCounts", kUIntStride, kClusterDagCountSlotCount, kStatic | kIndirectRW
     );
     outCulling.pass1OccludedClusters = createArrayBuffer(
         builder,

@@ -743,28 +743,6 @@ private:
     [[nodiscard]] deferred::ClusterDagTraversalShaders
         getClusterDagTraversalShaders(const DeferredRendererSettings& settings) const noexcept;
 
-    /// @brief Runs GPU Cluster DAG traversal for one directional shadow cascade view (`NG-502`), producing compacted
-    ///        `VisibleCluster` + `DrawIndirectParameters` + `ClusterIndirectCounts` buffers for `ShadowCascade{c}`
-    ///        (`virtualgeometry/ClusterDagPasses.cpp`).
-    /// @param[in,out] builder Active frame graph builder.
-    /// @param[in] viewData Frame view contract.
-    /// @param[in] culling Frame culling buffers; the cascade gets its own copy of the traversal outputs.
-    /// @param[in] cascadeIndex Cascade index (relaxes the LOD error of farther cascades).
-    /// @param[in] cascadeViewProj Light view-projection of the cascade.
-    /// @param[out] outVisibleClusters Receives the cascade's visible-cluster list (untouched when the DAG is off).
-    /// @param[out] outIndirectArgs Receives the cascade's cluster draw args (untouched when the DAG is off).
-    /// @param[out] outIndirectCounts Receives the cascade's cluster draw counts (untouched when the DAG is off).
-    void addClusterDagShadowViewPass(
-        gp::rdg::RDGBuilder& builder,
-        const deferred::DeferredViewData& viewData,
-        const deferred::CullingData& culling,
-        gp::UInt32 cascadeIndex,
-        const gp::math::Matrix4x4F& cascadeViewProj,
-        gp::rdg::RDGBufferHandle& outVisibleClusters,
-        gp::rdg::RDGBufferHandle& outIndirectArgs,
-        gp::rdg::RDGBufferHandle& outIndirectCounts
-    ) noexcept;
-
     /// @brief Shadow-cascade depth pipeline.
     gp::rdg::PipelineHandle m_shadowPipeline{};
 

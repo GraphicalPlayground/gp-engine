@@ -8,8 +8,9 @@
 #include "culling/CullingViewParams.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
 #include "transfer/RDGReadbackRing.hpp"
-#include "virtualgeometry/ClusterCulling.hpp"
+#include "virtualgeometry/ClusterCulling.hpp"   // IWYU pragma: keep
 #include "virtualgeometry/ClusterDagTraversalPasses.hpp"
+#include "virtualgeometry/ClusterDagViews.hpp"
 
 namespace gp::renderer::deferred
 {
@@ -18,35 +19,36 @@ namespace gp::renderer::deferred
 struct ClusterDagCullDesc
 {
 public:
-    ClusterDagTraversalShaders shaders{};               ///< Seed and traversal shaders.
-    PassResources passResources{};                      ///< Shader and pipeline registries.
-    const ShadedView* shadedView{ nullptr };            ///< View being rendered (passes skipped when null).
-    CullingViewParams view{};                           ///< Camera, viewport and Hi-Z of the cull.
-    ClusterCullFlags flags{ ClusterCullFlags::None };   ///< Enabled cluster tests and raster routing.
-    gp::Float32 maxPixelsPerEdge{ 1.0f };               ///< LOD error threshold in pixels.
-    RDGTextureHandle hzb{};                             ///< Hi-Z tested by the traversal.
-    ClusterDagTraversalView traversalView{ ClusterDagTraversalView::Main };   ///< Main camera or a shadow cascade.
+    ClusterDagTraversalShaders shaders{};                  ///< Seed and traversal shaders.
+    PassResources passResources{};                         ///< Shader and pipeline registries.
+    const ShadedView* shadedView{ nullptr };               ///< View being rendered (passes skipped when null).
+    rendercore::PackedView views[kClusterDagMaxViews]{};   ///< Views of the traversal; view 0 is the main camera.
+    gp::UInt32 viewCount{ 0u };                            ///< Live entries of `views`.
+    RDGTextureHandle hzb{};                                ///< Hi-Z sampled by views whose `hzbIndex` is 0.
 };
 
-/// @brief Adds one cluster DAG cull: the traversal constants, then the seed and traversal passes of `pass`.
-/// @details The one entry every cluster DAG cull goes through (main Pass 1, main Pass 2, each shadow cascade):
-///          - Pass 1: `seedCS` publishes the instance list, then the traversal starts from every instance root.
+/// @brief Adds one cluster DAG cull: the view upload and traversal constants, then the seed and traversal passes.
+/// @details The one entry every cluster DAG cull goes through (main Pass 1 and Pass 2, the cascades riding along as
+///          extra views of the same traversal):
+///          - Pass 1: `seedCS` publishes one root per instance and view, then the traversal walks all of them.
 ///          - Pass 2: the traversal starts from the nodes Pass 1 found occluded; there is no seed.
 /// @param[in,out] builder Graph the passes are added to.
-/// @param[in] culling Buffers of this traversal (main view's, or a cascade's own copy).
-/// @param[in] desc Shaders, view and flags of the cull.
+/// @param[in] culling Frame culling buffers, shared by every view.
+/// @param[in] desc Shaders and views of the cull.
 /// @param[in] pass Pass 1 or Pass 2.
 void addClusterDagCullPasses(
     gp::rdg::RDGBuilder& builder, const CullingData& culling, const ClusterDagCullDesc& desc, CullPass pass
 ) noexcept;
 
-/// @brief Builds the cull description of the main view's cluster DAG traversal.
-/// @details Flags are the settings' tests, software-raster routing, and page streaming when the feedback ring is live.
-/// @param[in] viewData Frame view contract.
-/// @param[in] culling Frame culling buffers (`usePageStreaming`).
+/// @brief Builds the cull description of the frame's cluster DAG traversal.
+/// @details View 0 is the main camera: the settings' tests, software-raster routing, and page streaming when the
+///          feedback ring is live. With `culling.useClusterDagShadows`, views `1 + c` are the shadow cascades: LOD from
+///          the main camera with a relaxed error on farther cascades, frustum-culled against the cascade, no Hi-Z.
+/// @param[in] viewData Frame view contract (settings, cascades, shadow map size).
+/// @param[in] culling Frame culling buffers (`usePageStreaming`, `useClusterDagShadows`).
 /// @param[in] shaders Seed and traversal shaders.
-/// @param[in] view Camera, viewport and Hi-Z of the pass.
-/// @param[in] hzb Hi-Z tested by the pass.
+/// @param[in] view Camera, viewport and Hi-Z of the main view in this pass.
+/// @param[in] hzb Hi-Z tested by the main view.
 /// @param[in] hasUsableHzb True when `hzb` may be tested.
 /// @return The description.
 [[nodiscard]] ClusterDagCullDesc makeMainClusterDagCullDesc(

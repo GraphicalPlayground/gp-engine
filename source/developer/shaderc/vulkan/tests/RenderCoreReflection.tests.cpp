@@ -23,6 +23,7 @@
 #include "platforms/base/system/FileSystem.hpp"
 #include "platforms/base/system/Paths.hpp"
 #include "scene/PackedTransform.hpp"
+#include "scene/PackedView.hpp"
 #include "ShaderCompileDesc.hpp"
 #include "SpirvThirdParty.hpp"   // IWYU pragma: keep
 #include <cstddef>
@@ -74,6 +75,7 @@ gp::Vector<ExpectedLayout> getExpectedLayouts()
     using rendercore::MeshLod;
     using rendercore::MeshSection;
     using rendercore::MeshStreamTable;
+    using rendercore::PackedView;
     using rendercore::PageFeedbackEntry;
     using rendercore::PageFeedbackHeader;
     using rendercore::PageResidencyEntry;
@@ -182,9 +184,23 @@ gp::Vector<ExpectedLayout> getExpectedLayouts()
                        GP_MEMBER(ClusterDagInstanceRecord, rootNodeIndex),
                        GP_MEMBER(ClusterDagInstanceRecord, materialIndex),
                        GP_MEMBER(ClusterDagInstanceRecord, reserved) }                                                                                          },
-        ExpectedLayout{
-                       "gDagQueue",            sizeof(ClusterDagQueueItem),
-                       { GP_MEMBER(ClusterDagQueueItem, dagInstanceIndex), GP_MEMBER(ClusterDagQueueItem, nodeIndex) }                                          },
+        ExpectedLayout{            "gDagQueue",
+                       sizeof(ClusterDagQueueItem),
+                       { GP_MEMBER(ClusterDagQueueItem, dagInstanceIndex),
+                       GP_MEMBER(ClusterDagQueueItem, nodeIndex),
+                       GP_MEMBER(ClusterDagQueueItem, viewIndex) }                                                                                              },
+        ExpectedLayout{         "gPackedViews",
+                       sizeof(PackedView),
+                       { GP_MEMBER(PackedView, viewProj),
+                       GP_MEMBER(PackedView, hzbViewProj),
+                       GP_MEMBER(PackedView, frustumPlanes),
+                       GP_MEMBER(PackedView, cameraPosition),
+                       GP_MEMBER(PackedView, viewportSize),
+                       GP_MEMBER(PackedView, lodParams),
+                       GP_MEMBER(PackedView, cullFlags),
+                       GP_MEMBER(PackedView, viewFlags),
+                       GP_MEMBER(PackedView, hzbIndex),
+                       GP_MEMBER(PackedView, hzbMaxMip) }                                                                                                       },
         ExpectedLayout{ "gPageFeedbackHeaders",
                        sizeof(PageFeedbackHeader),
                        { GP_MEMBER(PageFeedbackHeader, requestCount),
@@ -264,6 +280,10 @@ gp::Vector<ExpectedConstant> getExpectedConstants()
         { "GP_VISIBLE_CLUSTER_FLAG_PAGED", rendercore::kVisibleClusterFlagPaged },
         { "GP_VISIBLE_CLUSTER_LOD_SHIFT", rendercore::kVisibleClusterLodShift },
         { "GP_VISIBLE_CLUSTER_LOD_MASK", rendercore::kVisibleClusterLodMask },
+        { "GP_VISIBLE_CLUSTER_VIEW_SHIFT", rendercore::kVisibleClusterViewShift },
+        { "GP_VISIBLE_CLUSTER_VIEW_MASK", rendercore::kVisibleClusterViewMask },
+        { "GP_PACKED_VIEW_NO_HZB", rendercore::kPackedViewNoHzb },
+        { "GP_PACKED_VIEW_FLAG_SW_RASTER", rendercore::kPackedViewFlagSwRaster },
         { "GP_PAGE_RESIDENCY_INVALID_SLOT", rendercore::kInvalidPhysicalPageSlot },
         { "GP_PAGE_RESIDENCY_FLAG_NONE", static_cast<UInt32>(rendercore::PageResidencyFlags::None) },
         { "GP_PAGE_RESIDENCY_FLAG_RESIDENT", static_cast<UInt32>(rendercore::PageResidencyFlags::Resident) },
@@ -293,7 +313,8 @@ gp::String buildProbeSource()
                         "#include \"/Engine/RenderCore/geometry/ClusterPageFeedback.hlsli\"\n"
                         "#include \"/Engine/RenderCore/lighting/BRDF.hlsli\"\n"
                         "#include \"/Engine/RenderCore/lighting/ShadowSampling.hlsli\"\n"
-                        "#include \"/Engine/RenderCore/lighting/SkyLighting.hlsli\"\n";
+                        "#include \"/Engine/RenderCore/lighting/SkyLighting.hlsli\"\n"
+                        "#include \"/Engine/RenderCore/scene/PackedView.hlsli\"\n";
     for (const ExpectedConstant& constant: getExpectedConstants())
     {
         const gp::String value = gp::String::fromInt(constant.value);
@@ -314,6 +335,7 @@ gp::String buildProbeSource()
               "StructuredBuffer<VisibleCluster> gVisibleClusters;\n"
               "StructuredBuffer<ClusterDagInstanceRecord> gDagInstances;\n"
               "StructuredBuffer<ClusterDagQueueItem> gDagQueue;\n"
+              "StructuredBuffer<PackedView> gPackedViews;\n"
               "StructuredBuffer<PageFeedbackHeader> gPageFeedbackHeaders;\n"
               "StructuredBuffer<PageFeedbackEntry> gPageFeedbackEntries;\n"
               "StructuredBuffer<PageResidencyEntry> gPageResidency;\n"
@@ -331,7 +353,8 @@ gp::String buildProbeSource()
               "    sum += getClusterNodeChildCount(gClusterNodes[0]) + getClusterNodeFlags(gClusterNodes[0]);\n"
               "    sum += asuint(computeProjectedClusterError(gClusterGroups[0].clusterError, 10.0f, 500.0f));\n"
               "    sum += asuint(decodeQuantizedClusterPosition(gClusterPos[0].packed, gClusterQuant[0]).x);\n"
-              "    sum += gVisibleClusters[0].flags + gDagInstances[0].reserved + gDagQueue[0].nodeIndex;\n"
+              "    sum += gVisibleClusters[0].flags + gDagInstances[0].reserved + gDagQueue[0].viewIndex;\n"
+              "    sum += gPackedViews[0].hzbMaxMip + asuint(gPackedViews[0].frustumPlanes[5].w);\n"
               "    sum += gPageFeedbackHeaders[0].dedupMaskWordCount + gPageFeedbackEntries[0].priority;\n"
               "    sum += gPageResidency[0].flags + gDrawArgs[0].startInstanceLocation;\n"
               "    sum += gDrawIndexedArgs[0].startInstanceLocation;\n"

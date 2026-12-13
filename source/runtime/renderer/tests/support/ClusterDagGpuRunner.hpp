@@ -19,6 +19,7 @@
 #include "virtualgeometry/ClusterCulling.hpp"
 #include "virtualgeometry/ClusterDagDispatchSchedule.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
+#include "virtualgeometry/ClusterDagViews.hpp"
 
 namespace gp::renderer::tests
 {
@@ -36,15 +37,20 @@ public:
 };
 
 /// @brief Inputs of one traversal run.
+/// @details With `views` null the run has one view, built by `makeClusterDagTestView(eye, cullFlags, pixelThreshold)`.
+///          Otherwise it traverses `viewCount` views in one seed and one set of dispatches, and `eye`, `cullFlags` and
+///          `pixelThreshold` are ignored.
 struct ClusterDagGpuRunDesc
 {
 public:
-    gp::math::Vector3<gp::Float32> eye{ 0.0f };    ///< Camera position; it always looks at the origin.
-    gp::UInt32 cullFlags{ 0u };                    ///< `ClusterCullFlags` mask.
-    gp::Float32 pixelThreshold{ 1.0f };            ///< LOD error threshold in pixels.
-    rhi::resource::Texture* hzb{ nullptr };        ///< Single-mip HZB (see `createSolidHzbTexture`).
-    bool isPass2FromOccluded{ false };             ///< Re-traverse the nodes pass 1 recorded as occluded.
-    ClusterDagPageStreamingBindings streaming{};   ///< Bound only when `cullFlags` has `PageStreaming`.
+    gp::math::Vector3<gp::Float32> eye{ 0.0f };       ///< Camera position; it always looks at the origin.
+    gp::UInt32 cullFlags{ 0u };                       ///< `ClusterCullFlags` mask.
+    gp::Float32 pixelThreshold{ 1.0f };               ///< LOD error threshold in pixels.
+    const rendercore::PackedView* views{ nullptr };   ///< Explicit views, or null for the single camera view.
+    gp::UInt32 viewCount{ 0u };                       ///< Entries of `views`, at most the runner's `viewCapacity`.
+    rhi::resource::Texture* hzb{ nullptr };           ///< Single-mip HZB (see `createSolidHzbTexture`).
+    bool isPass2FromOccluded{ false };                ///< Re-traverse the nodes pass 1 recorded as occluded.
+    ClusterDagPageStreamingBindings streaming{};      ///< Bound only when `cullFlags` has `PageStreaming`.
 };
 
 /// @brief Read-back results of one traversal run.
@@ -54,7 +60,8 @@ public:
     gp::Vector<rendercore::VisibleCluster> visible{};   ///< Emitted clusters.
     ClusterDagTraverseStats stats{};                    ///< Traversal counters.
     gp::UInt32 occludedNodes{ 0u };                     ///< Nodes queued for pass 2.
-    gp::UInt32 hwCount{ 0u };                           ///< Clusters routed to the hardware rasterizer.
+    gp::UInt32 hwCount{ 0u };                           ///< View 0's clusters routed to the hardware rasterizer.
+    gp::UInt32 hwCounts[kClusterDagMaxViews]{};         ///< Hardware-raster clusters of each view.
     gp::UInt32 swCount{ 0u };                           ///< Clusters routed to the software rasterizer.
     gp::Vector<gp::UInt32> messages{};                  ///< GPU message ring words (`GpuMessageProtocol.hpp`).
 };
@@ -82,12 +89,22 @@ public:
 /// @return The texture (invalid on failure).
 [[nodiscard]] rhi::resource::TextureRef createSolidHzbTexture(const char* name, gp::Float32 depthValue);
 
+/// @brief Builds the test camera view: 1080x1080, 60 degree vertical FOV, looking at the origin from `eye`, with an 8x8
+///        single-mip Hi-Z and software-raster routing on.
+/// @param[in] eye Camera position.
+/// @param[in] cullFlags `ClusterCullFlags` mask.
+/// @param[in] pixelThreshold LOD error threshold in pixels.
+/// @return The view.
+[[nodiscard]] rendercore::PackedView
+    makeClusterDagTestView(const gp::math::Vector3<gp::Float32>& eye, gp::UInt32 cullFlags, gp::Float32 pixelThreshold);
+
 /// @brief Sizes and instancing of one `ClusterDagGpuRunner`.
 struct ClusterDagGpuRunnerConfig
 {
 public:
     gp::UInt32 queueCapacity{ 256u };     ///< Items per node queue (`maxQueueItems`).
-    gp::UInt32 visibleCapacity{ 256u };   ///< `VisibleCluster` slots (`maxVisibleClusters`).
+    gp::UInt32 visibleCapacity{ 256u };   ///< `VisibleCluster` slots of one view (`maxVisibleClusters`).
+    gp::UInt32 viewCapacity{ 1u };        ///< Views one run may traverse; sizes the shared visible list and args.
     gp::UInt32 instanceCount{ 1u };       ///< DAG instances, each with an identity transform and its own draw slot.
     gp::UInt32 rootNodeIndex{ 0u };       ///< BVH root every instance starts from.
 };
@@ -110,9 +127,9 @@ public:
     /// @return Validity.
     [[nodiscard]] bool isValid() const noexcept;
 
-    /// @brief Traverses the DAG with one camera and reads back the cut.
-    /// @param[in] desc Camera, flags and optional page streaming bindings.
-    /// @param[out] outResult Emitted clusters (at most `visibleCapacity`) and counters.
+    /// @brief Traverses the DAG with one camera, or several views at once, and reads back the cut.
+    /// @param[in] desc Camera (or views), flags and optional page streaming bindings.
+    /// @param[out] outResult Emitted clusters (at most `visibleCapacity * viewCapacity`) and counters.
     void run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRunResult& outResult);
 
 private:
