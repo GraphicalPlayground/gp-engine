@@ -606,6 +606,9 @@ void DeferredRenderer::addOutputPasses(
     }
 
     sceneTextures.sceneColor = output;
+
+    // Last pass of the frame is added: scene extensions commit their per-frame bookkeeping.
+    renderer.m_sceneExtensions.postRender(builder);
 }
 
 }   // namespace gp::renderer
