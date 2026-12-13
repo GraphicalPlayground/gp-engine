@@ -285,7 +285,7 @@ bool RenderGraphPanel::draw(
     const gp::rdg::RDGGraphSnapshot& snapshot,
     bool& isOpen,
     const gp::Float32 uiScale,
-    gp::Name* const ioInspectedTexture
+    RenderGraphInspectTarget* const ioInspectedTexture
 ) noexcept
 {
     if (!ImGui::Begin("Render Graph", &isOpen))
@@ -391,14 +391,26 @@ bool RenderGraphPanel::draw(
         ImGui::TextColored(kPausedColor, "[HELD]");
     }
 
-    if (ioInspectedTexture != nullptr && !ioInspectedTexture->isNone())
+    if (ioInspectedTexture != nullptr && !ioInspectedTexture->texture.isNone())
     {
         ImGui::SameLine();
-        ImGui::TextColored(kInspectColor, "  |  Inspecting: %s", ioInspectedTexture->baseCString());
+        if (ioInspectedTexture->version > 0u)
+        {
+            ImGui::TextColored(
+                kInspectColor,
+                "  |  Inspecting: %s@%u",
+                ioInspectedTexture->texture.baseCString(),
+                ioInspectedTexture->version
+            );
+        }
+        else
+        {
+            ImGui::TextColored(kInspectColor, "  |  Inspecting: %s", ioInspectedTexture->texture.baseCString());
+        }
         ImGui::SameLine();
         if (ImGui::SmallButton("Clear##clearinspect"))
         {
-            *ioInspectedTexture = gp::Name{};
+            *ioInspectedTexture = RenderGraphInspectTarget{};
         }
     }
 
@@ -430,7 +442,9 @@ bool RenderGraphPanel::draw(
 }
 
 void RenderGraphPanel::drawTimelineTab(
-    const gp::rdg::RDGGraphSnapshot& snapshot, const gp::Float32 uiScale, gp::Name* const ioInspectedTexture
+    const gp::rdg::RDGGraphSnapshot& snapshot,
+    const gp::Float32 uiScale,
+    RenderGraphInspectTarget* const ioInspectedTexture
 ) noexcept
 {
     if (snapshot.livePassCount == 0u)
@@ -826,7 +840,8 @@ void RenderGraphPanel::drawTimelineTab(
                     continue;
                 }
                 ImGui::SameLine();
-                const bool isInspected = (*ioInspectedTexture == access.resourceName);
+                const bool isInspected =
+                    ioInspectedTexture->texture == access.resourceName && ioInspectedTexture->version == 0u;
                 ImGui::PushID(static_cast<int>(idx));
                 if (isInspected)
                 {
@@ -838,7 +853,8 @@ void RenderGraphPanel::drawTimelineTab(
                 );
                 if (ImGui::SmallButton(btnLabel))
                 {
-                    *ioInspectedTexture = isInspected ? gp::Name{} : access.resourceName;
+                    *ioInspectedTexture =
+                        isInspected ? RenderGraphInspectTarget{} : RenderGraphInspectTarget{ access.resourceName, 0u };
                 }
                 if (isInspected)
                 {
@@ -851,7 +867,9 @@ void RenderGraphPanel::drawTimelineTab(
 }
 
 void RenderGraphPanel::drawPassesTab(
-    const gp::rdg::RDGGraphSnapshot& snapshot, const gp::Float32 uiScale, gp::Name* const ioInspectedTexture
+    const gp::rdg::RDGGraphSnapshot& snapshot,
+    const gp::Float32 uiScale,
+    RenderGraphInspectTarget* const ioInspectedTexture
 ) noexcept
 {
     const gp::rdg::RDGSnapshotPass* selected = nullptr;
@@ -1000,7 +1018,15 @@ void RenderGraphPanel::drawPassesTab(
             ImGui::TableNextColumn();
             if (ioInspectedTexture != nullptr && access.resourceKind == gp::rdg::RDGResourceKind::Texture)
             {
-                const bool isInspected = (*ioInspectedTexture == access.resourceName);
+                // A write row shows what this pass left in the texture (`name@version`), a read row its final contents.
+                const gp::UInt32 version =
+                    access.isWrite
+                        ? gp::rdg::findSnapshotTextureVersion(
+                              snapshot, static_cast<gp::UInt32>(selected - snapshot.passes.data()), access.resourceIndex
+                          )
+                        : 0u;
+                const bool isInspected =
+                    ioInspectedTexture->texture == access.resourceName && ioInspectedTexture->version == version;
                 ImGui::PushID(static_cast<int>(index));
                 if (isInspected)
                 {
@@ -1008,7 +1034,8 @@ void RenderGraphPanel::drawPassesTab(
                 }
                 if (ImGui::Selectable(access.resourceName.baseCString(), isInspected))
                 {
-                    *ioInspectedTexture = isInspected ? gp::Name{} : access.resourceName;
+                    *ioInspectedTexture = isInspected ? RenderGraphInspectTarget{}
+                                                      : RenderGraphInspectTarget{ access.resourceName, version };
                 }
                 if (isInspected)
                 {
@@ -1041,7 +1068,9 @@ void RenderGraphPanel::drawPassesTab(
 }
 
 void RenderGraphPanel::drawResourcesTab(
-    const gp::rdg::RDGGraphSnapshot& snapshot, const gp::Float32 uiScale, gp::Name* const ioInspectedTexture
+    const gp::rdg::RDGGraphSnapshot& snapshot,
+    const gp::Float32 uiScale,
+    RenderGraphInspectTarget* const ioInspectedTexture
 ) noexcept
 {
     // One span per resource over the live passes; passes are in execution order, so only the end moves.
@@ -1093,7 +1122,8 @@ void RenderGraphPanel::drawResourcesTab(
         ImGui::TableNextColumn();
         if (ioInspectedTexture != nullptr && access.resourceKind == gp::rdg::RDGResourceKind::Texture)
         {
-            const bool isInspected = (*ioInspectedTexture == access.resourceName);
+            const bool isInspected =
+                ioInspectedTexture->texture == access.resourceName && ioInspectedTexture->version == 0u;
             ImGui::PushID(static_cast<int>(rowIndex));
             if (isInspected)
             {
@@ -1101,7 +1131,8 @@ void RenderGraphPanel::drawResourcesTab(
             }
             if (ImGui::Selectable(access.resourceName.baseCString(), isInspected))
             {
-                *ioInspectedTexture = isInspected ? gp::Name{} : access.resourceName;
+                *ioInspectedTexture =
+                    isInspected ? RenderGraphInspectTarget{} : RenderGraphInspectTarget{ access.resourceName, 0u };
             }
             if (isInspected)
             {
