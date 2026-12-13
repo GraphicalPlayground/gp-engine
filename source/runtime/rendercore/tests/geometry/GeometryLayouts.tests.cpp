@@ -492,6 +492,21 @@ TEST(LayoutsVisibleClusterTest, RuntimeFlagsSitAboveMeshletFlags)
     EXPECT_EQ(kVisibleClusterFlagSwRaster & kVisibleClusterFlagPaged, 0u);
     EXPECT_EQ(lodBits & (kVisibleClusterFlagSwRaster | kVisibleClusterFlagPaged), 0u);
     EXPECT_EQ(lodBits, 0x00F00000u);
+
+    const UInt32 viewBits = kVisibleClusterViewMask << kVisibleClusterViewShift;
+    EXPECT_EQ(viewBits & (kMeshletFlagsMask | lodBits | kVisibleClusterFlagSwRaster | kVisibleClusterFlagPaged), 0u);
+    EXPECT_EQ(viewBits, 0xFF000000u);
+}
+
+TEST(LayoutsVisibleClusterTest, ViewIndexReadsOnlyTheViewBits)
+{
+    const UInt32 lodBits = 0xFu << kVisibleClusterLodShift;
+    const UInt32 flags = (5u << kVisibleClusterViewShift) | lodBits | kVisibleClusterFlagSwRaster | 0xFFFFu;
+
+    EXPECT_EQ(getVisibleClusterViewIndex(flags), 5u);
+    EXPECT_EQ(getVisibleClusterViewIndex(kVisibleClusterViewMask << kVisibleClusterViewShift), 255u);
+    EXPECT_EQ(getVisibleClusterViewIndex(lodBits | 0xFFFFu), 0u);
+    static_assert(getVisibleClusterViewIndex(3u << kVisibleClusterViewShift) == 3u);
 }
 
 TEST(LayoutsPageResidencyTest, DefaultEntryIsNotResident)
