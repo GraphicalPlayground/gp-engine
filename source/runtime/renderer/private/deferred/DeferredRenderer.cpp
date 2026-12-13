@@ -31,7 +31,6 @@
 #include "pipeline/RasterizerStateDesc.hpp"
 #include "pipeline/SamplerStateDesc.hpp"
 #include "resources/RDGResourcePool.hpp"
-#include "scene/RayTracingSceneManager.hpp"
 #include "scene/RenderScene.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
 #include <cmath>   // IWYU pragma: keep
@@ -186,6 +185,8 @@ DeferredRenderer::DeferredRenderer() noexcept
     : m_gpuScene(gp::makeUnique<GpuScene>())
 {
     static_cast<void>(m_overflowReporter.registerHandlers(m_gpuMessaging.getDispatcher()));
+    static_cast<void>(m_sceneExtensions.registerExtension(m_pageStreamingExtension));
+    static_cast<void>(m_sceneExtensions.registerExtension(m_rayTracingSceneExtension));
 }
 
 DeferredRenderer::~DeferredRenderer() noexcept = default;
@@ -786,11 +787,7 @@ void DeferredRenderer::releasePipelines() noexcept
     m_clampLinearSampler.reset();
     m_clampPointSampler.reset();
     m_gpuScene->release();
-    if (m_rayTracingScene)
-    {
-        m_rayTracingScene->release();
-        m_rayTracingScene.reset();
-    }
+    m_sceneExtensions.release();
     if (m_lightTree)
     {
         m_lightTree->releaseGpuBuffers();
@@ -892,6 +889,9 @@ void DeferredRenderer::addFrameSetup(
                            gp::rhi::getRHIGlobals().supportsBufferAtomicInt64 &&
                            settings.shaders.swRasterClearCS.isValid() && settings.shaders.swRasterCS.isValid() &&
                            settings.shaders.visBufferMergePS.isValid();
+    viewData.usePathTracing = canShade && settings.enablePathTracing && gp::rhi::getRHIGlobals().rayTracing.supported &&
+                              gp::rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing &&
+                              settings.shaders.pathTraceLiveCS.isValid() && renderer.m_pathTraceLivePipeline.isValid();
     const bool ptReferenceMode = settings.pathTracingReferenceMode || isPathTracingReferenceModeEnabled();
     // Disable Halton jitter + TAA blending while inspecting buffers or when Path Tracing accumulates
     // (Reference/Denoiser).
