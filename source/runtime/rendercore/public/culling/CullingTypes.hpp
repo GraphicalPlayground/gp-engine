@@ -22,21 +22,24 @@ public:
     UInt32 reserved{ 0u };        ///< Low 16 bits: mesh section count (draw slots `instanceIndex + section`).
 };
 
-/// @brief One queued BVH node of the cluster DAG traversal (8 bytes, std430).
-/// @details Everything per instance (transform slot, material, sections) is read once from the instance record, so
-///          the queues carry only the two indices that differ per node. Mirrors `ClusterDagQueueItem` in
-///          `/Engine/RenderCore/culling/CullingTypes.hlsli`.
+/// @brief One queued BVH node of the cluster DAG traversal, for one view (12 bytes, std430).
+/// @details Everything per instance (transform slot, material, sections) is read once from the instance record and
+///          everything per view (matrices, LOD scale, Hi-Z) from the `PackedView` list, so the queues carry only the
+///          three indices that differ per node. One traversal walks the same instance once per view it is seeded for.
+///          Mirrors `ClusterDagQueueItem` in `/Engine/RenderCore/culling/CullingTypes.hlsli`.
 struct ClusterDagQueueItem
 {
 public:
     UInt32 dagInstanceIndex{ 0u };   ///< Index into the `ClusterDagInstanceRecord` list.
     UInt32 nodeIndex{ 0u };          ///< Global `ClusterHierarchyNode` index.
+    UInt32 viewIndex{ 0u };          ///< Index into the `PackedView` list the node is tested against.
 };
 
 static_assert(sizeof(ClusterDagInstanceRecord) == 16u, "ClusterDagInstanceRecord must match CullingTypes.hlsli.");
 static_assert(offsetof(ClusterDagInstanceRecord, reserved) == 12u);
-static_assert(sizeof(ClusterDagQueueItem) == 8u, "ClusterDagQueueItem must match CullingTypes.hlsli.");
+static_assert(sizeof(ClusterDagQueueItem) == 12u, "ClusterDagQueueItem must match CullingTypes.hlsli.");
 static_assert(offsetof(ClusterDagQueueItem, nodeIndex) == 4u);
+static_assert(offsetof(ClusterDagQueueItem, viewIndex) == 8u);
 static_assert(std::is_trivially_copyable_v<ClusterDagInstanceRecord>);
 static_assert(std::is_trivially_copyable_v<ClusterDagQueueItem>);
 
