@@ -12,6 +12,7 @@
 #include "memory/Memory.hpp"
 #include "resources/RDGResourceResolver.hpp"
 #include "shaders/RDGShaderParameterMacros.hpp"
+#include "transfer/RDGCopyPasses.hpp"
 
 namespace gp::renderer::deferred
 {
@@ -53,6 +54,7 @@ struct SceneUploadPassData
     RDGBufferHandle clusterStats{};
     RDGBufferHandle swIndirectArgs{};
     SceneUploadCounts counts{};
+    bool completesGrowCopy{ false };   ///< The frame's graph copies the pre-growth GPU Scene buffers.
 };
 
 /// @brief Maps the first `byteCount` bytes of a graph buffer write-only for the current pass.
@@ -165,6 +167,10 @@ void executeSceneUpload(const RDGPassExecutionContext& ctx, const SceneUploadPas
             ctx.cmdList.unlockBuffer(buffer);
         }
     }
+    if (passData.completesGrowCopy)
+    {
+        passData.scene->completeGrowCopy();
+    }
 }
 
 }   // namespace
@@ -186,6 +192,27 @@ RDGBufferHandle importGpuScene(gp::rdg::RDGBuilder& builder, GpuScene& gpuScene,
             isNew ? ResourceAccess::Discard : restAccess,
             restAccess
         );
+    }
+    // Grow by copy: the live slots move from the pre-growth buffers on the GPU, ahead of this frame's scatter (the
+    // copies are declared first, so the scatter's writes order after them).
+    constexpr const char* kGrowSourceNames[static_cast<gp::UInt32>(GpuSceneBuffer::Count)] = {
+        "GpuSceneGrowSource.Bounds",
+        "GpuSceneGrowSource.WorldFromLocal",
+        "GpuSceneGrowSource.PrevWorldFromLocal",
+        "GpuSceneGrowSource.InstanceData",
+    };
+    const gp::UInt32 growCopySlotCount = gpuScene.getPendingGrowCopySlotCount();
+    for (gp::UInt32 i = 0u; growCopySlotCount > 0u && i < static_cast<gp::UInt32>(GpuSceneBuffer::Count); ++i)
+    {
+        const GpuSceneBuffer buffer = static_cast<GpuSceneBuffer>(i);
+        const ResourceAccess restAccess =
+            (buffer == GpuSceneBuffer::Bounds) ? ResourceAccess::SRVCompute : ResourceAccess::SRVGraphicsNonPixel;
+        const RDGBufferHandle source = builder.importExternalBuffer(
+            kGrowSourceNames[i], gpuScene.getGrowCopySource(buffer), restAccess, restAccess
+        );
+        const gp::UInt64 byteCount =
+            static_cast<gp::UInt64>(growCopySlotCount) * static_cast<gp::UInt64>(GpuScene::getStride(buffer));
+        static_cast<void>(gp::rdg::addCopyBufferPass(builder, source, 0u, outCulling.gpuScene[i], 0u, byteCount));
     }
     outCulling.materialTable = builder.importExternalBuffer(
         "GpuMaterialTable",
@@ -228,6 +255,7 @@ void addSceneUploadPass(
     uploadData.clusterStats = culling.clusterStats;
     uploadData.swIndirectArgs = culling.swIndirectArgs;
     uploadData.counts = counts;
+    uploadData.completesGrowCopy = gpuScene.getPendingGrowCopySlotCount() > 0u;
 
     static_cast<void>(builder.addPass<SceneUploadPassData>(
         "SceneUpload",

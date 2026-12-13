@@ -10,8 +10,9 @@
 ///        | :------------------------------------- | :--------------------------------------------- |
 ///        | Hi-Z history rotation + import         | `culling/HzbPasses`                            |
 ///        | GPU Scene sync, `SceneUpload`, scatter | `culling/SceneUploadPasses`                    |
+///        | Scene extension update + pre-render    | `scene/extensions/SceneExtensionRegistry`      |
 ///        | `InstanceCull` (Pass 1)                | `culling/InstanceCullingPasses`                |
-///        | Geometry pool + page streaming imports | `culling/SceneUploadPasses`, `streaming/PageStreamingPasses` |
+///        | Geometry pool + page streaming binds   | `culling/SceneUploadPasses`, `streaming/PageStreamingPasses` |
 ///        | `ClusterCull` or cluster DAG (Pass 1)  | `virtualgeometry/ClusterCullingPasses`,
 ///        `virtualgeometry/ClusterDagPasses` |
 ///
@@ -24,13 +25,14 @@
 #include "culling/InstanceCullingPasses.hpp"
 #include "culling/SceneUploadPasses.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
+#include "deferred/RenderFrameInputs.hpp"
 #include "execution/RDGHost.hpp"
 #include "resources/GpuResourceManager.hpp"
 #include "resources/RDGResourcePool.hpp"
 #include "scene/RenderScene.hpp"   // IWYU pragma: keep
 #include "virtualgeometry/ClusterCullingPasses.hpp"
 #include "virtualgeometry/ClusterDagPasses.hpp"
-#include "virtualgeometry/streaming/PageStreamingManager.hpp"
+#include "virtualgeometry/streaming/PageStreamingFrameData.hpp"
 #include "virtualgeometry/streaming/PageStreamingPasses.hpp"
 
 namespace gp::renderer
@@ -92,6 +94,13 @@ void DeferredRenderer::addCullingPasses(
             wantsClusterDag ? false : settings.enableClusterLod,
             wantsClusterDag ? 0 : settings.forcedClusterLod
         );
+
+        // Scene extensions see the synchronized GPU Scene, and publish their bindings before any culling pass reads
+        // them.
+        renderer.m_rayTracingSceneExtension.setEnabled(viewData.usePathTracing);
+        renderer.m_sceneExtensions.onSceneUpdate(*shadedView->scene, *shadedView->resources, gpuScene);
+        const RenderFrameInputs& frameInputs = builder.getBlackboard().get<RenderFrameInputs>();
+        renderer.m_sceneExtensions.preRender(builder, gp::ConstVectorView<RenderView>(&frameInputs.view, 1u));
     }
     const gp::UInt32 instanceCount = hasSceneView ? gpuScene.getInstanceCount() : 0u;
     SceneUploadCounts uploadCounts{};
@@ -145,9 +154,7 @@ void DeferredRenderer::addCullingPasses(
     if (hasSceneView)
     {
         importGeometryPool(builder, shadedView->resources->getGeometryPool(), culling);
-        importPageStreaming(
-            builder, shadedView->resources->getPagePool(), shadedView->resources->getPageStreamingManager(), culling
-        );
+        bindPageStreaming(builder, builder.getBlackboard().tryGet<PageStreamingFrameData>(), culling);
         culling.allInstancesHaveMeshlets = gpuScene.hasAllMeshlets();
         culling.useClusterDag = wantsClusterDag && culling.clusterNodes.isValid() && culling.clusterGroups.isValid() &&
                                 culling.clusterSourceGroups.isValid() && culling.clusterPageFixups.isValid() &&
@@ -162,7 +169,8 @@ void DeferredRenderer::addCullingPasses(
         createClusterDagQueueBuffers(builder, ClusterDagTraversalView::Main, culling.maxVisibleClusters, culling);
         if (culling.usePageStreaming)
         {
-            shadedView->resources->getPageStreamingManager()->markFeedbackSlotActive();
+            // The traversal writes page requests: `PageStreamingExtension::postRender` queues the slot for readback.
+            builder.getBlackboard().get<PageStreamingFrameData>().isFeedbackWritten = true;
         }
         const ClusterDagCullDesc desc = makeMainClusterDagCullDesc(
             viewData, culling, renderer.getClusterDagTraversalShaders(settings), pass1View, hzbHistory, hasUsableHzb

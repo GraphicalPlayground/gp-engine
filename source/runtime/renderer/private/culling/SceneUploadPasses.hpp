@@ -23,7 +23,9 @@ public:
 
 /// @brief Imports the persistent GPU Scene buffers into the graph and stores them in `outCulling`.
 /// @details A buffer the GPU Scene just (re)created imports as `Discard`; otherwise it imports in its rest state, the
-///          state of its last reader (culling for `Bounds`, the scene vertex stages for the others).
+///          state of its last reader (culling for `Bounds`, the scene vertex stages for the others). After a capacity
+///          growth, adds one copy pass per buffer moving the live slots from the pre-growth buffers
+///          (`GpuScene::getPendingGrowCopySlotCount()`), so only changed slots go through `SceneUpload`.
 /// @param[in,out] builder Graph the buffers are imported into.
 /// @param[in,out] gpuScene Scene whose "is new" flags are consumed.
 /// @param[out] outCulling Receives `gpuScene[]`, `materialTable` and `dagInstances`.
