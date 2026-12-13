@@ -18,10 +18,11 @@ struct ClusterDagInstanceRecord
     uint reserved;                  // Low 16 bits: mesh section count (draw slots `instanceIndex + section`).
 };
 
-/// One queued BVH node (8 bytes). Everything per instance is read once from the instance record, so the queues
-/// carry only the two indices that differ per node.
+/// One queued BVH node for one view (12 bytes). Everything per instance is read once from the instance record and
+/// everything per view from the `PackedView` list, so the queues carry only the three indices that differ per node.
 struct ClusterDagQueueItem
 {
     uint dagInstanceIndex;   // Index into the `ClusterDagInstanceRecord` list.
     uint nodeIndex;          // Global `ClusterHierarchyNode` index.
+    uint viewIndex;          // Index into the `PackedView` list the node is tested against.
 };
