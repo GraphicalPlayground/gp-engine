@@ -109,10 +109,16 @@ void DeferredRenderer::addCullingPasses(
     uploadCounts.dagInstanceCount =
         (hasGpuScene && gpuScene.hasDirtyDagInstances()) ? gpuScene.getDagInstanceCount() : 0u;
 
+    // DAG shadows make the cascades extra views of the main traversal, so the shared cluster lists need their slices.
+    const bool wantsClusterDagShadows = wantsClusterDag && settings.useClusterDagShadows &&
+                                        renderer.m_clusterShadowPipeline.isValid() &&
+                                        settings.shaders.clusterGeometryVS.isValid();
+    const gp::UInt32 clusterViewSlices = wantsClusterDagShadows ? (1u + DeferredRenderer::kShadowCascadeCount) : 1u;
+
     CullingData& culling = builder.getBlackboard().create<CullingData>();
     createInstanceCullingBuffers(builder, instanceCount, culling);
     culling.hzbSpdCounter = createHzbSpdCounter(builder);
-    createClusterCullingBuffers(builder, instanceCount, culling);
+    createClusterCullingBuffers(builder, instanceCount, clusterViewSlices, culling);
     culling.gpuSceneCapacity = hasGpuScene ? gpuScene.getCapacity() : GpuScene::kInitialCapacity;
     culling.materialTableCapacity = hasGpuScene ? gpuScene.getMaterialCapacity() : GpuScene::kInitialMaterialCapacity;
     culling.gpuMessages = viewData.gpuMessages;
@@ -160,13 +166,16 @@ void DeferredRenderer::addCullingPasses(
                                 culling.clusterSourceGroups.isValid() && culling.clusterPageFixups.isValid() &&
                                 culling.dagInstances.isValid() && culling.dagInstanceCount > 0u &&
                                 culling.meshlets.isValid() && culling.meshletBounds.isValid();
+        culling.useClusterDagShadows = culling.useClusterDag && wantsClusterDagShadows &&
+                                       culling.meshletVertices.isValid() && culling.meshletTriangles.isValid();
     }
 
     // Wave 2b: cluster culling (Pass 1): the continuous cluster DAG traversal when every instance has a cooked DAG,
     // otherwise the flat per-instance `ClusterCull`.
     if (culling.useClusterDag)
     {
-        createClusterDagQueueBuffers(builder, ClusterDagTraversalView::Main, culling.maxVisibleClusters, culling);
+        // Every view walks its own frontier through the shared queues, so they scale with the view slices.
+        createClusterDagQueueBuffers(builder, culling.getVisibleClusterCapacity(), culling);
         if (culling.usePageStreaming)
         {
             // The traversal writes page requests: `PageStreamingExtension::postRender` queues the slot for readback.
