@@ -71,6 +71,29 @@ namespace
 
 }   // namespace
 
+rendercore::PackedView makeClusterDagTestView(
+    const gp::math::Vector3<gp::Float32>& eye, const gp::UInt32 cullFlags, const gp::Float32 pixelThreshold
+)
+{
+    rendercore::PackedView view{};
+    buildReverseZCamera(eye, gp::math::Vector3<gp::Float32>{ 0.0f }, view.viewProj, view.frustumPlanes);
+    gp::memory::copyMemory(view.hzbViewProj, view.viewProj, sizeof(view.hzbViewProj));
+    view.cameraPosition[0] = eye.x;
+    view.cameraPosition[1] = eye.y;
+    view.cameraPosition[2] = eye.z;
+    view.viewportSize[0] = 1080.0f;
+    view.viewportSize[1] = 1080.0f;
+    view.viewportSize[2] = 8.0f;
+    view.viewportSize[3] = 8.0f;
+    view.lodParams[0] = 540.0f * 1.7320508f;   // 0.5 * 1080 * P[1][1]
+    view.lodParams[1] = pixelThreshold;
+    view.cullFlags = cullFlags;
+    view.viewFlags = rendercore::kPackedViewFlagSwRaster;
+    view.hzbIndex = 0u;
+    view.hzbMaxMip = 0u;   // Single-mip HZB.
+    return view;
+}
+
 rhi::resource::BufferRef createDagBuffer(
     const char* const name,
     const gp::UInt32 byteSize,
@@ -267,6 +290,7 @@ ClusterDagGpuRunner::ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag, con
 
     const gp::UInt32 itemStride = static_cast<gp::UInt32>(sizeof(rendercore::ClusterDagQueueItem));
     const gp::UInt32 maxVisible = config.visibleCapacity;
+    const gp::UInt32 sharedVisible = config.visibleCapacity * gp::math::max(config.viewCapacity, 1u);
     createRwBuffer("DagQueueA", itemStride, config.queueCapacity, m_queueA);
     createRwBuffer("DagQueueB", itemStride, config.queueCapacity, m_queueB);
     createRwBuffer("DagOccNodes", itemStride, config.queueCapacity, m_occNodes);
@@ -276,9 +300,9 @@ ClusterDagGpuRunner::ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag, con
     {
         createRwBuffer("DagLevelArgs", 4u, kClusterDagQueueArgsUintCount, levelArgs);
     }
-    createRwBuffer("DagVisClusters", sizeof(rendercore::VisibleCluster), maxVisible, m_visClusters);
-    createRwBuffer("DagVisDrawArgs", sizeof(rhi::command::DrawIndirectParameters), maxVisible, m_visDrawArgs);
-    createRwBuffer("DagVisCounts", 4u, kClusterCullCountSlotCount, m_visCounts);
+    createRwBuffer("DagVisClusters", sizeof(rendercore::VisibleCluster), sharedVisible, m_visClusters);
+    createRwBuffer("DagVisDrawArgs", sizeof(rhi::command::DrawIndirectParameters), sharedVisible, m_visDrawArgs);
+    createRwBuffer("DagVisCounts", 4u, kClusterDagCountSlotCount, m_visCounts);
     createRwBuffer("DagStats", 4u, kClusterDagStatsCounterCount, m_stats);
     createRwBuffer("DagSwClusterIndices", 4u, maxVisible, m_swIdx);
     createRwBuffer("DagSwIndirectArgs", 4u, kSwClusterIndirectArgsUintCount, m_swArgs);
@@ -343,27 +367,39 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
     const rhi::sync::ResourceAccess kSrv = rhi::sync::ResourceAccess::SRVCompute;
     const rhi::sync::ResourceAccess kIndirectSrv = rhi::sync::ResourceAccess::IndirectArgs | kSrv;
 
-    ClusterDagTraverseParams params{};
-    buildReverseZCamera(desc.eye, gp::math::Vector3<gp::Float32>{ 0.0f }, params.viewProj, params.frustumPlanes);
-    gp::memory::copyMemory(params.hzbViewProj, params.viewProj, sizeof(params.hzbViewProj));
-    params.cameraPosition[0] = desc.eye.x;
-    params.cameraPosition[1] = desc.eye.y;
-    params.cameraPosition[2] = desc.eye.z;
-    params.viewportSize[0] = 1080.0f;
-    params.viewportSize[1] = 1080.0f;
-    params.viewportSize[2] = 8.0f;
-    params.viewportSize[3] = 8.0f;
-    params.lodParams[0] = 540.0f * 1.7320508f;   // 0.5 * 1080 * P[1][1]
-    params.lodParams[1] = desc.pixelThreshold;
-    params.queueLimits[0] = m_config.queueCapacity;
-    params.queueLimits[1] = m_config.instanceCount;
-    params.cullFlags[0] = desc.cullFlags;
-    params.cullFlags[1] = 0u;   // Single-mip HZB.
-    params.cullFlags[2] = m_config.visibleCapacity;
-    params.cullFlags[3] = desc.isPass2FromOccluded ? 1u : 0u;
+    const rendercore::PackedView cameraView = makeClusterDagTestView(desc.eye, desc.cullFlags, desc.pixelThreshold);
+    const rendercore::PackedView* const views = (desc.views != nullptr) ? desc.views : &cameraView;
+    const gp::UInt32 viewCount =
+        (desc.views != nullptr) ? gp::math::min(desc.viewCount, gp::math::max(m_config.viewCapacity, 1u)) : 1u;
+    const gp::UInt32 sharedVisible = m_config.visibleCapacity * gp::math::max(m_config.viewCapacity, 1u);
+    const rhi::resource::BufferRef viewBuf = createDagBuffer(
+        "DagPackedViews",
+        viewCount * static_cast<gp::UInt32>(sizeof(rendercore::PackedView)),
+        sizeof(rendercore::PackedView),
+        views,
+        rhi::resource::BufferUsageFlags::StructuredBuffer | rhi::resource::BufferUsageFlags::ShaderResource,
+        kSrv
+    );
+    const rhi::view::ShaderResourceViewRef viewSrv =
+        makeStructuredSrv(viewBuf.get(), sizeof(rendercore::PackedView), viewCount);
+
+    ClusterDagTraverseParams params = makeClusterDagTraverseParams(
+        m_config.queueCapacity,
+        m_config.instanceCount,
+        viewCount,
+        sharedVisible,
+        m_config.visibleCapacity,
+        desc.isPass2FromOccluded ? CullPass::Pass2 : CullPass::Pass1
+    );
+
+    gp::UInt32 unionCullFlags = 0u;
+    for (gp::UInt32 v = 0u; v < viewCount; ++v)
+    {
+        unionCullFlags |= views[v].cullFlags;
+    }
 
     // Page streaming views: the residency table and fixups are read-only, the feedback ring is a raw UAV.
-    const bool isStreaming = (desc.cullFlags & static_cast<gp::UInt32>(ClusterCullFlags::PageStreaming)) != 0u &&
+    const bool isStreaming = (unionCullFlags & static_cast<gp::UInt32>(ClusterCullFlags::PageStreaming)) != 0u &&
                              desc.streaming.pageFixups != nullptr && desc.streaming.residencyTable != nullptr &&
                              desc.streaming.feedbackRing != nullptr;
     rhi::view::ShaderResourceViewRef fixupSrv{};
@@ -480,6 +516,7 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
         }
         tp.setShaderResourceViewParameter(26u, m_instSrv.get());
         tp.setUAVParameter(27u, m_messages.uav.get());
+        tp.setShaderResourceViewParameter(28u, viewSrv.get());
         cmdList.setBatchedShaderParameters(m_traverseCS.get(), tp);
         cmdList.dispatchIndirectComputeShader(inArgs->buffer.get(), 0u);
     }
@@ -495,9 +532,13 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
     outResult.messages.resize(kGpuMessageBufferWords);
     readBack(m_messages.buffer.get(), outResult.messages.data(), kGpuMessageBufferWords * 4u);
 
-    gp::UInt32 counts[kClusterCullCountSlotCount]{};
+    gp::UInt32 counts[kClusterDagCountSlotCount]{};
     readBack(m_visCounts.buffer.get(), counts, sizeof(counts));
-    outResult.hwCount = counts[kClusterCullCountSlotVisible];
+    for (gp::UInt32 v = 0u; v < kClusterDagMaxViews; ++v)
+    {
+        outResult.hwCounts[v] = counts[getClusterDagViewCountSlot(v)];
+    }
+    outResult.hwCount = outResult.hwCounts[0];
     readBack(m_stats.buffer.get(), &outResult.stats, sizeof(outResult.stats));
 
     gp::UInt32 occArgsRead[kClusterDagQueueArgsUintCount]{};
@@ -513,8 +554,8 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
     EXPECT_EQ(swArgsRead[1u], swGroups.y);
     EXPECT_EQ(swArgsRead[2u], 1u);
 
-    // `clustersSelected` counts every emit attempt; only the first `visibleCapacity` were stored.
-    outResult.visible.resize(gp::math::min(outResult.stats.clustersSelected, m_config.visibleCapacity));
+    // `clustersSelected` counts every emit attempt; only the first `sharedVisible` were stored.
+    outResult.visible.resize(gp::math::min(outResult.stats.clustersSelected, sharedVisible));
     if (!outResult.visible.isEmpty())
     {
         readBack(
