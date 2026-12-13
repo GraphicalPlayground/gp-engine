@@ -6,6 +6,8 @@
 #include "../support/ClusterDagGpuRunner.hpp"
 #include "../support/CubeSphereClusterDag.hpp"
 #include "../support/RendererTestRHI.hpp"
+#include "debug/GpuMessageDispatcher.hpp"
+#include "debug/GpuOverflowReporter.hpp"
 #include "maths/vector/Vector3.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"
 #include <gtest/gtest.h>
@@ -55,6 +57,17 @@ void runInstances(
     runner.run(desc, outResult);
 }
 
+/// @brief Routes the GPU messages of one run through the overflow reporter, as the renderer does a few frames later.
+/// @param[in] messages Read-back message buffer of the run.
+/// @param[out] outReporter Reporter receiving the overflow messages.
+/// @return What the dispatch did.
+GpuMessageDispatchStats reportOverflows(const gp::Vector<gp::UInt32>& messages, GpuOverflowReporter& outReporter)
+{
+    GpuMessageDispatcher dispatcher{};
+    EXPECT_TRUE(outReporter.registerHandlers(dispatcher));
+    return dispatcher.dispatch(gp::ConstVectorView<gp::UInt32>(messages.data(), messages.size()));
+}
+
 }   // namespace
 
 /// @brief A 16-item queue overflows on 8 instances of a 4-level BVH; every instance still covers its whole surface,
@@ -80,6 +93,8 @@ TEST(ClusterDagTraversalTest, QueueOverflowFallsBackToRootClusterWithoutHoles)
     runInstances(dag, config, hzb.get(), kMixedLodEye, kMixedLodThreshold, reference);
     EXPECT_EQ(reference.stats.nodeQueueWriteTotal, reference.stats.nodeQueueStored);
     EXPECT_EQ(reference.stats.visibleClustersDropped, 0u);
+    GpuOverflowReporter referenceReporter{};
+    EXPECT_EQ(reportOverflows(reference.messages, referenceReporter).delivered, 0u);
     for (gp::UInt32 i = 0u; i < kInstanceCount; ++i)
     {
         const gp::Vector<rendercore::VisibleCluster> clusters = filterVisibleClusters(reference.visible, i);
@@ -101,6 +116,12 @@ TEST(ClusterDagTraversalTest, QueueOverflowFallsBackToRootClusterWithoutHoles)
         EXPECT_TRUE(hasRoot || countBoundaryCracks(dag, clusters) == 0u) << "instance " << i << " has a hole";
     }
     EXPECT_GT(fallbackInstances, 0u);
+
+    // Every overflowing group raised it, but the once-per-frame latch sends one message.
+    GpuOverflowReporter reporter{};
+    EXPECT_EQ(reportOverflows(bounded.messages, reporter).delivered, 1u);
+    EXPECT_EQ(reporter.getReportCount(GpuMessageId::ClusterDagNodeQueueOverflow), 1u);
+    EXPECT_EQ(reporter.getLoggedCount(), 1u);
 
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
         << rhi::validation::getLastValidationFailureMessage().data();
@@ -160,6 +181,10 @@ TEST(ClusterDagTraversalTest, FullVisibleListCountsDroppedClusters)
     EXPECT_EQ(result.stats.clustersSelected, kInstanceCount);
     EXPECT_EQ(result.stats.visibleClustersDropped, kInstanceCount - config.visibleCapacity);
     EXPECT_EQ(result.visible.size(), config.visibleCapacity);
+    GpuOverflowReporter reporter{};
+    EXPECT_EQ(reportOverflows(result.messages, reporter).delivered, 1u);
+    EXPECT_EQ(reporter.getReportCount(GpuMessageId::ClusterDagVisibleClusterOverflow), 1u);
+    EXPECT_EQ(reporter.getLoggedCount(), 1u);
 
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
         << rhi::validation::getLastValidationFailureMessage().data();
