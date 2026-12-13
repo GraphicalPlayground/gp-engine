@@ -257,8 +257,7 @@ TEST_F(GpuResourceManagerTest, TexturesValidateStreamMipsAndReleaseDeferred)
         bad.mips = gp::ConstVectorView<gp::ConstVectorView<UInt8>>(mips, 2u);
         EXPECT_FALSE(manager.createTexture(bad).isValid());
         bad = desc;
-        bad.layout.dimension = rendercore::TextureDimension::TextureCube;
-        bad.layout.depthOrArraySize = 6u;
+        bad.layout.depthOrArraySize = 2u;   // A plain 2D texture has exactly one layer.
         EXPECT_FALSE(manager.createTexture(bad).isValid());
         const gp::ConstVectorView<UInt8> wrongMips[3]{ gp::ConstVectorView<UInt8>(mip2, sizeof(mip2)), {}, {} };
         bad = desc;
@@ -339,6 +338,75 @@ TEST_F(GpuResourceManagerTest, BindlessViewCoversOnlyResidentMipsAndFollowsStrea
         EXPECT_EQ(manager.getPendingReleaseCount(), 1u);
         advanceFrames(manager, rdg::kMaxFramesInFlight);
         EXPECT_EQ(manager.getPendingReleaseCount(), 0u);
+    }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
+TEST_F(GpuResourceManagerTest, EveryDimensionGetsItsRhiShapeAndAResidentViewOfThatShape)
+{
+    struct Expectation
+    {
+        rendercore::TextureDimension cooked{};
+        UInt32 depthOrArraySize{ 1u };
+        rhi::resource::TextureDimension texture{};
+        rhi::view::TextureViewDimension view{};
+    };
+
+    const Expectation expectations[4]{
+        {      rendercore::TextureDimension::Texture2D,
+         1u,      rhi::resource::TextureDimension::Texture2D,
+         rhi::view::TextureViewDimension::Texture2D     },
+        { rendercore::TextureDimension::Texture2DArray,
+         3u, rhi::resource::TextureDimension::Texture2DArray,
+         rhi::view::TextureViewDimension::Texture2DArray },
+        {    rendercore::TextureDimension::TextureCube,
+         6u,    rhi::resource::TextureDimension::TextureCube,
+         rhi::view::TextureViewDimension::TextureCube   },
+        {      rendercore::TextureDimension::Texture3D,
+         4u,      rhi::resource::TextureDimension::Texture3D,
+         rhi::view::TextureViewDimension::Texture3D     },
+    };
+
+    {
+        GpuResourceManager manager(makeTestPoolDesc());
+        for (const Expectation& expected: expectations)
+        {
+            TextureUploadDesc desc{};
+            desc.debugName = "Shaped";
+            desc.layout.dimension = expected.cooked;
+            desc.layout.width = 4u;
+            desc.layout.height = 4u;
+            desc.layout.depthOrArraySize = expected.depthOrArraySize;
+            desc.layout.format = math::PixelFormat::R8G8B8A8_UNorm;
+            desc.layout.mipCount = 2u;
+
+            // Mip 1 at creation, mip 0 streamed: both cover every layer (or slice) of the texture.
+            gp::Vector<UInt8> mip0{};
+            gp::Vector<UInt8> mip1{};
+            mip0.resize(static_cast<gp::USize>(rendercore::computeMipByteSize(desc.layout, 0u)), 0x7Fu);
+            mip1.resize(static_cast<gp::USize>(rendercore::computeMipByteSize(desc.layout, 1u)), 0x3Fu);
+            const gp::ConstVectorView<UInt8> mips[2]{ {}, gp::ConstVectorView<UInt8>(mip1.data(), mip1.size()) };
+            desc.mips = gp::ConstVectorView<gp::ConstVectorView<UInt8>>(mips, 2u);
+
+            const TextureHandle handle = manager.createTexture(desc);
+            ASSERT_TRUE(handle.isValid());
+            EXPECT_EQ(manager.getTextureMinResidentMip(handle), 1u);
+            EXPECT_TRUE(manager.uploadTextureMip(handle, 0u, gp::ConstVectorView<UInt8>(mip0.data(), mip0.size())));
+            EXPECT_EQ(manager.getTextureMinResidentMip(handle), 0u);
+
+            const GpuTexture* const record = manager.getTextureRecord(handle);
+            ASSERT_NE(record, nullptr);
+            ASSERT_TRUE(record->texture.isValid());
+            EXPECT_EQ(record->texture->getDesc().dimension, expected.texture);
+            ASSERT_TRUE(record->residentView.isValid());
+            EXPECT_EQ(record->residentView->getDesc().texture.srv.dimension, expected.view);
+            EXPECT_TRUE(manager.getBindlessTable().isRegistered(handle));
+
+            // A layer short of the whole mip is refused.
+            EXPECT_FALSE(
+                manager.uploadTextureMip(handle, 0u, gp::ConstVectorView<UInt8>(mip0.data(), mip0.size() - 4u))
+            );
+        }
     }
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
 }

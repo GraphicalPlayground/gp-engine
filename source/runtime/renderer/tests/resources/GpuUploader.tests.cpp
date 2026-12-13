@@ -175,6 +175,59 @@ TEST(GpuUploaderTest, MultiFrameTextureStreamsMipTailFirstAndUpdatesMinResidentM
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
 }
 
+TEST(GpuUploaderTest, PopulateTextureStreamsEveryFaceOfACube)
+{
+    ValidationRHIScope rhi{};
+    ASSERT_TRUE(rhi.initialize(rhi::kNullRHIModuleName));
+    {
+        GpuResourceManager resources(makeSmallPoolDesc());
+
+        // 4x4 RGBA8 cube with 3 mips: 6 faces of 64 B, 16 B and 4 B.
+        TextureUploadDesc desc{};
+        desc.debugName = "StreamedCube";
+        desc.layout.dimension = rendercore::TextureDimension::TextureCube;
+        desc.layout.width = 4u;
+        desc.layout.height = 4u;
+        desc.layout.depthOrArraySize = 6u;
+        desc.layout.mipCount = 3u;
+        desc.layout.format = math::PixelFormat::R8G8B8A8_UNorm;
+        desc.layout.usage = rendercore::TextureUsage::HDR;
+
+        gp::Vector<UInt8> mip0{};
+        gp::Vector<UInt8> mip1{};
+        gp::Vector<UInt8> mip2{};
+        mip0.resize(6u * 64u, 0x10u);
+        mip1.resize(6u * 16u, 0x20u);
+        mip2.resize(6u * 4u, 0x30u);
+        const gp::ConstVectorView<UInt8> mips[3]{ gp::ConstVectorView<UInt8>(mip0.data(), mip0.size()),
+                                                  gp::ConstVectorView<UInt8>(mip1.data(), mip1.size()),
+                                                  gp::ConstVectorView<UInt8>(mip2.data(), mip2.size()) };
+        desc.mips = gp::ConstVectorView<gp::ConstVectorView<UInt8>>(mips, 3u);
+
+        GpuUploaderDesc uploaderDesc{};
+        uploaderDesc.resources = &resources;
+        uploaderDesc.budgetBytesOverride = 1024u;
+        uploaderDesc.stagingCapacityPerFrameBytes = 1024u;
+        GpuUploader uploader(uploaderDesc);
+
+        const TextureHandle handle = resources.createPlaceholderTexture();
+        const UploadTicket ticket = resources.populateTexture(handle, desc, uploader);
+        ASSERT_NE(ticket, kInvalidUploadTicket);
+        const GpuTexture* const record = resources.getTextureRecord(handle);
+        ASSERT_NE(record, nullptr);
+        EXPECT_EQ(record->texture->getDesc().dimension, rhi::resource::TextureDimension::TextureCube);
+
+        EXPECT_EQ(uploader.flushFrame(), 6u * (64u + 16u + 4u));   // Every face of every mip in one frame.
+        for (UInt32 frame = 0u; frame < rdg::kMaxFramesInFlight; ++frame)
+        {
+            static_cast<void>(uploader.advanceFrame());
+        }
+        EXPECT_TRUE(uploader.isReady(ticket));
+        EXPECT_EQ(resources.getTextureMinResidentMip(handle), 0u);
+    }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
 TEST(GpuUploaderTest, TicketsRetireInStrictUploadFrameOrder)
 {
     ValidationRHIScope rhi{};
