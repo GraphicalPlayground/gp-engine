@@ -257,7 +257,7 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
     );
     const rhi::shader::ComputeShaderRef swClearCS = rhi->createComputeShader(
         compileTestShader(
-            "virtualgeometry/MicropolyRaster.hlsl",
+            "virtualgeometry/raster/MicropolyRaster.hlsl",
             "clearCS",
             rhi::shader::ShaderFrequency::Compute,
             shaderc::ShaderModel::SM_6_6
@@ -266,7 +266,7 @@ TEST(SwRasterTest, PixelExactDepthAndVisIdParityAgainstHwRasterOnMicroTriangleGr
     );
     const rhi::shader::ComputeShaderRef swMainCS = rhi->createComputeShader(
         compileTestShader(
-            "virtualgeometry/MicropolyRaster.hlsl",
+            "virtualgeometry/raster/MicropolyRaster.hlsl",
             "mainCS",
             rhi::shader::ShaderFrequency::Compute,
             shaderc::ShaderModel::SM_6_6
@@ -979,7 +979,7 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
     );
     const rhi::shader::ComputeShaderRef swClearCS = rhi->createComputeShader(
         compileTestShader(
-            "virtualgeometry/MicropolyRaster.hlsl",
+            "virtualgeometry/raster/MicropolyRaster.hlsl",
             "clearCS",
             rhi::shader::ShaderFrequency::Compute,
             shaderc::ShaderModel::SM_6_6
@@ -988,7 +988,7 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
     );
     const rhi::shader::ComputeShaderRef swMainCS = rhi->createComputeShader(
         compileTestShader(
-            "virtualgeometry/MicropolyRaster.hlsl",
+            "virtualgeometry/raster/MicropolyRaster.hlsl",
             "mainCS",
             rhi::shader::ShaderFrequency::Compute,
             shaderc::ShaderModel::SM_6_6
@@ -1492,7 +1492,7 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
     );
     const rhi::shader::ComputeShaderRef swClearCS = rhi->createComputeShader(
         compileTestShader(
-            "virtualgeometry/MicropolyRaster.hlsl",
+            "virtualgeometry/raster/MicropolyRaster.hlsl",
             "clearCS",
             rhi::shader::ShaderFrequency::Compute,
             shaderc::ShaderModel::SM_6_6
@@ -1501,7 +1501,7 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
     );
     const rhi::shader::ComputeShaderRef swMainCS = rhi->createComputeShader(
         compileTestShader(
-            "virtualgeometry/MicropolyRaster.hlsl",
+            "virtualgeometry/raster/MicropolyRaster.hlsl",
             "mainCS",
             rhi::shader::ShaderFrequency::Compute,
             shaderc::ShaderModel::SM_6_6
