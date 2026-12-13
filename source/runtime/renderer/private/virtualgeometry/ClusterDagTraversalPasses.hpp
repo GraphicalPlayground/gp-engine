@@ -8,16 +8,10 @@
 #include "deferred/DeferredRendererInternal.hpp"
 #include "virtualgeometry/ClusterDagDispatchSchedule.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
+#include "virtualgeometry/ClusterDagViews.hpp"
 
 namespace gp::renderer::deferred
 {
-
-/// @brief Which view a traversal's transient buffers belong to (selects their debug names).
-enum class ClusterDagTraversalView : gp::UInt8
-{
-    Main,    ///< Camera view, shared by pass 1 and pass 2.
-    Shadow   ///< One shadow cascade.
-};
 
 /// @brief Pipelines, shaders and sampler of `ClusterDagTraverse.hlsl`, shared by every traversal of a frame.
 struct ClusterDagTraversalShaders
@@ -30,16 +24,35 @@ public:
     gp::rhi::pipeline::SamplerState* pointClampSampler{ nullptr };   ///< Hi-Z sampler.
 };
 
-/// @brief Creates the transient node queues of one traversal and stores them in `outCulling`.
-/// @details Two ping-pong queues and the pass-1 occluded list hold `queueCapacity` 8-byte nodes each; the instance
-///          args and the `kClusterDagTraverseDispatchCount` level args are one 16-byte record each.
+/// @brief The views one traversal tests against: the uploaded `PackedView` list and the Hi-Z its views may sample.
+struct ClusterDagViewSet
+{
+public:
+    RDGBufferHandle buffer{};   ///< `StructuredBuffer<PackedView>` from `addClusterDagViewsUploadPass`.
+    gp::UInt32 count{ 0u };     ///< Views in `buffer`.
+    RDGTextureHandle hzb{};     ///< Hi-Z 0, sampled by views whose `hzbIndex` is 0.
+};
+
+/// @brief Creates the transient node queues of the frame's traversal and stores them in `outCulling`.
+/// @details Two ping-pong queues and the pass-1 occluded list hold `queueCapacity` 12-byte nodes each; the instance
+///          args and the `kClusterDagTraverseDispatchCount` level args are one 16-byte record each. Every view of the
+///          traversal shares them.
 /// @param[in,out] builder Graph the buffers are created in.
-/// @param[in] view Selects the debug names.
 /// @param[in] queueCapacity Nodes each queue holds; appends past it fall back to the root group.
 /// @param[out] outCulling Receives `dagQueueA/B`, `dagInstanceArgs`, `dagLevelArgs`, `pass1OccludedNodes/Args` and
 ///             `maxDagQueueItems`.
 void createClusterDagQueueBuffers(
-    gp::rdg::RDGBuilder& builder, ClusterDagTraversalView view, gp::UInt32 queueCapacity, CullingData& outCulling
+    gp::rdg::RDGBuilder& builder, gp::UInt32 queueCapacity, CullingData& outCulling
+) noexcept;
+
+/// @brief Creates a `PackedView` buffer and adds the copy pass that fills it with `views`.
+/// @note The views are copied into the pass data while the pass is added, so `views` may be a stack array.
+/// @param[in,out] builder Graph the buffer and the pass are added to.
+/// @param[in] views First of `viewCount` views.
+/// @param[in] viewCount Views to upload, clamped to `kClusterDagMaxViews`.
+/// @return The view buffer (one entry at least, so it always binds).
+[[nodiscard]] RDGBufferHandle addClusterDagViewsUploadPass(
+    gp::rdg::RDGBuilder& builder, const rendercore::PackedView* views, gp::UInt32 viewCount
 ) noexcept;
 
 /// @brief Adds `seedCS`: publishes the instance list args and resets the per-pass counters of `culling`.
@@ -49,7 +62,7 @@ void createClusterDagQueueBuffers(
 /// @param[in] passResources Shader and pipeline registries.
 /// @param[in] shadedView View being rendered (the pass is skipped when null).
 /// @param[in] culling Buffers of this traversal (read while the passes are added).
-/// @param[in] params Traversal constants (`queueLimits.y` is the instance count).
+/// @param[in] params Traversal constants (`queueLimits.y * queueLimits.w` roots are seeded).
 void addClusterDagSeedPass(
     gp::rdg::RDGBuilder& builder,
     const char* passName,
@@ -62,15 +75,16 @@ void addClusterDagSeedPass(
 
 /// @brief Adds one traversal: a level-args clear, then `kClusterDagTraverseDispatchCount` indirect `traverseNodeCS`
 ///        dispatches planned by `planClusterDagDispatch`.
-/// @details Pass 1 and shadows start from `ClusterDagNodeList::Instances` (after `addClusterDagSeedPass`); pass 2
-///          starts from `ClusterDagNodeList::OccludedNodes`. Slots a dispatch does not use are bound to a buffer that
-///          dispatch neither reads nor writes, so RDG never sees one buffer as SRV and UAV in the same pass.
+/// @details Pass 1 starts from `ClusterDagNodeList::Instances` (after `addClusterDagSeedPass`), once per instance and
+///          view; pass 2 starts from `ClusterDagNodeList::OccludedNodes`. Slots a dispatch does not use are bound to a
+///          buffer that dispatch neither reads nor writes, so RDG never sees one buffer as SRV and UAV in the same
+///          pass.
 /// @param[in,out] builder Graph the passes are added to.
 /// @param[in] shaders Traversal shaders.
 /// @param[in] passResources Shader and pipeline registries.
 /// @param[in] shadedView View being rendered (the passes are skipped when null).
 /// @param[in] culling Buffers of this traversal (read while the passes are added).
-/// @param[in] hzb Hi-Z texture tested by this traversal.
+/// @param[in] views Views and Hi-Z tested by this traversal.
 /// @param[in] params Traversal constants; `queueLimits.z` is overwritten per dispatch.
 /// @param[in] source `Instances` or `OccludedNodes`.
 void addClusterDagTraversalPasses(
@@ -79,7 +93,7 @@ void addClusterDagTraversalPasses(
     const PassResources& passResources,
     const ShadedView* shadedView,
     const CullingData& culling,
-    RDGTextureHandle hzb,
+    const ClusterDagViewSet& views,
     const ClusterDagTraverseParams& params,
     ClusterDagNodeList source
 ) noexcept;
