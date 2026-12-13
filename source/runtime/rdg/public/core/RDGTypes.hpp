@@ -23,6 +23,9 @@ inline constexpr RDGViewId kGlobalViewId = 0xFFFFFFFFu;
 /// @brief Sentinel pass order marking a culled or not-yet-compiled pass, or a subresource no pass has touched yet.
 inline constexpr gp::UInt32 kInvalidPassOrder = 0xFFFFFFFFu;
 
+/// @brief Sentinel event scope index of a pass recorded outside any `GP_RDG_EVENT_SCOPE`, or of a root scope's parent.
+inline constexpr gp::UInt32 kInvalidEventScope = 0xFFFFFFFFu;
+
 /// @brief Declarative edge binding one RDG pass to a resource subresource range and required GPU access state.
 struct RDGResourceAccessEdge
 {
@@ -137,6 +140,13 @@ struct RDGCompiledGraph
     /// @brief Timestamp queries `execute()` writes around each live pass: `2 * i` before and `2 * i + 1` after the
     ///        `i`-th pass in execution order (`2 * livePassCount` entries), or `nullptr` for no timing.
     rhi::sync::RenderQuery* const* passTimestampQueries{ nullptr };
+
+    /// @brief Event scopes of the graph, indexed by `RDGPassNode::eventScope` (`eventScopeCount` entries). Bound by
+    ///        `compile()`; the builder owns the storage until the next `beginGraph()`.
+    const RDGEventScope* eventScopes{ nullptr };
+
+    /// @brief Number of entries in `eventScopes`.
+    gp::UInt32 eventScopeCount{ 0u };
 };
 
 /// @brief Diagnostic summary and status returned by `RDGBuilder::compile()`.

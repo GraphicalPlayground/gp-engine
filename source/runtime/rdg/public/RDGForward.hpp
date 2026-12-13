@@ -62,6 +62,7 @@ struct RDGBufferNode;
 struct RDGAccelStructNode;
 struct RDGViewNode;
 struct RDGGraphSnapshot;
+struct RDGEventScope;
 
 class RDGBlackboard;
 class RDGBuilder;
@@ -71,6 +72,7 @@ class RDGResourcePool;
 class SubresourceStateTracker;
 class RDGHost;
 class RDGDebugDumper;
+class RDGEventScopeStack;
 class RDGModule;
 class RuntimeShaderRegistry;
 class RuntimePSOCache;
