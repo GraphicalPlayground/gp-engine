@@ -10,6 +10,9 @@
 #include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"
 #include "culling/HzbPyramid.hpp"
+#include "debug/GpuMessaging.hpp"
+#include "debug/GpuOverflowReporter.hpp"
+#include "debug/VisualizeTexture.hpp"
 #include "deferred/SceneTextures.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
@@ -210,6 +213,23 @@ struct DeferredRendererShaders
     /// @brief Live RDG texture inspector pixel shader, drawn with `tonemapVS` (optional).
     gp::rdg::ShaderAssetHandle debugInspectPS{};
 
+    /// @brief Shader print line rasterizer (`ShaderPrintDraw.hlsl:rasterLinesCS`, optional, with the two below).
+    gp::rdg::ShaderAssetHandle shaderPrintLinesCS{};
+
+    /// @brief Shader print character rasterizer (`ShaderPrintDraw.hlsl:rasterGlyphsCS`, optional).
+    gp::rdg::ShaderAssetHandle shaderPrintGlyphsCS{};
+
+    /// @brief Shader print overlay composite pixel shader (`ShaderPrintDraw.hlsl:compositePS`), drawn with
+    ///        `tonemapVS` (optional).
+    gp::rdg::ShaderAssetHandle shaderPrintCompositePS{};
+
+    /// @brief Checks whether the three shader print stages have a handle.
+    /// @return True when the overlay can be drawn.
+    [[nodiscard]] bool hasShaderPrint() const noexcept
+    {
+        return shaderPrintLinesCS.isValid() && shaderPrintGlyphsCS.isValid() && shaderPrintCompositePS.isValid();
+    }
+
     /// @brief Editor selection outline pixel shader (`SelectionOutline.hlsl`, `mainPS`), drawn with `tonemapVS`
     ///        (optional, with `selectionMaskResolvePS`).
     gp::rdg::ShaderAssetHandle selectionOutlinePS{};
@@ -374,6 +394,9 @@ struct DeferredRendererSettings
     ///        temporal accumulation and denoising.
     bool pathTracingDebugIndirect{ false };
 
+    /// @brief True to draw what shaders sent through shader print (`ShaderPrint.hlsli`) over the final image.
+    bool enableShaderPrint{ false };
+
     /// @brief Shaders to draw with (all invalid: the passes record clears instead of shading).
     DeferredRendererShaders shaders{};
 
@@ -463,7 +486,7 @@ class GP_RENDERER_API DeferredRenderer final : public gp::rdg::IRenderFeatureMod
 {
 public:
     /// @brief Layout version of `DeferredRendererSettings`; bump it whenever the struct changes.
-    static constexpr gp::UInt32 kSettingsVersion = 16u;
+    static constexpr gp::UInt32 kSettingsVersion = 17u;
 
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
@@ -944,6 +967,21 @@ private:
     /// @brief Readback ring of the cluster-DAG GPU stats (payload layout private to the culling stage).
     gp::rdg::RDGReadbackBufferRing m_dagStatsReadback{};
     ClusterDagLiveStats m_clusterDagStats{};
+
+    /// @brief `ShaderPrintDraw.hlsl:rasterLinesCS` pipeline (invalid without the shader).
+    gp::rdg::PipelineHandle m_shaderPrintLinesPipeline{};
+
+    /// @brief `ShaderPrintDraw.hlsl:rasterGlyphsCS` pipeline (invalid without the shader).
+    gp::rdg::PipelineHandle m_shaderPrintGlyphsPipeline{};
+
+    /// @brief GPU to CPU message ring; shaders send through `CullingData::gpuMessages`.
+    GpuMessaging m_gpuMessaging{};
+
+    /// @brief Logs each GPU overflow kind once (handlers registered on `m_gpuMessaging` by the constructor).
+    GpuOverflowReporter m_overflowReporter{};
+
+    /// @brief Copy of the inspected texture's requested version (armed by frame setup, read by the output stage).
+    VisualizeTextureCapture m_visualizeCapture{};
 };
 
 }   // namespace gp::renderer

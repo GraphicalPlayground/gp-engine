@@ -9,6 +9,8 @@
 #include "commands/CommandTypes.hpp"           // IWYU pragma: keep
 #include "console/AutoConsoleVariable.hpp"
 #include "core/ClearValueBinding.hpp"
+#include "debug/RDGEventScope.hpp"
+#include "debug/ShaderPrint.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
 #include "deferred/RenderFrameInputs.hpp"
 #include "device/DynamicRHI.hpp"
@@ -100,6 +102,7 @@ void resolveShadedView(const RenderFrameInputs& inputs, const GpuScene& gpuScene
     outView.visualization = view.visualization;
     outView.visualizationDepthRange = view.visualizationDepthRange;
     outView.debugInspectTexture = view.debugInspectTexture;
+    outView.debugInspectVersion = view.debugInspectVersion;
     outView.selectedInstance = view.selectedInstance;
 
     // Raster shading reads every light (with the sun's full RGB) from the light buffer; the view keeps only the sun
@@ -181,7 +184,9 @@ using namespace deferred;   // Stage TU: the deferred renderer's internal vocabu
 
 DeferredRenderer::DeferredRenderer() noexcept
     : m_gpuScene(gp::makeUnique<GpuScene>())
-{}
+{
+    static_cast<void>(m_overflowReporter.registerHandlers(m_gpuMessaging.getDispatcher()));
+}
 
 DeferredRenderer::~DeferredRenderer() noexcept = default;
 
@@ -553,6 +558,11 @@ bool DeferredRenderer::ensurePipelines() noexcept
     {
         m_pathTraceLivePipeline = cache.registerComputePipeline(m_settings.shaders.pathTraceLiveCS);
     }
+    if (m_settings.shaders.hasShaderPrint())
+    {
+        m_shaderPrintLinesPipeline = cache.registerComputePipeline(m_settings.shaders.shaderPrintLinesCS);
+        m_shaderPrintGlyphsPipeline = cache.registerComputePipeline(m_settings.shaders.shaderPrintGlyphsCS);
+    }
     m_taaPipeline = cache.registerComputePipeline(m_settings.shaders.taaCS);
     m_histogramPipeline = cache.registerComputePipeline(m_settings.shaders.histogramCS);
     m_autoExposurePipeline = cache.registerComputePipeline(m_settings.shaders.autoExposureCS);
@@ -602,6 +612,8 @@ bool DeferredRenderer::ensurePipelines() noexcept
                                              m_swRasterClearPipeline,
                                              m_swRasterPipeline,
                                              m_pathTraceLivePipeline,
+                                             m_shaderPrintLinesPipeline,
+                                             m_shaderPrintGlyphsPipeline,
                                              m_taaPipeline,
                                              m_histogramPipeline,
                                              m_autoExposurePipeline,
@@ -701,6 +713,8 @@ void DeferredRenderer::releasePipelines() noexcept
         static_cast<void>(cache.unregisterPipeline(m_swRasterPipeline));
         static_cast<void>(cache.unregisterPipeline(m_visBufferMergePipeline));
         static_cast<void>(cache.unregisterPipeline(m_pathTraceLivePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_shaderPrintLinesPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_shaderPrintGlyphsPipeline));
         static_cast<void>(cache.unregisterPipeline(m_taaPipeline));
         static_cast<void>(cache.unregisterPipeline(m_histogramPipeline));
         static_cast<void>(cache.unregisterPipeline(m_autoExposurePipeline));
@@ -755,6 +769,8 @@ void DeferredRenderer::releasePipelines() noexcept
     m_swRasterPipeline = PipelineHandle{};
     m_visBufferMergePipeline = PipelineHandle{};
     m_pathTraceLivePipeline = PipelineHandle{};
+    m_shaderPrintLinesPipeline = PipelineHandle{};
+    m_shaderPrintGlyphsPipeline = PipelineHandle{};
     m_taaPipeline = PipelineHandle{};
     m_histogramPipeline = PipelineHandle{};
     m_autoExposurePipeline = PipelineHandle{};
@@ -783,12 +799,14 @@ void DeferredRenderer::releasePipelines() noexcept
     m_ptLastLightsHash = 0u;
     m_dagStatsReadback.release();
     m_clusterDagStats = ClusterDagLiveStats{};
+    m_gpuMessaging.release();
 }
 
 void DeferredRenderer::addFrameSetup(
     gp::rdg::RDGBuilder& builder, [[maybe_unused]] const RDGTextureHandle backBuffer, void* const userData
 ) noexcept
 {
+    GP_RDG_EVENT_SCOPE(builder, "FrameSetup");
     DeferredRenderer& renderer = *static_cast<DeferredRenderer*>(userData);
     DeferredViewData& viewData = builder.getBlackboard().create<DeferredViewData>();
     viewData.settings = renderer.m_settings;
@@ -834,6 +852,14 @@ void DeferredRenderer::addFrameSetup(
             sizeof(viewData.cullCameraPosition)
         );
         viewData.cullTanHalfFov = isCullingFrozen ? renderer.m_frozenTanHalfFov : view->tanHalfFov;
+
+        // Messages of frames the GPU finished are delivered before this frame's ring is cleared.
+        static_cast<void>(renderer.m_gpuMessaging.processCompletedFrames(builder.getFrameIndex()));
+        viewData.gpuMessages = renderer.m_gpuMessaging.beginFrame(builder);
+        if (settings.enableShaderPrint && settings.shaders.hasShaderPrint())
+        {
+            viewData.shaderPrint = createShaderPrintBuffer(builder);
+        }
     }
     viewData.view = view;
     const ShadedView* const shadedView = viewData.view;
@@ -842,6 +868,12 @@ void DeferredRenderer::addFrameSetup(
         canShade && view->visualization != BufferVisualization::Off && settings.shaders.bufferVisualizationPS.isValid();
     viewData.hasDebugInspectRequest =
         canShade && !view->debugInspectTexture.isNone() && settings.shaders.debugInspectPS.isValid();
+    // Armed before any other stage declares a pass, so every writer of the inspected texture is counted.
+    renderer.m_visualizeCapture.begin(
+        builder,
+        viewData.hasDebugInspectRequest ? view->debugInspectTexture : gp::Name{},
+        viewData.hasDebugInspectRequest ? view->debugInspectVersion : 0u
+    );
     viewData.useClusterMeshShaders =
         (settings.useClusterMeshShaders || g_cvarClusterUseMeshShaders.getValueOnRenderThread()) &&
         gp::rhi::getRHIGlobals().supportsMeshShadersTier0 && settings.shaders.clusterGeometryMS.isValid() &&
