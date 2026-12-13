@@ -368,16 +368,18 @@ struct CullingData
     gp::UInt32 meshletCapacity{ 0u };
     bool allInstancesHaveMeshlets{ false };
 
-    /// @brief Compacted `VisibleCluster` records emitted by `ClusterCull` (Pass 1 + Pass 2).
+    /// @brief Compacted `VisibleCluster` records emitted by `ClusterCull` (Pass 1 + Pass 2), shared by every view of a
+    ///        multi-view DAG traversal (`getVisibleClusterCapacity()` records; the view index is in the flags).
     RDGBufferHandle visibleClusters{};
 
-    /// @brief Compacted `DrawIndirectParameters` for all visible clusters (`kClusterCullCountSlotVisible`).
+    /// @brief Compacted `DrawIndirectParameters` of the visible clusters, one `maxVisibleClusters` slice per view:
+    ///        view `v` draws `[v * maxVisibleClusters, ...)` with the count in `getClusterDagViewCountSlot(v)`.
     RDGBufferHandle clusterIndirectArgs{};
 
     /// @brief Compacted `DrawIndirectParameters` for Pass 2 disoccluded clusters (`kClusterCullCountSlotDisoccluded`).
     RDGBufferHandle disoccludedClusterArgs{};
 
-    /// @brief `UInt32` atomic cluster counts (`kClusterCullCountSlotCount` entries) for `drawIndirectCount`.
+    /// @brief `UInt32` atomic cluster counts (`kClusterDagCountSlotCount` entries) for `drawIndirectCount`.
     RDGBufferHandle clusterIndirectCounts{};
 
     /// @brief `OccludedClusterRecord` list written by Pass 1 `ClusterCull` and re-tested by `ClusterCullPass2`.
@@ -398,11 +400,25 @@ struct CullingData
     /// @brief `MicropolyRaster` dispatch records `{ groupsX, groupsY, 1, count }` of Pass 1 and Pass 2 (`NG-402`).
     RDGBufferHandle swIndirectArgs{};
 
-    /// @brief Allocated capacity of `visibleClusters`, `clusterIndirectArgs`, and `pass1OccludedClusters`.
+    /// @brief Clusters one view may draw: capacity of one `clusterIndirectArgs` slice, of `pass1OccludedClusters` and
+    ///        of the software-raster lists.
     gp::UInt32 maxVisibleClusters{ kDefaultMaxVisibleClusters };
+
+    /// @brief Views `visibleClusters` and `clusterIndirectArgs` are sized for (1, or main + cascades for DAG shadows).
+    gp::UInt32 clusterViewSlices{ 1u };
+
+    /// @brief Returns the record capacity of `visibleClusters` and `clusterIndirectArgs` over all views.
+    /// @return `maxVisibleClusters * clusterViewSlices`.
+    [[nodiscard]] gp::UInt32 getVisibleClusterCapacity() const noexcept
+    {
+        return maxVisibleClusters * clusterViewSlices;
+    }
 
     /// @brief True when continuous GPU Cluster DAG traversal (`ClusterDagTraverse.hlsl`) replaces `ClusterCull`.
     bool useClusterDag{ false };
+
+    /// @brief True when the shadow cascades are extra views of the main DAG traversal (view `1 + c` is cascade `c`).
+    bool useClusterDagShadows{ false };
 
     /// @brief Persistent `GpuSceneDagInstances` buffer imported into the graph
     /// (`StructuredBuffer<ClusterDagInstanceRecord>`).

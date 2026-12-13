@@ -166,7 +166,7 @@ void addSwRasterPass(
         params.gVisibleClusters = builder.createSRV(
             culling.visibleClusters,
             makeStructuredBufferSRVDesc(
-                static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+                static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.getVisibleClusterCapacity()
             )
         );
         params.gSwClusterIndices = builder.createSRV(
@@ -270,10 +270,18 @@ void addVisBufferMergePass(
 
 /// @brief Submits compacted cluster draws via either `VK_EXT_mesh_shader` (`dispatchIndirectMeshShader`) or the
 ///        universal vertex-pulling baseline (`multiDrawPrimitiveIndirect` / `vkCmdDrawIndirectCount`).
+/// @param[in,out] cmdList Command list inside the pass's render pass.
+/// @param[in] indirectArgs Cluster `DrawIndirectParameters`, one `maxClusters` slice per view (null on the mesh path).
+/// @param[in] indirectCounts Cluster draw counts.
+/// @param[in] viewSlot Slice of `indirectArgs` to draw: 0 for the main view, `1 + c` for DAG shadow cascade `c`.
+/// @param[in] countSlot Slot of the draw count in `indirectCounts`.
+/// @param[in] maxClusters Argument slots of one slice.
+/// @param[in] useMeshShader True for the mesh-shader path (main view only).
 void submitClusterDraws(
     gp::rhi::command::CommandList& cmdList,
     gp::rhi::resource::Buffer* const indirectArgs,
     gp::rhi::resource::Buffer* const indirectCounts,
+    const gp::UInt32 viewSlot,
     const gp::UInt32 countSlot,
     const gp::UInt32 maxClusters,
     const bool useMeshShader
@@ -293,7 +301,9 @@ void submitClusterDraws(
     {
         return;
     }
-    cmdList.multiDrawPrimitiveIndirect(indirectArgs, 0u, indirectCounts, countOffset, maxClusters);
+    const gp::UInt32 argumentOffset =
+        viewSlot * maxClusters * static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndirectParameters));
+    cmdList.multiDrawPrimitiveIndirect(indirectArgs, argumentOffset, indirectCounts, countOffset, maxClusters);
 }
 
 /// @brief Records every visible draw of `view` in a single compacted `drawIndirectCount` MDI call.
@@ -457,6 +467,7 @@ void drawSceneRaster(
             cmdList,
             isMeshPath ? nullptr : indirectArgs,
             indirectCounts,
+            data.viewSlot,
             data.countSlot,
             data.indirectViewStride,
             isMeshPath
@@ -540,7 +551,7 @@ void createClusterGeometryViews(
     vertex.gVisibleClusters = builder.createSRV(
         culling.visibleClusters,
         makeStructuredBufferSRVDesc(
-            static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.maxVisibleClusters
+            static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), culling.getVisibleClusterCapacity()
         )
     );
     if (useMeshShader && drawClusterArgsBuffer.isValid())
