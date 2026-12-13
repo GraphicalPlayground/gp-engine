@@ -706,4 +706,181 @@ TEST_F(GpuSceneTest, SyncBuildsClusterDagInstanceRecordsForDagMeshes)
     gpuScene.release();
 }
 
+TEST_F(GpuSceneTest, GrowFrom1kTo1MCopiesOldSlotsOnTheGpuAndUploadsOnlyNewOnes)
+{
+    {
+        GpuResourceManager resources(makeTestPoolDesc());
+        const TriangleMesh triangle(rendercore::IndexFormat::UInt32);
+        const MeshHandle mesh = resources.createMesh(triangle.desc);
+
+        GpuScene gpuScene{};
+        ASSERT_TRUE(gpuScene.initialize());
+        RenderScene scene{};
+        constexpr UInt32 kOldCount = 1000u;
+        constexpr UInt32 kNewCount = 1000000u;
+        for (UInt32 i = 0u; i < kOldCount; ++i)
+        {
+            static_cast<void>(scene.addInstance(makeInstance(mesh, static_cast<Float32>(i), {})));
+        }
+        gpuScene.sync(scene, resources);
+        ASSERT_EQ(gpuScene.getDirtyCount(), kOldCount);
+        EXPECT_EQ(gpuScene.getPendingGrowCopySlotCount(), 0u);   // Fits `kInitialCapacity`: nothing to move.
+        static_cast<void>(takeRecords(gpuScene));
+        scene.clearDirty();
+
+        for (UInt32 i = kOldCount; i < kNewCount; ++i)
+        {
+            static_cast<void>(scene.addInstance(makeInstance(mesh, static_cast<Float32>(i), {})));
+        }
+        gpuScene.sync(scene, resources);
+
+        EXPECT_GE(gpuScene.getCapacity(), kNewCount);
+        EXPECT_EQ(gpuScene.getInstanceCount(), kNewCount);
+        // The old slots move by GPU copy; the scatter upload carries only the new ones.
+        EXPECT_EQ(gpuScene.getPendingGrowCopySlotCount(), kOldCount);
+        const UInt64 uploadedBytes = static_cast<UInt64>(gpuScene.getDirtyCount()) * sizeof(GpuSceneUploadRecord);
+        EXPECT_EQ(uploadedBytes, static_cast<UInt64>(kNewCount - kOldCount) * sizeof(GpuSceneUploadRecord));
+        for (UInt32 i = 0u; i < static_cast<UInt32>(GpuSceneBuffer::Count); ++i)
+        {
+            const GpuSceneBuffer buffer = static_cast<GpuSceneBuffer>(i);
+            ASSERT_NE(gpuScene.getGrowCopySource(buffer), nullptr);
+            EXPECT_EQ(
+                gpuScene.getGrowCopySource(buffer)->getSize(),
+                static_cast<UInt64>(GpuScene::kInitialCapacity) * GpuScene::getStride(buffer)
+            );
+        }
+        gpuScene.release();
+    }
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
+TEST_F(GpuSceneTest, GrowCopyRecordsStartAfterTheCopiedSlots)
+{
+    GpuResourceManager resources(makeTestPoolDesc());
+    const TriangleMesh triangle(rendercore::IndexFormat::UInt32);
+    const MeshHandle mesh = resources.createMesh(triangle.desc);
+
+    GpuScene gpuScene{};
+    ASSERT_TRUE(gpuScene.initialize());
+    RenderScene scene{};
+    constexpr UInt32 kOldCount = 1000u;
+    constexpr UInt32 kNewCount = GpuScene::kInitialCapacity + 904u;
+    for (UInt32 i = 0u; i < kOldCount; ++i)
+    {
+        static_cast<void>(scene.addInstance(makeInstance(mesh, static_cast<Float32>(i), {})));
+    }
+    gpuScene.sync(scene, resources);
+    static_cast<void>(takeRecords(gpuScene));
+    scene.clearDirty();
+
+    for (UInt32 i = kOldCount; i < kNewCount; ++i)
+    {
+        static_cast<void>(scene.addInstance(makeInstance(mesh, static_cast<Float32>(i), {})));
+    }
+    gpuScene.sync(scene, resources);
+
+    const gp::Vector<GpuSceneUploadRecord> records = takeRecords(gpuScene);
+    ASSERT_EQ(records.size(), kNewCount - kOldCount);
+    for (const GpuSceneUploadRecord& record: records)
+    {
+        EXPECT_GE(record.instanceIndex, kOldCount);
+    }
+    gpuScene.release();
+}
+
+TEST_F(GpuSceneTest, PendingGrowCopyKeepsItsFirstSourcesAcrossAnotherGrowth)
+{
+    GpuResourceManager resources(makeTestPoolDesc());
+    const TriangleMesh triangle(rendercore::IndexFormat::UInt32);
+    const MeshHandle mesh = resources.createMesh(triangle.desc);
+
+    GpuScene gpuScene{};
+    ASSERT_TRUE(gpuScene.initialize());
+    RenderScene scene{};
+    for (UInt32 i = 0u; i < 1000u; ++i)
+    {
+        static_cast<void>(scene.addInstance(makeInstance(mesh, static_cast<Float32>(i), {})));
+    }
+    gpuScene.sync(scene, resources);
+    static_cast<void>(takeRecords(gpuScene));
+    scene.clearDirty();
+
+    // Two growths before any frame executed: the copy still reads the buffers the first 1000 slots live in.
+    for (UInt32 i = 1000u; i < GpuScene::kInitialCapacity * 3u; ++i)
+    {
+        static_cast<void>(scene.addInstance(makeInstance(mesh, static_cast<Float32>(i), {})));
+        if (i == GpuScene::kInitialCapacity + 10u)
+        {
+            gpuScene.sync(scene, resources);
+        }
+    }
+    gpuScene.sync(scene, resources);
+
+    EXPECT_EQ(gpuScene.getCapacity(), GpuScene::kInitialCapacity * 4u);
+    EXPECT_EQ(gpuScene.getPendingGrowCopySlotCount(), 1000u);
+    ASSERT_NE(gpuScene.getGrowCopySource(GpuSceneBuffer::InstanceData), nullptr);
+    EXPECT_EQ(
+        gpuScene.getGrowCopySource(GpuSceneBuffer::InstanceData)->getSize(),
+        static_cast<UInt64>(GpuScene::kInitialCapacity) * sizeof(GpuSceneInstanceData)
+    );
+    gpuScene.release();
+}
+
+TEST_F(GpuSceneTest, CompleteGrowCopyFreesTheSourcesAtTheNextSync)
+{
+    GpuResourceManager resources(makeTestPoolDesc());
+    const TriangleMesh triangle(rendercore::IndexFormat::UInt32);
+    const MeshHandle mesh = resources.createMesh(triangle.desc);
+
+    GpuScene gpuScene{};
+    ASSERT_TRUE(gpuScene.initialize());
+    RenderScene scene{};
+    static_cast<void>(scene.addInstance(makeInstance(mesh, 0.0f, {})));
+    gpuScene.sync(scene, resources);
+    static_cast<void>(takeRecords(gpuScene));
+    scene.clearDirty();
+    for (UInt32 i = 1u; i <= GpuScene::kInitialCapacity; ++i)
+    {
+        static_cast<void>(scene.addInstance(makeInstance(mesh, static_cast<Float32>(i), {})));
+    }
+    gpuScene.sync(scene, resources);
+    ASSERT_EQ(gpuScene.getPendingGrowCopySlotCount(), 1u);
+
+    gpuScene.completeGrowCopy();
+    EXPECT_EQ(gpuScene.getPendingGrowCopySlotCount(), 0u);
+    // The executed copy may still be in flight this frame: the sources live until the next sync.
+    EXPECT_NE(gpuScene.getGrowCopySource(GpuSceneBuffer::Bounds), nullptr);
+
+    gpuScene.sync(scene, resources);
+    for (UInt32 i = 0u; i < static_cast<UInt32>(GpuSceneBuffer::Count); ++i)
+    {
+        EXPECT_EQ(gpuScene.getGrowCopySource(static_cast<GpuSceneBuffer>(i)), nullptr);
+    }
+    gpuScene.release();
+}
+
+TEST_F(GpuSceneTest, ReleaseDropsAPendingGrowCopy)
+{
+    GpuResourceManager resources(makeTestPoolDesc());
+    const TriangleMesh triangle(rendercore::IndexFormat::UInt32);
+    const MeshHandle mesh = resources.createMesh(triangle.desc);
+
+    GpuScene gpuScene{};
+    ASSERT_TRUE(gpuScene.initialize());
+    RenderScene scene{};
+    static_cast<void>(scene.addInstance(makeInstance(mesh, 0.0f, {})));
+    gpuScene.sync(scene, resources);
+    static_cast<void>(takeRecords(gpuScene));
+    for (UInt32 i = 1u; i <= GpuScene::kInitialCapacity; ++i)
+    {
+        static_cast<void>(scene.addInstance(makeInstance(mesh, static_cast<Float32>(i), {})));
+    }
+    gpuScene.sync(scene, resources);
+    ASSERT_EQ(gpuScene.getPendingGrowCopySlotCount(), 1u);
+
+    gpuScene.release();
+    EXPECT_EQ(gpuScene.getPendingGrowCopySlotCount(), 0u);
+    EXPECT_EQ(gpuScene.getGrowCopySource(GpuSceneBuffer::WorldFromLocal), nullptr);
+}
+
 }   // namespace gp::renderer::tests

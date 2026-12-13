@@ -180,6 +180,17 @@ bool GpuScene::allocateInstanceBuffers(const UInt32 capacity) noexcept
         return false;
     }
 
+    // Grow by copy: the replaced buffers hold every live slot the GPU already has. A copy still pending reads older
+    // buffers that remain the only source of that data, so those stay and the never-filled ones are dropped.
+    const UInt32 liveSlots = static_cast<UInt32>(m_instances.size());
+    if (m_growCopySlotCount == 0u && liveSlots > 0u && m_buffers[0].isValid())
+    {
+        for (UInt32 i = 0u; i < static_cast<UInt32>(GpuSceneBuffer::Count); ++i)
+        {
+            m_growCopySources[i] = std::move(m_buffers[i]);
+        }
+        m_growCopySlotCount = (liveSlots < m_capacity) ? liveSlots : m_capacity;
+    }
     for (UInt32 i = 0u; i < static_cast<UInt32>(GpuSceneBuffer::Count); ++i)
     {
         m_buffers[i] = std::move(nextBuffers[i]);
@@ -369,6 +380,21 @@ bool GpuScene::initialize() noexcept
     return true;
 }
 
+UInt32 GpuScene::getPendingGrowCopySlotCount() const noexcept
+{
+    return m_growCopySlotCount;
+}
+
+gp::rhi::resource::Buffer* GpuScene::getGrowCopySource(const GpuSceneBuffer buffer) const noexcept
+{
+    return m_growCopySources[static_cast<UInt32>(buffer)].get();
+}
+
+void GpuScene::completeGrowCopy() noexcept
+{
+    m_growCopySlotCount = 0u;
+}
+
 bool GpuScene::consumeIsNew() noexcept
 {
     const bool isNew = m_isNew;
@@ -397,6 +423,11 @@ void GpuScene::release() noexcept
         buffer.reset();
     }
     m_uploadBuffer.reset();
+    for (gp::rhi::resource::BufferRef& source: m_growCopySources)
+    {
+        source.reset();
+    }
+    m_growCopySlotCount = 0u;
     m_materialTableBuffer.reset();
     m_dagInstanceBuffer.reset();
     m_capacity = kInitialCapacity;
@@ -439,6 +470,15 @@ bool GpuScene::isInitialized() const noexcept
 
 void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resources) noexcept
 {
+    // The last grow copy was executed by a previous frame: its sources are no longer read.
+    if (m_growCopySlotCount == 0u)
+    {
+        for (gp::rhi::resource::BufferRef& source: m_growCopySources)
+        {
+            source.reset();
+        }
+    }
+
     // Sync the global GPU material table first so `m_materialCapacity` is up to date for instance packing.
     const UInt32 materialSlotCount = resources.getMaterialSlotCount();
     ensureMaterialCapacity(materialSlotCount);
@@ -547,22 +587,13 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
             {
                 const UInt32 drawSlot = drawRange.firstDraw + s;
                 packInstanceSection(scene, inst, s, resources, m_materialCapacity, packed);
-                if (grewCapacity || drawSlot >= previousDrawCount ||
+                if (drawSlot >= previousDrawCount ||
                     gp::memory::compareMemory(&packed, &m_instances[drawSlot], sizeof(GpuSceneInstance)) != 0)
                 {
                     m_instances[drawSlot] = packed;
                     m_dirtyInstances.set(drawSlot);
                 }
             }
-        }
-    }
-
-    if (grewCapacity)
-    {
-        const UInt32 totalDraws = getInstanceCount();
-        for (UInt32 i = 0u; i < totalDraws; ++i)
-        {
-            m_dirtyInstances.set(i);
         }
     }
 

@@ -260,6 +260,10 @@ struct DeferredViewData
     ///        active this frame (requires `useVisibilityBuffer`, `supportsBufferAtomicInt64`, and non-wireframe fill).
     bool useSwRaster{ false };
 
+    /// @brief True when the live path tracer runs this frame: requested, inline ray tracing supported, and its pipeline
+    ///        built. Enables `RayTracingSceneExtension` before the scene extensions update.
+    bool usePathTracing{ false };
+
     /// @brief Jittered view-projection of the raster passes.
     math::Matrix4x4F jitteredViewProj{};
 

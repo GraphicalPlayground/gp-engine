@@ -18,18 +18,21 @@
 #include "maths/matrix/Matrix4x4.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "memory/pointers/UniquePtr.hpp"
-#include "pipeline/BlendState.hpp"             // IWYU pragma: keep
-#include "pipeline/DepthStencilState.hpp"      // IWYU pragma: keep
-#include "pipeline/RasterizerState.hpp"        // IWYU pragma: keep
-#include "pipeline/SamplerState.hpp"           // IWYU pragma: keep
+#include "pathtracing/RayTracingSceneExtension.hpp"
+#include "pipeline/BlendState.hpp"          // IWYU pragma: keep
+#include "pipeline/DepthStencilState.hpp"   // IWYU pragma: keep
+#include "pipeline/RasterizerState.hpp"     // IWYU pragma: keep
+#include "pipeline/SamplerState.hpp"        // IWYU pragma: keep
 #include "RDGForward.hpp"
-#include "resources/Buffer.hpp"                // IWYU pragma: keep
+#include "resources/Buffer.hpp"             // IWYU pragma: keep
 #include "resources/TextureEnums.hpp"
 #include "RHIPixelFormat.hpp"
+#include "scene/extensions/SceneExtensionRegistry.hpp"
 #include "scene/GpuLight.hpp"
 #include "transfer/RDGReadbackRing.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"        // IWYU pragma: keep
 #include "virtualgeometry/ClusterDagTraversal.hpp"   // IWYU pragma: keep
+#include "virtualgeometry/streaming/PageStreamingExtension.hpp"
 
 namespace gp::renderer
 {
@@ -37,7 +40,6 @@ namespace gp::renderer
 class GpuScene;
 struct GpuSceneLodStats;
 class LightTreeManager;
-class RayTracingSceneManager;
 
 namespace deferred
 {
@@ -477,6 +479,11 @@ struct DeferredRendererSettings
 ///          headless (neither), it writes a transient `SceneColorLDR` kept alive with `NeverCull`. `SceneTextures`
 ///          (depth + final color) is published for passes composited later.
 ///
+///          Persistent per-feature scene state lives in scene extensions (`SceneExtensionRegistry`): the culling stage
+///          runs their `onSceneUpdate` + `preRender` right after the GPU Scene sync, the output stage their
+///          `postRender`. The renderer registers its own two (`PageStreamingExtension`, `RayTracingSceneExtension`);
+///          a host adds more through `getSceneExtensions()`.
+///
 ///          The passes shade when the settings carry a complete `DeferredRendererShaders` set and the host published a
 ///          `RenderFrameInputs` with a scene; otherwise they keep the same graph shape and record clears (headless
 ///          tests, NullRHI).
@@ -544,6 +551,13 @@ public:
     /// @copydoc gp::rdg::IRenderFeatureModule::restoreSettings()
     /// @note Ignores a blob whose size does not match `DeferredRendererSettings`.
     virtual void restoreSettings(gp::ConstVectorView<gp::UInt8> settings) noexcept override;
+
+    /// @brief Returns the scene extensions driven each shaded frame, to register a host feature's own.
+    /// @return The registry (already holding the renderer's page streaming and ray tracing scene extensions).
+    [[nodiscard]] SceneExtensionRegistry& getSceneExtensions() noexcept
+    {
+        return m_sceneExtensions;
+    }
 
     /// @brief Returns the mutable settings; changes apply from the next frame.
     /// @return Settings reference.
@@ -930,8 +944,15 @@ private:
     /// @brief Live hybrid path tracing compute pipeline (`DeferredPathTrace.hlsl`).
     gp::rdg::PipelineHandle m_pathTraceLivePipeline{};
 
-    /// @brief Persistent hardware ray tracing BLAS/TLAS scene manager (lazily initialized on first path-traced frame).
-    gp::UniquePtr<RayTracingSceneManager> m_rayTracingScene{};
+    /// @brief Virtual geometry page streaming bindings (registered in `m_sceneExtensions`).
+    PageStreamingExtension m_pageStreamingExtension{};
+
+    /// @brief Hardware ray tracing scene, synced while `DeferredViewData::usePathTracing` (registered in
+    ///        `m_sceneExtensions`).
+    RayTracingSceneExtension m_rayTracingSceneExtension{};
+
+    /// @brief Scene extensions driven each shaded frame, in registration order.
+    SceneExtensionRegistry m_sceneExtensions{};
 
     /// @brief Persistent GPU Light Tree / Alias Table manager for live path tracing & ReSTIR.
     gp::UniquePtr<LightTreeManager> m_lightTree{};

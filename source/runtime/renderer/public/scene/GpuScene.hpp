@@ -87,8 +87,10 @@ struct GpuSceneLodStats
 ///        driven incrementally by `RenderScene::collectDirtyRanges` (ADR-0064, RND-702, RND-703).
 /// @details
 ///   - **Dynamic capacity:** starts at `kInitialCapacity` (`4096`) draws and `kInitialMaterialCapacity` (`4096`)
-///     materials, doubling automatically whenever `sync()` sees more draws or materials. Growing reallocates the
-///     backing GPU buffers and marks all live entries dirty so the new buffers are populated on the same frame.
+///     materials, doubling automatically whenever `sync()` sees more draws or materials.
+///   - **Grow by copy:** growing the instance buffers keeps the old ones as copy sources instead of re-uploading every
+///     live slot: `SceneUpload` copies the first `getPendingGrowCopySlotCount()` slots of each old buffer into the new
+///     one on the GPU, and only the slots that changed travel through the upload buffer.
 ///   - **Dirty-range sync:** on steady-state frames, `sync()` queries `RenderScene::collectDirtyRanges()` and packs
 ///     only changed instances in O(dirty) time. A full resync triggers automatically on first sync, capacity growth,
 ///     section-count layout changes, or when `GpuResourceManager::getMeshRevision()` advances (async mesh streaming).
@@ -130,6 +132,21 @@ public:
     /// @brief Returns true once after `initialize` or a DAG instance buffer capacity growth, then false.
     /// @return True when the Cluster DAG instance buffer is freshly allocated.
     [[nodiscard]] bool consumeIsDagInstanceBufferNew() noexcept;
+
+    /// @brief Returns how many leading draw slots the next frame copies from the pre-growth buffers.
+    /// @details Non-zero after an instance-buffer growth until `completeGrowCopy()`: the old buffers' first slots hold
+    ///          what the GPU already has, so a GPU copy replaces their upload.
+    /// @return Slots to copy (`0`: no copy pending).
+    [[nodiscard]] UInt32 getPendingGrowCopySlotCount() const noexcept;
+
+    /// @brief Returns the pre-growth buffer the pending copy reads.
+    /// @param[in] buffer Which buffer.
+    /// @return The old buffer, or null when no growth is pending or in flight.
+    [[nodiscard]] gp::rhi::resource::Buffer* getGrowCopySource(const GpuSceneBuffer buffer) const noexcept;
+
+    /// @brief Marks the pending grow copy as executed; the next `sync()` frees its source buffers.
+    /// @note Called by `SceneUpload` at execution, so a frame built but never executed keeps the copy for the next one.
+    void completeGrowCopy() noexcept;
 
     /// @brief Synchronizes the GPU Scene from `scene` and `resources` using `RenderScene::collectDirtyRanges`.
     /// @details Auto-grows instance and material capacities as needed, expands every instance's LOD-0 sections into
@@ -303,6 +320,8 @@ private:
     };
 
     /// @brief Allocates (or reallocates) the 4 instance SoA buffers and upload buffer for `capacity` draws.
+    /// @details On reallocation, the replaced buffers become the grow copy sources for the live slots (unless a copy
+    ///          from older buffers is still pending: those keep the only GPU copy of the data).
     /// @param[in] capacity Target draw capacity.
     /// @return True if all instance buffers were created.
     [[nodiscard]] bool allocateInstanceBuffers(const UInt32 capacity) noexcept;
@@ -319,7 +338,7 @@ private:
 
     /// @brief Ensures `m_capacity >= requiredDraws`, doubling and reallocating GPU buffers if initialized.
     /// @param[in] requiredDraws Minimum draw capacity required.
-    /// @return True if capacity grew (caller must mark all live draws dirty).
+    /// @return True if capacity grew (live draws reach the new buffers through the grow copy).
     [[nodiscard]] bool ensureInstanceCapacity(const UInt32 requiredDraws) noexcept;
 
     /// @brief Ensures `m_materialCapacity >= requiredMaterials`, doubling and reallocating GPU buffer if initialized.
@@ -364,6 +383,8 @@ private:
     bool m_isDagInstanceBufferNew{ false };
     gp::rhi::resource::BufferRef m_buffers[static_cast<UInt32>(GpuSceneBuffer::Count)]{};
     gp::rhi::resource::BufferRef m_uploadBuffer{};
+    gp::rhi::resource::BufferRef m_growCopySources[static_cast<UInt32>(GpuSceneBuffer::Count)]{};
+    UInt32 m_growCopySlotCount{ 0u };
     gp::rhi::resource::BufferRef m_materialTableBuffer{};
     gp::rhi::resource::BufferRef m_dagInstanceBuffer{};
 };

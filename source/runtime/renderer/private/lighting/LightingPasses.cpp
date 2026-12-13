@@ -15,7 +15,6 @@
 #include "deferred/ClearingComputePass.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
 #include "deferred/RenderFrameInputs.hpp"
-#include "device/RHIGlobals.hpp"
 #include "dispatch/RDGComputePass.hpp"
 #include "execution/RDGHost.hpp"
 #include "lighting/lightgrid/LightGridPasses.hpp"
@@ -28,7 +27,6 @@
 #include "resources/GpuResourceManager.hpp"
 #include "resources/RDGResourcePool.hpp"
 #include "resources/RDGResourceResolver.hpp"
-#include "scene/RayTracingSceneManager.hpp"
 #include "scene/RenderScene.hpp"
 #include "shaders/ComputeShader.hpp"
 #include "shaders/RDGShaderBindingTable.hpp"
@@ -726,26 +724,18 @@ void DeferredRenderer::addLightingPasses(
     // 6. Optional Live Hybrid Path Tracing + ReSTIR + Spatiotemporal Denoiser / Reference Mode
     // (`DeferredPathTrace.hlsl`).
     const RenderFrameInputs* const frameInputs = builder.getBlackboard().tryGet<RenderFrameInputs>();
-    const bool ptSupported =
-        gp::rhi::getRHIGlobals().rayTracing.supported && gp::rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing;
-    if (shadedView != nullptr && settings.enablePathTracing && ptSupported &&
-        renderer.m_pathTraceLivePipeline.isValid() && settings.shaders.pathTraceLiveCS.isValid() &&
-        frameInputs != nullptr && frameInputs->scene != nullptr && frameInputs->resources != nullptr &&
-        renderer.m_gpuScene != nullptr && renderer.m_gpuScene->getInstanceCount() > 0u)
+    if (shadedView != nullptr && viewData.usePathTracing && frameInputs != nullptr && frameInputs->scene != nullptr &&
+        frameInputs->resources != nullptr && renderer.m_gpuScene != nullptr &&
+        renderer.m_gpuScene->getInstanceCount() > 0u)
     {
-        if (!renderer.m_rayTracingScene)
-        {
-            renderer.m_rayTracingScene = gp::makeUnique<RayTracingSceneManager>();
-        }
         if (!renderer.m_lightTree)
         {
             renderer.m_lightTree = gp::makeUnique<LightTreeManager>();
         }
 
+        // The culling stage synced the TLAS through `RayTracingSceneExtension::onSceneUpdate`.
+        const RayTracingSceneExtension& rayTracingScene = renderer.m_rayTracingSceneExtension;
         gp::rhi::command::CommandListImmediate& immCmd = gp::rhi::command::getImmediateCommandList();
-        const bool tlasReady = renderer.m_rayTracingScene->syncFromScene(
-            *frameInputs->scene, *renderer.m_gpuScene, *frameInputs->resources, immCmd
-        );
 
         const gp::ConstVectorView<GpuLight> sceneLights = frameInputs->scene->getLights();
         gp::UInt64 lightsHash = 14695981039346656037ULL;
@@ -770,8 +760,7 @@ void DeferredRenderer::addLightingPasses(
             lightsChanged = true;
         }
 
-        if (tlasReady && renderer.m_rayTracingScene->getTlasBindlessIndex() != 0xFFFFFFFFu &&
-            renderer.m_lightTree->getAnalyticLightsBuffer() != nullptr &&
+        if (rayTracingScene.isTlasReady() && renderer.m_lightTree->getAnalyticLightsBuffer() != nullptr &&
             renderer.m_lightTree->getAliasTableBuffer() != nullptr)
         {
             if (renderer.m_host != nullptr)
@@ -872,13 +861,13 @@ void DeferredRenderer::addLightingPasses(
                 ptFlags |= (1u << 5u);
             }
 
-            const gp::UInt32 tlasIndex = renderer.m_rayTracingScene->getTlasBindlessIndex();
+            const gp::UInt32 tlasIndex = rayTracingScene.getTlasBindlessIndex();
             const gp::UInt32 emitterCount = renderer.m_lightTree->getHeader().totalEmitterCount;
             const gp::UInt32 analyticLightCount = renderer.m_lightTree->getHeader().analyticLightCount;
             const PathTracerGeometryBda poolBda =
                 capturePathTracerGeometryBda(frameInputs->resources->getGeometryPool());
             // Hits resolve against LOD 0 instance data: the GPU scene's copy follows the raster's LOD selection.
-            gp::rhi::resource::Buffer* const hitInstances = renderer.m_rayTracingScene->getHitInstanceBuffer();
+            gp::rhi::resource::Buffer* const hitInstances = rayTracingScene.getHitInstanceBuffer();
             const RDGBufferHandle ptInstBuf =
                 (hitInstances != nullptr)
                     ? builder.importExternalBuffer(
