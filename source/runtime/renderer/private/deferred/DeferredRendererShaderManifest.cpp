@@ -97,6 +97,9 @@ constexpr DeferredRendererShaderEntry kManifest[] = {
     { &Shaders::tonemapPS, "postprocess/Tonemap.hlsl", "mainPS", ShaderFrequency::Pixel },
     { &Shaders::bufferVisualizationPS, "debug/BufferVisualization.hlsl", "mainPS", ShaderFrequency::Pixel },
     { &Shaders::debugInspectPS, "debug/DebugInspect.hlsl", "mainPS", ShaderFrequency::Pixel },
+    { &Shaders::shaderPrintLinesCS, "debug/ShaderPrintDraw.hlsl", "rasterLinesCS", ShaderFrequency::Compute },
+    { &Shaders::shaderPrintGlyphsCS, "debug/ShaderPrintDraw.hlsl", "rasterGlyphsCS", ShaderFrequency::Compute },
+    { &Shaders::shaderPrintCompositePS, "debug/ShaderPrintDraw.hlsl", "compositePS", ShaderFrequency::Pixel },
     { &Shaders::selectionOutlinePS, "editor/SelectionOutline.hlsl", "mainPS", ShaderFrequency::Pixel },
     { &Shaders::selectionMaskResolvePS, "editor/SelectionOutline.hlsl", "resolvePS", ShaderFrequency::Pixel },
 };
