@@ -130,6 +130,7 @@ struct ShadedView
     BufferVisualization visualization{ BufferVisualization::Off };   ///< Buffer shown instead of the lit image.
     gp::Float32 visualizationDepthRange{ 15.0f };   ///< Eye distance the depth visualization maps to black.
     gp::Name debugInspectTexture{};                 ///< RDG texture shown fullscreen (none: disabled).
+    gp::UInt32 debugInspectVersion{ 0u };           ///< Its writer to show the content after (0: final content).
     RenderInstanceHandle selectedInstance{};        ///< Instance outlined by `SelectionOutline` (invalid: none).
     gp::ConstVectorView<GpuLight>
         analyticLights{};   ///< Unbounded view of all scene analytic lights (directional/point/spot/area).
@@ -285,6 +286,14 @@ struct DeferredViewData
 
     /// @brief View-space far distance of each cascade.
     gp::Float32 cascadeSplits[4]{};
+
+    /// @brief This frame's GPU message ring (`GpuMessaging.hlsli`), read back at the end of the output stage; invalid
+    ///        when the frame cannot shade.
+    RDGBufferHandle gpuMessages{};
+
+    /// @brief This frame's shader print buffer (`ShaderPrint.hlsli`); invalid unless `settings.enableShaderPrint` and
+    ///        the shader print shaders are set.
+    RDGBufferHandle shaderPrint{};
 };
 
 /// @brief GPU culling output published by `addCullingPasses`.
@@ -395,6 +404,9 @@ struct CullingData
     /// (`StructuredBuffer<ClusterDagInstanceRecord>`).
     RDGBufferHandle dagInstances{};
     gp::UInt32 dagInstanceCount{ 0u };
+
+    /// @brief GPU message ring the traversal reports overflows to (`DeferredViewData::gpuMessages`).
+    RDGBufferHandle gpuMessages{};
 
     /// @brief `GeometryPool` Cluster DAG arenas imported for `ClusterDagTraverse.hlsl`.
     RDGBufferHandle clusterNodes{};
