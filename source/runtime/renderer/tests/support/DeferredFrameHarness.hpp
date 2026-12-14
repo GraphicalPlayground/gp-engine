@@ -71,6 +71,13 @@ public:
     /// @return Mutable view; `frameIndex` and the previous-frame matrix are managed by `renderFrames`.
     [[nodiscard]] RenderView& getView() noexcept;
 
+    /// @brief Returns the registered production `DeferredRenderer`, or null before `initialize()`.
+    /// @return Const pointer to the renderer.
+    [[nodiscard]] const DeferredRenderer* getRenderer() const noexcept
+    {
+        return m_renderer;
+    }
+
 private:
     /// @brief Pass callback registered before the renderer: publishes the frame inputs and the offscreen target.
     /// @param[in,out] builder Frame graph builder.
