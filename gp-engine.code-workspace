@@ -297,6 +297,8 @@
       "restir": "claude",
       "compiler": "assembly",
       "shading": "aws",
+      "vsm": "organism",
+      "gi": "global",
       "execution": "powershell",
       "support": "layout",
       "culling": "review",
