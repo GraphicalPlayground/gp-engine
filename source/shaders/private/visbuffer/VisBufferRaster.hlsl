@@ -229,9 +229,21 @@ uint mainPS(VisVSOutput input) : SV_Target0
     return shadeVisBuffer(input.uv, input.materialIndex, input.visId);
 }
 
+/// Fixed-function opaque pixel shader (P3.7): no `clip()`, no material table or bindless fetch, full hardware Early-Z.
+uint mainPSOpaque(VisVSOutput input) : SV_Target0
+{
+    return input.visId;
+}
+
 uint mainPSMesh(VisMSVertex vertex, uint visId : SV_PrimitiveID) : SV_Target0
 {
     return shadeVisBuffer(vertex.uv, vertex.materialIndex, visId);
+}
+
+/// Fixed-function opaque mesh pixel shader (P3.7): no `clip()`, no material table or bindless fetch, full Early-Z.
+uint mainPSMeshOpaque(VisMSVertex vertex, uint visId : SV_PrimitiveID) : SV_Target0
+{
+    return visId;
 }
 
 #if defined(GP_VISBUFFER_UNIFIED_64)
