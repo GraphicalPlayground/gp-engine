@@ -286,6 +286,18 @@ public:
         gp::UInt64 numBytes
     ) noexcept;
 
+    /// @brief Copies tightly packed texel data from `sourceBuffer + sourceOffset` into `destTexture`.
+    /// @param[in] sourceBuffer Source GPU buffer.
+    /// @param[in] sourceOffset Source byte offset.
+    /// @param[in] destTexture Destination GPU texture (color or depth).
+    /// @param[in] copyInfo Destination region, mip, and slice parameters.
+    void copyBufferToTexture(
+        resource::Buffer* sourceBuffer,
+        gp::UInt64 sourceOffset,
+        resource::Texture* destTexture,
+        const CopyTextureInfo& copyInfo = CopyTextureInfo{}
+    ) noexcept;
+
     /// @brief Resummarizes hierarchical depth metadata for `depthTexture`.
     /// @param[in] depthTexture Target depth texture.
     void resummarizeHTile(resource::Texture* depthTexture) noexcept;

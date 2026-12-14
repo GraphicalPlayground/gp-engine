@@ -18,6 +18,7 @@
 #include "RDGForward.hpp"
 #include "time/TimeTypes.hpp"
 #include "ui/RenderGraphPanel.hpp"
+#include "ui/VirtualGeometryPanel.hpp"
 
 namespace gp::rhi::resource
 {
@@ -33,6 +34,7 @@ class GpuResourceManager;
 struct ClusterDagLiveStats;
 struct DeferredRendererSettings;
 struct GpuSceneLodStats;
+struct VirtualGeometryInspectData;
 
 }   // namespace gp::renderer
 
@@ -100,6 +102,9 @@ struct EditorUIFrame
 
     /// @brief Live continuous Cluster DAG GPU traversal telemetry (may be `nullptr`).
     const gp::renderer::ClusterDagLiveStats* dagStats{ nullptr };
+
+    /// @brief Live Virtual Geometry pixel-pick and hierarchy-depth histogram readback (may be `nullptr`).
+    const gp::renderer::VirtualGeometryInspectData* vgInspect{ nullptr };
 };
 
 /// @brief Editor shell UI: Dear ImGui layer, drop-down console, menu bar, status bar, Scene and Statistics panels.
@@ -208,6 +213,20 @@ public:
     [[nodiscard]] bool isRenderGraphPanelVisible() const noexcept
     {
         return m_isRenderGraphPanelVisible;
+    }
+
+    /// @brief Returns whether the Virtual Geometry inspector panel showed its contents last frame.
+    /// @return True if the panel is open and not a hidden tab.
+    [[nodiscard]] bool isVirtualGeometryPanelVisible() const noexcept
+    {
+        return m_isVirtualGeometryPanelVisible;
+    }
+
+    /// @brief Returns whether the Virtual Geometry picker follows the viewport hover cursor automatically.
+    /// @return True for live cursor picking; false for click-to-lock picking.
+    [[nodiscard]] bool isVirtualGeometryFollowCursorEnabled() const noexcept
+    {
+        return m_virtualGeometryPanel.isFollowCursorEnabled();
     }
 
 private:
@@ -360,6 +379,15 @@ private:
 
     /// @brief Render Graph panel state (selection, per-frame scratch).
     RenderGraphPanel m_renderGraphPanel{};
+
+    /// @brief Virtual Geometry inspector panel visibility.
+    bool m_showVirtualGeometryPanel{ false };
+
+    /// @brief True if the Virtual Geometry inspector panel's contents were drawn last frame.
+    bool m_isVirtualGeometryPanelVisible{ false };
+
+    /// @brief Virtual Geometry inspector panel state (P3.9).
+    VirtualGeometryPanel m_virtualGeometryPanel{};
 
     /// @brief True once the default dock layout has been applied.
     bool m_isDockLayoutBuilt{ false };

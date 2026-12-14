@@ -488,6 +488,15 @@ bool DeferredRenderer::ensurePipelines() noexcept
                 visBufferLoad, m_settings.shaders.visBufferVS, m_settings.shaders.visBufferPS
             );
         }
+        if (m_settings.shaders.visBufferVS.isValid() && m_settings.shaders.visBufferOpaquePS.isValid())
+        {
+            m_visBufferOpaquePipelines[fill] = cache.registerGraphicsPipeline(
+                visBuffer, m_settings.shaders.visBufferVS, m_settings.shaders.visBufferOpaquePS
+            );
+            m_visBufferOpaqueLoadPipelines[fill] = cache.registerGraphicsPipeline(
+                visBufferLoad, m_settings.shaders.visBufferVS, m_settings.shaders.visBufferOpaquePS
+            );
+        }
         if (gp::rhi::getRHIGlobals().supportsMeshShadersTier0 && m_settings.shaders.visBufferMS.isValid() &&
             m_settings.shaders.visBufferMeshPS.isValid())
         {
@@ -496,6 +505,16 @@ bool DeferredRenderer::ensurePipelines() noexcept
             );
             m_meshVisBufferLoadPipelines[fill] = cache.registerMeshGraphicsPipeline(
                 visBufferLoad, m_settings.shaders.visBufferMS, m_settings.shaders.visBufferMeshPS
+            );
+        }
+        if (gp::rhi::getRHIGlobals().supportsMeshShadersTier0 && m_settings.shaders.visBufferMS.isValid() &&
+            m_settings.shaders.visBufferMeshOpaquePS.isValid())
+        {
+            m_meshVisBufferOpaquePipelines[fill] = cache.registerMeshGraphicsPipeline(
+                visBuffer, m_settings.shaders.visBufferMS, m_settings.shaders.visBufferMeshOpaquePS
+            );
+            m_meshVisBufferOpaqueLoadPipelines[fill] = cache.registerMeshGraphicsPipeline(
+                visBufferLoad, m_settings.shaders.visBufferMS, m_settings.shaders.visBufferMeshOpaquePS
             );
         }
     }
@@ -556,20 +575,37 @@ bool DeferredRenderer::ensurePipelines() noexcept
     }
     if (m_settings.shaders.swRasterCS.isValid())
     {
-        m_swRasterPipeline = cache.registerComputePipeline(m_settings.shaders.swRasterCS);
+        gp::rhi::shader::SpecializationContainer opaqueSpec{};
+        makeSwRasterDomain(RasterBinKind::FixedFunction).collectSpecializationConstants(opaqueSpec);
+        m_swRasterPipeline = cache.registerComputePipeline(
+            m_settings.shaders.swRasterCS, gp::rhi::shader::SpecializationView(opaqueSpec.data(), opaqueSpec.size())
+        );
+
+        gp::rhi::shader::SpecializationContainer maskedSpec{};
+        makeSwRasterDomain(RasterBinKind::Masked).collectSpecializationConstants(maskedSpec);
+        m_swRasterMaskedPipeline = cache.registerComputePipeline(
+            m_settings.shaders.swRasterCS, gp::rhi::shader::SpecializationView(maskedSpec.data(), maskedSpec.size())
+        );
     }
-    if (m_settings.shaders.visBufferMergePS.isValid())
+    if (m_settings.shaders.rasterBinPrepareCS.isValid())
     {
-        GraphicsPipelineStateInitializer visMerge = geometry;
-        visMerge.rasterizerState = m_rasterizerStates[0].get();
-        visMerge.depthStencilState = m_depthWriteState.get();
-        visMerge.depthTargetLoadAction = RenderTargetLoadAction::Load;
-        visMerge.depthStencilAccess = gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop;
-        visMerge.renderTargetsEnabled = 1u;
-        visMerge.renderTargetFormats[0] = kVisBufferFormat;
-        visMerge.renderTargetFlags[0] = kRenderTarget;
-        m_visBufferMergePipeline =
-            cache.registerGraphicsPipeline(visMerge, m_settings.shaders.tonemapVS, m_settings.shaders.visBufferMergePS);
+        m_rasterBinPreparePipeline = cache.registerComputePipeline(m_settings.shaders.rasterBinPrepareCS);
+    }
+    if (m_settings.shaders.rasterBinHwCS.isValid())
+    {
+        m_rasterBinHwPipeline = cache.registerComputePipeline(m_settings.shaders.rasterBinHwCS);
+    }
+    if (m_settings.shaders.rasterBinSwCS.isValid())
+    {
+        m_rasterBinSwPipeline = cache.registerComputePipeline(m_settings.shaders.rasterBinSwCS);
+    }
+    if (m_settings.shaders.visBufferDepthExportCS.isValid())
+    {
+        m_visBufferDepthExportPipeline = cache.registerComputePipeline(m_settings.shaders.visBufferDepthExportCS);
+    }
+    if (m_settings.shaders.vgInspectCS.isValid())
+    {
+        m_vgInspectPipeline = cache.registerComputePipeline(m_settings.shaders.vgInspectCS);
     }
     if (m_settings.shaders.pathTraceLiveCS.isValid())
     {
@@ -606,24 +642,47 @@ bool DeferredRenderer::ensurePipelines() noexcept
         static_cast<void>(cache.resolveGraphicsPipeline(m_meshVelocityPipelines[fill]));
         static_cast<void>(cache.resolveGraphicsPipeline(m_visBufferPipelines[fill]));
         static_cast<void>(cache.resolveGraphicsPipeline(m_visBufferLoadPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_visBufferOpaquePipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_visBufferOpaqueLoadPipelines[fill]));
         static_cast<void>(cache.resolveGraphicsPipeline(m_meshVisBufferPipelines[fill]));
         static_cast<void>(cache.resolveGraphicsPipeline(m_meshVisBufferLoadPipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_meshVisBufferOpaquePipelines[fill]));
+        static_cast<void>(cache.resolveGraphicsPipeline(m_meshVisBufferOpaqueLoadPipelines[fill]));
     }
-    static_cast<void>(cache.resolveGraphicsPipeline(m_visBufferMergePipeline));
-    for (const PipelineHandle computePipe: { m_sceneScatterUploadPipeline, m_instanceCullPipeline,
-                                             m_clusterCullPipeline,        m_clusterDagSeedPipeline,
-                                             m_buildHzbPipeline,           m_skyIBLPipeline,
-                                             m_lightGridCountPipeline,     m_lightGridPrefixSumPipeline,
-                                             m_lightGridScatterPipeline,   m_ssaoPipeline,
-                                             m_ssaoBlurPipeline,           m_lightingPipeline,
-                                             m_visTileClearPipeline,       m_visTileClassifyPipeline,
-                                             m_visBufferShadePipeline,     m_shadingBinCountPipeline,
-                                             m_shadingBinReservePipeline,  m_shadingBinScatterPipeline,
-                                             m_swRasterClearPipeline,      m_swRasterPipeline,
-                                             m_pathTraceLivePipeline,      m_shaderPrintLinesPipeline,
-                                             m_shaderPrintGlyphsPipeline,  m_taaPipeline,
-                                             m_histogramPipeline,          m_autoExposurePipeline,
-                                             m_bloomDownsamplePipeline,    m_bloomUpsamplePipeline })
+    for (const PipelineHandle computePipe: { m_sceneScatterUploadPipeline,
+                                             m_instanceCullPipeline,
+                                             m_clusterCullPipeline,
+                                             m_clusterDagSeedPipeline,
+                                             m_buildHzbPipeline,
+                                             m_skyIBLPipeline,
+                                             m_lightGridCountPipeline,
+                                             m_lightGridPrefixSumPipeline,
+                                             m_lightGridScatterPipeline,
+                                             m_ssaoPipeline,
+                                             m_ssaoBlurPipeline,
+                                             m_lightingPipeline,
+                                             m_visTileClearPipeline,
+                                             m_visTileClassifyPipeline,
+                                             m_visBufferShadePipeline,
+                                             m_shadingBinCountPipeline,
+                                             m_shadingBinReservePipeline,
+                                             m_shadingBinScatterPipeline,
+                                             m_swRasterClearPipeline,
+                                             m_swRasterPipeline,
+                                             m_swRasterMaskedPipeline,
+                                             m_rasterBinPreparePipeline,
+                                             m_rasterBinHwPipeline,
+                                             m_rasterBinSwPipeline,
+                                             m_visBufferDepthExportPipeline,
+                                             m_vgInspectPipeline,
+                                             m_pathTraceLivePipeline,
+                                             m_shaderPrintLinesPipeline,
+                                             m_shaderPrintGlyphsPipeline,
+                                             m_taaPipeline,
+                                             m_histogramPipeline,
+                                             m_autoExposurePipeline,
+                                             m_bloomDownsamplePipeline,
+                                             m_bloomUpsamplePipeline })
     {
         static_cast<void>(cache.resolveComputePipeline(computePipe));
     }
@@ -695,8 +754,12 @@ void DeferredRenderer::releasePipelines() noexcept
             static_cast<void>(cache.unregisterPipeline(m_meshVelocityPipelines[fill]));
             static_cast<void>(cache.unregisterPipeline(m_visBufferPipelines[fill]));
             static_cast<void>(cache.unregisterPipeline(m_visBufferLoadPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_visBufferOpaquePipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_visBufferOpaqueLoadPipelines[fill]));
             static_cast<void>(cache.unregisterPipeline(m_meshVisBufferPipelines[fill]));
             static_cast<void>(cache.unregisterPipeline(m_meshVisBufferLoadPipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_meshVisBufferOpaquePipelines[fill]));
+            static_cast<void>(cache.unregisterPipeline(m_meshVisBufferOpaqueLoadPipelines[fill]));
         }
         static_cast<void>(cache.unregisterPipeline(m_sceneScatterUploadPipeline));
         static_cast<void>(cache.unregisterPipeline(m_instanceCullPipeline));
@@ -732,7 +795,12 @@ void DeferredRenderer::releasePipelines() noexcept
         static_cast<void>(cache.unregisterPipeline(m_shadingBinScatterPipeline));
         static_cast<void>(cache.unregisterPipeline(m_swRasterClearPipeline));
         static_cast<void>(cache.unregisterPipeline(m_swRasterPipeline));
-        static_cast<void>(cache.unregisterPipeline(m_visBufferMergePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_swRasterMaskedPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_rasterBinPreparePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_rasterBinHwPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_rasterBinSwPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_visBufferDepthExportPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_vgInspectPipeline));
         static_cast<void>(cache.unregisterPipeline(m_pathTraceLivePipeline));
         static_cast<void>(cache.unregisterPipeline(m_shaderPrintLinesPipeline));
         static_cast<void>(cache.unregisterPipeline(m_shaderPrintGlyphsPipeline));
@@ -765,8 +833,12 @@ void DeferredRenderer::releasePipelines() noexcept
         m_meshVelocityPipelines[fill] = PipelineHandle{};
         m_visBufferPipelines[fill] = PipelineHandle{};
         m_visBufferLoadPipelines[fill] = PipelineHandle{};
+        m_visBufferOpaquePipelines[fill] = PipelineHandle{};
+        m_visBufferOpaqueLoadPipelines[fill] = PipelineHandle{};
         m_meshVisBufferPipelines[fill] = PipelineHandle{};
         m_meshVisBufferLoadPipelines[fill] = PipelineHandle{};
+        m_meshVisBufferOpaquePipelines[fill] = PipelineHandle{};
+        m_meshVisBufferOpaqueLoadPipelines[fill] = PipelineHandle{};
         m_rasterizerStates[fill].reset();
     }
     m_shadowRasterizerState.reset();
@@ -799,7 +871,12 @@ void DeferredRenderer::releasePipelines() noexcept
     m_shadingBinPipelines.shutdown();
     m_swRasterClearPipeline = PipelineHandle{};
     m_swRasterPipeline = PipelineHandle{};
-    m_visBufferMergePipeline = PipelineHandle{};
+    m_swRasterMaskedPipeline = PipelineHandle{};
+    m_rasterBinPreparePipeline = PipelineHandle{};
+    m_rasterBinHwPipeline = PipelineHandle{};
+    m_rasterBinSwPipeline = PipelineHandle{};
+    m_visBufferDepthExportPipeline = PipelineHandle{};
+    m_vgInspectPipeline = PipelineHandle{};
     m_pathTraceLivePipeline = PipelineHandle{};
     m_shaderPrintLinesPipeline = PipelineHandle{};
     m_shaderPrintGlyphsPipeline = PipelineHandle{};
@@ -826,6 +903,7 @@ void DeferredRenderer::releasePipelines() noexcept
     }
     m_ptLastLightsHash = 0u;
     m_dagStatsReadback.release();
+    m_vgInspectReadback.release();
     m_clusterDagStats = ClusterDagLiveStats{};
     m_gpuMessaging.release();
 }
@@ -912,14 +990,16 @@ void DeferredRenderer::addFrameSetup(
                                                       view->visualization == BufferVisualization::LodLevel ||
                                                       view->visualization == BufferVisualization::Overdraw ||
                                                       view->visualization == BufferVisualization::ClusterGroup ||
-                                                      view->visualization == BufferVisualization::PageResidency);
+                                                      view->visualization == BufferVisualization::PageResidency ||
+                                                      view->visualization == BufferVisualization::RasterBin ||
+                                                      view->visualization == BufferVisualization::ShadingBin);
     viewData.useVisibilityBuffer =
         settings.useVisibilityBuffer || g_cvarUseVisBuffer.getValueOnRenderThread() || visBufferDebugRequested;
     viewData.useSwRaster = viewData.useVisibilityBuffer && settings.enableSwRaster &&
                            g_cvarUseSwRaster.getValueOnRenderThread() && viewData.fill == 0u &&
                            gp::rhi::getRHIGlobals().supportsBufferAtomicInt64 &&
                            settings.shaders.swRasterClearCS.isValid() && settings.shaders.swRasterCS.isValid() &&
-                           settings.shaders.visBufferMergePS.isValid();
+                           settings.shaders.visBufferDepthExportCS.isValid();
     viewData.usePathTracing = canShade && settings.enablePathTracing && gp::rhi::getRHIGlobals().rayTracing.supported &&
                               gp::rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing &&
                               settings.shaders.pathTraceLiveCS.isValid() && renderer.m_pathTraceLivePipeline.isValid();

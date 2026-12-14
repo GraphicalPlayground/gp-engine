@@ -59,4 +59,21 @@ GP_RDG_API RDGPassHandle addCopyTexturePass(
     const rhi::command::CopyTextureInfo& copyInfo = rhi::command::CopyTextureInfo{}
 ) noexcept;
 
+/// @brief Adds a copy pass recording `copyBufferToTexture(source, sourceOffset, dest, copyInfo)`.
+/// @details Declares a `CopySrc` read on `source` and a `CopyDest` write on `dest`, supporting both color and depth
+///          (`D32_Float`) destination textures.
+/// @param[in,out] builder Graph builder with an active graph.
+/// @param[in] source Buffer containing tightly packed texels.
+/// @param[in] dest Destination texture.
+/// @param[in] sourceOffset Byte offset into `source`.
+/// @param[in] copyInfo Destination region, mip, and slice parameters (default copies full mip 0, slice 0).
+/// @return Handle of the copy pass, or invalid if a handle is stale or the pass could not be added.
+GP_RDG_API RDGPassHandle addCopyBufferToTexturePass(
+    RDGBuilder& builder,
+    RDGBufferHandle source,
+    RDGTextureHandle dest,
+    gp::UInt64 sourceOffset = 0u,
+    const rhi::command::CopyTextureInfo& copyInfo = rhi::command::CopyTextureInfo{}
+) noexcept;
+
 }   // namespace gp::rdg

@@ -31,7 +31,9 @@ bool isClipCornerBeforeNearPlane(float4 clip)
 bool isClusterSwRasterCandidate(
     float4x4 viewProj, float2 viewportSize, float3 center, float radius, uint triangleCount, uint meshletFlags)
 {
-    if (triangleCount == 0u || (meshletFlags & GP_MESHLET_FLAG_ALPHA_MASKED) != 0u)
+    // Both opaque and alpha-masked micropolygon clusters are eligible for SW raster; `RasterBinBuild.hlsl` separates
+    // them into fixed-function vs masked SW bins (P3.7).
+    if (triangleCount == 0u)
     {
         return false;
     }

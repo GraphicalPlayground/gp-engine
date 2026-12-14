@@ -185,8 +185,8 @@ TEST(ClusterDagCutTest, ClassifyClusterSwRasterRoutesSmallAndLargeTriangles)
     EXPECT_TRUE(classifyClusterSwRaster(32.0f, 10.0f, 124u, false));    // bounds at the cap: every triangle <= 32 px
     EXPECT_FALSE(classifyClusterSwRaster(40.0f, 10.0f, 124u, false));   // avg edge ~2.5 px, but bounds > 32 px
 
-    // Alpha-masked clusters always route to HW regardless of small screen size.
-    EXPECT_FALSE(classifyClusterSwRaster(8.0f, 8.0f, 64u, true));
+    // Small alpha-masked micropolygon clusters are eligible for the masked SW raster bin (P3.7).
+    EXPECT_TRUE(classifyClusterSwRaster(8.0f, 8.0f, 64u, true));
 }
 
 /// @brief Live Vulkan GPU test of P3.4: verifies per-cluster Pass-1 previous-frame HZB occlusion defers hidden

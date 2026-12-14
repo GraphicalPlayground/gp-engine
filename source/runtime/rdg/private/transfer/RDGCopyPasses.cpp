@@ -34,6 +34,15 @@ struct CopyTexturePassData
     rhi::command::CopyTextureInfo copyInfo{};
 };
 
+/// @brief Pass data of a buffer-to-texture copy.
+struct CopyBufferToTexturePassData
+{
+    RDGBufferHandle source{};
+    RDGTextureHandle dest{};
+    gp::UInt64 sourceOffset{ 0u };
+    rhi::command::CopyTextureInfo copyInfo{};
+};
+
 /// @brief Checks that `[offset, offset + numBytes)` lies inside a buffer of `bufferSize` bytes.
 /// @param[in] offset First byte of the range.
 /// @param[in] numBytes Range length.
@@ -131,6 +140,45 @@ RDGPassHandle addCopyTexturePass(
     {
         ctx.cmdList.copyTexture(
             ctx.resources.getTexture(passData.source), ctx.resources.getTexture(passData.dest), passData.copyInfo
+        );
+    }
+    );
+}
+
+RDGPassHandle addCopyBufferToTexturePass(
+    RDGBuilder& builder,
+    const RDGBufferHandle source,
+    const RDGTextureHandle dest,
+    const gp::UInt64 sourceOffset,
+    const rhi::command::CopyTextureInfo& copyInfo
+) noexcept
+{
+    const RDGBufferNode* const sourceNode = builder.getBufferNode(source);
+    if (sourceNode == nullptr || builder.getTextureNode(dest) == nullptr || sourceOffset > sourceNode->desc.size)
+    {
+        return RDGPassHandle::invalid();
+    }
+
+    return builder.addPass<CopyBufferToTexturePassData>(
+        "CopyBufferToTexture",
+        RDGPassFlags::Copy,
+        [source, dest, sourceOffset, copyInfo](RDGPassBuilder& passBuilder, CopyBufferToTexturePassData& passData)
+            -> void
+    {
+        static_cast<void>(passBuilder.readBuffer(source, ResourceAccess::CopySrc));
+        static_cast<void>(passBuilder.writeTexture(dest, ResourceAccess::CopyDest));
+        passData.source = source;
+        passData.dest = dest;
+        passData.sourceOffset = sourceOffset;
+        passData.copyInfo = copyInfo;
+    },
+        [](const RDGPassExecutionContext& ctx, const CopyBufferToTexturePassData& passData) -> void
+    {
+        ctx.cmdList.copyBufferToTexture(
+            ctx.resources.getBuffer(passData.source),
+            passData.sourceOffset,
+            ctx.resources.getTexture(passData.dest),
+            passData.copyInfo
         );
     }
     );

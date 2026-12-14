@@ -74,6 +74,12 @@ enum class BufferVisualization : gp::UInt8
     /// @brief Virtual geometry `GeometryPagePool` residency state (green = Root Page 0, cyan/gold = Streaming slot,
     ///        amber/magenta = pending/fallback, blue-gray = unpaged) (`NG-501`).
     PageResidency,
+
+    /// @brief Raster-bin classification: HW opaque (emerald), HW masked (amber), SW opaque (cyan), SW masked (magenta).
+    RasterBin,
+
+    /// @brief Per-material shading-bin ID hash color (`P3.6` / `P3.9`).
+    ShadingBin,
 };
 
 /// @brief Number of buffers `BufferVisualization::Overview` shows.

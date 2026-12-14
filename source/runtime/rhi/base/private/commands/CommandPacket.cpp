@@ -378,6 +378,11 @@ void CommandCopyBufferRegion::execute(CommandListBase& cmdList) noexcept
     cmdList.getContext().copyBufferRegion(destBuffer, dstOffset, sourceBuffer, srcOffset, numBytes);
 }
 
+void CommandCopyBufferToTexture::execute(CommandListBase& cmdList) noexcept
+{
+    cmdList.getContext().copyBufferToTexture(sourceBuffer, sourceOffset, destTexture, copyInfo);
+}
+
 void CommandResummarizeHTile::execute(CommandListBase& cmdList) noexcept
 {
     cmdList.getContext().resummarizeHTile(depthTexture);

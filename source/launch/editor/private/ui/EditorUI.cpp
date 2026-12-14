@@ -70,7 +70,9 @@ constexpr const char* kBufferVisualizationNames[] = { "Off",
                                                       "LOD Level",
                                                       "Overdraw",
                                                       "DAG Group ID",
-                                                      "Page Residency" };
+                                                      "Page Residency",
+                                                      "Raster Bin",
+                                                      "Shading Bin" };
 
 /// @brief Returns the display name of a buffer visualization mode.
 /// @param[in] mode Visualization mode.
@@ -200,6 +202,14 @@ void EditorUI::update(const EditorUIFrame& frame) noexcept
         m_renderGraphPanel.draw(*frame.renderGraph, m_showRenderGraphPanel, m_layer.getUIScale(), &inspectTarget);
     frame.scene->debugInspectTexture = inspectTarget.texture;
     frame.scene->debugInspectVersion = inspectTarget.version;
+    m_isVirtualGeometryPanelVisible =
+        m_showVirtualGeometryPanel && frame.vgInspect != nullptr &&
+        m_virtualGeometryPanel.draw(
+            *frame.vgInspect,
+            m_showVirtualGeometryPanel,
+            frame.scene->bufferVisualization,
+            frame.rendererSettings != nullptr ? &frame.rendererSettings->enableShaderPrint : nullptr
+        );
     if (m_showImGuiDemo)
     {
         ImGui::ShowDemoWindow(&m_showImGuiDemo);
@@ -250,6 +260,7 @@ void EditorUI::drawMainMenuBar(const EditorUIFrame& frame) noexcept
         ImGui::MenuItem("Statistics", nullptr, &m_showStatsPanel);
         ImGui::MenuItem("Details", nullptr, &m_showDetailsPanel);
         ImGui::MenuItem("Render Graph", nullptr, &m_showRenderGraphPanel);
+        ImGui::MenuItem("Virtual Geometry", nullptr, &m_showVirtualGeometryPanel);
         if (ImGui::MenuItem("Console", "`", m_console.isOpen()))
         {
             m_console.toggle();

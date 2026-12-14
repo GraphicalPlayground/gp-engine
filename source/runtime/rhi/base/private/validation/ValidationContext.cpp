@@ -1977,6 +1977,41 @@ void ValidationContext::copyBufferRegion(
     m_innerContext->copyBufferRegion(destBuffer, dstOffset, sourceBuffer, srcOffset, numBytes);
 }
 
+void ValidationContext::copyBufferToTexture(
+    resource::Buffer* const sourceBuffer,
+    const gp::UInt64 sourceOffset,
+    resource::Texture* const destTexture,
+    const command::CopyTextureInfo& copyInfo
+) noexcept
+{
+    if (m_insideRenderPass)
+    {
+        validation::reportValidationFailure("copyBufferToTexture is forbidden inside an active render pass.");
+    }
+    if (sourceBuffer == nullptr || destTexture == nullptr)
+    {
+        validation::reportValidationFailure("copyBufferToTexture called with a null sourceBuffer or destTexture.");
+        return;
+    }
+
+#if GP_ENABLE_RHI_VALIDATION
+    if (validation::g_rhiValidateBufferSourceCopy && sourceBuffer->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            sourceBuffer->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::CopySrc
+        );
+    }
+    if (destTexture->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            destTexture->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::CopyDest
+        );
+    }
+#endif
+
+    m_innerContext->copyBufferToTexture(sourceBuffer, sourceOffset, destTexture, copyInfo);
+}
+
 void ValidationComputeContext::buildAccelerationStructures(
     const gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
     resource::Buffer* const scratchBuffer,

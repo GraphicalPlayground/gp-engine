@@ -945,6 +945,65 @@ void VulkanCommandListContext::copyBufferRegion(
     recordVulkanBufferCopy(*recorder, source.getHandle(), dest.getHandle(), region);
 }
 
+void VulkanCommandListContext::copyBufferToTexture(
+    resource::Buffer* const sourceBuffer,
+    const gp::UInt64 sourceOffset,
+    resource::Texture* const destTexture,
+    const command::CopyTextureInfo& copyInfo
+) noexcept
+{
+    if ((sourceBuffer == nullptr) || (destTexture == nullptr))
+    {
+        return;
+    }
+    if (m_isInsideRenderPass)
+    {
+        GP_LOG_ERROR(LogVulkanRHI, "copyBufferToTexture() must be recorded outside of a render pass.");
+        return;
+    }
+    IVulkanTransferCommandRecorder* const recorder = getTransferRecorder();
+    if (recorder == nullptr)
+    {
+        return;
+    }
+
+    const VulkanBuffer& source = *static_cast<const VulkanBuffer*>(sourceBuffer);
+    const VulkanTexture& dest = *static_cast<const VulkanTexture*>(destTexture);
+    const resource::TextureDesc& destDesc = dest.getDesc();
+    const gp::UInt32 mip = copyInfo.destMipIndex;
+    const gp::UInt32 mipW = (destDesc.extent.x > 0) ? ((static_cast<gp::UInt32>(destDesc.extent.x) >> mip) > 0u
+                                                           ? (static_cast<gp::UInt32>(destDesc.extent.x) >> mip)
+                                                           : 1u)
+                                                    : 1u;
+    const gp::UInt32 mipH = (destDesc.extent.y > 0) ? ((static_cast<gp::UInt32>(destDesc.extent.y) >> mip) > 0u
+                                                           ? (static_cast<gp::UInt32>(destDesc.extent.y) >> mip)
+                                                           : 1u)
+                                                    : 1u;
+    const gp::UInt32 mipD = (destDesc.depth > 0u) ? ((destDesc.depth >> mip) > 0u ? (destDesc.depth >> mip) : 1u) : 1u;
+
+    VkBufferImageCopy region{};
+    region.bufferOffset = source.getOffset() + sourceOffset;
+    region.bufferRowLength = 0u;
+    region.bufferImageHeight = 0u;
+    region.imageSubresource.aspectMask = dest.getFullAspectMask();
+    region.imageSubresource.mipLevel = mip;
+    region.imageSubresource.baseArrayLayer = copyInfo.destSliceIndex;
+    region.imageSubresource.layerCount = (copyInfo.numSlices > 0u) ? copyInfo.numSlices : 1u;
+    region.imageOffset.x = copyInfo.destPosition.x;
+    region.imageOffset.y = copyInfo.destPosition.y;
+    region.imageOffset.z = copyInfo.destPosition.z;
+    region.imageExtent.width = (copyInfo.size.x > 0) ? static_cast<gp::UInt32>(copyInfo.size.x) : mipW;
+    region.imageExtent.height = (copyInfo.size.y > 0) ? static_cast<gp::UInt32>(copyInfo.size.y) : mipH;
+    region.imageExtent.depth = (copyInfo.size.z > 0) ? static_cast<gp::UInt32>(copyInfo.size.z) : mipD;
+
+    recorder->copyBufferToImage(
+        source.getHandle(),
+        dest.getImage(),
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        gp::ConstVectorView<VkBufferImageCopy>(&region, 1u)
+    );
+}
+
 void VulkanCommandListContext::setGraphicsPipelineState(
     pipeline::GraphicsPipelineState* const graphicsState, const gp::UInt32 stencilRef, const bool applyAdditionalState
 ) noexcept

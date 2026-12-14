@@ -133,6 +133,8 @@ constexpr ViewMode kViewModes[] = {
     {          "overdraw",          renderer::BufferVisualization::Overdraw },
     {      "clustergroup",      renderer::BufferVisualization::ClusterGroup },
     {     "pageresidency",     renderer::BufferVisualization::PageResidency },
+    {         "rasterbin",         renderer::BufferVisualization::RasterBin },
+    {        "shadingbin",        renderer::BufferVisualization::ShadingBin },
 };
 
 /// @brief Parses a whole token as a number.

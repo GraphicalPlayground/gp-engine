@@ -371,6 +371,25 @@ public:
         gp::UInt64 numBytes
     ) noexcept = 0;
 
+    /// @brief Copies tightly packed texel data from `sourceBuffer + sourceOffset` into `destTexture`.
+    /// @details Supports copying into both color and depth (`D32_Float`) textures using the destination's full aspect.
+    /// @param[in] sourceBuffer Source GPU buffer in `CopySrc` state.
+    /// @param[in] sourceOffset Byte offset into `sourceBuffer`.
+    /// @param[in] destTexture Destination GPU texture in `CopyDest` state.
+    /// @param[in] copyInfo Destination region, mip, and slice parameters (zero size copies the full mip extent).
+    virtual void copyBufferToTexture(
+        resource::Buffer* sourceBuffer,
+        gp::UInt64 sourceOffset,
+        resource::Texture* destTexture,
+        const CopyTextureInfo& copyInfo
+    ) noexcept
+    {
+        static_cast<void>(sourceBuffer);
+        static_cast<void>(sourceOffset);
+        static_cast<void>(destTexture);
+        static_cast<void>(copyInfo);
+    }
+
     /// @brief Returns the active `RenderPassInfo` cached inside this context.
     /// @return Immutable reference to `m_renderPassInfo`.
     [[nodiscard]] GP_FORCEINLINE_HINT const RenderPassInfo& getRenderPassInfo() const noexcept

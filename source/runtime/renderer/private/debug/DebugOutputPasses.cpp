@@ -15,6 +15,7 @@
 #include "commands/CommandList.hpp"   // IWYU pragma: keep
 #include "core/ClearValueBinding.hpp"
 #include "debug/ShaderPrint.hpp"
+#include "debug/virtualgeometry/VirtualGeometryInspectPasses.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
 #include "deferred/FullscreenDraw.hpp"
 #include "execution/RDGHost.hpp"
@@ -84,6 +85,7 @@ GP_TEXTURE(gVisibilityBuffer)
 GP_SRV_BUFFER(gVisibleClusters)
 GP_SRV_BUFFER(gClusterPageFixups)
 GP_SRV_BUFFER(gPageResidencyTable)
+GP_SRV_BUFFER(gMaterialTable)
 GP_END_SHADER_PARAMS()
 
 /// @brief Shader parameters of `Tonemap.hlsl`.
@@ -414,9 +416,17 @@ void DeferredRenderer::addOutputPasses(
                 )
             );
         }
+        const bool hasMaterialTable = culling.materialTable.isValid();
+        if (hasMaterialTable)
+        {
+            visualization.gMaterialTable = builder.createSRV(
+                culling.materialTable,
+                makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(GpuMaterial)), culling.materialTableCapacity)
+            );
+        }
         FullscreenDraw visualizationDraw = outputDraw;
         visualizationDraw.pixelShader = settings.shaders.bufferVisualizationPS;
-        // Without page streaming the two residency views stay unbound, as they always were.
+        // Without page streaming or material table, optional views stay unbound.
         static_cast<void>(addFullscreenPass(
             builder,
             "BufferVisualization",
@@ -425,7 +435,7 @@ void DeferredRenderer::addOutputPasses(
             output,
             RenderTargetLoadAction::NoAction,
             RDGPassFlags::None,
-            !hasPageStreaming
+            !(hasPageStreaming && hasMaterialTable)
         ));
     }
     else
@@ -568,6 +578,23 @@ void DeferredRenderer::addOutputPasses(
         outlineDraw.pixelShader = settings.shaders.selectionOutlinePS;
         static_cast<void>(
             addFullscreenPass(builder, "SelectionOutline", outlineDraw, outline, output, RenderTargetLoadAction::Load)
+        );
+    }
+
+    // P3.9 Virtual Geometry pixel picker + hierarchy-depth histogram (runs before ShaderPrint composite so the
+    // picked crosshair/HUD glyphs are composited on the same frame).
+    if (renderer.m_vgInspectEnabled && canShade && visibilityBuffer.isValid() && renderer.m_vgInspectPipeline.isValid())
+    {
+        static_cast<void>(renderer.m_vgInspectReadback.tryRead(builder.getFrameIndex(), renderer.m_lastVgInspectData));
+        addVirtualGeometryInspectPass(
+            builder,
+            renderer.m_vgInspectPipeline,
+            viewData,
+            culling,
+            visibilityBuffer,
+            renderer.m_vgInspectPickX,
+            renderer.m_vgInspectPickY,
+            renderer.m_vgInspectReadback
         );
     }
 

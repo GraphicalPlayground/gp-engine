@@ -12,6 +12,7 @@
 #include "culling/HzbPyramid.hpp"
 #include "debug/GpuMessaging.hpp"
 #include "debug/GpuOverflowReporter.hpp"
+#include "debug/virtualgeometry/VirtualGeometryInspect.hpp"
 #include "debug/VisualizeTexture.hpp"
 #include "deferred/SceneTextures.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
@@ -33,6 +34,7 @@
 #include "virtualgeometry/ClusterCulling.hpp"   // IWYU pragma: keep
 #include "virtualgeometry/ClusterDagPermutations.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
+#include "virtualgeometry/raster/RasterBins.hpp"           // IWYU pragma: keep
 #include "virtualgeometry/streaming/PageStreamingExtension.hpp"
 #include "visbuffer/shading/ShadingBinPipelineCache.hpp"   // IWYU pragma: keep
 
@@ -191,11 +193,27 @@ struct DeferredRendererShaders
     /// @brief Visibility Buffer pixel shader paired with `visBufferVS` (`VisBufferRaster.hlsl:mainPS`, optional).
     gp::rdg::ShaderAssetHandle visBufferPS{};
 
+    /// @brief Fixed-function opaque Visibility Buffer pixel shader (`VisBufferRaster.hlsl:mainPSOpaque`, optional).
+    gp::rdg::ShaderAssetHandle visBufferOpaquePS{};
+
     /// @brief `VK_EXT_mesh_shader` Visibility Buffer mesh shader (`VisBufferRaster.hlsl:mainMS`, optional).
     gp::rdg::ShaderAssetHandle visBufferMS{};
 
     /// @brief Visibility Buffer pixel shader paired with `visBufferMS` (`VisBufferRaster.hlsl:mainPSMesh`, optional).
     gp::rdg::ShaderAssetHandle visBufferMeshPS{};
+
+    /// @brief Fixed-function opaque `VK_EXT_mesh_shader` Visibility Buffer pixel shader
+    ///        (`VisBufferRaster.hlsl:mainPSMeshOpaque`, optional).
+    gp::rdg::ShaderAssetHandle visBufferMeshOpaquePS{};
+
+    /// @brief Raster-binning prepare compute shader (`RasterBinBuild.hlsl:prepareCS`, optional).
+    gp::rdg::ShaderAssetHandle rasterBinPrepareCS{};
+
+    /// @brief Raster-binning HW cluster partition compute shader (`RasterBinBuild.hlsl:binHwCS`, optional).
+    gp::rdg::ShaderAssetHandle rasterBinHwCS{};
+
+    /// @brief Raster-binning SW cluster partition compute shader (`RasterBinBuild.hlsl:binSwCS`, optional).
+    gp::rdg::ShaderAssetHandle rasterBinSwCS{};
 
     /// @brief Visibility Buffer tile indirect-args clear compute shader (`VisBufferTileClassify.hlsl:clearCS`,
     /// optional).
@@ -228,11 +246,15 @@ struct DeferredRendererShaders
     /// @brief Compute software rasterizer micropolygon shader (`MicropolyRaster.hlsl:mainCS`, optional).
     gp::rdg::ShaderAssetHandle swRasterCS{};
 
-    /// @brief HW + SW Visibility Buffer fullscreen merge pixel shader (`VisBufferMerge.hlsl:mainPS`, optional).
-    gp::rdg::ShaderAssetHandle visBufferMergePS{};
+    /// @brief Compute HW + SW Visibility Buffer depth export shader (`VisBufferDepthExport.hlsl:mainCS`, optional).
+    gp::rdg::ShaderAssetHandle visBufferDepthExportCS{};
 
     /// @brief Live RDG texture inspector pixel shader, drawn with `tonemapVS` (optional).
     gp::rdg::ShaderAssetHandle debugInspectPS{};
+
+    /// @brief Virtual Geometry GPU pixel-pick and hierarchy-depth histogram compute shader
+    ///        (`VirtualGeometryInspect.hlsl:mainCS`, optional).
+    gp::rdg::ShaderAssetHandle vgInspectCS{};
 
     /// @brief Shader print line rasterizer (`ShaderPrintDraw.hlsl:rasterLinesCS`, optional, with the two below).
     gp::rdg::ShaderAssetHandle shaderPrintLinesCS{};
@@ -352,7 +374,7 @@ struct DeferredRendererSettings
     bool useVisibilityBuffer{ false };
 
     /// @brief True to route sub-pixel / 1-4 px clusters to the compute software rasterizer (`MicropolyRaster.hlsl`)
-    ///        and merge them with HW Visibility Buffer + depth (`VisBufferMerge.hlsl`) when supported.
+    ///        and resolve them into `VisibilityBuffer` + `SceneDepth` (`VisBufferDepthExport.hlsl`) when supported.
     bool enableSwRaster{ true };
 
     /// @brief True to dynamically select coarser meshlet/cluster LODs based on camera distance and screen-space error.
@@ -540,6 +562,24 @@ public:
     /// @brief Returns the latest non-blocking GPU readback telemetry from continuous Cluster DAG traversal.
     /// @return Const reference to the latest Cluster DAG live stats.
     [[nodiscard]] const ClusterDagLiveStats& getClusterDagStats() const noexcept;
+
+    /// @brief Configures the P3.9 Virtual Geometry pixel picker and hierarchy-depth histogram pass.
+    /// @param[in] enabled True while the Virtual Geometry inspector panel is visible.
+    /// @param[in] pickX Picked viewport X coordinate in render-target pixels.
+    /// @param[in] pickY Picked viewport Y coordinate in render-target pixels.
+    void setVirtualGeometryInspectState(const bool enabled, const gp::UInt32 pickX, const gp::UInt32 pickY) noexcept
+    {
+        m_vgInspectEnabled = enabled;
+        m_vgInspectPickX = pickX;
+        m_vgInspectPickY = pickY;
+    }
+
+    /// @brief Returns the latest non-blocking GPU readback of the Virtual Geometry pixel pick and LOD histogram.
+    /// @return Most recent `VirtualGeometryInspectData` snapshot.
+    [[nodiscard]] const VirtualGeometryInspectData& getLastVirtualGeometryInspectData() const noexcept
+    {
+        return m_lastVgInspectData;
+    }
 
     /// @brief Virtual destructor.
     virtual ~DeferredRenderer() noexcept override;
@@ -835,11 +875,27 @@ private:
     /// @brief Vertex-pulling Visibility Buffer Pass 2 (`Load`) pipelines, solid (`[0]`) and wireframe (`[1]`).
     gp::rdg::PipelineHandle m_visBufferLoadPipelines[2]{};
 
+    /// @brief Fixed-function opaque vertex-pulling Visibility Buffer Pass 1 (`Clear`) pipelines, solid (`[0]`) and
+    ///        wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_visBufferOpaquePipelines[2]{};
+
+    /// @brief Fixed-function opaque vertex-pulling Visibility Buffer Pass 2 (`Load`) pipelines, solid (`[0]`) and
+    ///        wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_visBufferOpaqueLoadPipelines[2]{};
+
     /// @brief `VK_EXT_mesh_shader` Visibility Buffer Pass 1 (`Clear`) pipelines, solid (`[0]`) and wireframe (`[1]`).
     gp::rdg::PipelineHandle m_meshVisBufferPipelines[2]{};
 
     /// @brief `VK_EXT_mesh_shader` Visibility Buffer Pass 2 (`Load`) pipelines, solid (`[0]`) and wireframe (`[1]`).
     gp::rdg::PipelineHandle m_meshVisBufferLoadPipelines[2]{};
+
+    /// @brief Fixed-function opaque `VK_EXT_mesh_shader` Visibility Buffer Pass 1 (`Clear`) pipelines, solid (`[0]`)
+    ///        and wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_meshVisBufferOpaquePipelines[2]{};
+
+    /// @brief Fixed-function opaque `VK_EXT_mesh_shader` Visibility Buffer Pass 2 (`Load`) pipelines, solid (`[0]`) and
+    ///        wireframe (`[1]`).
+    gp::rdg::PipelineHandle m_meshVisBufferOpaqueLoadPipelines[2]{};
 
     /// @brief GPU Scene scatter-upload compute pipeline.
     gp::rdg::PipelineHandle m_sceneScatterUploadPipeline{};
@@ -910,11 +966,26 @@ private:
     /// @brief Compute software rasterizer 64-bit buffer clear pipeline.
     gp::rdg::PipelineHandle m_swRasterClearPipeline{};
 
-    /// @brief Compute software rasterizer micropolygon pipeline.
+    /// @brief Compute software rasterizer micropolygon pipeline (`kSpecAlphaMasked = 0`, fixed-function opaque).
     gp::rdg::PipelineHandle m_swRasterPipeline{};
 
-    /// @brief HW + SW Visibility Buffer fullscreen merge graphics pipeline.
-    gp::rdg::PipelineHandle m_visBufferMergePipeline{};
+    /// @brief Compute software rasterizer micropolygon pipeline (`kSpecAlphaMasked = 1`, alpha-masked).
+    gp::rdg::PipelineHandle m_swRasterMaskedPipeline{};
+
+    /// @brief Raster-binning prepare compute pipeline (`RasterBinBuild.hlsl:prepareCS`).
+    gp::rdg::PipelineHandle m_rasterBinPreparePipeline{};
+
+    /// @brief Raster-binning HW cluster partition compute pipeline (`RasterBinBuild.hlsl:binHwCS`).
+    gp::rdg::PipelineHandle m_rasterBinHwPipeline{};
+
+    /// @brief Raster-binning SW cluster partition compute pipeline (`RasterBinBuild.hlsl:binSwCS`).
+    gp::rdg::PipelineHandle m_rasterBinSwPipeline{};
+
+    /// @brief Compute HW + SW Visibility Buffer depth export pipeline (`VisBufferDepthExport.hlsl:mainCS`).
+    gp::rdg::PipelineHandle m_visBufferDepthExportPipeline{};
+
+    /// @brief Virtual Geometry pixel-pick and hierarchy-depth histogram compute pipeline.
+    gp::rdg::PipelineHandle m_vgInspectPipeline{};
 
     /// @brief Temporal anti-aliasing compute pipeline.
     gp::rdg::PipelineHandle m_taaPipeline{};
@@ -1025,6 +1096,21 @@ private:
 
     /// @brief Readback ring of the cluster-DAG GPU stats (payload layout private to the culling stage).
     gp::rdg::RDGReadbackBufferRing m_dagStatsReadback{};
+
+    /// @brief Non-blocking ring buffer reading back `VirtualGeometryInspectData` (pixel pick + LOD histogram).
+    gp::rdg::RDGReadbackRing<VirtualGeometryInspectData> m_vgInspectReadback{};
+
+    /// @brief Latest GPU readback of the Virtual Geometry pixel picker and hierarchy-depth histogram.
+    VirtualGeometryInspectData m_lastVgInspectData{};
+
+    /// @brief True while the Virtual Geometry inspection pass is requested.
+    bool m_vgInspectEnabled{ false };
+
+    /// @brief Requested pick pixel X in render-target coordinates.
+    gp::UInt32 m_vgInspectPickX{ 0u };
+
+    /// @brief Requested pick pixel Y in render-target coordinates.
+    gp::UInt32 m_vgInspectPickY{ 0u };
     ClusterDagLiveStats m_clusterDagStats{};
 
     /// @brief `ShaderPrintDraw.hlsl:rasterLinesCS` pipeline (invalid without the shader).
