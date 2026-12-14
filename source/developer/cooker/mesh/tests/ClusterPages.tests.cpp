@@ -9,6 +9,7 @@
 #include "format/AssetBlobValidation.hpp"
 #include "geometry/ClusterPageValidation.hpp"
 #include "geometry/VertexPacking.hpp"
+#include "io/AssetCompression.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "memory/Memory.hpp"
 #include <cmath>   // IWYU pragma: keep
@@ -159,8 +160,9 @@ TEST(ClusterPagesTest, PacksIcosphereDagWithin128KiBWithSelfContainedRootPageAnd
     // Every page strictly <= configured budget <= 128 KiB; Page 0 = RootPage, Pages 1..N-1 = StreamingPage.
     for (UInt32 p = 0u; p < pages.header.pageCount; ++p)
     {
-        EXPECT_LE(pages.directory[p].byteSize, multiPageSettings.maxPageBytes);
-        EXPECT_LE(pages.directory[p].byteSize, rendercore::kClusterPageMaxBytes);
+        EXPECT_LE(pages.directory[p].rawSize, multiPageSettings.maxPageBytes);
+        EXPECT_LE(pages.directory[p].rawSize, rendercore::kClusterPageMaxBytes);
+        EXPECT_LE(pages.directory[p].storedSize, pages.directory[p].rawSize);
         if (p == 0u)
         {
             EXPECT_NE(
@@ -359,13 +361,28 @@ TEST(ClusterPagesTest, SerializesAndRoundTripsThroughGpmsClusterPagesChunk)
         0
     );
 
-    // Verify ranged read of every page matches its cooked payload byte-for-byte.
+    // Verify ranged read + per-page decode of every page matches its cooked payload byte-for-byte.
     for (UInt32 p = 0u; p < decoded.header.pageCount; ++p)
     {
         const rendercore::ClusterPageDirectoryEntry& dir = decoded.directory[p];
-        const UInt8* const rangedPtr = chunkView.data() + decoded.header.pagesByteOffset + dir.byteOffset;
-        ASSERT_EQ(dir.byteSize, pages.pages[p].bytes.size());
-        EXPECT_EQ(gp::memory::compareMemory(rangedPtr, pages.pages[p].bytes.data(), dir.byteSize), 0);
+        const gp::ConstVectorView<UInt8> storedSlice =
+            chunkView.slice(static_cast<USize>(decoded.header.pagesByteOffset) + dir.storedOffset, dir.storedSize);
+        ASSERT_EQ(dir.rawSize, pages.pages[p].bytes.size());
+
+        const bool isCompressed =
+            (dir.flags & rendercore::ClusterPageFlags::CompressedZstd) != rendercore::ClusterPageFlags::None;
+        if (isCompressed)
+        {
+            gp::Vector<UInt8> pageDecoded{};
+            ASSERT_TRUE(asset::decompressZstd(storedSlice, dir.rawSize, pageDecoded));
+            ASSERT_EQ(pageDecoded.size(), dir.rawSize);
+            EXPECT_EQ(gp::memory::compareMemory(pageDecoded.data(), pages.pages[p].bytes.data(), dir.rawSize), 0);
+        }
+        else
+        {
+            EXPECT_EQ(dir.storedSize, dir.rawSize);
+            EXPECT_EQ(gp::memory::compareMemory(storedSlice.data(), pages.pages[p].bytes.data(), dir.rawSize), 0);
+        }
     }
 }
 
@@ -402,14 +419,14 @@ TEST(ClusterPagesTest, CookedChunkPassesTheRuntimeTrustBoundaryAndCorruptionIsRe
     );
     const gp::ConstVectorView<rendercore::ClusterPageFixupEntry> fixups(decoded.fixups.data(), decoded.fixups.size());
 
-    // What the cooker writes is what the runtime accepts: tables and every page payload.
+    // What the cooker writes is what the runtime accepts: tables and every decoded page payload.
     EXPECT_TRUE(rendercore::isValidClusterPageTables(decoded.header, directory, fixups, chunkView.size()));
     for (UInt32 p = 0u; p < decoded.header.pageCount; ++p)
     {
         const rendercore::ClusterPageDirectoryEntry& dir = decoded.directory[p];
         EXPECT_TRUE(
             rendercore::isValidClusterPage(
-                dir, chunkView.slice(static_cast<USize>(decoded.header.pagesByteOffset) + dir.byteOffset, dir.byteSize)
+                dir, gp::ConstVectorView<UInt8>(decoded.pages[p].bytes.data(), decoded.pages[p].bytes.size())
             )
         ) << "page "
           << p;
@@ -623,6 +640,73 @@ TEST(ClusterPagesTest, PacksFullAttributesAndRoundTripsTangentFrameAndUV0)
         EXPECT_EQ(gp::memory::compareMemory(&pageTf, &tangentFrames[srcVert], sizeof(pageTf)), 0);
         EXPECT_EQ(gp::memory::compareMemory(&pageUv, &uv0[srcVert], sizeof(pageUv)), 0);
     }
+}
+
+TEST(ClusterPagesTest, PerPageZstdCompressionShrinksChunkAndEachPageDecodesIndependently)
+{
+    gp::Vector<rendercore::VertexPosition> positions;
+    gp::Vector<UInt32> indices;
+    makeWeldedIcosphere(4u, positions, indices);   // 5,120 triangles -> multiple streaming pages.
+
+    ClusterDagData dag{};
+    ASSERT_TRUE(buildClusterDag(
+        gp::ConstVectorView<rendercore::VertexPosition>(positions.data(), positions.size()),
+        gp::ConstVectorView<UInt32>(indices.data(), indices.size()),
+        gp::ConstVectorView<UInt32>{},
+        ClusterDagCookSettings{},
+        dag
+    ));
+
+    ClusterPageCookSettings compressedSettings{};
+    compressedSettings.maxPageBytes = 16u * 1024u;
+    compressedSettings.compressPages = true;
+    ClusterPagesData compressedPages{};
+    ASSERT_TRUE(buildClusterPages(
+        dag,
+        gp::ConstVectorView<rendercore::VertexPosition>(positions.data(), positions.size()),
+        compressedSettings,
+        compressedPages
+    ));
+    ASSERT_GT(compressedPages.header.pageCount, 2u);
+
+    ClusterPageCookSettings rawSettings{};
+    rawSettings.maxPageBytes = 16u * 1024u;
+    rawSettings.compressPages = false;
+    ClusterPagesData rawPages{};
+    ASSERT_TRUE(buildClusterPages(
+        dag, gp::ConstVectorView<rendercore::VertexPosition>(positions.data(), positions.size()), rawSettings, rawPages
+    ));
+
+    gp::Vector<UInt8> compressedChunk{};
+    gp::Vector<UInt8> rawChunk{};
+    ASSERT_TRUE(serializeClusterPages(compressedPages, compressedChunk));
+    ASSERT_TRUE(serializeClusterPages(rawPages, rawChunk));
+    EXPECT_LT(compressedChunk.size(), rawChunk.size());
+
+    UInt32 compressedPageCount = 0u;
+    for (UInt32 p = 0u; p < compressedPages.header.pageCount; ++p)
+    {
+        const rendercore::ClusterPageDirectoryEntry& dir = compressedPages.directory[p];
+        const rendercore::ClusterPageDirectoryEntry& rawDir = rawPages.directory[p];
+        EXPECT_EQ(dir.rawSize, rawDir.rawSize);
+        EXPECT_EQ(rawDir.storedSize, rawDir.rawSize);
+        EXPECT_EQ(rawDir.flags & rendercore::ClusterPageFlags::CompressedZstd, rendercore::ClusterPageFlags::None);
+
+        const gp::ConstVectorView<UInt8> storedSlice(
+            compressedChunk.data() + compressedPages.header.pagesByteOffset + dir.storedOffset, dir.storedSize
+        );
+        if ((dir.flags & rendercore::ClusterPageFlags::CompressedZstd) != rendercore::ClusterPageFlags::None)
+        {
+            ++compressedPageCount;
+            EXPECT_LT(dir.storedSize, dir.rawSize);
+
+            gp::Vector<UInt8> decoded{};
+            ASSERT_TRUE(asset::decompressZstd(storedSlice, dir.rawSize, decoded));
+            ASSERT_EQ(decoded.size(), rawPages.pages[p].bytes.size());
+            EXPECT_EQ(gp::memory::compareMemory(decoded.data(), rawPages.pages[p].bytes.data(), dir.rawSize), 0);
+        }
+    }
+    EXPECT_GT(compressedPageCount, 0u);
 }
 
 }   // namespace gp::cooker::tests

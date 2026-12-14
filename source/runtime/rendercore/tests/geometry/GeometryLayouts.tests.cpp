@@ -417,17 +417,31 @@ TEST(LayoutsClusterPageTest, ClusterPageStructsGoldenBytesAndValidation)
         .expectMatches(pageHdr);
 
     ClusterPageDirectoryEntry dir{};
-    dir.byteOffset = 1328u;
-    dir.byteSize = 4096u;
+    dir.storedOffset = 1328u;
+    dir.storedSize = 1800u;
+    dir.rawSize = 4096u;
     dir.firstCluster = 4u;
     dir.clusterCount = 8u;
     dir.groupOffset = 1u;
     dir.groupCount = 2u;
     dir.minLodLevel = 0u;
     dir.maxLodLevel = 1u;
-    dir.flags = ClusterPageFlags::StreamingPage;
+    dir.flags = ClusterPageFlags::StreamingPage | ClusterPageFlags::CompressedZstd;
+    dir.reserved = 0u;
 
-    GoldenBytes().u32(1328u).u32(4096u).u32(4u).u32(8u).u32(1u).u32(2u).u16(0u).u16(1u).u32(2u).expectMatches(dir);
+    GoldenBytes()
+        .u32(1328u)
+        .u32(1800u)
+        .u32(4096u)
+        .u32(4u)
+        .u32(8u)
+        .u32(1u)
+        .u32(2u)
+        .u16(0u)
+        .u16(1u)
+        .u32(10u)
+        .u32(0u)
+        .expectMatches(dir);
 
     ClusterPageFixupEntry fixup{};
     fixup.pageIndex = 2u;
@@ -462,7 +476,7 @@ TEST(LayoutsClusterPageTest, ClusterPageStructsGoldenBytesAndValidation)
         .u32(688u)
         .u32(720u)
         .u32(3u)
-        .u32(0u)
+        .u32(40u)
         .expectMatches(chunkHdr);
 
     ClusterPageDependencyRange depRange{};

@@ -424,4 +424,71 @@ TEST(PageStreamingTest, LiveVulkanTransferQueueUploadAndResidencyPatch)
         << rhi::validation::getLastValidationFailureMessage().data();
 }
 
+TEST(PageStreamingTest, BatchFetchCallbackDeliversFrameRequestsTogether)
+{
+    ValidationRHIScope rhiScope{};
+    if (!rhiScope.initialize(rhi::kNullRHIModuleName))
+    {
+        GTEST_SKIP() << "Null RHI unavailable on this host.";
+    }
+
+    PagePoolDesc poolDesc{};
+    poolDesc.pageSlotBytes = 4096u;
+    poolDesc.maxPhysicalPages = 8u;
+    poolDesc.maxVirtualPages = 16u;
+    GeometryPagePool pagePool(poolDesc);
+    ASSERT_TRUE(pagePool.isValid());
+
+    GpuUploaderDesc uploaderDesc{};
+    uploaderDesc.stagingCapacityPerFrameBytes = 64u * 1024u;
+    uploaderDesc.budgetBytesOverride = 32u * 1024u;
+    GpuUploader uploader(uploaderDesc);
+
+    struct BatchRecorder
+    {
+        UInt32 batchCalls{ 0u };
+        gp::Vector<PageFetchRequest> lastBatch{};
+    };
+
+    BatchRecorder recorder{};
+
+    PageStreamingManagerDesc desc{};
+    desc.pagePool = &pagePool;
+    desc.uploader = &uploader;
+    desc.maxRequestsPerFrame = 16u;
+    desc.maxConcurrentFetches = 8u;
+    desc.fetchBatchCallback = [](const gp::ConstVectorView<PageFetchRequest> requests,
+                                 void* const userData) noexcept -> void
+    {
+        BatchRecorder* const self = static_cast<BatchRecorder*>(userData);
+        ++self->batchCalls;
+        self->lastBatch.assign(requests.data(), requests.size());
+    };
+    desc.fetchUserData = &recorder;
+
+    PageStreamingManager streaming(desc);
+    ASSERT_TRUE(streaming.isValid());
+
+    VirtualPageRange range{};
+    ASSERT_TRUE(streaming.registerMesh(42u, 4u, range));
+    const UInt32 base = range.baseVirtualPageId;
+    const gp::Vector<UInt8> rootBytes = makeDummyPageBytes(0u, 1024u);
+    ASSERT_TRUE(streaming.installRootPage(base + 0u, gp::ConstVectorView<UInt8>(rootBytes.data(), rootBytes.size())));
+
+    const rendercore::PageFeedbackEntry requests[3]{
+        rendercore::PageFeedbackEntry{ base + 1u, 100u },
+        rendercore::PageFeedbackEntry{ base + 2u, 300u },
+        rendercore::PageFeedbackEntry{ base + 3u, 200u },
+    };
+    ASSERT_TRUE(streaming.submitFeedbackEntries(gp::ConstVectorView<rendercore::PageFeedbackEntry>(requests, 3u)));
+    streaming.update(true);
+
+    EXPECT_EQ(recorder.batchCalls, 1u);
+    ASSERT_EQ(recorder.lastBatch.size(), 3u);
+    // Ordered by descending priority: page 2 (300), page 3 (200), page 1 (100).
+    EXPECT_EQ(recorder.lastBatch[0u].virtualPageId, base + 2u);
+    EXPECT_EQ(recorder.lastBatch[1u].virtualPageId, base + 3u);
+    EXPECT_EQ(recorder.lastBatch[2u].virtualPageId, base + 1u);
+}
+
 }   // namespace gp::renderer::tests

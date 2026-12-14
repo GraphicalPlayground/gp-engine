@@ -21,6 +21,7 @@ PageStreamingManager::PageStreamingManager(const PageStreamingManagerDesc& desc)
     , m_maxRequestsPerFrame((desc.maxRequestsPerFrame > 0u) ? desc.maxRequestsPerFrame : 1u)
     , m_maxConcurrentFetches((desc.maxConcurrentFetches > 0u) ? desc.maxConcurrentFetches : 1u)
     , m_fetchCallback(desc.fetchCallback)
+    , m_fetchBatchCallback(desc.fetchBatchCallback)
     , m_fetchUserData(desc.fetchUserData)
     , m_dependencies((desc.pagePool != nullptr) ? desc.pagePool->getStats().maxVirtualPages : 0u)
 {
@@ -419,6 +420,7 @@ void PageStreamingManager::dispatchFetches(const gp::ConstVectorView<rendercore:
         m_pagePool->touchPage(req.virtualPageId, m_frameIndex);
     }
 
+    gp::Vector<PageFetchRequest> scheduled{};
     for (auto it = ordered.rbegin(); it != ordered.rend(); ++it)
     {
         if (static_cast<UInt32>(m_inFlightFetches.size()) >= m_maxConcurrentFetches)
@@ -448,9 +450,29 @@ void PageStreamingManager::dispatchFetches(const gp::ConstVectorView<rendercore:
             continue;
         }
         m_inFlightFetches.insert(vpId, true);
-        if (m_fetchCallback != nullptr)
+        PageFetchRequest fetchReq{};
+        fetchReq.virtualPageId = vpId;
+        fetchReq.key = *key;
+        fetchReq.priority = it->priority;
+        scheduled.pushBack(fetchReq);
+    }
+
+    if (scheduled.isEmpty())
+    {
+        return;
+    }
+
+    if (m_fetchBatchCallback != nullptr)
+    {
+        m_fetchBatchCallback(
+            gp::ConstVectorView<PageFetchRequest>(scheduled.data(), scheduled.size()), m_fetchUserData
+        );
+    }
+    else if (m_fetchCallback != nullptr)
+    {
+        for (const PageFetchRequest& fetchReq: scheduled)
         {
-            m_fetchCallback(vpId, *key, it->priority, m_fetchUserData);
+            m_fetchCallback(fetchReq.virtualPageId, fetchReq.key, fetchReq.priority, m_fetchUserData);
         }
     }
 }

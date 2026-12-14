@@ -495,17 +495,19 @@ struct ClusterPageHeader
     uint reserved1;
 };
 
-/// Mirrors `gp::rendercore::ClusterPageDirectoryEntry` (32 bytes).
+/// Mirrors `gp::rendercore::ClusterPageDirectoryEntry` (40 bytes).
 struct ClusterPageDirectoryEntry
 {
-    uint byteOffset;
-    uint byteSize;
+    uint storedOffset;
+    uint storedSize;
+    uint rawSize;
     uint firstCluster;
     uint clusterCount;
     uint groupOffset;
     uint groupCount;
     uint lodMinMax;   // Low 16 bits: minLodLevel; high 16 bits: maxLodLevel.
     uint flags;
+    uint reserved;
 };
 
 /// Mirrors `gp::rendercore::ClusterPageFixupEntry` (16 bytes).
@@ -531,7 +533,7 @@ struct ClusterPagesChunkHeader
     uint dependencyRangeByteOffset;
     uint dependencyPageByteOffset;
     uint dependencyPageCount;
-    uint reserved;
+    uint directoryEntrySize;
 };
 
 /// Loads a `ClusterPageHeader` (64 B) from a `ByteAddressBuffer` page pool at `pageByteOffset`.

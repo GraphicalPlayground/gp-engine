@@ -49,15 +49,19 @@ bool isValidClusterPageTables(
     const USize chunkByteSize
 ) noexcept
 {
-    if (directory.size() != header.pageCount || fixups.size() != header.clusterCount)
+    if (header.directoryEntrySize != sizeof(ClusterPageDirectoryEntry) || directory.size() != header.pageCount ||
+        fixups.size() != header.clusterCount)
     {
         return false;
     }
 
     for (const ClusterPageDirectoryEntry& entry: directory)
     {
-        const UInt64 pageEnd = static_cast<UInt64>(header.pagesByteOffset) + entry.byteOffset + entry.byteSize;
-        if (entry.byteSize < sizeof(ClusterPageHeader) || entry.byteSize > kClusterPageMaxBytes ||
+        const bool isCompressed = (entry.flags & ClusterPageFlags::CompressedZstd) != ClusterPageFlags::None;
+        const bool isStoredSizeValid = isCompressed ? (entry.storedSize > 0u && entry.storedSize <= entry.rawSize)
+                                                    : (entry.storedSize == entry.rawSize);
+        const UInt64 pageEnd = static_cast<UInt64>(header.pagesByteOffset) + entry.storedOffset + entry.storedSize;
+        if (entry.rawSize < sizeof(ClusterPageHeader) || entry.rawSize > kClusterPageMaxBytes || !isStoredSizeValid ||
             pageEnd > chunkByteSize)
         {
             return false;
@@ -79,7 +83,7 @@ bool isValidClusterPageTables(
 
 bool isValidClusterPage(const ClusterPageDirectoryEntry& entry, const gp::ConstVectorView<UInt8> pageBytes) noexcept
 {
-    if (pageBytes.size() < sizeof(ClusterPageHeader) || pageBytes.size() != entry.byteSize)
+    if (pageBytes.size() < sizeof(ClusterPageHeader) || pageBytes.size() != entry.rawSize)
     {
         return false;
     }

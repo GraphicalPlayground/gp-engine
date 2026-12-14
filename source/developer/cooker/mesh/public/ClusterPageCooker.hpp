@@ -13,6 +13,7 @@
 #include "geometry/ClusterPage.hpp"
 #include "geometry/ClusterPageDependencies.hpp"
 #include "geometry/VertexStreams.hpp"
+#include "io/AssetCompression.hpp"
 
 namespace gp::cooker
 {
@@ -26,6 +27,11 @@ struct ClusterPageCookSettings
 public:
     /// @brief Maximum byte budget per self-contained `ClusterPage` (`<= rendercore::kClusterPageMaxBytes`, 128 KiB).
     UInt32 maxPageBytes{ rendercore::kClusterPageMaxBytes };
+    /// @brief Compress each page payload independently as a standalone zstd frame (`ClusterPageFlags::CompressedZstd`).
+    /// @details Pages whose zstd frame is not smaller than their raw payload are stored uncompressed.
+    bool compressPages{ true };
+    /// @brief Zstd compression level used when `compressPages` is true.
+    Int32 compressionLevel{ asset::kDefaultZstdCompressionLevel };
 };
 
 /// @brief One self-contained binary `ClusterPage` payload (`bytes.size() == header.payloadBytes <= 128 KiB`).
@@ -33,7 +39,8 @@ struct ClusterPageBlob
 {
 public:
     rendercore::ClusterPageHeader header{};   ///< Copy of the header stored at offset 0 of `bytes`.
-    gp::Vector<UInt8> bytes{};                ///< Self-contained binary page payload ready for GPU upload.
+    gp::Vector<UInt8> bytes{};                ///< Uncompressed self-contained binary page payload ready for GPU upload.
+    gp::Vector<UInt8> storedBytes{};   ///< Standalone zstd frame on disk when `CompressedZstd` is set (else empty).
 };
 
 /// @brief Complete paged representation of a `ClusterDagData`, ready for `asset::ChunkType::ClusterPages` in `GPMS`.

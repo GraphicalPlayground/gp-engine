@@ -40,7 +40,8 @@ struct OneClusterPage
         cluster.vertexCount = 3u;
         cluster.triangleCount = 1u;
 
-        entry.byteSize = header.payloadBytes;
+        entry.storedSize = header.payloadBytes;
+        entry.rawSize = header.payloadBytes;
         entry.clusterCount = 1u;
     }
 
@@ -81,11 +82,13 @@ struct TwoPageTables
         header.groupCount = 2u;
         header.pagesByteOffset = 256u;
 
-        directory[0].byteOffset = 0u;
-        directory[0].byteSize = 1024u;
+        directory[0].storedOffset = 0u;
+        directory[0].storedSize = 1024u;
+        directory[0].rawSize = 1024u;
         directory[0].clusterCount = 1u;
-        directory[1].byteOffset = 1024u;
-        directory[1].byteSize = 2048u;
+        directory[1].storedOffset = 1024u;
+        directory[1].storedSize = 2048u;
+        directory[1].rawSize = 2048u;
         directory[1].clusterCount = 2u;
         chunkByteSize = 256u + 1024u + 2048u;
 
@@ -141,7 +144,7 @@ TEST(ClusterPageTablesTest, RejectsPageRangesOutsideTheChunk)
     }
     {
         TwoPageTables tables{};
-        tables.directory[1].byteOffset = 0xFFFFFFFFu;   // Would wrap a 32-bit sum back inside the chunk.
+        tables.directory[1].storedOffset = 0xFFFFFFFFu;   // Would wrap a 32-bit sum back inside the chunk.
         EXPECT_FALSE(tables.isValid());
     }
     {
@@ -155,13 +158,49 @@ TEST(ClusterPageTablesTest, RejectsPageSizesOutsideHeaderAndMaxBytes)
 {
     {
         TwoPageTables tables{};
-        tables.directory[0].byteSize = sizeof(ClusterPageHeader) - 1u;
+        tables.directory[0].rawSize = sizeof(ClusterPageHeader) - 1u;
+        tables.directory[0].storedSize = tables.directory[0].rawSize;
         EXPECT_FALSE(tables.isValid());
     }
     {
         TwoPageTables tables{};
-        tables.directory[1].byteSize = kClusterPageMaxBytes + 16u;
-        tables.chunkByteSize = 256u + 1024u + tables.directory[1].byteSize;
+        tables.directory[1].rawSize = kClusterPageMaxBytes + 16u;
+        tables.directory[1].storedSize = tables.directory[1].rawSize;
+        tables.chunkByteSize = 256u + 1024u + tables.directory[1].storedSize;
+        EXPECT_FALSE(tables.isValid());
+    }
+    {
+        // Uncompressed entry with storedSize != rawSize must be rejected.
+        TwoPageTables tables{};
+        tables.directory[1].storedSize = 512u;
+        EXPECT_FALSE(tables.isValid());
+    }
+    {
+        // Compressed entry with 0 < storedSize <= rawSize is accepted.
+        TwoPageTables tables{};
+        tables.directory[1].flags = ClusterPageFlags::StreamingPage | ClusterPageFlags::CompressedZstd;
+        tables.directory[1].storedSize = 512u;
+        tables.chunkByteSize = 256u + 1024u + 512u;
+        EXPECT_TRUE(tables.isValid());
+    }
+    {
+        // Compressed entry with storedSize == 0 or > rawSize must be rejected.
+        TwoPageTables tables{};
+        tables.directory[1].flags = ClusterPageFlags::StreamingPage | ClusterPageFlags::CompressedZstd;
+        tables.directory[1].storedSize = 0u;
+        EXPECT_FALSE(tables.isValid());
+
+        tables.directory[1].storedSize = tables.directory[1].rawSize + 1u;
+        tables.chunkByteSize = 256u + 1024u + tables.directory[1].storedSize;
+        EXPECT_FALSE(tables.isValid());
+    }
+    {
+        // Pre-v6 directoryEntrySize (0 or 32) must be rejected.
+        TwoPageTables tables{};
+        tables.header.directoryEntrySize = 0u;
+        EXPECT_FALSE(tables.isValid());
+
+        tables.header.directoryEntrySize = 32u;
         EXPECT_FALSE(tables.isValid());
     }
 }

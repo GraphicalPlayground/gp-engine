@@ -19,6 +19,7 @@
 #include "resources/GpuUploader.hpp"
 #include "resources/RenderResourceHandles.hpp"
 #include "streaming/AssetStreamer.hpp"
+#include "threading/atomics/Atomic.hpp"
 #include "threading/jobs/JobSystemForward.hpp"
 #include "virtualgeometry/streaming/PageStreamingManager.hpp"
 
@@ -49,6 +50,11 @@ public:
     UInt32 pendingUploadCount{ 0u };     //<! Queued GPU sub-uploads waiting for future frames' budgets.
     UInt32 inFlightUploadCount{ 0u };    //<! Dispatched GPU sub-uploads awaiting `kMaxFramesInFlight` retirement.
     UInt64 residentBytes{ 0u };          //<! Total resident bytes tracked by `AssetStreamer`.
+    UInt64 pageIoReadCount{ 0u };        //<! Total ranged I/O requests submitted for streaming cluster pages.
+    UInt64 pageIoBytesRead{ 0u };        //<! Total stored/compressed bytes read from storage for streaming pages.
+    UInt64 pageDecodedBytes{ 0u };       //<! Total uncompressed cluster page bytes decoded from those reads.
+    UInt64 pageFetchedCount{ 0u };       //<! Total streaming cluster pages completed and validated.
+    UInt64 pageCoalescedCount{ 0u };     //<! Total streaming pages served inside coalesced multi-page reads.
 };
 
 /// @brief Turns cooked asset ids into renderer resources asynchronously via `AssetStreamer` + `GpuUploader`.
@@ -134,14 +140,21 @@ private:
         gp::Vector<rendercore::ClusterPageDirectoryEntry> directory{};
     };
 
-    /// @brief Heap-allocated context passed through `AssetIORequest::userData` for one in-flight page read.
-    struct PageFetchContext
+    /// @brief One page inside a ranged (possibly coalesced) `AssetIOThread` page read.
+    struct PageBatchFetchEntry
     {
-        RenderAssetBridge* bridge{ nullptr };
         UInt32 virtualPageId{ rendercore::kInvalidVirtualPageId };
         UInt32 sliceOffset{ 0u };
-        UInt32 sliceSize{ 0u };
-        bool sliceFromChunk{ false };
+        rendercore::ClusterPageDirectoryEntry directoryEntry{};
+    };
+
+    /// @brief Heap-allocated context passed through `AssetIORequest::userData` for one in-flight page read batch.
+    struct PageBatchFetchContext
+    {
+        RenderAssetBridge* bridge{ nullptr };
+        UInt64 ioBytesRead{ 0u };
+        bool alreadyDecompressed{ false };
+        gp::Vector<PageBatchFetchEntry> pages{};
     };
 
     static bool onMeshLoaded(
@@ -155,7 +168,7 @@ private:
     ) noexcept;
     static void onMeshUploadRetired(renderer::UploadTicket ticket, void* userData) noexcept;
     static void
-        onPageFetchRequested(UInt32 virtualPageId, renderer::PageKey key, UInt32 priority, void* userData) noexcept;
+        onPageFetchBatchRequested(gp::ConstVectorView<renderer::PageFetchRequest> requests, void* userData) noexcept;
     static void onPageReadComplete(asset::AssetIOResult&& result, void* userData) noexcept;
 
     void refreshStats(UInt64 lastFrameUploadBytes) noexcept;
@@ -174,6 +187,11 @@ private:
     gp::Map<renderer::UploadTicket, renderer::MeshHandle> m_pendingMeshUploads{};
     gp::Map<UInt32, PagedMeshRecord> m_pagedMeshes{};
     UInt32 m_nextPagedMeshId{ 1u };
+    gp::thread::Atomic<UInt64> m_pageIoReadCount{ 0u };
+    gp::thread::Atomic<UInt64> m_pageIoBytesRead{ 0u };
+    gp::thread::Atomic<UInt64> m_pageDecodedBytes{ 0u };
+    gp::thread::Atomic<UInt64> m_pageFetchedCount{ 0u };
+    gp::thread::Atomic<UInt64> m_pageCoalescedCount{ 0u };
     RenderAssetStreamingStats m_stats{};
 };
 
