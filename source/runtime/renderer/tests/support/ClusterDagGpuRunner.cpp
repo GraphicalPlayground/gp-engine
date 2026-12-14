@@ -131,6 +131,12 @@ rhi::resource::BufferRef createDagBuffer(
 
 rhi::resource::TextureRef createSolidHzbTexture(const char* const name, const gp::Float32 depthValue)
 {
+    return createSplitHzbTexture(name, depthValue, depthValue);
+}
+
+rhi::resource::TextureRef
+    createSplitHzbTexture(const char* const name, const gp::Float32 leftDepth, const gp::Float32 rightDepth)
+{
     rhi::DynamicRHI* const rhi = rhi::getDynamicRHI();
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
     rhi::resource::TextureRef tex = cmdList.createTexture(
@@ -153,7 +159,7 @@ rhi::resource::TextureRef createSolidHzbTexture(const char* const name, const gp
                 );
                 for (gp::UInt32 x = 0u; x < 8u; ++x)
                 {
-                    row[x] = depthValue;
+                    row[x] = (x < 4u) ? leftDepth : rightDepth;
                 }
             }
             rhi->unlockTexture(cmdList, la);
@@ -185,12 +191,23 @@ ClusterDagGpuRunner::ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag, con
     m_traverseCS = rhi->createComputeShader(
         compileTestShader(kDagShader, "traverseNodeCS", rhi::shader::ShaderFrequency::Compute), hash
     );
-    if (!m_seedCS.isValid() || !m_traverseCS.isValid() || config.instanceCount == 0u)
+    m_retestClustersCS = rhi->createComputeShader(
+        compileTestShader(
+            kDagShader,
+            "retestOccludedClustersCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_0,
+            "GP_DAG_ENTRY_RETEST_CLUSTERS"
+        ),
+        hash
+    );
+    if (!m_seedCS.isValid() || !m_traverseCS.isValid() || !m_retestClustersCS.isValid() || config.instanceCount == 0u)
     {
         return;
     }
     m_seedPipe = rhi->createComputePipelineState(m_seedCS.get());
     m_traversePipe = rhi->createComputePipelineState(m_traverseCS.get());
+    m_retestClustersPipe = rhi->createComputePipelineState(m_retestClustersCS.get());
     m_pointSampler = rhi->createSamplerState(
         rhi::pipeline::SamplerStateDesc(
             rhi::pipeline::SamplerFilter::Point,
@@ -289,30 +306,37 @@ ClusterDagGpuRunner::ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag, con
     m_srcGrpSrv = makeStructuredSrv(m_srcGrpBuf.get(), sizeof(gp::UInt32), clusterCount);
 
     const gp::UInt32 itemStride = static_cast<gp::UInt32>(sizeof(rendercore::ClusterDagQueueItem));
+    const gp::UInt32 occludedClusterStride = static_cast<gp::UInt32>(sizeof(rendercore::ClusterDagOccludedCluster));
     const gp::UInt32 maxVisible = config.visibleCapacity;
+    const gp::UInt32 maxOccludedClusters =
+        (config.occludedClusterCapacity != 0u) ? config.occludedClusterCapacity : maxVisible;
     const gp::UInt32 sharedVisible = config.visibleCapacity * gp::math::max(config.viewCapacity, 1u);
     createRwBuffer("DagQueueA", itemStride, config.queueCapacity, m_queueA);
     createRwBuffer("DagQueueB", itemStride, config.queueCapacity, m_queueB);
     createRwBuffer("DagOccNodes", itemStride, config.queueCapacity, m_occNodes);
     createRwBuffer("DagInstArgs", 4u, kClusterDagQueueArgsUintCount, m_instArgs);
     createRwBuffer("DagOccArgs", 4u, kClusterDagQueueArgsUintCount, m_occArgs);
+    createRwBuffer("DagOccClusters", occludedClusterStride, maxOccludedClusters, m_occClusters);
+    createRwBuffer("DagOccClusterArgs", 4u, kClusterDagQueueArgsUintCount, m_occClusterArgs);
     for (RwBuffer& levelArgs: m_levelArgs)
     {
         createRwBuffer("DagLevelArgs", 4u, kClusterDagQueueArgsUintCount, levelArgs);
     }
     createRwBuffer("DagVisClusters", sizeof(rendercore::VisibleCluster), sharedVisible, m_visClusters);
     createRwBuffer("DagVisDrawArgs", sizeof(rhi::command::DrawIndirectParameters), sharedVisible, m_visDrawArgs);
+    createRwBuffer("DagDisoccDrawArgs", sizeof(rhi::command::DrawIndirectParameters), maxVisible, m_disoccDrawArgs);
     createRwBuffer("DagVisCounts", 4u, kClusterDagCountSlotCount, m_visCounts);
     createRwBuffer("DagStats", 4u, kClusterDagStatsCounterCount, m_stats);
     createRwBuffer("DagSwClusterIndices", 4u, maxVisible, m_swIdx);
+    createRwBuffer("DagDisoccSwClusterIndices", 4u, maxVisible, m_disoccSwIdx);
     createRwBuffer("DagSwIndirectArgs", 4u, kSwClusterIndirectArgsUintCount, m_swArgs);
     createRwBuffer("DagGpuMessages", 4u, kGpuMessageBufferWords, m_messages);
 }
 
 bool ClusterDagGpuRunner::isValid() const noexcept
 {
-    return m_seedPipe.isValid() && m_traversePipe.isValid() && m_pointSampler.isValid() && m_srcGrpBuf.isValid() &&
-           m_swArgs.buffer.isValid() && m_swArgs.uav.isValid();
+    return m_seedPipe.isValid() && m_traversePipe.isValid() && m_retestClustersPipe.isValid() &&
+           m_pointSampler.isValid() && m_srcGrpBuf.isValid() && m_swArgs.buffer.isValid() && m_swArgs.uav.isValid();
 }
 
 void ClusterDagGpuRunner::createRwBuffer(
@@ -383,13 +407,16 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
     const rhi::view::ShaderResourceViewRef viewSrv =
         makeStructuredSrv(viewBuf.get(), sizeof(rendercore::PackedView), viewCount);
 
+    const gp::UInt32 maxOccludedClusters =
+        (m_config.occludedClusterCapacity != 0u) ? m_config.occludedClusterCapacity : m_config.visibleCapacity;
     ClusterDagTraverseParams params = makeClusterDagTraverseParams(
         m_config.queueCapacity,
         m_config.instanceCount,
         viewCount,
         sharedVisible,
         m_config.visibleCapacity,
-        desc.isPass2FromOccluded ? CullPass::Pass2 : CullPass::Pass1
+        desc.isPass2FromOccluded ? CullPass::Pass2 : CullPass::Pass1,
+        maxOccludedClusters
     );
 
     gp::UInt32 unionCullFlags = 0u;
@@ -425,6 +452,7 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
     {
         transition(m_instArgs, kUav);
         transition(m_occArgs, kUav);
+        transition(m_occClusterArgs, kUav);
 
         cmdList.setComputePipelineState(m_seedPipe.get());
         rhi::shader::BatchedShaderParameters& sp = cmdList.getScratchShaderParameters();
@@ -434,6 +462,7 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
         sp.setUAVParameter(3u, m_occArgs.uav.get());
         sp.setUAVParameter(4u, m_stats.uav.get());
         sp.setUAVParameter(5u, m_swArgs.uav.get());
+        sp.setUAVParameter(6u, m_occClusterArgs.uav.get());
         cmdList.setBatchedShaderParameters(m_seedCS.get(), sp);
         cmdList.dispatchComputeShader(1u, 1u, 1u);
     }
@@ -481,8 +510,13 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
         transition(outArgs, kUav);
         transition(*occNodes, kUav);
         transition(*occArgs, kUav);
+        transition(m_occClusters, kUav);
+        transition(m_occClusterArgs, kUav);
         transition(m_visClusters, kUav);
+        transition(m_visDrawArgs, kUav);
+        transition(m_disoccDrawArgs, kUav);
         transition(m_swIdx, kUav);
+        transition(m_disoccSwIdx, kUav);
 
         params.queueLimits[2] = static_cast<gp::UInt32>(step.flags);
         cmdList.setComputePipelineState(m_traversePipe.get());
@@ -508,23 +542,67 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
         tp.setUAVParameter(18u, m_stats.uav.get());
         tp.setUAVParameter(19u, m_swIdx.uav.get());
         tp.setUAVParameter(20u, m_swArgs.uav.get());
+        tp.setUAVParameter(21u, m_disoccDrawArgs.uav.get());
         if (isStreaming)
         {
             tp.setShaderResourceViewParameter(22u, fixupSrv.get());
             tp.setShaderResourceViewParameter(23u, residencySrv.get());
             tp.setUAVParameter(24u, ringUav.get());
         }
+        tp.setUAVParameter(25u, m_disoccSwIdx.uav.get());
         tp.setShaderResourceViewParameter(26u, m_instSrv.get());
         tp.setUAVParameter(27u, m_messages.uav.get());
         tp.setShaderResourceViewParameter(28u, viewSrv.get());
+        tp.setUAVParameter(29u, m_occClusters.uav.get());
+        tp.setUAVParameter(30u, m_occClusterArgs.uav.get());
         cmdList.setBatchedShaderParameters(m_traverseCS.get(), tp);
         cmdList.dispatchIndirectComputeShader(inArgs->buffer.get(), 0u);
+    }
+
+    if (desc.isPass2FromOccluded)
+    {
+        transition(m_occClusters, kSrv);
+        transition(m_occClusterArgs, kIndirectSrv);
+        transition(m_visClusters, kUav);
+        transition(m_visDrawArgs, kUav);
+        transition(m_disoccDrawArgs, kUav);
+        transition(m_visCounts, kUav);
+        transition(m_stats, kUav);
+        transition(m_swIdx, kUav);
+        transition(m_disoccSwIdx, kUav);
+        transition(m_swArgs, kUav);
+        transition(m_messages, kUav);
+
+        cmdList.setComputePipelineState(m_retestClustersPipe.get());
+        rhi::shader::BatchedShaderParameters& rp = cmdList.getScratchShaderParameters();
+        rp.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(params)), &params);
+        rp.setShaderTexture(1u, desc.hzb);
+        rp.setShaderSampler(2u, m_pointSampler.get());
+        rp.setShaderResourceViewParameter(3u, m_occClusters.srv.get());
+        rp.setShaderResourceViewParameter(4u, m_occClusterArgs.srv.get());
+        rp.setShaderResourceViewParameter(5u, m_xformSrv.get());
+        rp.setShaderResourceViewParameter(6u, m_meshletSrv.get());
+        rp.setShaderResourceViewParameter(7u, m_boundsSrv.get());
+        rp.setShaderResourceViewParameter(8u, m_instSrv.get());
+        rp.setShaderResourceViewParameter(9u, viewSrv.get());
+        rp.setUAVParameter(10u, m_visClusters.uav.get());
+        rp.setUAVParameter(11u, m_visDrawArgs.uav.get());
+        rp.setUAVParameter(12u, m_visCounts.uav.get());
+        rp.setUAVParameter(13u, m_stats.uav.get());
+        rp.setUAVParameter(14u, m_swIdx.uav.get());
+        rp.setUAVParameter(15u, m_swArgs.uav.get());
+        rp.setUAVParameter(16u, m_disoccDrawArgs.uav.get());
+        rp.setUAVParameter(17u, m_disoccSwIdx.uav.get());
+        rp.setUAVParameter(18u, m_messages.uav.get());
+        cmdList.setBatchedShaderParameters(m_retestClustersCS.get(), rp);
+        cmdList.dispatchIndirectComputeShader(m_occClusterArgs.buffer.get(), 0u);
     }
 
     transition(m_visCounts, rhi::sync::ResourceAccess::CopySrc);
     transition(m_visClusters, rhi::sync::ResourceAccess::CopySrc);
     transition(m_stats, rhi::sync::ResourceAccess::CopySrc);
     transition(m_occArgs, rhi::sync::ResourceAccess::CopySrc);
+    transition(m_occClusterArgs, rhi::sync::ResourceAccess::CopySrc);
     transition(m_swArgs, rhi::sync::ResourceAccess::CopySrc);
     transition(m_messages, rhi::sync::ResourceAccess::CopySrc);
     cmdList.blockUntilGPUIdle(true);
@@ -544,6 +622,10 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
     gp::UInt32 occArgsRead[kClusterDagQueueArgsUintCount]{};
     readBack(m_occArgs.buffer.get(), occArgsRead, sizeof(occArgsRead));
     outResult.occludedNodes = occArgsRead[3u];
+
+    gp::UInt32 occClusterArgsRead[kClusterDagQueueArgsUintCount]{};
+    readBack(m_occClusterArgs.buffer.get(), occClusterArgsRead, sizeof(occClusterArgsRead));
+    outResult.occludedClusters = occClusterArgsRead[3u];
 
     gp::UInt32 swArgsRead[kSwClusterIndirectArgsUintCount]{};
     readBack(m_swArgs.buffer.get(), swArgsRead, sizeof(swArgsRead));

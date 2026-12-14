@@ -60,6 +60,7 @@ public:
     gp::Vector<rendercore::VisibleCluster> visible{};   ///< Emitted clusters.
     ClusterDagTraverseStats stats{};                    ///< Traversal counters.
     gp::UInt32 occludedNodes{ 0u };                     ///< Nodes queued for pass 2.
+    gp::UInt32 occludedClusters{ 0u };                  ///< Clusters queued for pass 2 (`writeTotal`).
     gp::UInt32 hwCount{ 0u };                           ///< View 0's clusters routed to the hardware rasterizer.
     gp::UInt32 hwCounts[kClusterDagMaxViews]{};         ///< Hardware-raster clusters of each view.
     gp::UInt32 swCount{ 0u };                           ///< Clusters routed to the software rasterizer.
@@ -89,6 +90,15 @@ public:
 /// @return The texture (invalid on failure).
 [[nodiscard]] rhi::resource::TextureRef createSolidHzbTexture(const char* name, gp::Float32 depthValue);
 
+/// @brief Creates an 8x8 single-mip R32 HZB texture whose left 4 columns hold `leftDepth` and right 4 columns hold
+///        `rightDepth`, in SRV state.
+/// @param[in] name Debug name.
+/// @param[in] leftDepth Reverse-Z depth stored in columns `[0, 4)`.
+/// @param[in] rightDepth Reverse-Z depth stored in columns `[4, 8)`.
+/// @return The texture (invalid on failure).
+[[nodiscard]] rhi::resource::TextureRef
+    createSplitHzbTexture(const char* name, gp::Float32 leftDepth, gp::Float32 rightDepth);
+
 /// @brief Builds the test camera view: 1080x1080, 60 degree vertical FOV, looking at the origin from `eye`, with an 8x8
 ///        single-mip Hi-Z and software-raster routing on.
 /// @param[in] eye Camera position.
@@ -102,11 +112,12 @@ public:
 struct ClusterDagGpuRunnerConfig
 {
 public:
-    gp::UInt32 queueCapacity{ 256u };     ///< Items per node queue (`maxQueueItems`).
-    gp::UInt32 visibleCapacity{ 256u };   ///< `VisibleCluster` slots of one view (`maxVisibleClusters`).
-    gp::UInt32 viewCapacity{ 1u };        ///< Views one run may traverse; sizes the shared visible list and args.
-    gp::UInt32 instanceCount{ 1u };       ///< DAG instances, each with an identity transform and its own draw slot.
-    gp::UInt32 rootNodeIndex{ 0u };       ///< BVH root every instance starts from.
+    gp::UInt32 queueCapacity{ 256u };           ///< Items per node queue (`maxQueueItems`).
+    gp::UInt32 visibleCapacity{ 256u };         ///< `VisibleCluster` slots of one view (`maxVisibleClusters`).
+    gp::UInt32 occludedClusterCapacity{ 0u };   ///< Pass-1 occluded-cluster capacity (0 defaults to `visibleCapacity`).
+    gp::UInt32 viewCapacity{ 1u };              ///< Views one run may traverse; sizes the shared visible list and args.
+    gp::UInt32 instanceCount{ 1u };   ///< DAG instances, each with an identity transform and its own draw slot.
+    gp::UInt32 rootNodeIndex{ 0u };   ///< BVH root every instance starts from.
 };
 
 /// @brief Runs the live `ClusterDagTraverse.hlsl` (seed + `kClusterDagTraverseDispatchCount` level-batched dispatches)
@@ -158,8 +169,10 @@ private:
 
     rhi::shader::ComputeShaderRef m_seedCS{};
     rhi::shader::ComputeShaderRef m_traverseCS{};
+    rhi::shader::ComputeShaderRef m_retestClustersCS{};
     rhi::pipeline::ComputePipelineStateRef m_seedPipe{};
     rhi::pipeline::ComputePipelineStateRef m_traversePipe{};
+    rhi::pipeline::ComputePipelineStateRef m_retestClustersPipe{};
     rhi::pipeline::SamplerStateRef m_pointSampler{};
 
     rhi::resource::BufferRef m_instBuf{};
@@ -183,12 +196,16 @@ private:
     RwBuffer m_occNodes{};
     RwBuffer m_instArgs{};
     RwBuffer m_occArgs{};
+    RwBuffer m_occClusters{};
+    RwBuffer m_occClusterArgs{};
     RwBuffer m_levelArgs[kClusterDagTraverseDispatchCount]{};
     RwBuffer m_visClusters{};
     RwBuffer m_visDrawArgs{};
+    RwBuffer m_disoccDrawArgs{};
     RwBuffer m_visCounts{};
     RwBuffer m_stats{};
     RwBuffer m_swIdx{};
+    RwBuffer m_disoccSwIdx{};
     RwBuffer m_swArgs{};
     RwBuffer m_messages{};
 };
