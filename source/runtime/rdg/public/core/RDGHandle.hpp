@@ -236,6 +236,10 @@ struct PooledBufferTag
 struct ShaderAssetTag
 {};
 
+/// @brief Phantom tag for persistent runtime shader permutation set handles (`ShaderPermutationSetHandle`).
+struct ShaderPermutationSetTag
+{};
+
 /// @brief Phantom tag for persistent runtime pipeline state cache handles (`PipelineHandle`).
 struct PipelineTag
 {};
