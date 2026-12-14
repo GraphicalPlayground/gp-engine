@@ -32,7 +32,8 @@ using LightHandle = gp::Handle<LightTag>;
 enum class RenderInstanceFlags : UInt32
 {
     None = 0u,
-    CastShadows = 1u << 0u   //<! Drawn into shadow maps.
+    CastShadows = 1u << 0u,   //<! Drawn into shadow maps.
+    Dynamic = 1u << 1u        //<! Dynamic shadow caster (invalidates dynamic VSM slice, preserves static cache).
 };
 
 /// @brief Everything needed to add one instance of a mesh to a `RenderScene`.
