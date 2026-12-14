@@ -1403,6 +1403,14 @@ void EditorUI::drawStatsPanel(const EditorUIFrame& frame) noexcept
         addCountRow("Pending uploads", stats.pendingUploadCount);
         addCountRow("In-flight uploads", stats.inFlightUploadCount);
         addBytesRow("Resident memory", stats.residentBytes);
+        if (stats.pageFetchedCount > 0u)
+        {
+            addCountRow("Page I/O reads", static_cast<gp::UInt32>(stats.pageIoReadCount));
+            addCountRow("Pages fetched", static_cast<gp::UInt32>(stats.pageFetchedCount));
+            addBytesRow("Page I/O bytes", stats.pageIoBytesRead);
+            addBytesRow("Page decoded bytes", stats.pageDecodedBytes);
+            addBytesRow("Page avg I/O", stats.pageIoBytesRead / stats.pageFetchedCount);
+        }
         ImGui::EndTable();
     }
 
