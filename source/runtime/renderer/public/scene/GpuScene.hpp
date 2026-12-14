@@ -57,8 +57,22 @@ struct GpuSceneUploadRecord
     GpuSceneInstance instance{};   //<! Data to write.
 };
 
+/// @brief Previous and current world bounding spheres for one draw slot whose transform, bounds, or flags changed
+///        during `GpuScene::sync()` (48 bytes, GPU-compatible with `VsmCacheInvalidation.hlsl`).
+struct GpuSceneDirtyBoundsRecord
+{
+    Float32 prevBounds[4]{};   ///< Previous world sphere `(cx, cy, cz, radius)`; `w == 0` for newly added slots.
+    Float32 currBounds[4]{};   ///< Current world sphere `(cx, cy, cz, radius)`; `w == 0` for removed slots.
+    UInt32 drawSlot{ 0u };     ///< GPU draw slot index.
+    UInt32 flags{ 0u };        ///< `RenderInstanceFlags` (`CastShadows`, `Dynamic`).
+    UInt32 reserved[2]{};      ///< Explicit 16-byte alignment padding.
+};
+
 static_assert(sizeof(GpuSceneInstanceData) == 64u, "Must match SceneInstanceData in GpuScene.hlsli.");
 static_assert(sizeof(GpuSceneUploadRecord) == 192u, "Must match SceneUploadRecord in SceneScatterUpload.hlsl.");
+static_assert(
+    sizeof(GpuSceneDirtyBoundsRecord) == 48u, "Must match VsmInvalidationBounds in VsmCacheInvalidation.hlsl."
+);
 
 /// @brief GPU Scene buffers, one per draw attribute (SoA): each pass binds only what it reads.
 enum class GpuSceneBuffer : UInt32
@@ -200,6 +214,11 @@ public:
     /// @brief Returns the number of dirty draws the next `writeUploadRecords` writes.
     /// @return Dirty draw count.
     [[nodiscard]] UInt32 getDirtyCount() const noexcept;
+
+    /// @brief Returns old and new world bounding spheres for draw slots whose transform, bounds, or flags changed in
+    ///        the most recent `sync()` (used by VSM cache invalidation; unaffected by pure LOD switches).
+    /// @return Contiguous view of dirty bounds records from the last `sync()`.
+    [[nodiscard]] gp::ConstVectorView<GpuSceneDirtyBoundsRecord> getDirtyBoundsRecords() const noexcept;
 
     /// @brief Returns how many `RenderScene` instances were evaluated during the most recent `sync` call.
     /// @details Equals the sum of `RenderScene::collectDirtyRanges` lengths on steady-state frames.
@@ -365,6 +384,7 @@ private:
     gp::Vector<rendercore::ClusterDagInstanceRecord> m_dagInstancesScratch{};
     GpuSceneLodStats m_lodStats{};
     gp::Vector<RenderSceneRange> m_dirtyRangesScratch{};
+    gp::Vector<GpuSceneDirtyBoundsRecord> m_dirtyBoundsRecords{};
     gp::BitArray<> m_dirtyInstances{};
     UInt32 m_dirtyCount{ 0u };
     UInt32 m_lastSyncEvaluatedCount{ 0u };
