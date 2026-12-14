@@ -127,7 +127,7 @@ struct ClusterCullParams
 /// @param[in] screenExtentX Projected screen-space bounding box width in pixels.
 /// @param[in] screenExtentY Projected screen-space bounding box height in pixels.
 /// @param[in] triangleCount Cluster triangle count (`1..124`).
-/// @param[in] isAlphaMasked True if the cluster uses alpha-tested discard (always routed to HW).
+/// @param[in] isAlphaMasked True if the cluster uses alpha-tested discard (eligible for the masked SW bin, P3.7).
 /// @param[in] maxTriEdgePx Maximum estimated triangle edge length in pixels for SW routing.
 /// @param[in] maxClusterBoundsPx Maximum cluster bounding-box extent in pixels for SW routing.
 /// @return True if the cluster should route to compute SW rasterization, false for HW rasterization.
@@ -140,7 +140,8 @@ struct ClusterCullParams
     const Float32 maxClusterBoundsPx = kSwRasterDefaultMaxClusterBoundsPx
 ) noexcept
 {
-    if (isAlphaMasked || triangleCount == 0u)
+    static_cast<void>(isAlphaMasked);
+    if (triangleCount == 0u)
     {
         return false;
     }
