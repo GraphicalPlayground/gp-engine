@@ -3,12 +3,12 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "io/AssetIOThread.hpp"
+#include "io/AssetCompression.hpp"
 #include "platforms/base/system/Futex.hpp"
 #include "threading/jobs/JobSystem.hpp"
 #include "threading/sync/UniqueLock.hpp"
 #include "vfs/VirtualFileSystem.hpp"
 #include <utility>
-#include <zstd.h>
 
 namespace gp::asset
 {
@@ -423,31 +423,18 @@ void AssetIOThread::executeCompletion(CompletionTask* const task) noexcept
         }
         else if (task->compression == ChunkCompression::Zstd)
         {
-            if (task->storedBytes.isEmpty())
+            gp::Vector<UInt8> decoded{};
+            if (!decompressZstd(
+                    gp::ConstVectorView<UInt8>(task->storedBytes.data(), task->storedBytes.size()),
+                    task->rawSize,
+                    decoded
+                ))
             {
                 result.status = AssetIOStatus::DecompressFailed;
             }
             else
             {
-                const USize expectedRawSize = static_cast<USize>(task->rawSize);
-                gp::Vector<UInt8> decoded{};
-                if (expectedRawSize > 0u)
-                {
-                    decoded.resizeUninitialized(expectedRawSize);
-                }
-
-                const size_t zstdResult = ZSTD_decompress(
-                    decoded.data(), expectedRawSize, task->storedBytes.data(), task->storedBytes.size()
-                );
-
-                if (ZSTD_isError(zstdResult) != 0u || static_cast<USize>(zstdResult) != expectedRawSize)
-                {
-                    result.status = AssetIOStatus::DecompressFailed;
-                }
-                else
-                {
-                    result.data = std::move(decoded);
-                }
+                result.data = std::move(decoded);
             }
         }
         else
