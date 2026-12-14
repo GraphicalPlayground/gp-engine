@@ -46,11 +46,21 @@ PipelineHandle RuntimePSOCache::registerMeshGraphicsPipeline(
     return m_pipelines.emplace(std::move(entry));
 }
 
-PipelineHandle RuntimePSOCache::registerComputePipeline(const ShaderAssetHandle computeShader) noexcept
+PipelineHandle RuntimePSOCache::registerComputePipeline(
+    const ShaderAssetHandle computeShader, const rhi::shader::SpecializationView specializationConstants
+) noexcept
 {
     PipelineEntry entry{};
     entry.shaders[0] = computeShader;
     entry.isCompute = true;
+    if (!specializationConstants.isEmpty())
+    {
+        entry.computeSpecializationConstants.reserve(specializationConstants.size());
+        for (const rhi::shader::SpecializationKey key: specializationConstants)
+        {
+            entry.computeSpecializationConstants.pushBack(key);
+        }
+    }
     const gp::thread::ScopedLock<gp::thread::Mutex> lock(m_mutex);
     return m_pipelines.emplace(std::move(entry));
 }
@@ -134,7 +144,21 @@ void RuntimePSOCache::rebuild(PipelineEntry& entry) noexcept
         {
             return;
         }
-        rhi::pipeline::ComputePipelineStateRef pipeline = rhi->createComputePipelineState(computeShader);
+        rhi::pipeline::ComputePipelineStateRef pipeline{};
+        if (entry.computeSpecializationConstants.isEmpty())
+        {
+            pipeline = rhi->createComputePipelineState(computeShader);
+        }
+        else
+        {
+            const rhi::pipeline::ComputePipelineStateInitializer initializer(
+                computeShader,
+                rhi::shader::SpecializationView(
+                    entry.computeSpecializationConstants.data(), entry.computeSpecializationConstants.size()
+                )
+            );
+            pipeline = rhi->createComputePipelineState(initializer);
+        }
         if (pipeline.isValid())
         {
             entry.computePipeline = std::move(pipeline);

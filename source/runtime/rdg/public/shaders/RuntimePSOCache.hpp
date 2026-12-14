@@ -12,6 +12,7 @@
 #include "pipeline/GraphicsPipelineStateDesc.hpp"
 #include "RDGBase.hpp"
 #include "shaders/RuntimeShaderRegistry.hpp"
+#include "shaders/ShaderTypes.hpp"
 #include "threading/sync/Mutex.hpp"
 
 namespace gp::rdg
@@ -63,8 +64,11 @@ public:
 
     /// @brief Registers a compute pipeline; it is built on the first resolve.
     /// @param[in] computeShader Compute shader handle.
+    /// @param[in] specializationConstants Optional ordered specialization constants matching `[[vk::constant_id(i)]]`.
     /// @return Handle of the new entry.
-    [[nodiscard]] PipelineHandle registerComputePipeline(ShaderAssetHandle computeShader) noexcept;
+    [[nodiscard]] PipelineHandle registerComputePipeline(
+        ShaderAssetHandle computeShader, rhi::shader::SpecializationView specializationConstants = {}
+    ) noexcept;
 
     /// @brief Removes an entry; its pipeline reference goes to the deletion queue.
     /// @param[in] handle Pipeline handle.
@@ -112,6 +116,9 @@ private:
 
         /// @brief Last successfully built compute pipeline.
         rhi::pipeline::ComputePipelineStateRef computePipeline{};
+
+        /// @brief Ordered 32-bit specialization constants applied to compute entries (`[[vk::constant_id(0..N-1)]]`).
+        rhi::shader::SpecializationContainer computeSpecializationConstants{};
 
         /// @brief Shader handles: `{ vertex, pixel }` or `{ compute, invalid }`.
         ShaderAssetHandle shaders[kMaxTrackedShaders]{};
