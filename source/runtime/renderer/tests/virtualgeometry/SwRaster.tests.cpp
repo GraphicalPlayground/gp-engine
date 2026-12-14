@@ -944,7 +944,7 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
             )
                 .setFlags(
                     rhi::resource::TextureCreateFlags::RenderTargetable |
-                    rhi::resource::TextureCreateFlags::ShaderResource
+                    rhi::resource::TextureCreateFlags::ShaderResource | rhi::resource::TextureCreateFlags::UAV
                 )
                 .setClearValue(rhi::resource::ClearValueBinding::kTransparent)
                 .setInitialState(rhi::sync::ResourceAccess::RTV)
@@ -956,7 +956,10 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
             rhi::resource::TextureCreateDesc::create2D(
                 name, static_cast<gp::Int32>(kExtent), static_cast<gp::Int32>(kExtent), rhi::PixelFormat::D32_Float
             )
-                .setFlags(rhi::resource::TextureCreateFlags::DepthStencilTargetable)
+                .setFlags(
+                    rhi::resource::TextureCreateFlags::DepthStencilTargetable |
+                    rhi::resource::TextureCreateFlags::ShaderResource
+                )
                 .setClearValue(rhi::resource::ClearValueBinding::kDepthFar)
                 .setInitialState(rhi::sync::ResourceAccess::DSVRead | rhi::sync::ResourceAccess::DSVWrite)
         );
@@ -995,20 +998,16 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
         ),
         rhi::shader::ShaderHash{}
     );
-    const rhi::shader::VertexShaderRef fsVS = rhi->createVertexShader(
-        compileTestShader("postprocess/Tonemap.hlsl", "mainVS", rhi::shader::ShaderFrequency::Vertex),
-        rhi::shader::ShaderHash{}
-    );
-    const rhi::shader::PixelShaderRef mergePS = rhi->createPixelShader(
+    const rhi::shader::ComputeShaderRef depthExportCS = rhi->createComputeShader(
         compileTestShader(
-            "visbuffer/VisBufferMerge.hlsl", "mainPS", rhi::shader::ShaderFrequency::Pixel, shaderc::ShaderModel::SM_6_6
+            "visbuffer/VisBufferDepthExport.hlsl",
+            "mainCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
         ),
         rhi::shader::ShaderHash{}
     );
-    ASSERT_TRUE(
-        visVS.isValid() && visPS.isValid() && swClearCS.isValid() && swMainCS.isValid() && fsVS.isValid() &&
-        mergePS.isValid()
-    );
+    ASSERT_TRUE(visVS.isValid() && visPS.isValid() && swClearCS.isValid() && swMainCS.isValid() && depthExportCS.isValid());
 
     const rhi::pipeline::BlendStateRef blendState = rhi->createBlendState(rhi::pipeline::BlendStateDesc{});
     const rhi::pipeline::RasterizerStateRef rasterState = rhi->createRasterizerState(
@@ -1045,16 +1044,43 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
     hwInit.depthStencilAccess = rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop;
     const rhi::pipeline::GraphicsPipelineStateRef hwPipeline = rhi->createGraphicsPipelineState(hwInit);
 
-    rhi::pipeline::GraphicsPipelineStateInitializer mergeInit = hwInit;
-    mergeInit.boundShaderState.setVertexShader(fsVS.get());
-    mergeInit.boundShaderState.setPixelShader(mergePS.get());
-    mergeInit.depthTargetLoadAction = rhi::command::RenderTargetLoadAction::Load;
-    const rhi::pipeline::GraphicsPipelineStateRef mergePipeline = rhi->createGraphicsPipelineState(mergeInit);
+    const rhi::pipeline::ComputePipelineStateRef depthExportPipeline =
+        rhi->createComputePipelineState(depthExportCS.get());
 
     const rhi::pipeline::ComputePipelineStateRef swClearPipeline = rhi->createComputePipelineState(swClearCS.get());
     const rhi::pipeline::ComputePipelineStateRef swMainPipeline = rhi->createComputePipelineState(swMainCS.get());
     ASSERT_TRUE(
-        hwPipeline.isValid() && mergePipeline.isValid() && swClearPipeline.isValid() && swMainPipeline.isValid()
+        hwPipeline.isValid() && depthExportPipeline.isValid() && swClearPipeline.isValid() && swMainPipeline.isValid()
+    );
+
+    const rhi::resource::BufferRef exportedDepthBuf = rhi::command::getImmediateCommandList().createBuffer(
+        rhi::resource::BufferCreateDesc::create(
+            "MergeExportedDepth",
+            kPixelCount * static_cast<gp::UInt32>(sizeof(gp::Float32)),
+            static_cast<gp::UInt32>(sizeof(gp::Float32)),
+            rhi::resource::BufferUsageFlags::StructuredBuffer | rhi::resource::BufferUsageFlags::UnorderedAccess |
+                rhi::resource::BufferUsageFlags::ShaderResource
+        )
+            .setInitialState(rhi::sync::ResourceAccess::UAVCompute)
+    );
+    const rhi::view::UnorderedAccessViewRef exportedDepthUav = rhi->createUnorderedAccessView(
+        rhi::command::getImmediateCommandList(),
+        exportedDepthBuf.get(),
+        rhi::view::ViewDesc::createBufferUAV()
+            .setType(rhi::view::BufferViewType::Structured)
+            .setStride(static_cast<gp::UInt32>(sizeof(gp::Float32)))
+            .setNumElements(kPixelCount)
+            .asViewDesc()
+    );
+    const rhi::view::ShaderResourceViewRef hybDepthSrv = rhi->createShaderResourceView(
+        rhi::command::getImmediateCommandList(), hybDepthTex.get(),         rhi::view::ViewDesc::createTextureSRV()
+            .setDimension(rhi::resource::TextureDimension::Texture2D)
+            .asViewDesc()
+    );
+    const rhi::view::UnorderedAccessViewRef hybVisUav = rhi->createUnorderedAccessView(
+        rhi::command::getImmediateCommandList(), hybVisTex.get(),         rhi::view::ViewDesc::createTextureUAV()
+            .setDimension(rhi::resource::TextureDimension::Texture2D)
+            .asViewDesc()
     );
 
     gp::Float32 viewProj[16]{};
@@ -1146,38 +1172,55 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
         cmdList.dispatchIndirectComputeShader(swArgsBuf.get(), 0u);
     }
     {
-        const rhi::sync::TransitionInfo toMerge(
-            swVis64Buf.get(), rhi::sync::ResourceAccess::UAVCompute, rhi::sync::ResourceAccess::SRVGraphicsPixel
-        );
-        cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(&toMerge, 1u));
+        const rhi::sync::TransitionInfo toExport[3] = {
+            rhi::sync::TransitionInfo(
+                swVis64Buf.get(), rhi::sync::ResourceAccess::UAVCompute, rhi::sync::ResourceAccess::SRVCompute
+            ),
+            rhi::sync::TransitionInfo(
+                hybDepthTex.get(),
+                rhi::sync::ResourceAccess::DSVRead | rhi::sync::ResourceAccess::DSVWrite,
+                rhi::sync::ResourceAccess::SRVCompute
+            ),
+            rhi::sync::TransitionInfo(
+                hybVisTex.get(), rhi::sync::ResourceAccess::RTV, rhi::sync::ResourceAccess::UAVCompute
+            ),
+        };
+        cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(toExport, 3u));
 
-        rhi::command::RenderPassInfo mergeRp(
-            hybVisTex.get(),
-            rhi::command::RenderTargetActions::LoadStore,
-            hybDepthTex.get(),
-            rhi::command::DepthStencilTargetActions::LoadDepthStencilStoreDepthStencil,
-            rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop
+        cmdList.setComputePipelineState(depthExportPipeline.get());
+        VisBufferDepthExportParams epGlobals{};
+        epGlobals.params[0] = kExtent;
+        epGlobals.params[1] = kExtent;
+        rhi::shader::BatchedShaderParameters& ep = cmdList.getScratchShaderParameters();
+        ep.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(epGlobals)), &epGlobals);
+        ep.setShaderResourceViewParameter(1u, swVis64Srv.get());
+        ep.setShaderResourceViewParameter(2u, hybDepthSrv.get());
+        ep.setUAVParameter(3u, hybVisUav.get());
+        ep.setUAVParameter(4u, exportedDepthUav.get());
+        cmdList.setBatchedShaderParameters(depthExportCS.get(), ep);
+        cmdList.dispatchComputeShader(
+            (kExtent + kVisBufferDepthExportTileSize - 1u) / kVisBufferDepthExportTileSize,
+            (kExtent + kVisBufferDepthExportTileSize - 1u) / kVisBufferDepthExportTileSize,
+            1u
         );
-        cmdList.beginRenderPass(mergeRp, "VisBufferMerge");
-        cmdList.setViewport(
-            0.0f, 0.0f, 0.0f, static_cast<gp::Float32>(kExtent), static_cast<gp::Float32>(kExtent), 1.0f
-        );
-        cmdList.setGraphicsPipelineState(mergePipeline.get(), 0u, true);
 
-        VisBufferMergeParams mpGlobals{};
-        mpGlobals.params[0] = kExtent;
-        mpGlobals.params[1] = kExtent;
-        rhi::shader::BatchedShaderParameters& mp = cmdList.getScratchShaderParameters();
-        mp.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(mpGlobals)), &mpGlobals);
-        mp.setShaderResourceViewParameter(1u, swVis64Srv.get());
-        cmdList.setBatchedShaderParameters(mergePS.get(), mp);
-        cmdList.drawPrimitive(0u, 1u, 1u);
-        cmdList.endRenderPass();
+        const rhi::sync::TransitionInfo toCopy[2] = {
+            rhi::sync::TransitionInfo(
+                exportedDepthBuf.get(), rhi::sync::ResourceAccess::UAVCompute, rhi::sync::ResourceAccess::CopySrc
+            ),
+            rhi::sync::TransitionInfo(
+                hybDepthTex.get(), rhi::sync::ResourceAccess::SRVCompute, rhi::sync::ResourceAccess::CopyDest
+            ),
+        };
+        cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(toCopy, 2u));
+        cmdList.copyBufferToTexture(exportedDepthBuf.get(), 0u, hybDepthTex.get());
     }
 
     const rhi::sync::TransitionInfo toRead[2] = {
         rhi::sync::TransitionInfo(refVisTex.get(), rhi::sync::ResourceAccess::RTV, rhi::sync::ResourceAccess::CopySrc),
-        rhi::sync::TransitionInfo(hybVisTex.get(), rhi::sync::ResourceAccess::RTV, rhi::sync::ResourceAccess::CopySrc),
+        rhi::sync::TransitionInfo(
+            hybVisTex.get(), rhi::sync::ResourceAccess::UAVCompute, rhi::sync::ResourceAccess::CopySrc
+        ),
     };
     cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(toRead, 2u));
     cmdList.blockUntilGPUIdle(true);
@@ -1467,7 +1510,8 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
             "BenchVis", static_cast<gp::Int32>(kWidth), static_cast<gp::Int32>(kHeight), kVisBufferFormat
         )
             .setFlags(
-                rhi::resource::TextureCreateFlags::RenderTargetable | rhi::resource::TextureCreateFlags::ShaderResource
+                rhi::resource::TextureCreateFlags::RenderTargetable |
+                rhi::resource::TextureCreateFlags::ShaderResource | rhi::resource::TextureCreateFlags::UAV
             )
             .setClearValue(rhi::resource::ClearValueBinding::kTransparent)
             .setInitialState(rhi::sync::ResourceAccess::RTV)
@@ -1476,7 +1520,10 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
         rhi::resource::TextureCreateDesc::create2D(
             "BenchDepth", static_cast<gp::Int32>(kWidth), static_cast<gp::Int32>(kHeight), rhi::PixelFormat::D32_Float
         )
-            .setFlags(rhi::resource::TextureCreateFlags::DepthStencilTargetable)
+            .setFlags(
+                rhi::resource::TextureCreateFlags::DepthStencilTargetable |
+                rhi::resource::TextureCreateFlags::ShaderResource
+            )
             .setClearValue(rhi::resource::ClearValueBinding::kDepthFar)
             .setInitialState(rhi::sync::ResourceAccess::DSVRead | rhi::sync::ResourceAccess::DSVWrite)
     );
@@ -1508,13 +1555,12 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
         ),
         rhi::shader::ShaderHash{}
     );
-    const rhi::shader::VertexShaderRef fsVS = rhi->createVertexShader(
-        compileTestShader("postprocess/Tonemap.hlsl", "mainVS", rhi::shader::ShaderFrequency::Vertex),
-        rhi::shader::ShaderHash{}
-    );
-    const rhi::shader::PixelShaderRef mergePS = rhi->createPixelShader(
+    const rhi::shader::ComputeShaderRef depthExportCS = rhi->createComputeShader(
         compileTestShader(
-            "visbuffer/VisBufferMerge.hlsl", "mainPS", rhi::shader::ShaderFrequency::Pixel, shaderc::ShaderModel::SM_6_6
+            "visbuffer/VisBufferDepthExport.hlsl",
+            "mainCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
         ),
         rhi::shader::ShaderHash{}
     );
@@ -1554,13 +1600,41 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
     hwInit.depthStencilAccess = rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop;
     const rhi::pipeline::GraphicsPipelineStateRef hwPipeline = rhi->createGraphicsPipelineState(hwInit);
 
-    rhi::pipeline::GraphicsPipelineStateInitializer mergeInit = hwInit;
-    mergeInit.boundShaderState.setVertexShader(fsVS.get());
-    mergeInit.boundShaderState.setPixelShader(mergePS.get());
-    const rhi::pipeline::GraphicsPipelineStateRef mergePipeline = rhi->createGraphicsPipelineState(mergeInit);
+    const rhi::pipeline::ComputePipelineStateRef depthExportPipeline =
+        rhi->createComputePipelineState(depthExportCS.get());
 
     const rhi::pipeline::ComputePipelineStateRef swClearPipeline = rhi->createComputePipelineState(swClearCS.get());
     const rhi::pipeline::ComputePipelineStateRef swMainPipeline = rhi->createComputePipelineState(swMainCS.get());
+
+    const rhi::resource::BufferRef benchExportedDepthBuf = rhi::command::getImmediateCommandList().createBuffer(
+        rhi::resource::BufferCreateDesc::create(
+            "BenchExportedDepth",
+            kPixelCount * static_cast<gp::UInt32>(sizeof(gp::Float32)),
+            static_cast<gp::UInt32>(sizeof(gp::Float32)),
+            rhi::resource::BufferUsageFlags::StructuredBuffer | rhi::resource::BufferUsageFlags::UnorderedAccess |
+                rhi::resource::BufferUsageFlags::ShaderResource
+        )
+            .setInitialState(rhi::sync::ResourceAccess::UAVCompute)
+    );
+    const rhi::view::UnorderedAccessViewRef benchExportedDepthUav = rhi->createUnorderedAccessView(
+        rhi::command::getImmediateCommandList(),
+        benchExportedDepthBuf.get(),
+        rhi::view::ViewDesc::createBufferUAV()
+            .setType(rhi::view::BufferViewType::Structured)
+            .setStride(static_cast<gp::UInt32>(sizeof(gp::Float32)))
+            .setNumElements(kPixelCount)
+            .asViewDesc()
+    );
+    const rhi::view::ShaderResourceViewRef benchDepthSrv = rhi->createShaderResourceView(
+        rhi::command::getImmediateCommandList(), depthTex.get(),         rhi::view::ViewDesc::createTextureSRV()
+            .setDimension(rhi::resource::TextureDimension::Texture2D)
+            .asViewDesc()
+    );
+    const rhi::view::UnorderedAccessViewRef benchVisUav = rhi->createUnorderedAccessView(
+        rhi::command::getImmediateCommandList(), visTex.get(),         rhi::view::ViewDesc::createTextureUAV()
+            .setDimension(rhi::resource::TextureDimension::Texture2D)
+            .asViewDesc()
+    );
 
     gp::Float32 viewProj[16]{};
     makeSwTestViewProj(viewProj);
@@ -1635,37 +1709,66 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
         cmdList.setBatchedShaderParameters(swMainCS.get(), sp);
         cmdList.dispatchIndirectComputeShader(swArgsBuf.get(), 0u);
 
-        const rhi::sync::TransitionInfo toMerge(
-            swVis64Buf.get(), rhi::sync::ResourceAccess::UAVCompute, rhi::sync::ResourceAccess::SRVGraphicsPixel
-        );
-        cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(&toMerge, 1u));
+        const rhi::sync::TransitionInfo toExport[3] = {
+            rhi::sync::TransitionInfo(
+                swVis64Buf.get(), rhi::sync::ResourceAccess::UAVCompute, rhi::sync::ResourceAccess::SRVCompute
+            ),
+            rhi::sync::TransitionInfo(
+                depthTex.get(),
+                rhi::sync::ResourceAccess::DSVRead | rhi::sync::ResourceAccess::DSVWrite,
+                rhi::sync::ResourceAccess::SRVCompute
+            ),
+            rhi::sync::TransitionInfo(
+                visTex.get(), rhi::sync::ResourceAccess::RTV, rhi::sync::ResourceAccess::UAVCompute
+            ),
+        };
+        cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(toExport, 3u));
 
-        rhi::command::RenderPassInfo mergeRp(
-            visTex.get(),
-            rhi::command::RenderTargetActions::ClearStore,
-            depthTex.get(),
-            rhi::command::DepthStencilTargetActions::ClearDepthStencilStoreDepthStencil,
-            rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop
+        cmdList.setComputePipelineState(depthExportPipeline.get());
+        VisBufferDepthExportParams epGlobals{};
+        epGlobals.params[0] = kWidth;
+        epGlobals.params[1] = kHeight;
+        rhi::shader::BatchedShaderParameters& ep = cmdList.getScratchShaderParameters();
+        ep.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(epGlobals)), &epGlobals);
+        ep.setShaderResourceViewParameter(1u, swVis64Srv.get());
+        ep.setShaderResourceViewParameter(2u, benchDepthSrv.get());
+        ep.setUAVParameter(3u, benchVisUav.get());
+        ep.setUAVParameter(4u, benchExportedDepthUav.get());
+        cmdList.setBatchedShaderParameters(depthExportCS.get(), ep);
+        cmdList.dispatchComputeShader(
+            (kWidth + kVisBufferDepthExportTileSize - 1u) / kVisBufferDepthExportTileSize,
+            (kHeight + kVisBufferDepthExportTileSize - 1u) / kVisBufferDepthExportTileSize,
+            1u
         );
-        cmdList.beginRenderPass(mergeRp, "BenchSwMerge");
-        cmdList.setViewport(
-            0.0f, 0.0f, 0.0f, static_cast<gp::Float32>(kWidth), static_cast<gp::Float32>(kHeight), 1.0f
-        );
-        cmdList.setGraphicsPipelineState(mergePipeline.get(), 0u, true);
-        VisBufferMergeParams mpGlobals{};
-        mpGlobals.params[0] = kWidth;
-        mpGlobals.params[1] = kHeight;
-        rhi::shader::BatchedShaderParameters& mp = cmdList.getScratchShaderParameters();
-        mp.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(mpGlobals)), &mpGlobals);
-        mp.setShaderResourceViewParameter(1u, swVis64Srv.get());
-        cmdList.setBatchedShaderParameters(mergePS.get(), mp);
-        cmdList.drawPrimitive(0u, 1u, 1u);
-        cmdList.endRenderPass();
 
-        const rhi::sync::TransitionInfo toUav(
-            swVis64Buf.get(), rhi::sync::ResourceAccess::SRVGraphicsPixel, rhi::sync::ResourceAccess::UAVCompute
-        );
-        cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(&toUav, 1u));
+        const rhi::sync::TransitionInfo toCopy[2] = {
+            rhi::sync::TransitionInfo(
+                benchExportedDepthBuf.get(), rhi::sync::ResourceAccess::UAVCompute, rhi::sync::ResourceAccess::CopySrc
+            ),
+            rhi::sync::TransitionInfo(
+                depthTex.get(), rhi::sync::ResourceAccess::SRVCompute, rhi::sync::ResourceAccess::CopyDest
+            ),
+        };
+        cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(toCopy, 2u));
+        cmdList.copyBufferToTexture(benchExportedDepthBuf.get(), 0u, depthTex.get());
+
+        const rhi::sync::TransitionInfo toReset[4] = {
+            rhi::sync::TransitionInfo(
+                swVis64Buf.get(), rhi::sync::ResourceAccess::SRVCompute, rhi::sync::ResourceAccess::UAVCompute
+            ),
+            rhi::sync::TransitionInfo(
+                benchExportedDepthBuf.get(), rhi::sync::ResourceAccess::CopySrc, rhi::sync::ResourceAccess::UAVCompute
+            ),
+            rhi::sync::TransitionInfo(
+                depthTex.get(),
+                rhi::sync::ResourceAccess::CopyDest,
+                rhi::sync::ResourceAccess::DSVRead | rhi::sync::ResourceAccess::DSVWrite
+            ),
+            rhi::sync::TransitionInfo(
+                visTex.get(), rhi::sync::ResourceAccess::UAVCompute, rhi::sync::ResourceAccess::RTV
+            ),
+        };
+        cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(toReset, 4u));
     };
 
     constexpr gp::UInt32 kWarmup = 5u;
