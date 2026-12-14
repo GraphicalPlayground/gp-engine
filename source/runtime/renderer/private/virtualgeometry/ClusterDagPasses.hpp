@@ -46,15 +46,13 @@ void addClusterDagCullPasses(
 ///          the main camera with a relaxed error on farther cascades, frustum-culled against the cascade, no Hi-Z.
 /// @param[in] viewData Frame view contract (settings, cascades, shadow map size).
 /// @param[in] culling Frame culling buffers (`usePageStreaming`, `useClusterDagShadows`).
-/// @param[in] shaders Seed and traversal shaders.
 /// @param[in] view Camera, viewport and Hi-Z of the main view in this pass.
 /// @param[in] hzb Hi-Z tested by the main view.
 /// @param[in] hasUsableHzb True when `hzb` may be tested.
-/// @return The description.
+/// @return The description (callers populate `desc.shaders` for the resolved specialization domain).
 [[nodiscard]] ClusterDagCullDesc makeMainClusterDagCullDesc(
     const DeferredViewData& viewData,
     const CullingData& culling,
-    const ClusterDagTraversalShaders& shaders,
     const CullingViewParams& view,
     RDGTextureHandle hzb,
     bool hasUsableHzb
