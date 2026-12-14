@@ -5,9 +5,11 @@
 #include "ClusterPageCooker.hpp"
 #include "AssetEnums.hpp"
 #include "containers/arrays/Vector.hpp"
+#include "io/AssetCompression.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "memory/Memory.hpp"
 #include "templates/NumericLimits.hpp"
+#include <utility>
 
 namespace gp::cooker
 {
@@ -593,18 +595,39 @@ bool buildClusterPages(
             minGroupIdx = gp::math::min(minGroupIdx, g);
         }
 
+        rendercore::ClusterPageFlags dirFlags = pageFlags;
+        UInt32 storedSize = hdr.payloadBytes;
+        blob.storedBytes.clear();
+        if (settings.compressPages)
+        {
+            gp::Vector<UInt8> compressed{};
+            if (asset::compressZstd(
+                    gp::ConstVectorView<UInt8>(blob.bytes.data(), blob.bytes.size()),
+                    compressed,
+                    settings.compressionLevel
+                ) &&
+                compressed.size() < hdr.payloadBytes)
+            {
+                dirFlags |= rendercore::ClusterPageFlags::CompressedZstd;
+                storedSize = static_cast<UInt32>(compressed.size());
+                blob.storedBytes = std::move(compressed);
+            }
+        }
+
         rendercore::ClusterPageDirectoryEntry& dir = outPages.directory[p];
-        dir.byteOffset = runningPageOffset;
-        dir.byteSize = hdr.payloadBytes;
+        dir.storedOffset = runningPageOffset;
+        dir.storedSize = storedSize;
+        dir.rawSize = hdr.payloadBytes;
         dir.firstCluster = minClusterIdx;
         dir.clusterCount = localClusterCount;
         dir.groupOffset = minGroupIdx;
         dir.groupCount = static_cast<UInt32>(src.groupIndices.size());
         dir.minLodLevel = src.minLodLevel;
         dir.maxLodLevel = src.maxLodLevel;
-        dir.flags = pageFlags;
+        dir.flags = dirFlags;
+        dir.reserved = 0u;
 
-        runningPageOffset += hdr.payloadBytes;
+        runningPageOffset += storedSize;
     }
 
     // Populate chunk header.
@@ -625,6 +648,7 @@ bool buildClusterPages(
     chunkCursor += outPages.header.dependencyPageCount * static_cast<UInt32>(sizeof(UInt32));
     outPages.header.pagesByteOffset =
         rendercore::alignClusterPageOffset(chunkCursor, rendercore::kClusterPageSectionAlignment);
+    outPages.header.directoryEntrySize = static_cast<UInt32>(sizeof(rendercore::ClusterPageDirectoryEntry));
 
     return validateClusterPages(outPages, dag);
 }
@@ -633,7 +657,8 @@ bool validateClusterPages(const ClusterPagesData& pages, const ClusterDagData& d
 {
     if (pages.header.pageCount == 0u || pages.header.rootPageCount == 0u ||
         pages.header.rootPageCount > pages.header.pageCount ||
-        pages.header.maxPageBytes > rendercore::kClusterPageMaxBytes)
+        pages.header.maxPageBytes > rendercore::kClusterPageMaxBytes ||
+        pages.header.directoryEntrySize != sizeof(rendercore::ClusterPageDirectoryEntry))
     {
         return false;
     }
@@ -658,7 +683,12 @@ bool validateClusterPages(const ClusterPagesData& pages, const ClusterDagData& d
     {
         const rendercore::ClusterPageDirectoryEntry& dir = pages.directory[p];
         const ClusterPageBlob& blob = pages.pages[p];
-        if (dir.byteOffset != expectedOffset || dir.byteSize != blob.header.payloadBytes ||
+        const bool isCompressed =
+            (dir.flags & rendercore::ClusterPageFlags::CompressedZstd) != rendercore::ClusterPageFlags::None;
+        const bool isStoredValid = isCompressed ? (dir.storedSize > 0u && dir.storedSize <= dir.rawSize &&
+                                                   blob.storedBytes.size() == dir.storedSize)
+                                                : (dir.storedSize == dir.rawSize && blob.storedBytes.isEmpty());
+        if (dir.storedOffset != expectedOffset || dir.rawSize != blob.header.payloadBytes || !isStoredValid ||
             blob.bytes.size() != blob.header.payloadBytes || blob.header.pageIndex != p ||
             dir.clusterCount != blob.header.clusterCount)
         {
@@ -675,7 +705,7 @@ bool validateClusterPages(const ClusterPagesData& pages, const ClusterDagData& d
         {
             return false;
         }
-        expectedOffset += dir.byteSize;
+        expectedOffset += dir.storedSize;
         totalClustersInPages += dir.clusterCount;
     }
     if (totalClustersInPages != pages.header.clusterCount)
@@ -781,25 +811,30 @@ bool validateClusterPageDependencies(const ClusterPagesData& pages) noexcept
 bool serializeClusterPages(const ClusterPagesData& pages, gp::Vector<UInt8>& outBytes) noexcept
 {
     outBytes.clear();
-    if (pages.header.pageCount == 0u || pages.directory.size() != pages.header.pageCount ||
-        pages.pages.size() != pages.header.pageCount || pages.fixups.size() != pages.header.clusterCount ||
-        !validateClusterPageDependencies(pages))
+    if (pages.header.pageCount == 0u ||
+        pages.header.directoryEntrySize != sizeof(rendercore::ClusterPageDirectoryEntry) ||
+        pages.directory.size() != pages.header.pageCount || pages.pages.size() != pages.header.pageCount ||
+        pages.fixups.size() != pages.header.clusterCount || !validateClusterPageDependencies(pages))
     {
         return false;
     }
 
-    UInt32 totalPageBytes = 0u;
+    UInt32 totalStoredPageBytes = 0u;
     for (UInt32 p = 0u; p < pages.header.pageCount; ++p)
     {
-        if (pages.pages[p].bytes.size() != pages.directory[p].byteSize ||
-            pages.directory[p].byteSize > rendercore::kClusterPageMaxBytes)
+        const rendercore::ClusterPageDirectoryEntry& dir = pages.directory[p];
+        const bool isCompressed =
+            (dir.flags & rendercore::ClusterPageFlags::CompressedZstd) != rendercore::ClusterPageFlags::None;
+        const gp::Vector<UInt8>& diskBytes = isCompressed ? pages.pages[p].storedBytes : pages.pages[p].bytes;
+        if (pages.pages[p].bytes.size() != dir.rawSize || dir.rawSize > rendercore::kClusterPageMaxBytes ||
+            diskBytes.size() != dir.storedSize || dir.storedSize == 0u || dir.storedSize > dir.rawSize)
         {
             return false;
         }
-        totalPageBytes += pages.directory[p].byteSize;
+        totalStoredPageBytes += dir.storedSize;
     }
 
-    outBytes.reserve(static_cast<USize>(pages.header.pagesByteOffset) + totalPageBytes);
+    outBytes.reserve(static_cast<USize>(pages.header.pagesByteOffset) + totalStoredPageBytes);
     appendPodArray(outBytes, &pages.header, 1u);
     padBytesTo(outBytes, pages.header.directoryByteOffset);
     appendPodArray(outBytes, pages.directory.data(), pages.directory.size());
@@ -812,7 +847,10 @@ bool serializeClusterPages(const ClusterPagesData& pages, gp::Vector<UInt8>& out
     padBytesTo(outBytes, pages.header.pagesByteOffset);
     for (UInt32 p = 0u; p < pages.header.pageCount; ++p)
     {
-        appendPodArray(outBytes, pages.pages[p].bytes.data(), pages.pages[p].bytes.size());
+        const bool isCompressed = (pages.directory[p].flags & rendercore::ClusterPageFlags::CompressedZstd) !=
+                                  rendercore::ClusterPageFlags::None;
+        const gp::Vector<UInt8>& diskBytes = isCompressed ? pages.pages[p].storedBytes : pages.pages[p].bytes;
+        appendPodArray(outBytes, diskBytes.data(), diskBytes.size());
     }
     return true;
 }
@@ -833,7 +871,8 @@ bool deserializeClusterPages(const gp::ConstVectorView<UInt8> bytes, ClusterPage
     if (outPages.header.pageCount == 0u || outPages.header.rootPageCount == 0u ||
         outPages.header.rootPageCount > outPages.header.pageCount || outPages.header.clusterCount == 0u ||
         outPages.header.maxPageBytes > rendercore::kClusterPageMaxBytes ||
-        outPages.header.directoryByteOffset < sizeof(rendercore::ClusterPagesChunkHeader))
+        outPages.header.directoryByteOffset < sizeof(rendercore::ClusterPagesChunkHeader) ||
+        outPages.header.directoryEntrySize != sizeof(rendercore::ClusterPageDirectoryEntry))
     {
         outPages = ClusterPagesData{};
         return false;
@@ -881,23 +920,47 @@ bool deserializeClusterPages(const gp::ConstVectorView<UInt8> bytes, ClusterPage
     for (UInt32 p = 0u; p < outPages.header.pageCount; ++p)
     {
         const rendercore::ClusterPageDirectoryEntry& dir = outPages.directory[p];
-        if (dir.byteSize < sizeof(rendercore::ClusterPageHeader) || dir.byteSize > rendercore::kClusterPageMaxBytes)
+        const bool isCompressed =
+            (dir.flags & rendercore::ClusterPageFlags::CompressedZstd) != rendercore::ClusterPageFlags::None;
+        const bool isStoredValid =
+            isCompressed ? (dir.storedSize > 0u && dir.storedSize <= dir.rawSize) : (dir.storedSize == dir.rawSize);
+        if (dir.rawSize < sizeof(rendercore::ClusterPageHeader) || dir.rawSize > rendercore::kClusterPageMaxBytes ||
+            !isStoredValid)
         {
             outPages = ClusterPagesData{};
             return false;
         }
-        USize pageCursor = static_cast<USize>(outPages.header.pagesByteOffset) + dir.byteOffset;
-        outPages.pages[p].bytes.resize(dir.byteSize);
-        if (!readPodArray(bytes, pageCursor, outPages.pages[p].bytes.data(), dir.byteSize))
+        USize pageCursor = static_cast<USize>(outPages.header.pagesByteOffset) + dir.storedOffset;
+        if (isCompressed)
         {
-            outPages = ClusterPagesData{};
-            return false;
+            outPages.pages[p].storedBytes.resize(dir.storedSize);
+            if (!readPodArray(bytes, pageCursor, outPages.pages[p].storedBytes.data(), dir.storedSize) ||
+                !asset::decompressZstd(
+                    gp::ConstVectorView<UInt8>(
+                        outPages.pages[p].storedBytes.data(), outPages.pages[p].storedBytes.size()
+                    ),
+                    dir.rawSize,
+                    outPages.pages[p].bytes
+                ))
+            {
+                outPages = ClusterPagesData{};
+                return false;
+            }
+        }
+        else
+        {
+            outPages.pages[p].bytes.resize(dir.rawSize);
+            if (!readPodArray(bytes, pageCursor, outPages.pages[p].bytes.data(), dir.rawSize))
+            {
+                outPages = ClusterPagesData{};
+                return false;
+            }
         }
         gp::memory::copyMemory(
             &outPages.pages[p].header, outPages.pages[p].bytes.data(), sizeof(rendercore::ClusterPageHeader)
         );
         if (!rendercore::validateClusterPageHeader(outPages.pages[p].header, outPages.header.maxPageBytes) ||
-            outPages.pages[p].header.payloadBytes != dir.byteSize || outPages.pages[p].header.pageIndex != p)
+            outPages.pages[p].header.payloadBytes != dir.rawSize || outPages.pages[p].header.pageIndex != p)
         {
             outPages = ClusterPagesData{};
             return false;
