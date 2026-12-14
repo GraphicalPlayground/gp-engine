@@ -69,7 +69,7 @@ void clearDagQueueArgs(RWStructuredBuffer<uint> queueArgs)
     writeDagQueueArgs(queueArgs, 0u);
 }
 
-/// Reserves `count` consecutive slots and publishes the consumer's dispatch size.
+/// Reserves `count` consecutive slots and publishes the consumer's dispatch size (one 64-lane group per node).
 /// Returns how many of the `count` items fit; the caller writes exactly that many items starting at `outBase`.
 uint reserveDagQueueSlots(RWStructuredBuffer<uint> queueArgs, uint count, uint capacity, out uint outBase)
 {
@@ -82,6 +82,24 @@ uint reserveDagQueueSlots(RWStructuredBuffer<uint> queueArgs, uint count, uint c
         // Every producer stores the same value, so these plain writes cannot disagree.
         queueArgs[kDagQueueArgsGroupCountY] = 1u;
         queueArgs[kDagQueueArgsGroupCountZ] = 1u;
+    }
+    return stored;
+}
+
+/// Reserves `count` consecutive slots in a 1-thread-per-item list (64 items per workgroup) and publishes the
+/// consumer's indirect dispatch size. Returns how many items fit starting at `outBase`.
+uint reserveDagClusterSlots(RWStructuredBuffer<uint> clusterArgs, uint count, uint capacity, out uint outBase)
+{
+    InterlockedAdd(clusterArgs[kDagQueueArgsWriteTotal], count, outBase);
+    const uint stored = (outBase < capacity) ? min(count, capacity - outBase) : 0u;
+    if (stored != 0u)
+    {
+        const uint groups = min((outBase + stored + 63u) / 64u, kDagMaxDispatchGroupsX);
+        uint ignored = 0u;
+        InterlockedMax(clusterArgs[kDagQueueArgsGroupCountX], groups, ignored);
+        // Every producer stores the same value, so these plain writes cannot disagree.
+        clusterArgs[kDagQueueArgsGroupCountY] = 1u;
+        clusterArgs[kDagQueueArgsGroupCountZ] = 1u;
     }
     return stored;
 }
