@@ -166,9 +166,32 @@ void EditorApplication::onUpdate(const gp::time::FrameTimeStats& timeStats) noex
     uiFrame.resources = m_engine.getResources();
     uiFrame.lodStats = &m_engine.getDeferredRenderer().getLodStats();
     uiFrame.dagStats = &m_engine.getDeferredRenderer().getClusterDagStats();
+    uiFrame.vgInspect = &m_engine.getDeferredRenderer().getLastVirtualGeometryInspectData();
     m_ui.update(uiFrame);
     // Copy the compiled graph only while the Render Graph panel can show it.
     getRDGHost().setGraphSnapshotEnabled(m_ui.isRenderGraphPanelVisible());
+    {
+        const bool vgVisible = m_ui.isVirtualGeometryPanelVisible();
+        const gp::renderer::DeferredRendererSettings& rs = m_engine.getDeferredRenderer().getRendererSettings();
+        const gp::UInt32 renderW = (rs.renderWidth > 0u) ? rs.renderWidth : 1u;
+        const gp::UInt32 renderH = (rs.renderHeight > 0u) ? rs.renderHeight : 1u;
+        const gp::math::Vector2<gp::Float32> uv = m_ui.getViewportMouseUv();
+        const bool uvInside = uv.x >= 0.0f && uv.x < 1.0f && uv.y >= 0.0f && uv.y < 1.0f;
+        const bool updatePick =
+            vgVisible && uvInside && (m_ui.isVirtualGeometryFollowCursorEnabled() || m_ui.wasViewportClicked());
+        if (updatePick)
+        {
+            const gp::UInt32 px = static_cast<gp::UInt32>(uv.x * static_cast<gp::Float32>(renderW));
+            const gp::UInt32 py = static_cast<gp::UInt32>(uv.y * static_cast<gp::Float32>(renderH));
+            m_engine.getDeferredRenderer().setVirtualGeometryInspectState(true, px, py);
+        }
+        else
+        {
+            const gp::renderer::VirtualGeometryPickResult& prev =
+                m_engine.getDeferredRenderer().getLastVirtualGeometryInspectData().pick;
+            m_engine.getDeferredRenderer().setVirtualGeometryInspectState(vgVisible, prev.pixelX, prev.pixelY);
+        }
+    }
 
     // The Viewport panel is an ImGui window, so ImGui always "wants" input over it: hand it back to the scene there.
     // Without the UI both sizes stay 0 and the scene renders straight into the swapchain.
