@@ -38,6 +38,7 @@ enum class ClusterPageFlags : UInt32
     RootPage = 1u << 0u,        ///< Always-resident root page (never evicted by LRU; contains the DAG root cluster).
     StreamingPage = 1u << 1u,   ///< On-demand streaming page resident in the GPU geometry page pool.
     HasAttributes = 1u << 2u,   ///< Page embeds `UVScaleBias`, `VertexTangentFrame`, and `VertexUV` streams.
+    CompressedZstd = 1u << 3u   ///< Page payload on disk is a standalone zstd frame (`storedSize` -> `rawSize`).
 };
 
 /// @brief Self-contained header at byte offset 0 of every `ClusterPage` binary payload (64 bytes, four `uint4` loads).
@@ -73,23 +74,27 @@ public:
     UInt32 reserved1{ 0u };         ///< Reserved padding (0).
 };
 
-/// @brief Page directory entry locating one `ClusterPage` payload inside `asset::ChunkType::ClusterPages` (32 bytes).
-/// @details Supports ranged asynchronous reads via `AssetIOThread` (`pagesByteOffset + byteOffset`, `byteSize`) and
-///          records the LOD span and cluster/group ranges owned by the page.
+/// @brief Page directory entry locating one `ClusterPage` payload inside `asset::ChunkType::ClusterPages` (40 bytes).
+/// @details Supports ranged asynchronous reads via `AssetIOThread` (`pagesByteOffset + storedOffset`, `storedSize`)
+///          and per-page zstd decompression (`rawSize` when `ClusterPageFlags::CompressedZstd` is set). Also records
+///          the LOD span and cluster/group ranges owned by the page.
 struct ClusterPageDirectoryEntry
 {
 public:
-    UInt32 byteOffset{
-        0u
-    };   ///< Byte offset of this page's payload relative to `ClusterPagesChunkHeader::pagesByteOffset`.
-    UInt32 byteSize{ 0u };   ///< Byte size of this page's payload (`== ClusterPageHeader::payloadBytes <= 128 KiB`).
+    /// @brief Byte offset of this page's stored payload relative to `ClusterPagesChunkHeader::pagesByteOffset`.
+    UInt32 storedOffset{ 0u };
+    /// @brief Byte size of this page's stored payload on disk (zstd frame when `CompressedZstd`, else `rawSize`).
+    UInt32 storedSize{ 0u };
+    /// @brief Uncompressed `ClusterPage` payload byte size (`== ClusterPageHeader::payloadBytes <= 128 KiB`).
+    UInt32 rawSize{ 0u };
     UInt32 firstCluster{ 0u };   ///< First DAG cluster index placed in this page (or minimum cluster index in page).
     UInt32 clusterCount{ 0u };   ///< Number of clusters stored in this page.
     UInt32 groupOffset{ 0u };    ///< First DAG `ClusterGroup` index assigned to this page (or minimum group index).
     UInt32 groupCount{ 0u };     ///< Number of `ClusterGroup`s assigned to this page.
     UInt16 minLodLevel{ 0u };    ///< Finest `ClusterGroup::lodLevel` present in this page.
     UInt16 maxLodLevel{ 0u };    ///< Coarsest `ClusterGroup::lodLevel` present in this page.
-    ClusterPageFlags flags{ ClusterPageFlags::None };   ///< Residency classification (`RootPage` vs `StreamingPage`).
+    ClusterPageFlags flags{ ClusterPageFlags::None };   ///< Residency, attribute & compression flags.
+    UInt32 reserved{ 0u };                              ///< Reserved padding for 8-byte alignment (0).
 };
 
 /// @brief Cluster-to-page fixup entry mapping one logical DAG cluster to its owning page and local slot (16 bytes).
@@ -124,7 +129,8 @@ public:
     UInt32 dependencyRangeByteOffset{ 0u };   ///< Byte offset to `ClusterPageDependencyRange[pageCount]`.
     UInt32 dependencyPageByteOffset{ 0u };    ///< Byte offset to `UInt32[dependencyPageCount]` logical page indices.
     UInt32 dependencyPageCount{ 0u };         ///< Total entries in the flat dependency page list.
-    UInt32 reserved{ 0u };                    ///< Reserved padding (0).
+    /// @brief Byte size of one `ClusterPageDirectoryEntry` (`sizeof(ClusterPageDirectoryEntry)` = 40; rejects v5).
+    UInt32 directoryEntrySize{ sizeof(ClusterPageDirectoryEntry) };
 };
 
 /// @brief Aligns a byte offset up to `alignment` (power of two).
@@ -193,10 +199,13 @@ static_assert(offsetof(ClusterPageHeader, clusterTableOffset) == 16u);
 static_assert(offsetof(ClusterPageHeader, triangleStreamOffset) == 32u);
 static_assert(offsetof(ClusterPageHeader, tangentStreamOffset) == 48u);
 
-static_assert(sizeof(ClusterPageDirectoryEntry) == 32u);
+static_assert(sizeof(ClusterPageDirectoryEntry) == 40u);
 static_assert(std::is_trivially_copyable_v<ClusterPageDirectoryEntry>);
-static_assert(offsetof(ClusterPageDirectoryEntry, groupOffset) == 16u);
-static_assert(offsetof(ClusterPageDirectoryEntry, flags) == 28u);
+static_assert(offsetof(ClusterPageDirectoryEntry, storedOffset) == 0u);
+static_assert(offsetof(ClusterPageDirectoryEntry, storedSize) == 4u);
+static_assert(offsetof(ClusterPageDirectoryEntry, rawSize) == 8u);
+static_assert(offsetof(ClusterPageDirectoryEntry, groupOffset) == 20u);
+static_assert(offsetof(ClusterPageDirectoryEntry, flags) == 32u);
 
 static_assert(sizeof(ClusterPageFixupEntry) == 16u);
 static_assert(std::is_trivially_copyable_v<ClusterPageFixupEntry>);
@@ -208,6 +217,7 @@ static_assert(offsetof(ClusterPagesChunkHeader, maxPageBytes) == 16u);
 static_assert(offsetof(ClusterPagesChunkHeader, pagesByteOffset) == 28u);
 static_assert(offsetof(ClusterPagesChunkHeader, dependencyRangeByteOffset) == 32u);
 static_assert(offsetof(ClusterPagesChunkHeader, dependencyPageCount) == 40u);
+static_assert(offsetof(ClusterPagesChunkHeader, directoryEntrySize) == 44u);
 
 }   // namespace gp::rendercore
 
