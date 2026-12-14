@@ -30,10 +30,11 @@
 #include "scene/extensions/SceneExtensionRegistry.hpp"
 #include "scene/GpuLight.hpp"
 #include "transfer/RDGReadbackRing.hpp"
-#include "virtualgeometry/ClusterCulling.hpp"        // IWYU pragma: keep
+#include "virtualgeometry/ClusterCulling.hpp"   // IWYU pragma: keep
 #include "virtualgeometry/ClusterDagPermutations.hpp"
-#include "virtualgeometry/ClusterDagTraversal.hpp"   // IWYU pragma: keep
+#include "virtualgeometry/ClusterDagTraversal.hpp"
 #include "virtualgeometry/streaming/PageStreamingExtension.hpp"
+#include "visbuffer/shading/ShadingBinPipelineCache.hpp"   // IWYU pragma: keep
 
 namespace gp::renderer
 {
@@ -207,6 +208,19 @@ struct DeferredRendererShaders
     /// @brief Visibility Buffer tile/material-binned indirect compute shading shader (`VisBufferShade.hlsl:mainCS`,
     ///        optional).
     gp::rdg::ShaderAssetHandle visBufferShadeCS{};
+
+    /// @brief Per-material shading-bin pixel count compute shader (`ShadingBinBuild.hlsl:countCS`, optional).
+    gp::rdg::ShaderAssetHandle shadingBinCountCS{};
+
+    /// @brief Per-material shading-bin prefix-sum reserve compute shader (`ShadingBinBuild.hlsl:reserveCS`, optional).
+    gp::rdg::ShaderAssetHandle shadingBinReserveCS{};
+
+    /// @brief Per-material shading-bin pixel scatter compute shader (`ShadingBinBuild.hlsl:scatterCS`, optional).
+    gp::rdg::ShaderAssetHandle shadingBinScatterCS{};
+
+    /// @brief Per-material pixel-binned Visibility Buffer shading compute shader (`VisBufferShadeBin.hlsl:mainCS`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle visBufferShadeBinCS{};
 
     /// @brief Compute software rasterizer 64-bit buffer clear shader (`MicropolyRaster.hlsl:clearCS`, optional).
     gp::rdg::ShaderAssetHandle swRasterClearCS{};
@@ -644,6 +658,13 @@ private:
         gp::rdg::RDGBuilder& builder, DeferredRenderer& renderer, gp::rdg::RDGTextureHandle hzbPass1
     ) noexcept;
 
+    /// @brief Returns current telemetry of the per-material shading-bin background PSO precompiler.
+    /// @return Ready/pending counts, background compile count, and fallback dispatch count.
+    [[nodiscard]] ShadingBinPipelineStats getShadingBinPipelineStats() const noexcept
+    {
+        return m_shadingBinPipelines.getStats();
+    }
+
     /// @brief Stage 6 (`passes/LightingPasses.cpp`): adds `SkyIBL`, `RasterLights`, the `LightGrid*` build, `SSAO`,
     ///        `SSAOBlur`, and `DeferredLighting`.
     /// @copydetails addFrameSetup()
@@ -873,6 +894,18 @@ private:
 
     /// @brief Visibility Buffer tile/material-binned indirect compute shading pipeline.
     gp::rdg::PipelineHandle m_visBufferShadePipeline{};
+
+    /// @brief Per-material shading-bin pixel count compute pipeline.
+    gp::rdg::PipelineHandle m_shadingBinCountPipeline{};
+
+    /// @brief Per-material shading-bin prefix-sum reserve compute pipeline.
+    gp::rdg::PipelineHandle m_shadingBinReservePipeline{};
+
+    /// @brief Per-material shading-bin pixel scatter compute pipeline.
+    gp::rdg::PipelineHandle m_shadingBinScatterPipeline{};
+
+    /// @brief Background PSO precompiler for `VisBufferShadeBin.hlsl` with pre-warmed sky and fallback pipelines.
+    ShadingBinPipelineCache m_shadingBinPipelines{};
 
     /// @brief Compute software rasterizer 64-bit buffer clear pipeline.
     gp::rdg::PipelineHandle m_swRasterClearPipeline{};
