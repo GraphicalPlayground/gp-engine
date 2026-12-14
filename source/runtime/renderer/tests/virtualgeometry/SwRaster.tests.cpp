@@ -1007,7 +1007,9 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
         ),
         rhi::shader::ShaderHash{}
     );
-    ASSERT_TRUE(visVS.isValid() && visPS.isValid() && swClearCS.isValid() && swMainCS.isValid() && depthExportCS.isValid());
+    ASSERT_TRUE(
+        visVS.isValid() && visPS.isValid() && swClearCS.isValid() && swMainCS.isValid() && depthExportCS.isValid()
+    );
 
     const rhi::pipeline::BlendStateRef blendState = rhi->createBlendState(rhi::pipeline::BlendStateDesc{});
     const rhi::pipeline::RasterizerStateRef rasterState = rhi->createRasterizerState(
@@ -1073,14 +1075,14 @@ TEST(SwRasterTest, HwSwVisBufferMergeHasZeroSeamsAndExactDepthParityOnVulkan)
             .asViewDesc()
     );
     const rhi::view::ShaderResourceViewRef hybDepthSrv = rhi->createShaderResourceView(
-        rhi::command::getImmediateCommandList(), hybDepthTex.get(),         rhi::view::ViewDesc::createTextureSRV()
-            .setDimension(rhi::resource::TextureDimension::Texture2D)
-            .asViewDesc()
+        rhi::command::getImmediateCommandList(),
+        hybDepthTex.get(),
+        rhi::view::ViewDesc::createTextureSRV().setDimension(rhi::resource::TextureDimension::Texture2D).asViewDesc()
     );
     const rhi::view::UnorderedAccessViewRef hybVisUav = rhi->createUnorderedAccessView(
-        rhi::command::getImmediateCommandList(), hybVisTex.get(),         rhi::view::ViewDesc::createTextureUAV()
-            .setDimension(rhi::resource::TextureDimension::Texture2D)
-            .asViewDesc()
+        rhi::command::getImmediateCommandList(),
+        hybVisTex.get(),
+        rhi::view::ViewDesc::createTextureUAV().setDimension(rhi::resource::TextureDimension::Texture2D).asViewDesc()
     );
 
     gp::Float32 viewProj[16]{};
@@ -1626,14 +1628,14 @@ TEST(SwRasterTest, HwSwMergeFullFrameMicroTriangleBenchmarkOnVulkan)
             .asViewDesc()
     );
     const rhi::view::ShaderResourceViewRef benchDepthSrv = rhi->createShaderResourceView(
-        rhi::command::getImmediateCommandList(), depthTex.get(),         rhi::view::ViewDesc::createTextureSRV()
-            .setDimension(rhi::resource::TextureDimension::Texture2D)
-            .asViewDesc()
+        rhi::command::getImmediateCommandList(),
+        depthTex.get(),
+        rhi::view::ViewDesc::createTextureSRV().setDimension(rhi::resource::TextureDimension::Texture2D).asViewDesc()
     );
     const rhi::view::UnorderedAccessViewRef benchVisUav = rhi->createUnorderedAccessView(
-        rhi::command::getImmediateCommandList(), visTex.get(),         rhi::view::ViewDesc::createTextureUAV()
-            .setDimension(rhi::resource::TextureDimension::Texture2D)
-            .asViewDesc()
+        rhi::command::getImmediateCommandList(),
+        visTex.get(),
+        rhi::view::ViewDesc::createTextureUAV().setDimension(rhi::resource::TextureDimension::Texture2D).asViewDesc()
     );
 
     gp::Float32 viewProj[16]{};
