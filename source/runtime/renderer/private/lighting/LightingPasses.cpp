@@ -35,6 +35,8 @@
 #include "shaders/RuntimePSOCache.hpp"
 #include "shaders/RuntimeShaderRegistry.hpp"
 #include "shaders/ShaderParameters.hpp"   // IWYU pragma: keep
+#include "shadows/vsm/VsmPageMarkingInternal.hpp"
+#include "shadows/vsm/VsmPagePool.hpp"
 #include "visbuffer/shading/ShadingBinPasses.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
 
@@ -365,6 +367,28 @@ void DeferredRenderer::addLightingPasses(
     const ShadowData& shadows = builder.getBlackboard().get<ShadowData>();
     const gp::UInt32 shadowMapSize = shadows.mapSize;
     const RDGTextureHandle(&shadowCascades)[kShadowCascadeCount] = shadows.cascades;
+
+    // P4.2: Screen-space Virtual Shadow Map page marking over finalized SceneDepth / exported VisBuffer depth.
+    if (VsmFrameData* const vsmFrame = builder.getBlackboard().tryGet<VsmFrameData>();
+        vsmFrame != nullptr && vsmFrame->isEnabled && renderer.m_vsmPagePool && renderer.m_vsmPagePool->isValid())
+    {
+        VsmMarkStats completedMarkStats{};
+        while (renderer.m_vsmMarkStatsReadback.tryRead(builder.getFrameIndex(), completedMarkStats))
+        {
+            renderer.m_lastVsmMarkStats = completedMarkStats;
+        }
+        renderer.m_vsmPoolStats.markedPagesThisFrame = renderer.m_lastVsmMarkStats.uniquePagesMarked;
+        addVsmPageMarkingPasses(
+            builder,
+            renderer.m_vsmClearRequestedPipeline,
+            renderer.m_vsmMarkPagesPipeline,
+            viewData,
+            *renderer.m_vsmPagePool,
+            sceneDepth,
+            *vsmFrame,
+            renderer.m_vsmMarkStatsReadback
+        );
+    }
 
     const gp::UInt32 iblAtlasSize = kIBLQuadrantSize * 2u;
     const RDGTextureHandle skyIBL = builder.createTexture(
