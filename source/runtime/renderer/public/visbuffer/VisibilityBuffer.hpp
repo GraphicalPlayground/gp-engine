@@ -310,14 +310,17 @@ inline constexpr UInt32 kVisTileIndirectArgsUintCount = kVisShadingModelCount * 
     return VisShadingModel::StandardPbr;
 }
 
-/// @brief `$Globals` uniform block for `VisBufferMerge.hlsl:mainPS` (16 B).
-struct VisBufferMergeParams
+/// @brief Thread-group edge (in pixels) of `VisBufferDepthExport.hlsl:mainCS` (P3.8).
+inline constexpr UInt32 kVisBufferDepthExportTileSize = 8u;
+
+/// @brief `$Globals` uniform block for `VisBufferDepthExport.hlsl:mainCS` (16 B).
+struct VisBufferDepthExportParams
 {
     UInt32 params[4]{};   ///< `x`: width, `y`: height, `z`: unused, `w`: unused.
 };
 
-static_assert(sizeof(VisBufferMergeParams) == 16u);
-static_assert(std::is_trivially_copyable_v<VisBufferMergeParams>);
+static_assert(sizeof(VisBufferDepthExportParams) == 16u);
+static_assert(std::is_trivially_copyable_v<VisBufferDepthExportParams>);
 
 static_assert(std::is_trivially_copyable_v<VisBufferBarycentrics>);
 static_assert(unpackVisTileX(packVisTileCoord(123u, 456u)) == 123u);
