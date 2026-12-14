@@ -26,3 +26,12 @@ struct ClusterDagQueueItem
     uint nodeIndex;          // Global `ClusterHierarchyNode` index.
     uint viewIndex;          // Index into the `PackedView` list the node is tested against.
 };
+
+/// One Pass-1 Hi-Z-occluded cluster queued for Pass-2 re-testing (16 bytes).
+struct ClusterDagOccludedCluster
+{
+    uint dagInstanceIndex;   // Index into the `ClusterDagInstanceRecord` list.
+    uint clusterIndex;       // Global `Meshlet` index inside `GeometryPool`.
+    uint viewIndex;          // Index into the `PackedView` list the cluster is tested against.
+    uint packedFlags;        // Low 4 bits: LOD level; bit 8: 1 if the cluster lives in a streamed page.
+};
