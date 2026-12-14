@@ -189,4 +189,119 @@ TEST(ClusterDagCutTest, ClassifyClusterSwRasterRoutesSmallAndLargeTriangles)
     EXPECT_FALSE(classifyClusterSwRaster(8.0f, 8.0f, 64u, true));
 }
 
+/// @brief Live Vulkan GPU test of P3.4: verifies per-cluster Pass-1 previous-frame HZB occlusion defers hidden
+///        clusters of visible BVH nodes into `gPass1OccludedClusters`, keeps them culled in Pass 2 when still hidden,
+///        and recovers 100% of them with zero boundary cracks when disoccluded.
+TEST(ClusterDagCutTest, Pass1ClusterHzbDefersOccludedClustersAndRecoversInPass2OnVulkan)
+{
+    ValidationRHIScope rhiScope{};
+    if (!rhiScope.initialize(rhi::kVulkanRHIModuleName))
+    {
+        GTEST_SKIP() << "Vulkan RHI unavailable on this host.";
+    }
+
+    const ProceduralCubeSphereDag dag = buildCubeSphereDag();
+    ClusterDagGpuRunner runner(dag);
+    ASSERT_TRUE(runner.isValid());
+
+    const rhi::resource::TextureRef hzbClearTex = createSolidHzbTexture("DagHzbClear", 0.0f);
+    const rhi::resource::TextureRef hzbHalfTex = createSplitHzbTexture("DagHzbHalf", 0.95f, 0.0f);
+    ASSERT_TRUE(hzbClearTex.isValid() && hzbHalfTex.isValid());
+
+    const Vec3 eye{ 0.0f, 0.0f, 5.0f };
+    const gp::UInt32 hzbMask = static_cast<gp::UInt32>(ClusterCullFlags::HZB);
+
+    // Reference unoccluded cut at this camera distance.
+    ClusterDagGpuRunDesc clearDesc{};
+    clearDesc.eye = eye;
+    clearDesc.cullFlags = hzbMask;
+    clearDesc.pixelThreshold = 1.0f;
+    clearDesc.hzb = hzbClearTex.get();
+    ClusterDagGpuRunResult fullCut{};
+    runner.run(clearDesc, fullCut);
+    ASSERT_GT(fullCut.visible.size(), 12u);
+    ASSERT_EQ(countBoundaryCracks(dag, fullCut.visible), 0u);
+
+    // 1. Pass 1 against half-screen occluder: visible BVH nodes descend to clusters, and left-half clusters defer to
+    //    `gPass1OccludedClusters`, reducing Pass-1 rasterized cluster count.
+    ClusterDagGpuRunDesc pass1Desc = clearDesc;
+    pass1Desc.hzb = hzbHalfTex.get();
+    ClusterDagGpuRunResult pass1{};
+    runner.run(pass1Desc, pass1);
+    EXPECT_GT(pass1.occludedClusters, 0u);
+    EXPECT_GT(pass1.visible.size(), 0u);
+    EXPECT_LT(pass1.visible.size(), fullCut.visible.size());
+
+    // 2. Pass 2 against the same half-screen occluder: occluded clusters stay culled (no extra clusters emitted).
+    ClusterDagGpuRunDesc pass2SameDesc = pass1Desc;
+    pass2SameDesc.isPass2FromOccluded = true;
+    ClusterDagGpuRunResult pass2StillOccluded{};
+    runner.run(pass2SameDesc, pass2StillOccluded);
+    EXPECT_EQ(pass2StillOccluded.visible.size(), pass1.visible.size());
+
+    // 3. Fresh Pass 1 against half-screen occluder, then Pass 2 against clear HZB: 100% crack-free recovery.
+    ClusterDagGpuRunResult pass1Fresh{};
+    runner.run(pass1Desc, pass1Fresh);
+    ASSERT_GT(pass1Fresh.occludedClusters, 0u);
+
+    ClusterDagGpuRunDesc pass2ClearDesc = clearDesc;
+    pass2ClearDesc.isPass2FromOccluded = true;
+    ClusterDagGpuRunResult pass2Recovered{};
+    runner.run(pass2ClearDesc, pass2Recovered);
+    EXPECT_EQ(pass2Recovered.visible.size(), fullCut.visible.size());
+    EXPECT_EQ(countBoundaryCracks(dag, pass2Recovered.visible), 0u);
+
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+/// @brief Verifies that when `gPass1OccludedClusters` overflows in Pass 1, overflowing clusters fall through and emit
+///        in Pass 1 so Pass 1 + Pass 2 never drops geometry.
+TEST(ClusterDagCutTest, Pass1OccludedClusterOverflowFallsThroughWithoutHolesOnVulkan)
+{
+    ValidationRHIScope rhiScope{};
+    if (!rhiScope.initialize(rhi::kVulkanRHIModuleName))
+    {
+        GTEST_SKIP() << "Vulkan RHI unavailable on this host.";
+    }
+
+    const ProceduralCubeSphereDag dag = buildCubeSphereDag();
+    ClusterDagGpuRunnerConfig config{};
+    config.occludedClusterCapacity = 2u;
+    ClusterDagGpuRunner runner(dag, config);
+    ASSERT_TRUE(runner.isValid());
+
+    const rhi::resource::TextureRef hzbClearTex = createSolidHzbTexture("DagHzbClearOverflow", 0.0f);
+    const rhi::resource::TextureRef hzbHalfTex = createSplitHzbTexture("DagHzbHalfOverflow", 0.95f, 0.0f);
+    ASSERT_TRUE(hzbClearTex.isValid() && hzbHalfTex.isValid());
+
+    const Vec3 eye{ 0.0f, 0.0f, 5.0f };
+    const gp::UInt32 hzbMask = static_cast<gp::UInt32>(ClusterCullFlags::HZB);
+
+    ClusterDagGpuRunDesc clearDesc{};
+    clearDesc.eye = eye;
+    clearDesc.cullFlags = hzbMask;
+    clearDesc.pixelThreshold = 1.0f;
+    clearDesc.hzb = hzbClearTex.get();
+    ClusterDagGpuRunResult fullCut{};
+    runner.run(clearDesc, fullCut);
+    ASSERT_GT(fullCut.visible.size(), 12u);
+
+    ClusterDagGpuRunDesc pass1Desc = clearDesc;
+    pass1Desc.hzb = hzbHalfTex.get();
+    ClusterDagGpuRunResult pass1{};
+    runner.run(pass1Desc, pass1);
+    EXPECT_GT(pass1.occludedClusters, config.occludedClusterCapacity);
+
+    ClusterDagGpuRunDesc pass2ClearDesc = clearDesc;
+    pass2ClearDesc.isPass2FromOccluded = true;
+    ClusterDagGpuRunResult pass2Recovered{};
+    runner.run(pass2ClearDesc, pass2Recovered);
+    EXPECT_EQ(pass2Recovered.visible.size(), fullCut.visible.size());
+    EXPECT_EQ(countBoundaryCracks(dag, pass2Recovered.visible), 0u);
+
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+}
+
 }   // namespace gp::renderer::tests
