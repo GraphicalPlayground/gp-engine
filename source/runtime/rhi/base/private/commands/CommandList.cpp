@@ -436,6 +436,21 @@ void CommandList::copyBufferRegion(
     emplaceCommand<CommandCopyBufferRegion>(destBuffer, dstOffset, sourceBuffer, srcOffset, numBytes);
 }
 
+void CommandList::copyBufferToTexture(
+    resource::Buffer* const sourceBuffer,
+    const gp::UInt64 sourceOffset,
+    resource::Texture* const destTexture,
+    const CopyTextureInfo& copyInfo
+) noexcept
+{
+    if (isBottomOfPipe())
+    {
+        getContext().copyBufferToTexture(sourceBuffer, sourceOffset, destTexture, copyInfo);
+        return;
+    }
+    emplaceCommand<CommandCopyBufferToTexture>(sourceBuffer, sourceOffset, destTexture, copyInfo);
+}
+
 void CommandList::resummarizeHTile(resource::Texture* const depthTexture) noexcept
 {
     if (isBottomOfPipe())
