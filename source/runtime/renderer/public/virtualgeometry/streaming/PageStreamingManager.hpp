@@ -29,6 +29,15 @@ inline constexpr UInt32 kPageFetchMaxAttempts = 5u;
 /// @brief Upper bound, in frames, of the exponential retry delay after a failed page fetch (`2^attempt`).
 inline constexpr UInt32 kPageFetchMaxRetryDelayFrames = 64u;
 
+/// @brief One missing page selected by `PageStreamingManager` for async ranged read + decode.
+struct PageFetchRequest
+{
+public:
+    UInt32 virtualPageId{ rendercore::kInvalidVirtualPageId };   ///< Target virtual page ID to stream.
+    PageKey key{};                                               ///< Logical `(meshId, localPageIndex)`.
+    UInt32 priority{ 0u };                                       ///< Request priority from GPU feedback.
+};
+
 /// @brief Callback invoked by `PageStreamingManager::update()` to schedule an async ranged read + decode (e.g.
 ///        `AssetIOThread` + `JobSystem` zstd decode) off the render thread.
 /// @param[in] virtualPageId Target virtual page ID to stream.
@@ -36,6 +45,12 @@ inline constexpr UInt32 kPageFetchMaxRetryDelayFrames = 64u;
 /// @param[in] priority Request priority from GPU feedback.
 /// @param[in] userData Opaque host context pointer.
 using PageFetchFn = void (*)(UInt32 virtualPageId, PageKey key, UInt32 priority, void* userData);
+
+/// @brief Batch callback invoked once per frame with all newly scheduled page fetches so the host can coalesce
+///        adjacent ranged disk reads.
+/// @param[in] requests Newly scheduled fetches for this frame (ordered by descending priority).
+/// @param[in] userData Opaque host context pointer.
+using PageFetchBatchFn = void (*)(gp::ConstVectorView<PageFetchRequest> requests, void* userData);
 
 /// @brief Configuration for `PageStreamingManager`.
 struct PageStreamingManagerDesc
@@ -47,8 +62,11 @@ public:
     ///        every frame too, so keep it above the pool's `maxPhysicalPages` plus the expected misses.
     UInt32 maxRequestsPerFrame{ 1024u };
     UInt32 maxConcurrentFetches{ 32u };     ///< Maximum simultaneous in-flight async page fetches.
-    PageFetchFn fetchCallback{ nullptr };   ///< Host async ranged-read + decode callback.
-    void* fetchUserData{ nullptr };         ///< Opaque pointer passed to `fetchCallback`.
+    PageFetchFn fetchCallback{ nullptr };   ///< Per-page async fetch callback (fallback when batch is null).
+    PageFetchBatchFn fetchBatchCallback{
+        nullptr
+    };                                ///< Optional batch fetch callback enabling adjacent read coalescing.
+    void* fetchUserData{ nullptr };   ///< Opaque pointer passed to fetch callbacks.
 };
 
 /// @brief Runtime telemetry snapshot for `PageStreamingManager`.
@@ -258,6 +276,7 @@ private:
     UInt32 m_dedupMaskWordCount{ 0u };   ///< Dedup bitmask words per ring slot (one bit per virtual page).
     UInt32 m_maxConcurrentFetches{ 32u };
     PageFetchFn m_fetchCallback{ nullptr };
+    PageFetchBatchFn m_fetchBatchCallback{ nullptr };
     void* m_fetchUserData{ nullptr };
 
     FeedbackSlot m_feedbackRing[rdg::kMaxFramesInFlight]{};
