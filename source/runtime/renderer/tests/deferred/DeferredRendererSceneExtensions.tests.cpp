@@ -19,20 +19,20 @@ class HostExtension final : public ISceneExtension
 
 }   // namespace
 
-TEST(DeferredRendererSceneExtensionsTest, RegistersPageStreamingAndRayTracingAndAcceptsHostExtensions)
+TEST(DeferredRendererSceneExtensionsTest, RegistersBuiltInExtensionsAndAcceptsHostExtensions)
 {
     ValidationRHIScope rhiScope{};
     ASSERT_TRUE(rhiScope.initialize(rhi::kNullRHIModuleName));
     {
         DeferredRenderer renderer{};
         SceneExtensionRegistry& extensions = renderer.getSceneExtensions();
-        EXPECT_EQ(extensions.getCount(), 2u);
+        EXPECT_EQ(extensions.getCount(), 3u);
 
         HostExtension host{};
         EXPECT_TRUE(extensions.registerExtension(host));
-        EXPECT_EQ(extensions.getCount(), 3u);
+        EXPECT_EQ(extensions.getCount(), 4u);
         EXPECT_TRUE(extensions.unregisterExtension(host));
-        EXPECT_EQ(extensions.getCount(), 2u);
+        EXPECT_EQ(extensions.getCount(), 3u);
     }
 }
 
