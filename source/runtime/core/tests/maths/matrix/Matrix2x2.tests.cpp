@@ -4,8 +4,8 @@
 
 #include "maths/matrix/Matrix2x2.hpp"
 #include "maths/base/Constants.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::math::tests
 {
@@ -300,8 +300,8 @@ TYPED_TEST(Matrix2x2TypedTest, IsFinite)
 {
     using T = TypeParam;
     EXPECT_TRUE(Matrix2x2<T>::identity().isFinite());
-    EXPECT_FALSE((Matrix2x2<T>{ std::numeric_limits<T>::quiet_NaN(), T(0.0), T(0.0), T(1.0) }).isFinite());
-    EXPECT_FALSE((Matrix2x2<T>{ T(1.0), T(0.0), std::numeric_limits<T>::infinity(), T(1.0) }).isFinite());
+    EXPECT_FALSE((Matrix2x2<T>{ gp::NumericLimits<T>::quietNaN(), T(0.0), T(0.0), T(1.0) }).isFinite());
+    EXPECT_FALSE((Matrix2x2<T>{ T(1.0), T(0.0), gp::NumericLimits<T>::infinity(), T(1.0) }).isFinite());
 }
 
 TYPED_TEST(Matrix2x2TypedTest, ToSimdAndFromSimd)

@@ -92,7 +92,7 @@
         } while (false)
 
     /// @brief Conditional logging macro routing to `gp::log::Logger::instance()` when `Condition` holds true.
-    /// @details Mirrors Unreal's `UE_CLOG`. When `Level` is `Fatal` and `Condition` is true, flushes sinks and aborts.
+    /// @details When `Level` is `Fatal` and `Condition` is true, flushes sinks and aborts.
     /// @param Condition Boolean condition guarding the log emission.
     /// @param Category Target `gp::log::LogCategory`.
     /// @param Level Unqualified `gp::log::LogLevel` enumerator.

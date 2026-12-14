@@ -17,7 +17,7 @@ namespace gp::shaderc
 {
 
 /// @brief Single axis of variation in a shader's permutation space (boolean, contiguous integer range, or sparse set).
-/// @details Modeled after AAA declarative permutation domains (Glacier / Unreal Engine) so each dimension maps
+/// @details Modeled after declarative permutation domains common in production engines so each dimension maps
 ///          bijectively between a dense zero-based slot index `[0, getValueCount())` and a concrete integer macro
 ///          value.
 class GP_SHADERC_API ShaderPermutationDimension

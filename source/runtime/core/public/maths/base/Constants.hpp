@@ -7,8 +7,8 @@
 #include "concepts/Concepts.hpp"
 #include "concepts/Fundamental.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
+#include "templates/NumericLimits.hpp"
 #include <cmath>             // IWYU pragma: keep
-#include <limits>
 #include <numbers>
 
 namespace gp::math
@@ -43,8 +43,8 @@ struct Constants final
     static constexpr T phi = std::numbers::phi_v<T>;
 
     // Floating point thresholds
-    static constexpr T epsilon = std::numeric_limits<T>::epsilon();
-    static constexpr T infinity = std::numeric_limits<T>::infinity();
+    static constexpr T epsilon = gp::NumericLimits<T>::epsilon();
+    static constexpr T infinity = gp::NumericLimits<T>::infinity();
 
     // Engine specific sizing & tolerances
     static constexpr T smallNumber = static_cast<T>(1.e-8);

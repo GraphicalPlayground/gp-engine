@@ -4,8 +4,9 @@
 
 #include "validation/ValidationContext.hpp"
 #include "commands/CommandEnums.hpp"
-#include "core/RHIStrings.hpp"         // IWYU pragma: keep
+#include "core/RHIStrings.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "logging/LogFormatter.hpp"
 #include "maths/base/Arithmetic.hpp"   // IWYU pragma: keep
 #include "pipeline/ComputePipelineState.hpp"
 #include "pipeline/GraphicsPipelineState.hpp"
@@ -23,7 +24,6 @@
 #include "validation/ValidationUtils.hpp"
 #include "views/ShaderResourceView.hpp"
 #include "views/UnorderedAccessView.hpp"
-#include <cstdio>
 
 namespace gp::rhi
 {
@@ -148,15 +148,14 @@ void validateShaderParametersCommon(
                 {
                     char msg[256]{};
                     const gp::String texName = tex->getName().toString();
-                    const int len = std::snprintf(
+                    const gp::USize len = gp::log::formatTo(
                         msg,
-                        sizeof(msg),
-                        "Texture '%s' bound as shader texture without TextureCreateFlags::ShaderResource.",
+                        "Texture '{}' bound as shader texture without TextureCreateFlags::ShaderResource.",
                         texName.cString()
                     );
-                    if (len > 0)
+                    if (len > 0u)
                     {
-                        validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                        validation::reportValidationFailure(gp::StringView(msg, len));
                     }
                 }
 #if GP_ENABLE_RHI_VALIDATION
@@ -185,19 +184,17 @@ void validateShaderParametersCommon(
                         if (check.bindPoint == entry.index && check.stride != 0u && check.stride != viewId.stride)
                         {
                             char msg[256]{};
-                            const int len = std::snprintf(
+                            const gp::USize len = gp::log::formatTo(
                                 msg,
-                                sizeof(msg),
-                                "Shader '%.*s' slot %u expects buffer SRV stride %u, but bound SRV has stride %u.",
-                                static_cast<int>(targetShader->getShaderName().size()),
-                                targetShader->getShaderName().data(),
+                                "Shader '{}' slot {} expects buffer SRV stride {}, but bound SRV has stride {}.",
+                                targetShader->getShaderName(),
                                 static_cast<gp::UInt32>(entry.index),
                                 static_cast<gp::UInt32>(check.stride),
                                 viewId.stride
                             );
-                            if (len > 0)
+                            if (len > 0u)
                             {
-                                validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                                validation::reportValidationFailure(gp::StringView(msg, len));
                             }
                         }
                     }
@@ -251,21 +248,18 @@ void validateShaderParametersCommon(
                     {
                         char msg[384]{};
                         const gp::StringView ubName = ub->getLayout().getDebugName();
-                        const int len = std::snprintf(
+                        const gp::USize len = gp::log::formatTo(
                             msg,
-                            sizeof(msg),
-                            "Shader '%.*s' UB slot %u layout hash mismatch: expected 0x%08X, got 0x%08X ('%.*s').",
-                            static_cast<int>(targetShader->getShaderName().size()),
-                            targetShader->getShaderName().data(),
+                            "Shader '{}' UB slot {} layout hash mismatch: expected 0x{:08X}, got 0x{:08X} ('{}').",
+                            targetShader->getShaderName(),
                             static_cast<gp::UInt32>(entry.index),
                             expectedHash,
                             actualHash,
-                            static_cast<int>(ubName.size()),
-                            ubName.data()
+                            ubName
                         );
-                        if (len > 0)
+                        if (len > 0u)
                         {
-                            validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                            validation::reportValidationFailure(gp::StringView(msg, len));
                         }
                     }
                 }
@@ -278,19 +272,17 @@ void validateShaderParametersCommon(
                         {
                             char msg[256]{};
                             const gp::StringView ubName = ub->getLayout().getDebugName();
-                            const int len = std::snprintf(
+                            const gp::USize len = gp::log::formatTo(
                                 msg,
-                                sizeof(msg),
-                                "UniformBuffer '%.*s' size (%u) is smaller than shader slot %u requirement (%u).",
-                                static_cast<int>(ubName.size()),
-                                ubName.data(),
+                                "UniformBuffer '{}' size ({}) is smaller than shader slot {} requirement ({}).",
+                                ubName,
                                 ub->getSize(),
                                 static_cast<gp::UInt32>(entry.index),
                                 szCheck.size
                             );
-                            if (len > 0)
+                            if (len > 0u)
                             {
-                                validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                                validation::reportValidationFailure(gp::StringView(msg, len));
                             }
                         }
                     }
@@ -1299,15 +1291,12 @@ void ValidationContext::setStreamSource(
         {
             char msg[256]{};
             const gp::String vbName = vertexBuffer->getName().toString();
-            const int len = std::snprintf(
-                msg,
-                sizeof(msg),
-                "Buffer '%s' bound via setStreamSource without BufferUsageFlags::VertexBuffer.",
-                vbName.cString()
+            const gp::USize len = gp::log::formatTo(
+                msg, "Buffer '{}' bound via setStreamSource without BufferUsageFlags::VertexBuffer.", vbName.cString()
             );
-            if (len > 0)
+            if (len > 0u)
             {
-                validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                validation::reportValidationFailure(gp::StringView(msg, len));
             }
         }
         if (offset >= vertexBuffer->getSize() && vertexBuffer->getSize() > 0u)
@@ -1460,6 +1449,56 @@ void ValidationContext::drawPrimitiveIndirect(
 #endif
     recordDrawStats(1u, 0u);
     m_innerContext->drawPrimitiveIndirect(argumentBuffer, argumentOffset);
+}
+
+void ValidationContext::multiDrawPrimitiveIndirect(
+    resource::Buffer* const argumentBuffer,
+    const gp::UInt32 argumentOffset,
+    resource::Buffer* const countBuffer,
+    const gp::UInt32 countBufferOffset,
+    const gp::UInt32 maxDrawArguments
+) noexcept
+{
+    validateDrawing();
+    if (maxDrawArguments > 0u)
+    {
+        ValidationRHI::validateIndirectArgsBuffer(
+            argumentBuffer,
+            argumentOffset,
+            maxDrawArguments * static_cast<gp::UInt32>(sizeof(command::DrawIndirectParameters)),
+            static_cast<gp::UInt32>(sizeof(command::DrawIndirectParameters))
+        );
+    }
+#if GP_ENABLE_RHI_VALIDATION
+    if (argumentBuffer != nullptr && argumentBuffer->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            argumentBuffer->getValidationTrackerResource()->getWholeResourceIdentity(),
+            sync::ResourceAccess::IndirectArgs
+        );
+    }
+#endif
+
+    if (countBuffer != nullptr)
+    {
+        ValidationRHI::validateIndirectArgsBuffer(
+            countBuffer, countBufferOffset, static_cast<gp::UInt32>(sizeof(gp::UInt32)), sizeof(gp::UInt32)
+        );
+#if GP_ENABLE_RHI_VALIDATION
+        if (countBuffer->getValidationTrackerResource() != nullptr)
+        {
+            m_stateTracker.assertAccess(
+                countBuffer->getValidationTrackerResource()->getWholeResourceIdentity(),
+                sync::ResourceAccess::IndirectArgs
+            );
+        }
+#endif
+    }
+
+    recordDrawStats(1u, 0u);
+    m_innerContext->multiDrawPrimitiveIndirect(
+        argumentBuffer, argumentOffset, countBuffer, countBufferOffset, maxDrawArguments
+    );
 }
 
 void ValidationContext::drawIndexedPrimitive(
@@ -1714,16 +1753,12 @@ void ValidationContext::beginRenderPass(const command::RenderPassInfo& inInfo, c
         {
             char msg[256]{};
             const gp::String rtName = rt->getName().toString();
-            const int len = std::snprintf(
-                msg,
-                sizeof(msg),
-                "Render target '%s' at slot %u lacks TextureCreateFlags::RenderTargetable.",
-                rtName.cString(),
-                i
+            const gp::USize len = gp::log::formatTo(
+                msg, "Render target '{}' at slot {} lacks TextureCreateFlags::RenderTargetable.", rtName.cString(), i
             );
-            if (len > 0)
+            if (len > 0u)
             {
-                validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                validation::reportValidationFailure(gp::StringView(msg, len));
             }
         }
 
@@ -1779,15 +1814,12 @@ void ValidationContext::beginRenderPass(const command::RenderPassInfo& inInfo, c
         {
             char msg[256]{};
             const gp::String dsName = ds->getName().toString();
-            const int len = std::snprintf(
-                msg,
-                sizeof(msg),
-                "Depth-stencil target '%s' lacks TextureCreateFlags::DepthStencilTargetable.",
-                dsName.cString()
+            const gp::USize len = gp::log::formatTo(
+                msg, "Depth-stencil target '{}' lacks TextureCreateFlags::DepthStencilTargetable.", dsName.cString()
             );
-            if (len > 0)
+            if (len > 0u)
             {
-                validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                validation::reportValidationFailure(gp::StringView(msg, len));
             }
         }
 
@@ -1943,6 +1975,265 @@ void ValidationContext::copyBufferRegion(
 #endif
 
     m_innerContext->copyBufferRegion(destBuffer, dstOffset, sourceBuffer, srcOffset, numBytes);
+}
+
+void ValidationContext::copyBufferToTexture(
+    resource::Buffer* const sourceBuffer,
+    const gp::UInt64 sourceOffset,
+    resource::Texture* const destTexture,
+    const command::CopyTextureInfo& copyInfo
+) noexcept
+{
+    if (m_insideRenderPass)
+    {
+        validation::reportValidationFailure("copyBufferToTexture is forbidden inside an active render pass.");
+    }
+    if (sourceBuffer == nullptr || destTexture == nullptr)
+    {
+        validation::reportValidationFailure("copyBufferToTexture called with a null sourceBuffer or destTexture.");
+        return;
+    }
+
+#if GP_ENABLE_RHI_VALIDATION
+    if (validation::g_rhiValidateBufferSourceCopy && sourceBuffer->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            sourceBuffer->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::CopySrc
+        );
+    }
+    if (destTexture->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            destTexture->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::CopyDest
+        );
+    }
+#endif
+
+    m_innerContext->copyBufferToTexture(sourceBuffer, sourceOffset, destTexture, copyInfo);
+}
+
+void ValidationComputeContext::buildAccelerationStructures(
+    const gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
+    resource::Buffer* const scratchBuffer,
+    const gp::UInt64 scratchOffset
+) noexcept
+{
+    if (scratchBuffer == nullptr)
+    {
+        validation::reportValidationFailure("buildAccelerationStructures requires a non-null scratchBuffer.");
+    }
+#if GP_ENABLE_RHI_VALIDATION
+    for (const resource::RayTracingGeometryBuildParams& p: params)
+    {
+        if (p.geometry != nullptr && p.geometry->getValidationTrackerResource() != nullptr)
+        {
+            m_stateTracker.assertAccess(
+                p.geometry->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHWrite
+            );
+        }
+        if (p.buildMode == resource::RayTracingBuildMode::Update)
+        {
+            resource::RayTracingGeometry* const src = (p.srcGeometry != nullptr) ? p.srcGeometry : p.geometry;
+            if (src != nullptr && src != p.geometry && src->getValidationTrackerResource() != nullptr)
+            {
+                m_stateTracker.assertAccess(
+                    src->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHRead
+                );
+            }
+        }
+    }
+#endif
+    m_innerContext->buildAccelerationStructures(params, scratchBuffer, scratchOffset);
+}
+
+void ValidationComputeContext::buildRayTracingScene(
+    const resource::RayTracingSceneBuildParams& params,
+    resource::Buffer* const scratchBuffer,
+    const gp::UInt64 scratchOffset
+) noexcept
+{
+    if (params.scene == nullptr || scratchBuffer == nullptr)
+    {
+        validation::reportValidationFailure("buildRayTracingScene requires non-null scene and scratchBuffer.");
+    }
+#if GP_ENABLE_RHI_VALIDATION
+    if (params.scene != nullptr && params.scene->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            params.scene->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHWrite
+        );
+    }
+#endif
+    m_innerContext->buildRayTracingScene(params, scratchBuffer, scratchOffset);
+}
+
+void ValidationComputeContext::compactAccelerationStructure(
+    resource::RayTracingGeometry* const dstCompacted, resource::RayTracingGeometry* const srcGeometry
+) noexcept
+{
+    if (dstCompacted == nullptr || srcGeometry == nullptr)
+    {
+        validation::reportValidationFailure(
+            "compactAccelerationStructure requires non-null dstCompacted and srcGeometry."
+        );
+    }
+#if GP_ENABLE_RHI_VALIDATION
+    if (srcGeometry != nullptr && srcGeometry->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            srcGeometry->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHRead
+        );
+    }
+    if (dstCompacted != nullptr && dstCompacted->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            dstCompacted->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHWrite
+        );
+    }
+#endif
+    m_innerContext->compactAccelerationStructure(dstCompacted, srcGeometry);
+}
+
+void ValidationComputeContext::setRayTracingPipelineState(
+    pipeline::RayTracingPipelineState* const pipelineState
+) noexcept
+{
+    m_boundRayTracingPSO = pipelineState;
+    m_innerContext->setRayTracingPipelineState(pipelineState);
+}
+
+void ValidationComputeContext::traceRays(
+    pipeline::ShaderBindingTable* const sbt, const gp::UInt32 width, const gp::UInt32 height, const gp::UInt32 depth
+) noexcept
+{
+    if (m_boundRayTracingPSO == nullptr)
+    {
+        validation::reportValidationFailure("traceRays called with no bound RayTracingPipelineState.");
+    }
+    if (sbt == nullptr)
+    {
+        validation::reportValidationFailure("traceRays requires a non-null ShaderBindingTable.");
+    }
+    m_innerContext->traceRays(sbt, width, height, depth);
+}
+
+void ValidationContext::buildAccelerationStructures(
+    const gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
+    resource::Buffer* const scratchBuffer,
+    const gp::UInt64 scratchOffset
+) noexcept
+{
+    if (m_insideRenderPass)
+    {
+        validation::reportValidationFailure("buildAccelerationStructures is forbidden inside an active render pass.");
+    }
+    if (scratchBuffer == nullptr)
+    {
+        validation::reportValidationFailure("buildAccelerationStructures requires a non-null scratchBuffer.");
+    }
+#if GP_ENABLE_RHI_VALIDATION
+    for (const resource::RayTracingGeometryBuildParams& p: params)
+    {
+        if (p.geometry != nullptr && p.geometry->getValidationTrackerResource() != nullptr)
+        {
+            m_stateTracker.assertAccess(
+                p.geometry->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHWrite
+            );
+        }
+        if (p.buildMode == resource::RayTracingBuildMode::Update)
+        {
+            resource::RayTracingGeometry* const src = (p.srcGeometry != nullptr) ? p.srcGeometry : p.geometry;
+            if (src != nullptr && src != p.geometry && src->getValidationTrackerResource() != nullptr)
+            {
+                m_stateTracker.assertAccess(
+                    src->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHRead
+                );
+            }
+        }
+    }
+#endif
+    m_innerContext->buildAccelerationStructures(params, scratchBuffer, scratchOffset);
+}
+
+void ValidationContext::buildRayTracingScene(
+    const resource::RayTracingSceneBuildParams& params,
+    resource::Buffer* const scratchBuffer,
+    const gp::UInt64 scratchOffset
+) noexcept
+{
+    if (m_insideRenderPass)
+    {
+        validation::reportValidationFailure("buildRayTracingScene is forbidden inside an active render pass.");
+    }
+    if (params.scene == nullptr || scratchBuffer == nullptr)
+    {
+        validation::reportValidationFailure("buildRayTracingScene requires non-null scene and scratchBuffer.");
+    }
+#if GP_ENABLE_RHI_VALIDATION
+    if (params.scene != nullptr && params.scene->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            params.scene->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHWrite
+        );
+    }
+#endif
+    m_innerContext->buildRayTracingScene(params, scratchBuffer, scratchOffset);
+}
+
+void ValidationContext::compactAccelerationStructure(
+    resource::RayTracingGeometry* const dstCompacted, resource::RayTracingGeometry* const srcGeometry
+) noexcept
+{
+    if (m_insideRenderPass)
+    {
+        validation::reportValidationFailure("compactAccelerationStructure is forbidden inside an active render pass.");
+    }
+    if (dstCompacted == nullptr || srcGeometry == nullptr)
+    {
+        validation::reportValidationFailure(
+            "compactAccelerationStructure requires non-null dstCompacted and srcGeometry."
+        );
+    }
+#if GP_ENABLE_RHI_VALIDATION
+    if (srcGeometry != nullptr && srcGeometry->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            srcGeometry->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHRead
+        );
+    }
+    if (dstCompacted != nullptr && dstCompacted->getValidationTrackerResource() != nullptr)
+    {
+        m_stateTracker.assertAccess(
+            dstCompacted->getValidationTrackerResource()->getWholeResourceIdentity(), sync::ResourceAccess::BVHWrite
+        );
+    }
+#endif
+    m_innerContext->compactAccelerationStructure(dstCompacted, srcGeometry);
+}
+
+void ValidationContext::setRayTracingPipelineState(pipeline::RayTracingPipelineState* const pipelineState) noexcept
+{
+    m_boundRayTracingPSO = pipelineState;
+    m_innerContext->setRayTracingPipelineState(pipelineState);
+}
+
+void ValidationContext::traceRays(
+    pipeline::ShaderBindingTable* const sbt, const gp::UInt32 width, const gp::UInt32 height, const gp::UInt32 depth
+) noexcept
+{
+    if (m_insideRenderPass)
+    {
+        validation::reportValidationFailure("traceRays is forbidden inside an active render pass.");
+    }
+    if (m_boundRayTracingPSO == nullptr)
+    {
+        validation::reportValidationFailure("traceRays called with no bound RayTracingPipelineState.");
+    }
+    if (sbt == nullptr)
+    {
+        validation::reportValidationFailure("traceRays requires a non-null ShaderBindingTable.");
+    }
+    m_innerContext->traceRays(sbt, width, height, depth);
 }
 
 }   // namespace gp::rhi

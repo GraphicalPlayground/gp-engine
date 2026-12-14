@@ -9,4 +9,5 @@ gpStartModule(shaderc/base)
 
   gpAddDependency(PUBLIC core)
   gpAddDependency(PUBLIC rhi/base)
+  gpAddDependency(PUBLIC rdg)
 gpEndModule()

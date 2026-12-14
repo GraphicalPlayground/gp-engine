@@ -4,19 +4,19 @@
 
 #include "maths/base/FloatingPoint.hpp"
 #include "CoreMinimal.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::math::tests
 {
 
 TEST(FloatingPointTest, IsNaNAndIsFiniteWorkAtCompileTimeAndRuntime)
 {
-    constexpr Float32 kQuietNaNf = std::numeric_limits<Float32>::quiet_NaN();
-    constexpr Float32 kSigNaNf = std::numeric_limits<Float32>::signaling_NaN();
-    constexpr Float32 kInfF = std::numeric_limits<Float32>::infinity();
-    constexpr Float64 kQuietNaNd = std::numeric_limits<Float64>::quiet_NaN();
-    constexpr Float64 kInfD = std::numeric_limits<Float64>::infinity();
+    constexpr Float32 kQuietNaNf = gp::NumericLimits<Float32>::quietNaN();
+    constexpr Float32 kSigNaNf = gp::NumericLimits<Float32>::signalingNaN();
+    constexpr Float32 kInfF = gp::NumericLimits<Float32>::infinity();
+    constexpr Float64 kQuietNaNd = gp::NumericLimits<Float64>::quietNaN();
+    constexpr Float64 kInfD = gp::NumericLimits<Float64>::infinity();
 
     static_assert(isNaN(kQuietNaNf));
     static_assert(!isNaN(0.0f));

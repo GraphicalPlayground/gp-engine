@@ -3,10 +3,12 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "platforms/base/system/Thread.hpp"
-#include <atomic>
+#include "containers/arrays/Vector.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
+#include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
 #include <type_traits>
-#include <vector>
 
 namespace gp::platform::tests
 {
@@ -32,7 +34,7 @@ namespace
 /// @brief Context passed to worker thread verifying data passing and thread ID capture.
 struct WorkerContext
 {
-    std::atomic<bool> executed{ false };
+    gp::thread::Atomic<bool> executed{ false };
     ThreadId observedThreadId{ 0ULL };
     gp::UInt32 inputValue{ 0u };
 };
@@ -46,7 +48,7 @@ gp::UInt32 basicWorkerEntry(void* userData) noexcept
     if (ctx != nullptr)
     {
         ctx->observedThreadId = Thread::currentThreadId();
-        ctx->executed.store(true, std::memory_order_release);
+        ctx->executed.store(true, gp::MemoryOrder::Release);
         return ctx->inputValue * 2u;
     }
     return 0u;
@@ -55,9 +57,9 @@ gp::UInt32 basicWorkerEntry(void* userData) noexcept
 /// @brief Context passed to detached worker thread to coordinate lifecycle.
 struct DetachContext
 {
-    std::atomic<bool> isStarted{ false };
-    std::atomic<bool> canExit{ false };
-    std::atomic<bool> isFinished{ false };
+    gp::thread::Atomic<bool> isStarted{ false };
+    gp::thread::Atomic<bool> canExit{ false };
+    gp::thread::Atomic<bool> isFinished{ false };
 };
 
 /// @brief Entry point function that waits for a release signal before terminating.
@@ -68,12 +70,12 @@ gp::UInt32 detachWorkerEntry(void* userData) noexcept
     DetachContext* const ctx = static_cast<DetachContext*>(userData);
     if (ctx != nullptr)
     {
-        ctx->isStarted.store(true, std::memory_order_release);
-        while (!ctx->canExit.load(std::memory_order_acquire))
+        ctx->isStarted.store(true, gp::MemoryOrder::Release);
+        while (!ctx->canExit.load(gp::MemoryOrder::Acquire))
         {
             Thread::yieldExecution();
         }
-        ctx->isFinished.store(true, std::memory_order_release);
+        ctx->isFinished.store(true, gp::MemoryOrder::Release);
     }
     return 0u;
 }
@@ -83,7 +85,7 @@ struct SelfJoinContext
 {
     Thread* threadInstance{ nullptr };
     ThreadResult observedResult{ ThreadResult::Success };
-    std::atomic<bool> executed{ false };
+    gp::thread::Atomic<bool> executed{ false };
 };
 
 /// @brief Entry point attempting to call join() on its own Thread object.
@@ -95,7 +97,7 @@ gp::UInt32 selfJoinWorkerEntry(void* userData) noexcept
     if (ctx != nullptr && ctx->threadInstance != nullptr)
     {
         ctx->observedResult = ctx->threadInstance->join();
-        ctx->executed.store(true, std::memory_order_release);
+        ctx->executed.store(true, gp::MemoryOrder::Release);
     }
     return 1u;
 }
@@ -194,7 +196,7 @@ TEST(PlatformThreadTest, StartExecutionAndJoinLifecycle)
     EXPECT_EQ(joinRes, ThreadResult::Success);
     EXPECT_EQ(exitCode, 42u);
 
-    EXPECT_TRUE(ctx.executed.load(std::memory_order_acquire));
+    EXPECT_TRUE(ctx.executed.load(gp::MemoryOrder::Acquire));
     EXPECT_EQ(ctx.observedThreadId, workerId);
 
     // Thread must no longer be joinable after join()
@@ -216,7 +218,7 @@ TEST(PlatformThreadTest, DetachActiveThread)
     EXPECT_TRUE(thread.isJoinable());
 
     // Wait until child thread has started execution
-    while (!ctx.isStarted.load(std::memory_order_acquire))
+    while (!ctx.isStarted.load(gp::MemoryOrder::Acquire))
     {
         Thread::yieldExecution();
     }
@@ -227,8 +229,8 @@ TEST(PlatformThreadTest, DetachActiveThread)
     EXPECT_EQ(thread.getId(), 0ULL);
 
     // Release child thread to cleanly terminate
-    ctx.canExit.store(true, std::memory_order_release);
-    while (!ctx.isFinished.load(std::memory_order_acquire))
+    ctx.canExit.store(true, gp::MemoryOrder::Release);
+    while (!ctx.isFinished.load(gp::MemoryOrder::Acquire))
     {
         Thread::yieldExecution();
     }
@@ -246,7 +248,7 @@ TEST(PlatformThreadTest, SetPriorityAndAffinityOnActiveThread)
     Thread thread;
     ASSERT_EQ(thread.start(desc), ThreadResult::Success);
 
-    while (!ctx.isStarted.load(std::memory_order_acquire))
+    while (!ctx.isStarted.load(gp::MemoryOrder::Acquire))
     {
         Thread::yieldExecution();
     }
@@ -265,7 +267,7 @@ TEST(PlatformThreadTest, SetPriorityAndAffinityOnActiveThread)
     EXPECT_TRUE(affinityResult == ThreadResult::Success || affinityResult == ThreadResult::UnsupportedPlatform);
 
     // Clean up
-    ctx.canExit.store(true, std::memory_order_release);
+    ctx.canExit.store(true, gp::MemoryOrder::Release);
     EXPECT_EQ(thread.join(), ThreadResult::Success);
 }
 
@@ -284,7 +286,7 @@ TEST(PlatformThreadTest, SelfJoinReturnsSelfJoinError)
     ASSERT_EQ(thread.start(desc), ThreadResult::Success);
 
     // Wait until worker executed self-join
-    while (!ctx.executed.load(std::memory_order_acquire))
+    while (!ctx.executed.load(gp::MemoryOrder::Acquire))
     {
         Thread::yieldExecution();
     }
@@ -337,7 +339,7 @@ TEST(PlatformThreadTest, ConcurrentMultiThreadedExecution)
 
     struct SharedData
     {
-        std::atomic<gp::UInt32> counter{ 0u };
+        gp::thread::Atomic<gp::UInt32> counter{ 0u };
     };
 
     const auto workerFunc = [](void* userData) noexcept -> gp::UInt32
@@ -345,13 +347,13 @@ TEST(PlatformThreadTest, ConcurrentMultiThreadedExecution)
         SharedData* const data = static_cast<SharedData*>(userData);
         for (gp::UInt32 i = 0u; i < kIncrementsPerThread; ++i)
         {
-            data->counter.fetch_add(1u, std::memory_order_relaxed);
+            data->counter.fetchAdd(1u, gp::MemoryOrder::Relaxed);
         }
         return 0u;
     };
 
     SharedData sharedData{};
-    std::vector<Thread> threads(kThreadCount);
+    gp::Vector<Thread> threads(kThreadCount);
 
     for (gp::UInt32 i = 0u; i < kThreadCount; ++i)
     {
@@ -368,7 +370,81 @@ TEST(PlatformThreadTest, ConcurrentMultiThreadedExecution)
         EXPECT_EQ(threads[i].join(), ThreadResult::Success);
     }
 
-    EXPECT_EQ(sharedData.counter.load(std::memory_order_acquire), kThreadCount * kIncrementsPerThread);
+    EXPECT_EQ(sharedData.counter.load(gp::MemoryOrder::Acquire), kThreadCount * kIncrementsPerThread);
+}
+
+TEST(ScopedThreadTest, DefaultConstructedIsNotJoinable)
+{
+    ScopedThread thread{};
+
+    EXPECT_FALSE(thread.isJoinable());
+    thread.join();   // Joining an idle thread is a no-op.
+    EXPECT_FALSE(thread.isJoinable());
+}
+
+TEST(ScopedThreadTest, StartRunsCallableAndJoinWaitsForIt)
+{
+    gp::thread::Atomic<gp::UInt32> ran{ 0u };
+
+    ScopedThread thread{};
+    ASSERT_TRUE(thread.start(
+        [&ran]() noexcept -> void
+    {
+        ran.store(42u, gp::MemoryOrder::Release);
+    }
+    ));
+    EXPECT_TRUE(thread.isJoinable());
+
+    thread.join();
+    EXPECT_FALSE(thread.isJoinable());
+    EXPECT_EQ(ran.load(gp::MemoryOrder::Acquire), 42u);
+}
+
+TEST(ScopedThreadTest, DestructorJoinsRunningThread)
+{
+    gp::thread::Atomic<gp::UInt32> ran{ 0u };
+    {
+        ScopedThread thread(
+            [&ran]() noexcept -> void
+        {
+            ran.store(1u, gp::MemoryOrder::Release);
+        }
+        );
+    }
+    // The scope exit joined the worker: its write is visible without an explicit join().
+    EXPECT_EQ(ran.load(gp::MemoryOrder::Acquire), 1u);
+}
+
+TEST(ScopedThreadTest, ConcurrentWorkersAccumulateDeterministically)
+{
+    constexpr gp::UInt32 kThreadCount = 4u;
+    constexpr gp::UInt32 kIncrementsPerThread = 10'000u;
+
+    gp::thread::Atomic<gp::UInt32> counter{ 0u };
+    {
+        gp::Vector<gp::UniquePtr<ScopedThread>> workers{};
+        workers.reserve(kThreadCount);
+        for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
+        {
+            workers.pushBack(
+                gp::makeUnique<ScopedThread>(
+                    [&counter]() noexcept -> void
+            {
+                for (gp::UInt32 i = 0u; i < kIncrementsPerThread; ++i)
+                {
+                    counter.fetchAdd(1u, gp::MemoryOrder::Relaxed);
+                }
+            }
+                )
+            );
+        }
+        for (gp::UniquePtr<ScopedThread>& worker: workers)
+        {
+            worker->join();
+        }
+    }
+
+    EXPECT_EQ(counter.load(gp::MemoryOrder::Acquire), kThreadCount * kIncrementsPerThread);
 }
 
 }   // namespace gp::platform::tests

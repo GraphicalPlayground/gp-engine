@@ -8,11 +8,11 @@
 #include "DxcThirdParty.hpp"   // IWYU pragma: keep
 #include "hashing/Sha256.hpp"
 #include "IShaderIncludeResolver.hpp"
+#include "logging/LogFormatter.hpp"
 #include "logging/LogMacros.hpp"
 #include "memory/Memory.hpp"
 #include "ShaderCompileDesc.hpp"
 #include <charconv>
-#include <cstdio>
 #include <system_error>
 #include <utility>
 
@@ -478,13 +478,12 @@ bool DxcCompiler::compile(
         if (!outOutput.diagnostics.hasErrors())
         {
             char msgBuf[128]{};
-            const gp::Int32 len = std::snprintf(
+            const gp::USize len = gp::log::formatTo(
                 msgBuf,
-                sizeof(msgBuf),
-                "DXC compilation failed without diagnostic details (HRESULT=0x%08X).",
+                "DXC compilation failed without diagnostic details (HRESULT=0x{:08X}).",
                 static_cast<unsigned int>(statusHr)
             );
-            const gp::USize safeLen = (len > 0) ? static_cast<gp::USize>(len) : 0u;
+            const gp::USize safeLen = (len > 0u) ? len : 0u;
             outOutput.diagnostics.addError(gp::StringView(msgBuf, safeLen));
         }
         return false;

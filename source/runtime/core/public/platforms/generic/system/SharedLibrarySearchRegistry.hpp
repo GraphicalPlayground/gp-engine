@@ -16,7 +16,7 @@ namespace gp::platform::generic
 {
 
 /// @brief Thread-safe LIFO search-path stack and Structure-of-Arrays (SoA) library filename cache.
-/// @details Mirrors Unreal Engine's `PushDllDirectory`, `PopDllDirectory`, and `AddDllDirectory` search state while
+/// @details Keeps a push/pop/add DLL directory search state while
 ///          keeping directory scans and OS dynamic loader calls outside the internal mutex to prevent loader-lock
 ///          deadlocks. Filename hashes live in a parallel array (`m_cacheNameHashes`) so cache scans inspect eight
 ///          64-bit hashes per 64-byte cache line before reading any `gp::String`.

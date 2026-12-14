@@ -13,6 +13,7 @@
 #include "CoreMinimal.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
+#include "logging/LogFormatter.hpp"
 #include "memory/Memory.hpp"
 #include "platforms/base/system/FileSystem.hpp"
 #include "platforms/base/system/Time.hpp"
@@ -23,7 +24,6 @@
 #include "resources/TextureEnums.hpp"
 #include "resources/TextureUtils.hpp"
 #include "resources/UniformBuffer.hpp"
-#include <cstdio>
 
 namespace gp::rhi::diagnostics
 {
@@ -515,17 +515,16 @@ gp::String dumpResourceMemorySummary(const gp::Int32 maxResourcesToList) noexcep
     gp::String output{};
     {
         const double totalMiB = static_cast<double>(totalBytes) / (1024.0 * 1024.0);
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             buf,
-            sizeof(buf),
-            "RHI Tracked Resource Summary: %zu resource(s), %.3f MiB (%llu bytes)\n",
+            "RHI Tracked Resource Summary: {} resource(s), {:.3f} MiB ({} bytes)\n",
             stats.size(),
             totalMiB,
             static_cast<unsigned long long>(totalBytes)
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            output.append(buf, static_cast<gp::USize>(len));
+            output.append(buf, len);
         }
     }
 
@@ -537,10 +536,9 @@ gp::String dumpResourceMemorySummary(const gp::Int32 maxResourcesToList) noexcep
         for (gp::USize idx = 0u; idx < limit; ++idx)
         {
             const ResourceStats& stat = stats[idx];
-            const int len = std::snprintf(
+            const gp::USize len = gp::log::formatTo(
                 buf,
-                sizeof(buf),
-                "  [%zu] %s (%s | %s) - %llu bytes [Owner=%s%s%s]\n",
+                "  [{}] {} ({} | {}) - {} bytes [Owner={}{}{}]\n",
                 idx,
                 stat.name.cString(),
                 stat.type.cString(),
@@ -550,9 +548,9 @@ gp::String dumpResourceMemorySummary(const gp::Int32 maxResourcesToList) noexcep
                 stat.isTransient ? ", Transient" : "",
                 stat.isStreaming ? ", Streaming" : ""
             );
-            if (len > 0)
+            if (len > 0u)
             {
-                output.append(buf, static_cast<gp::USize>(len));
+                output.append(buf, len);
             }
         }
     }

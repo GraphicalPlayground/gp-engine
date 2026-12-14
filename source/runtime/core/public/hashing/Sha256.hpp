@@ -16,7 +16,7 @@ namespace gp::hashing
 
 /// @brief Streaming and `constexpr` FIPS 180-4 SHA-256 accumulator producing a 256-bit `Hash256`.
 /// @details Used for content-addressable asset caches, Derived Data Cache (DDC) keys, cooked archive integrity, and
-///          patch manifests (matching Unreal IoStore / Decima content hashing). Passing the default zero `Hash256{}`
+///          patch manifests. Passing the default zero `Hash256{}`
 ///          seed yields standard FIPS 180-4 SHA-256; passing a non-zero `Hash256` feeds its 32 bytes as an initial
 ///          domain-separation prefix.
 class Sha256 final : public StreamingHasherBase<Sha256, Hash256, Hash256{}, HashAlgorithm::Sha256>

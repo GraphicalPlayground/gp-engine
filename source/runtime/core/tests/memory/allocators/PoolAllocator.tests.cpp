@@ -4,8 +4,8 @@
 
 #include "memory/allocators/PoolAllocator.hpp"
 #include "memory/Memory.hpp"   // IWYU pragma: keep
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 #include <utility>
 
 namespace gp::memory::tests
@@ -126,7 +126,7 @@ TEST(PoolAllocatorTest, ExternalBufferResetAndMoveSemantics)
 
 TEST(PoolAllocatorTest, RejectsMultiplicationOverflowOnInitializeAndSupportsLazyResetCarving)
 {
-    PoolAllocator overflowPool(1024u, (std::numeric_limits<gp::USize>::max() / 512u) + 10u, 16u);
+    PoolAllocator overflowPool(1024u, (gp::NumericLimits<gp::USize>::max() / 512u) + 10u, 16u);
     EXPECT_FALSE(overflowPool.isValid());
 
     // Verify lazy bump + freelist hybrid: allocate 2 blocks, free first block, allocate 2 more, then reset

@@ -65,7 +65,7 @@ struct Crc32Tables
 /// @details Parameterized by the reflected generator polynomial so IEEE 802.3 (`Crc32`, `0xEDB88320`) and Castagnoli
 ///          (`Crc32C`, `0x82F63B78`) share one implementation. Passing a previous digest to `reset(prevCrc)` or the
 ///          constructor continues a multi-chunk checksum across chunks without re-initialization, matching zlib
-///          `crc32` and Unreal `FCrc::MemCrc32`.
+///          `crc32`.
 /// @tparam InReflectedPolynomial Reflected 32-bit CRC polynomial.
 template <gp::UInt32 InReflectedPolynomial>
 class BasicCrc32 final

@@ -15,13 +15,13 @@
 #include "device/DeviceEnums.hpp"
 #include "device/RHIGlobals.hpp"
 #include "loader/VulkanCommandWrappers.hpp"
+#include "logging/LogFormatter.hpp"
 #include "logging/LogMacros.hpp"
 #include "memory/Memory.hpp"
 #include "miscellaneous/CommandLine.hpp"
 #include "templates/Optional.hpp"
 #include "utils/VulkanResult.hpp"
 #include "VulkanCommon.hpp"
-#include <cstdio>
 
 namespace gp::rhi::vulkan
 {
@@ -189,14 +189,13 @@ gp::String formatVulkanDriverVersion(const gp::rhi::GpuVendorId vendorId, const 
     if (vendorId == gp::rhi::GpuVendorId::Nvidia)
     {
         const VulkanNvidiaDriverVersion nvVersion = VulkanNvidiaDriverVersion::unpack(rawDriverVersion);
-        std::snprintf(buffer, sizeof(buffer), "%u.%02u", nvVersion.major, nvVersion.minor);
+        gp::log::formatTo(buffer, "{}.{:02}", nvVersion.major, nvVersion.minor);
     }
     else
     {
-        std::snprintf(
+        gp::log::formatTo(
             buffer,
-            sizeof(buffer),
-            "%u.%u.%u",
+            "{}.{}.{}",
             VK_VERSION_MAJOR(rawDriverVersion),
             VK_VERSION_MINOR(rawDriverVersion),
             VK_VERSION_PATCH(rawDriverVersion)
@@ -208,10 +207,9 @@ gp::String formatVulkanDriverVersion(const gp::rhi::GpuVendorId vendorId, const 
 gp::String formatVulkanApiVersion(const gp::UInt32 apiVersion) noexcept
 {
     char buffer[64]{};
-    std::snprintf(
+    gp::log::formatTo(
         buffer,
-        sizeof(buffer),
-        "%u.%u.%u",
+        "{}.{}.{}",
         VK_API_VERSION_MAJOR(apiVersion),
         VK_API_VERSION_MINOR(apiVersion),
         VK_API_VERSION_PATCH(apiVersion)

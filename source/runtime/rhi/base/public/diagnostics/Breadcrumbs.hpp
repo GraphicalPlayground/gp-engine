@@ -13,11 +13,11 @@
 #include "diagnostics/BreadcrumbEnums.hpp"      // IWYU pragma: keep
 #include "diagnostics/BreadcrumbTypes.hpp"
 #include "diagnostics/DiagnosticsForward.hpp"   // IWYU pragma: keep
+#include "logging/LogFormatter.hpp"
 #include "memory/allocators/PagedLinearAllocator.hpp"
 #include "memory/pointers/SharedPtr.hpp"
 #include "RHIBase.hpp"
 #include "sync/SyncEnums.hpp"
-#include <cstdio>
 #include <new>   // IWYU pragma: keep
 #include <type_traits>
 #include <utility>
@@ -352,29 +352,6 @@ struct LiteralBreadcrumbNode final : public BreadcrumbNode
     }
 };
 
-/// @brief Normalizes printf arguments so `gp::String`, `gp::StringView`, and `gp::Name` convert cleanly to C strings.
-[[nodiscard]] GP_FORCEINLINE_HINT const char* normalizePrintfArg(const gp::String& str) noexcept
-{
-    return str.cString();
-}
-
-/// @brief Normalizes `gp::Name` to its interned null-terminated base C string.
-[[nodiscard]] GP_FORCEINLINE_HINT const char* normalizePrintfArg(const gp::Name name) noexcept
-{
-    return name.baseCString();
-}
-
-/// @brief Forwards scalar and pointer printf arguments unchanged.
-template <typename InArg>
-requires(
-    !std::is_same_v<std::decay_t<InArg>, gp::String> && !std::is_same_v<std::decay_t<InArg>, gp::Name> &&
-    !std::is_same_v<std::decay_t<InArg>, gp::StringView>
-)
-[[nodiscard]] GP_FORCEINLINE_HINT constexpr InArg normalizePrintfArg(InArg value) noexcept
-{
-    return value;
-}
-
 }   // namespace detail
 
 /// @brief Linear page-pooled allocator owning `BreadcrumbNode` objects and keeping parent allocators alive.
@@ -439,8 +416,8 @@ public:
     /// @brief Allocates a formatted `BreadcrumbNode` in this allocator's arena, eagerly formatting `args` into arena
     ///        memory so temporary stack strings never dangle when inspected asynchronously on crash or in
     ///        `GPUProfiler`.
-    /// @tparam InArgs Printf-compatible argument types (`gp::String` and `gp::Name` are automatically unwrapped).
-    /// @param[in] inData Breadcrumb metadata whose `dynamicFormat` specifies the printf pattern.
+    /// @tparam InArgs Argument types accepted by `gp::log::formatTo` (scalars, C strings, `gp::String`, `gp::Name`).
+    /// @param[in] inData Breadcrumb metadata whose `dynamicFormat` holds the `{}`-placeholder pattern.
     /// @param[in] args Values formatted into `inData.dynamicFormat`.
     /// @return Newly allocated `BreadcrumbNode*`.
     template <typename... InArgs>
@@ -449,33 +426,14 @@ public:
         const char* formattedCopy = nullptr;
         if (inData.dynamicFormat != nullptr)
         {
-            BreadcrumbBuffer scratch{};
             if constexpr (sizeof...(InArgs) == 0u)
             {
                 formattedCopy = allocString(gp::StringView(inData.dynamicFormat));
             }
             else
             {
-                GP_GCC_WARNING_PUSH()
-                GP_GCC_WARNING_DISABLE("-Wformat-nonliteral")
-                const int written = std::snprintf(
-                    scratch.data,
-                    BreadcrumbBuffer::kCapacity,
-                    inData.dynamicFormat,
-                    detail::normalizePrintfArg(std::forward<InArgs>(args))...
-                );
-                GP_GCC_WARNING_POP()
-                if (written > 0)
-                {
-                    const gp::USize clampedLen = (static_cast<gp::USize>(written) < BreadcrumbBuffer::kCapacity)
-                                                     ? static_cast<gp::USize>(written)
-                                                     : (BreadcrumbBuffer::kCapacity - 1u);
-                    formattedCopy = allocString(gp::StringView(scratch.data, clampedLen));
-                }
-                else
-                {
-                    formattedCopy = "";
-                }
+                gp::FixedString<BreadcrumbBuffer::kCapacity - 1u> scratch{};
+                formattedCopy = allocString(gp::log::formatTo(scratch, inData.dynamicFormat, args...));
             }
         }
 
@@ -568,7 +526,7 @@ public:
     /// @param[in] node Pre-allocated breadcrumb node (no-op if `nullptr`).
     BreadcrumbScope(command::CommandListBase& cmdList, BreadcrumbNode* node) noexcept;
 
-    /// @brief Enters a printf-formatted breadcrumb scope on `cmdList` when `condition` is true.
+    /// @brief Enters a `{}`-formatted breadcrumb scope on `cmdList` when `condition` is true.
     /// @tparam InArgs Printf argument types.
     /// @param[in,out] cmdList Target command list.
     /// @param[in] inData Breadcrumb metadata containing `dynamicFormat`.
@@ -717,7 +675,7 @@ private:
             true                                                                                        \
         )
 
-    /// @brief Emits a lexical CPU/GPU breadcrumb scope with a static name and printf-formatted dynamic text.
+    /// @brief Emits a lexical CPU/GPU breadcrumb scope with a static name and `{}`-formatted dynamic text.
     #define GP_RHI_BREADCRUMB_EVENT_F(cmdList, staticName, formatStr, ...)                              \
         ::gp::rhi::diagnostics::BreadcrumbScope GP_RHI_BREADCRUMB_JOIN(_rhiBreadcrumbScope_, __LINE__)( \
             (cmdList),                                                                                  \
@@ -742,7 +700,7 @@ private:
             static_cast<bool>(condition)                                                                \
         )
 
-    /// @brief Conditionally emits a lexical CPU/GPU breadcrumb scope with printf-formatted dynamic text.
+    /// @brief Conditionally emits a lexical CPU/GPU breadcrumb scope with `{}`-formatted dynamic text.
     #define GP_RHI_BREADCRUMB_EVENT_CONDITIONAL_F(cmdList, condition, staticName, formatStr, ...)       \
         ::gp::rhi::diagnostics::BreadcrumbScope GP_RHI_BREADCRUMB_JOIN(_rhiBreadcrumbScope_, __LINE__)( \
             (cmdList),                                                                                  \

@@ -251,6 +251,26 @@ void CommandList::drawPrimitiveIndirect(
     emplaceCommand<CommandDrawPrimitiveIndirect>(argumentBuffer, argumentOffset);
 }
 
+void CommandList::multiDrawPrimitiveIndirect(
+    resource::Buffer* const argumentBuffer,
+    const gp::UInt32 argumentOffset,
+    resource::Buffer* const countBuffer,
+    const gp::UInt32 countBufferOffset,
+    const gp::UInt32 maxDrawArguments
+) noexcept
+{
+    if (isBottomOfPipe())
+    {
+        getContext().multiDrawPrimitiveIndirect(
+            argumentBuffer, argumentOffset, countBuffer, countBufferOffset, maxDrawArguments
+        );
+        return;
+    }
+    emplaceCommand<CommandMultiDrawPrimitiveIndirect>(
+        argumentBuffer, argumentOffset, countBuffer, countBufferOffset, maxDrawArguments
+    );
+}
+
 void CommandList::drawIndexedPrimitive(
     resource::Buffer* const indexBuffer,
     const gp::Int32 baseVertexIndex,
@@ -414,6 +434,21 @@ void CommandList::copyBufferRegion(
         return;
     }
     emplaceCommand<CommandCopyBufferRegion>(destBuffer, dstOffset, sourceBuffer, srcOffset, numBytes);
+}
+
+void CommandList::copyBufferToTexture(
+    resource::Buffer* const sourceBuffer,
+    const gp::UInt64 sourceOffset,
+    resource::Texture* const destTexture,
+    const CopyTextureInfo& copyInfo
+) noexcept
+{
+    if (isBottomOfPipe())
+    {
+        getContext().copyBufferToTexture(sourceBuffer, sourceOffset, destTexture, copyInfo);
+        return;
+    }
+    emplaceCommand<CommandCopyBufferToTexture>(sourceBuffer, sourceOffset, destTexture, copyInfo);
 }
 
 void CommandList::resummarizeHTile(resource::Texture* const depthTexture) noexcept

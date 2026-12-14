@@ -5,12 +5,12 @@
 #include "profiling/GpuProfilerTrace.hpp"
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "logging/LogFormatter.hpp"
 #include "memory/MemoryOrder.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include "threading/sync/Mutex.hpp"
 #include "threading/sync/UniqueLock.hpp"
 #include <charconv>
-#include <cstdio>
 #include <system_error>
 
 namespace gp::rhi::profiling
@@ -61,10 +61,10 @@ void MetadataSerializer::appendValue(const gp::StringView key, const gp::Float64
 {
     appendSeparatorAndKey(key);
     char buf[48]{};
-    const int written = std::snprintf(buf, sizeof(buf), "%.4f", value);
-    if (written > 0)
+    const gp::USize written = gp::log::formatTo(buf, "{:.4f}", value);
+    if (written > 0u)
     {
-        m_buffer.append(buf, static_cast<gp::USize>(written));
+        m_buffer.append(buf, written);
     }
 }
 

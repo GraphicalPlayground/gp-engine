@@ -138,6 +138,11 @@ template <typename InFeatureBlock>
     return (features.runtimeDescriptorArray == VK_TRUE) && (features.descriptorBindingPartiallyBound == VK_TRUE) &&
            (features.descriptorBindingUpdateUnusedWhilePending == VK_TRUE) &&
            (features.descriptorBindingVariableDescriptorCount == VK_TRUE) &&
+           (features.shaderSampledImageArrayNonUniformIndexing == VK_TRUE) &&
+           (features.shaderStorageImageArrayNonUniformIndexing == VK_TRUE) &&
+           (features.shaderStorageBufferArrayNonUniformIndexing == VK_TRUE) &&
+           (features.shaderUniformTexelBufferArrayNonUniformIndexing == VK_TRUE) &&
+           (features.shaderStorageTexelBufferArrayNonUniformIndexing == VK_TRUE) &&
            (features.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE) &&
            (features.descriptorBindingStorageImageUpdateAfterBind == VK_TRUE) &&
            (features.descriptorBindingStorageBufferUpdateAfterBind == VK_TRUE) &&
@@ -2201,6 +2206,37 @@ void VulkanKHRBufferDeviceAddressExtension::handleCoreFeaturesAndProperties(
     {
         extensionFlags.hasBufferDeviceAddress = 1u;
         bindCoreFunctionPointer(m_device, dynamic_api::vkGetBufferDeviceAddressKHR, "vkGetBufferDeviceAddress");
+    }
+}
+
+VulkanKHRDrawIndirectCountExtension::VulkanKHRDrawIndirectCountExtension(VulkanDevice* const inDevice) noexcept
+    : VulkanDeviceExtension(
+          inDevice, VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME, kVulkanExtensionEnabled, VK_API_VERSION_1_2
+      )
+{}
+
+void VulkanKHRDrawIndirectCountExtension::postPhysicalDeviceFeatures(
+    OptionalVulkanDeviceExtensions& extensionFlags
+) noexcept
+{
+    m_requirementsPassed = true;
+    extensionFlags.hasDrawIndirectCount = 1u;
+}
+
+void VulkanKHRDrawIndirectCountExtension::handleCoreFeaturesAndProperties(
+    const VulkanCoreFeaturesAndProperties& coreFeaturesAndProperties, OptionalVulkanDeviceExtensions& extensionFlags
+) noexcept
+{
+    const bool supported = (coreFeaturesAndProperties.features12 != nullptr) &&
+                           (coreFeaturesAndProperties.features12->drawIndirectCount == VK_TRUE);
+    m_requirementsPassed = supported;
+    if (supported)
+    {
+        extensionFlags.hasDrawIndirectCount = 1u;
+        bindCoreFunctionPointer(m_device, dynamic_api::vkCmdDrawIndirectCountKHR, "vkCmdDrawIndirectCount");
+        bindCoreFunctionPointer(
+            m_device, dynamic_api::vkCmdDrawIndexedIndirectCountKHR, "vkCmdDrawIndexedIndirectCount"
+        );
     }
 }
 

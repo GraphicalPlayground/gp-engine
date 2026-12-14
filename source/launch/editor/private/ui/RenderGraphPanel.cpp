@@ -3,9 +3,9 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "ui/RenderGraphPanel.hpp"
+#include "debug/RDGGraphSnapshot.hpp"
 #include "imgui.h"
-#include "RDGGraphSnapshot.hpp"
-#include <cstdio>
+#include "logging/LogFormatter.hpp"
 
 namespace gp::editor
 {
@@ -144,22 +144,29 @@ void formatAccess(const gp::rhi::sync::ResourceAccess access, char* const outTex
         "ShadingRateSource",
     };
     const gp::UInt32 bits = static_cast<gp::UInt32>(access);
+    const gp::USize limit = capacity - 1u;   // Keep one byte for the null terminator.
     gp::USize length = 0u;
-    outText[0] = '\0';
+    const auto appendText = [outText, limit, &length](const char* text) noexcept -> void
+    {
+        for (; *text != '\0' && length < limit; ++text)
+        {
+            outText[length++] = *text;
+        }
+    };
     for (gp::UInt32 bit = 0u; bit < sizeof(kBitNames) / sizeof(kBitNames[0]); ++bit)
     {
-        if ((bits & (1u << bit)) == 0u || length >= capacity)
+        if ((bits & (1u << bit)) == 0u)
         {
             continue;
         }
-        const int written =
-            std::snprintf(outText + length, capacity - length, length == 0u ? "%s" : "|%s", kBitNames[bit]);
-        length += (written > 0) ? static_cast<gp::USize>(written) : 0u;
+        appendText(length == 0u ? "" : "|");
+        appendText(kBitNames[bit]);
     }
     if (bits == 0u)
     {
-        (void)std::snprintf(outText, capacity, "Unknown");
+        appendText("Unknown");
     }
+    outText[length] = '\0';
 }
 
 }   // namespace
@@ -278,7 +285,7 @@ bool RenderGraphPanel::draw(
     const gp::rdg::RDGGraphSnapshot& snapshot,
     bool& isOpen,
     const gp::Float32 uiScale,
-    gp::Name* const ioInspectedTexture
+    RenderGraphInspectTarget* const ioInspectedTexture
 ) noexcept
 {
     if (!ImGui::Begin("Render Graph", &isOpen))
@@ -384,14 +391,26 @@ bool RenderGraphPanel::draw(
         ImGui::TextColored(kPausedColor, "[HELD]");
     }
 
-    if (ioInspectedTexture != nullptr && !ioInspectedTexture->isNone())
+    if (ioInspectedTexture != nullptr && !ioInspectedTexture->texture.isNone())
     {
         ImGui::SameLine();
-        ImGui::TextColored(kInspectColor, "  |  Inspecting: %s", ioInspectedTexture->baseCString());
+        if (ioInspectedTexture->version > 0u)
+        {
+            ImGui::TextColored(
+                kInspectColor,
+                "  |  Inspecting: %s@%u",
+                ioInspectedTexture->texture.baseCString(),
+                ioInspectedTexture->version
+            );
+        }
+        else
+        {
+            ImGui::TextColored(kInspectColor, "  |  Inspecting: %s", ioInspectedTexture->texture.baseCString());
+        }
         ImGui::SameLine();
         if (ImGui::SmallButton("Clear##clearinspect"))
         {
-            *ioInspectedTexture = gp::Name{};
+            *ioInspectedTexture = RenderGraphInspectTarget{};
         }
     }
 
@@ -423,7 +442,9 @@ bool RenderGraphPanel::draw(
 }
 
 void RenderGraphPanel::drawTimelineTab(
-    const gp::rdg::RDGGraphSnapshot& snapshot, const gp::Float32 uiScale, gp::Name* const ioInspectedTexture
+    const gp::rdg::RDGGraphSnapshot& snapshot,
+    const gp::Float32 uiScale,
+    RenderGraphInspectTarget* const ioInspectedTexture
 ) noexcept
 {
     if (snapshot.livePassCount == 0u)
@@ -621,7 +642,7 @@ void RenderGraphPanel::drawTimelineTab(
                     IM_COL32(255, 255, 255, 26)
                 );
                 char tickLabel[24]{};
-                (void)std::snprintf(tickLabel, sizeof(tickLabel), "%.2f ms", static_cast<gp::Float64>(axisMaxMs * t));
+                (void)gp::log::formatTo(tickLabel, "{:.2f} ms", static_cast<gp::Float64>(axisMaxMs * t));
                 const ImVec2 textSize = ImGui::CalcTextSize(tickLabel);
                 gp::Float32 labelX = x - textSize.x * 0.5f;
                 if (tick == 0u)
@@ -819,19 +840,21 @@ void RenderGraphPanel::drawTimelineTab(
                     continue;
                 }
                 ImGui::SameLine();
-                const bool isInspected = (*ioInspectedTexture == access.resourceName);
+                const bool isInspected =
+                    ioInspectedTexture->texture == access.resourceName && ioInspectedTexture->version == 0u;
                 ImGui::PushID(static_cast<int>(idx));
                 if (isInspected)
                 {
                     ImGui::PushStyleColor(ImGuiCol_Text, kInspectColor);
                 }
                 char btnLabel[80]{};
-                (void)std::snprintf(
-                    btnLabel, sizeof(btnLabel), "%s %s", access.isWrite ? "W:" : "R:", access.resourceName.baseCString()
+                (void)gp::log::formatTo(
+                    btnLabel, "{} {}", access.isWrite ? "W:" : "R:", access.resourceName.baseCString()
                 );
                 if (ImGui::SmallButton(btnLabel))
                 {
-                    *ioInspectedTexture = isInspected ? gp::Name{} : access.resourceName;
+                    *ioInspectedTexture =
+                        isInspected ? RenderGraphInspectTarget{} : RenderGraphInspectTarget{ access.resourceName, 0u };
                 }
                 if (isInspected)
                 {
@@ -844,7 +867,9 @@ void RenderGraphPanel::drawTimelineTab(
 }
 
 void RenderGraphPanel::drawPassesTab(
-    const gp::rdg::RDGGraphSnapshot& snapshot, const gp::Float32 uiScale, gp::Name* const ioInspectedTexture
+    const gp::rdg::RDGGraphSnapshot& snapshot,
+    const gp::Float32 uiScale,
+    RenderGraphInspectTarget* const ioInspectedTexture
 ) noexcept
 {
     const gp::rdg::RDGSnapshotPass* selected = nullptr;
@@ -899,10 +924,9 @@ void RenderGraphPanel::drawPassesTab(
 
             ImGui::TableNextColumn();
             char label[96]{};
-            (void)std::snprintf(
+            (void)gp::log::formatTo(
                 label,
-                sizeof(label),
-                "%s%s%s",
+                "{}{}{}",
                 pass.isMergedWithPrevious ? "  + " : "",
                 pass.name.baseCString(),
                 isLive ? "" : " (culled)"
@@ -944,9 +968,7 @@ void RenderGraphPanel::drawPassesTab(
             if (isLive && pass.gpuMilliseconds >= 0.0f)
             {
                 char timeLabel[16]{};
-                (void)std::snprintf(
-                    timeLabel, sizeof(timeLabel), "%.3f", static_cast<gp::Float64>(pass.gpuMilliseconds)
-                );
+                (void)gp::log::formatTo(timeLabel, "{:.3f}", static_cast<gp::Float64>(pass.gpuMilliseconds));
                 ImGui::ProgressBar(
                     slowestMilliseconds > 0.0f ? pass.gpuMilliseconds / slowestMilliseconds : 0.0f,
                     ImVec2(-FLT_MIN, 0.0f),
@@ -996,7 +1018,15 @@ void RenderGraphPanel::drawPassesTab(
             ImGui::TableNextColumn();
             if (ioInspectedTexture != nullptr && access.resourceKind == gp::rdg::RDGResourceKind::Texture)
             {
-                const bool isInspected = (*ioInspectedTexture == access.resourceName);
+                // A write row shows what this pass left in the texture (`name@version`), a read row its final contents.
+                const gp::UInt32 version =
+                    access.isWrite
+                        ? gp::rdg::findSnapshotTextureVersion(
+                              snapshot, static_cast<gp::UInt32>(selected - snapshot.passes.data()), access.resourceIndex
+                          )
+                        : 0u;
+                const bool isInspected =
+                    ioInspectedTexture->texture == access.resourceName && ioInspectedTexture->version == version;
                 ImGui::PushID(static_cast<int>(index));
                 if (isInspected)
                 {
@@ -1004,7 +1034,8 @@ void RenderGraphPanel::drawPassesTab(
                 }
                 if (ImGui::Selectable(access.resourceName.baseCString(), isInspected))
                 {
-                    *ioInspectedTexture = isInspected ? gp::Name{} : access.resourceName;
+                    *ioInspectedTexture = isInspected ? RenderGraphInspectTarget{}
+                                                      : RenderGraphInspectTarget{ access.resourceName, version };
                 }
                 if (isInspected)
                 {
@@ -1037,7 +1068,9 @@ void RenderGraphPanel::drawPassesTab(
 }
 
 void RenderGraphPanel::drawResourcesTab(
-    const gp::rdg::RDGGraphSnapshot& snapshot, const gp::Float32 uiScale, gp::Name* const ioInspectedTexture
+    const gp::rdg::RDGGraphSnapshot& snapshot,
+    const gp::Float32 uiScale,
+    RenderGraphInspectTarget* const ioInspectedTexture
 ) noexcept
 {
     // One span per resource over the live passes; passes are in execution order, so only the end moves.
@@ -1089,7 +1122,8 @@ void RenderGraphPanel::drawResourcesTab(
         ImGui::TableNextColumn();
         if (ioInspectedTexture != nullptr && access.resourceKind == gp::rdg::RDGResourceKind::Texture)
         {
-            const bool isInspected = (*ioInspectedTexture == access.resourceName);
+            const bool isInspected =
+                ioInspectedTexture->texture == access.resourceName && ioInspectedTexture->version == 0u;
             ImGui::PushID(static_cast<int>(rowIndex));
             if (isInspected)
             {
@@ -1097,7 +1131,8 @@ void RenderGraphPanel::drawResourcesTab(
             }
             if (ImGui::Selectable(access.resourceName.baseCString(), isInspected))
             {
-                *ioInspectedTexture = isInspected ? gp::Name{} : access.resourceName;
+                *ioInspectedTexture =
+                    isInspected ? RenderGraphInspectTarget{} : RenderGraphInspectTarget{ access.resourceName, 0u };
             }
             if (isInspected)
             {

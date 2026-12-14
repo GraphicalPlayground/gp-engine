@@ -51,7 +51,7 @@ public:
     ///         trailing `'/'`).
     [[nodiscard]] static gp::StringView userConfigDir() noexcept;
 
-    /// @brief Alias for `userConfigDir()` matching Unreal Engine `FUnixPlatformProcess::UserSettingsDir()`.
+    /// @brief Alias for `userConfigDir()`.
     /// @return Non-owning `StringView` pointing to the static `.bss` user configuration directory cache.
     [[nodiscard]] static gp::StringView userSettingsDir() noexcept;
 
@@ -61,7 +61,7 @@ public:
     ///         `'/'`).
     [[nodiscard]] static gp::StringView documentsDir() noexcept;
 
-    /// @brief Alias for `documentsDir()` matching Unreal Engine `FUnixPlatformProcess::UserDir()`.
+    /// @brief Alias for `documentsDir()`.
     /// @return Non-owning `StringView` pointing to the static `.bss` Documents directory cache.
     [[nodiscard]] static gp::StringView userDir() noexcept;
 

@@ -48,6 +48,8 @@ using resource::BufferUsageFlags;
 
 static_assert(hasAnyBufferUsage(BufferUsageFlags::Dynamic | BufferUsageFlags::VertexBuffer, BufferUsageFlags::Dynamic));
 static_assert(!hasAnyBufferUsage(BufferUsageFlags::Static, BufferUsageFlags::Dynamic));
+static_assert(hasAllBufferUsage(BufferUsageFlags::RayTracingScratch, BufferUsageFlags::RayTracingScratch));
+static_assert(!hasAllBufferUsage(BufferUsageFlags::UnorderedAccess, BufferUsageFlags::RayTracingScratch));
 static_assert(isDynamicBufferUsage(BufferUsageFlags::Dynamic));
 static_assert(isDynamicBufferUsage(BufferUsageFlags::Volatile));
 static_assert(!isDynamicBufferUsage(BufferUsageFlags::Static | BufferUsageFlags::UnorderedAccess));
@@ -85,6 +87,26 @@ TEST(VulkanBufferUsageTest, ByteAddressBufferMapsToStorageBuffer)
     EXPECT_TRUE(hasBits(
         translateBufferUsageFlags(extensions, BufferUsageFlags::ByteAddressBuffer, false),
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+    ));
+}
+
+TEST(VulkanBufferUsageTest, ShaderDeviceAddressFlagMapsWhenExtensionEnabled)
+{
+    OptionalVulkanDeviceExtensions bdaExtensions{};
+    bdaExtensions.hasBufferDeviceAddress = 1u;
+    EXPECT_TRUE(hasBits(
+        translateBufferUsageFlags(bdaExtensions, BufferUsageFlags::ShaderDeviceAddress, false),
+        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    ));
+    EXPECT_TRUE(hasBits(
+        translateBufferUsageFlags(bdaExtensions, BufferUsageFlags::ShaderDeviceAddress, true),
+        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+    ));
+
+    const OptionalVulkanDeviceExtensions noExtensions{};
+    EXPECT_FALSE(hasBits(
+        translateBufferUsageFlags(noExtensions, BufferUsageFlags::ShaderDeviceAddress, false),
+        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
     ));
 }
 
@@ -170,6 +192,26 @@ TEST(VulkanBufferUsageTest, WithoutRayTracingGeometryIsNotStorage)
 
     EXPECT_FALSE(hasBits(vertexFlags, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
     EXPECT_FALSE(hasBits(vertexFlags, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR));
+}
+
+TEST(VulkanBufferUsageTest, RayTracingScratchAndShaderBindingTableTranslateExpectedFlags)
+{
+    const OptionalVulkanDeviceExtensions extensions{};
+
+    const VkBufferUsageFlags scratchFlags =
+        translateBufferUsageFlags(extensions, BufferUsageFlags::RayTracingScratch, false);
+    EXPECT_TRUE(hasBits(scratchFlags, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT));
+
+    const VkBufferUsageFlags uavOnlyFlags =
+        translateBufferUsageFlags(extensions, BufferUsageFlags::UnorderedAccess, false);
+    EXPECT_FALSE(hasBits(uavOnlyFlags, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    EXPECT_FALSE(hasBits(uavOnlyFlags, VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT));
+
+    const VkBufferUsageFlags sbtFlags =
+        translateBufferUsageFlags(extensions, BufferUsageFlags::ShaderBindingTable, false);
+    EXPECT_TRUE(
+        hasBits(sbtFlags, VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)
+    );
 }
 
 TEST(VulkanBufferStatsTest, CategoryFollowsPriorityOrder)

@@ -8,6 +8,7 @@
 #include "maths/vector/Vector2.hpp"
 #include "maths/vector/Vector3.hpp"
 #include "maths/vector/Vector4.hpp"
+#include <type_traits>
 
 namespace gp::math::tests
 {
@@ -26,6 +27,11 @@ protected:
 // Specify the types you want to test (must satisfy concepts::IsFloatingPoint)
 using FloatingPointTypes = ::testing::Types<float, double>;
 TYPED_TEST_SUITE(Vector3Test, FloatingPointTypes);
+
+// The precision aliases name the scalar instantiations exactly (no wrapper type, no layout change).
+static_assert(std::is_same_v<Vector3F, Vector3<gp::Float32>>);
+static_assert(std::is_same_v<Vector3D, Vector3<gp::Float64>>);
+static_assert(sizeof(Vector3F) == 3u * sizeof(gp::Float32), "Vector3F must stay tightly packed for GPU upload.");
 
 TYPED_TEST(Vector3Test, DefaultConstructor)
 {

@@ -4,11 +4,11 @@
 
 #include "ShaderFormatRegistry.hpp"
 #include "IShaderFormat.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "ShaderCompileDesc.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::shaderc::tests
 {
@@ -151,13 +151,14 @@ TEST(ShaderFormatRegistryTest, ConcurrentSharedReadsRemainSafeUnderContention)
     ASSERT_TRUE(registry.registerFormat(&vulkanFormat));
 
     gp::thread::Atomic<gp::UInt32> hits{ 0u };
-    std::vector<std::thread> workers{};
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers{};
     workers.reserve(kReaderThreads);
 
     for (gp::UInt32 t = 0u; t < kReaderThreads; ++t)
     {
-        workers.emplace_back(
-            [&registry, &vulkanFormat, &hits]() -> void
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>(
+                [&registry, &vulkanFormat, &hits]() -> void
         {
             for (gp::UInt32 i = 0u; i < kLookupsPerThread; ++i)
             {
@@ -167,12 +168,13 @@ TEST(ShaderFormatRegistryTest, ConcurrentSharedReadsRemainSafeUnderContention)
                 }
             }
         }
+            )
         );
     }
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     EXPECT_EQ(hits.load(gp::MemoryOrder::Acquire), kReaderThreads * kLookupsPerThread);

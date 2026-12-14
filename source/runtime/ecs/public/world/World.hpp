@@ -33,7 +33,7 @@ namespace gp::ecs
 ///            lookup.
 ///          - `destroy()` swap-removes the row and frees the slot; every handle still held to it goes stale.
 ///          Change detection: `getMutable<T>()` stamps the touched chunk column with `getVersion()`. Call
-///          `incrementVersion()` before **each system** runs (the Unity DOTS `GlobalSystemVersion` model), and let a
+///          `incrementVersion()` before **each system** runs (a global system-version model), and let a
 ///          `Changed` consumer remember the version it ran at. Bumping only once per frame is not enough: a system that
 ///          writes after the consumer in the same frame stamps the version the consumer already recorded, and the
 ///          consumer never sees that write.

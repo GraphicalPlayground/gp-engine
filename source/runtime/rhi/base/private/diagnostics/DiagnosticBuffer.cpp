@@ -7,10 +7,10 @@
 #include "containers/strings/String.hpp"
 #include "containers/views/StringView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "logging/LogFormatter.hpp"
 #include "RHIDefinitions.hpp"
 #include "threading/sync/Mutex.hpp"
 #include "threading/sync/UniqueLock.hpp"
-#include <cstdio>
 
 namespace gp::rhi::diagnostics
 {
@@ -105,15 +105,14 @@ gp::String DiagnosticBuffer::getShaderDiagnosticMessages(
 
     if (m_data == nullptr || queueIndex >= m_numQueues)
     {
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             lineBuf,
-            sizeof(lineBuf),
-            "Unable to retrieve shader diagnostic messages for Device %u, Queue '%s' (index %u): diagnostic buffer is unmapped.",
+            "Unable to retrieve shader diagnostic messages for Device {}, Queue '{}' (index {}): diagnostic buffer is unmapped.",
             deviceIndex,
             resolvedQueueName,
             queueIndex
         );
-        return (len > 0) ? gp::String(gp::StringView(lineBuf, static_cast<gp::USize>(len))) : gp::String{};
+        return (len > 0u) ? gp::String(gp::StringView(lineBuf, len)) : gp::String{};
     }
 
     const Queue& queue = m_data[queueIndex];
@@ -128,33 +127,31 @@ gp::String DiagnosticBuffer::getShaderDiagnosticMessages(
 
     if (activeLaneCount == 0u)
     {
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             lineBuf,
-            sizeof(lineBuf),
-            "No shader diagnostics found for Device %u, Queue '%s' (markerIn=%u, markerOut=%u).",
+            "No shader diagnostics found for Device {}, Queue '{}' (markerIn={}, markerOut={}).",
             deviceIndex,
             resolvedQueueName,
             queue.markerIn,
             queue.markerOut
         );
-        return (len > 0) ? gp::String(gp::StringView(lineBuf, static_cast<gp::USize>(len))) : gp::String{};
+        return (len > 0u) ? gp::String(gp::StringView(lineBuf, len)) : gp::String{};
     }
 
     gp::String report{};
     {
-        const int headerLen = std::snprintf(
+        const gp::USize headerLen = gp::log::formatTo(
             lineBuf,
-            sizeof(lineBuf),
-            "Shader diagnostics for Device %u, Queue '%s' (%u active lane(s), markerIn=%u, markerOut=%u):\n",
+            "Shader diagnostics for Device {}, Queue '{}' ({} active lane(s), markerIn={}, markerOut={}):\n",
             deviceIndex,
             resolvedQueueName,
             activeLaneCount,
             queue.markerIn,
             queue.markerOut
         );
-        if (headerLen > 0)
+        if (headerLen > 0u)
         {
-            report.append(lineBuf, static_cast<gp::USize>(headerLen));
+            report.append(lineBuf, headerLen);
         }
     }
 
@@ -169,10 +166,9 @@ gp::String DiagnosticBuffer::getShaderDiagnosticMessages(
         const gp::String* const registeredMsg = getShaderDiagnosticMessage(lane.messageId);
         if (registeredMsg != nullptr)
         {
-            const int msgLen = std::snprintf(
+            const gp::USize msgLen = gp::log::formatTo(
                 lineBuf,
-                sizeof(lineBuf),
-                "  [Lane %02u | Count %u | ID 0x%08X] %s | Payload uint4=(%u, %u, %u, %u) int4=(%d, %d, %d, %d)\n",
+                "  [Lane {:02} | Count {} | ID 0x{:08X}] {} | Payload uint4=({}, {}, {}, {}) int4=({}, {}, {}, {})\n",
                 laneIdx,
                 lane.counter,
                 lane.messageId,
@@ -186,17 +182,16 @@ gp::String DiagnosticBuffer::getShaderDiagnosticMessages(
                 lane.payload.asInt[2],
                 lane.payload.asInt[3]
             );
-            if (msgLen > 0)
+            if (msgLen > 0u)
             {
-                report.append(lineBuf, static_cast<gp::USize>(msgLen));
+                report.append(lineBuf, msgLen);
             }
         }
         else
         {
-            const int rawLen = std::snprintf(
+            const gp::USize rawLen = gp::log::formatTo(
                 lineBuf,
-                sizeof(lineBuf),
-                "  [Lane %02u | Count %u | Unregistered ID 0x%08X] int4=(%d, %d, %d, %d) uint4=(%u, %u, %u, %u) " "hex=(0x%08X, 0x%08X, 0x%08X, 0x%08X) float4=(%.4f, %.4f, %.4f, %.4f)\n",
+                "  [Lane {:02} | Count {} | Unregistered ID 0x{:08X}] int4=({}, {}, {}, {}) uint4=({}, {}, {}, {}) " "hex=(0x{:08X}, 0x{:08X}, 0x{:08X}, 0x{:08X}) float4=({:.4f}, {:.4f}, {:.4f}, {:.4f})\n",
                 laneIdx,
                 lane.counter,
                 lane.messageId,
@@ -217,9 +212,9 @@ gp::String DiagnosticBuffer::getShaderDiagnosticMessages(
                 static_cast<double>(lane.payload.asFloat[2]),
                 static_cast<double>(lane.payload.asFloat[3])
             );
-            if (rawLen > 0)
+            if (rawLen > 0u)
             {
-                report.append(lineBuf, static_cast<gp::USize>(rawLen));
+                report.append(lineBuf, rawLen);
             }
         }
     }

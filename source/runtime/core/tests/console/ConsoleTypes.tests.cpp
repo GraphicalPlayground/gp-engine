@@ -7,9 +7,9 @@
 #include "containers/strings/String.hpp"   // IWYU pragma: keep
 #include "containers/views/StringView.hpp"
 #include "CoreMinimal.hpp"
+#include "templates/NumericLimits.hpp"
 #include "templates/Optional.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::console::tests
 {
@@ -96,12 +96,12 @@ TEST(ConsoleTypesTest, ParseConsoleInt32HandlesDecimalHexBooleansAndRejectsInval
     EXPECT_EQ(parseConsoleInt32("0").value(), 0);
     EXPECT_EQ(parseConsoleInt32("+42").value(), 42);
     EXPECT_EQ(parseConsoleInt32(" -123 ").value(), -123);
-    EXPECT_EQ(parseConsoleInt32("2147483647").value(), std::numeric_limits<gp::Int32>::max());
-    EXPECT_EQ(parseConsoleInt32("-2147483648").value(), std::numeric_limits<gp::Int32>::min());
+    EXPECT_EQ(parseConsoleInt32("2147483647").value(), gp::NumericLimits<gp::Int32>::max());
+    EXPECT_EQ(parseConsoleInt32("-2147483648").value(), gp::NumericLimits<gp::Int32>::min());
     EXPECT_EQ(parseConsoleInt32("0x2A").value(), 42);
-    EXPECT_EQ(parseConsoleInt32("0X7FFFFFFF").value(), std::numeric_limits<gp::Int32>::max());
+    EXPECT_EQ(parseConsoleInt32("0X7FFFFFFF").value(), gp::NumericLimits<gp::Int32>::max());
     EXPECT_EQ(parseConsoleInt32("-0x10").value(), -16);
-    EXPECT_EQ(parseConsoleInt32("-0x80000000").value(), std::numeric_limits<gp::Int32>::min());
+    EXPECT_EQ(parseConsoleInt32("-0x80000000").value(), gp::NumericLimits<gp::Int32>::min());
     EXPECT_EQ(parseConsoleInt32("+0x10").value(), 16);
     EXPECT_EQ(parseConsoleInt32("true").value(), 1);
     EXPECT_EQ(parseConsoleInt32("false").value(), 0);
@@ -121,7 +121,7 @@ TEST(ConsoleTypesTest, ParseConsoleUInt32HandlesDecimalHexBooleansAndRejectsInva
 {
     EXPECT_EQ(parseConsoleUInt32("0").value(), 0u);
     EXPECT_EQ(parseConsoleUInt32("+99").value(), 99u);
-    EXPECT_EQ(parseConsoleUInt32("4294967295").value(), std::numeric_limits<gp::UInt32>::max());
+    EXPECT_EQ(parseConsoleUInt32("4294967295").value(), gp::NumericLimits<gp::UInt32>::max());
     EXPECT_EQ(parseConsoleUInt32("0xDEADBEEF").value(), 0xDEADBEEFu);
     EXPECT_EQ(parseConsoleUInt32("true").value(), 1u);
     EXPECT_EQ(parseConsoleUInt32("false").value(), 0u);
@@ -168,12 +168,12 @@ TEST(ConsoleTypesTest, FormatConsoleValueFunctionsRoundTripCleanly)
     EXPECT_EQ(formatConsoleUInt32(4294967295u).view(), gp::StringView("4294967295"));
 
     EXPECT_EQ(parseConsoleFloat32(formatConsoleFloat32(12.5f).view()).value(), 12.5f);
-    EXPECT_EQ(formatConsoleFloat32(std::numeric_limits<gp::Float32>::quiet_NaN()).view(), gp::StringView("0"));
-    EXPECT_EQ(formatConsoleFloat32(std::numeric_limits<gp::Float32>::infinity()).view(), gp::StringView("0"));
+    EXPECT_EQ(formatConsoleFloat32(gp::NumericLimits<gp::Float32>::quietNaN()).view(), gp::StringView("0"));
+    EXPECT_EQ(formatConsoleFloat32(gp::NumericLimits<gp::Float32>::infinity()).view(), gp::StringView("0"));
 
     EXPECT_DOUBLE_EQ(parseConsoleFloat64(formatConsoleFloat64(-99.125).view()).value(), -99.125);
-    EXPECT_EQ(formatConsoleFloat64(std::numeric_limits<gp::Float64>::quiet_NaN()).view(), gp::StringView("0"));
-    EXPECT_EQ(formatConsoleFloat64(-std::numeric_limits<gp::Float64>::infinity()).view(), gp::StringView("0"));
+    EXPECT_EQ(formatConsoleFloat64(gp::NumericLimits<gp::Float64>::quietNaN()).view(), gp::StringView("0"));
+    EXPECT_EQ(formatConsoleFloat64(-gp::NumericLimits<gp::Float64>::infinity()).view(), gp::StringView("0"));
 }
 
 TEST(ConsoleTypesTest, ConsoleCommandArgsDefaultAndParsing)

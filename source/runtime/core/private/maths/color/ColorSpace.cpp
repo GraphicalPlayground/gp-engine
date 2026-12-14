@@ -7,7 +7,7 @@
 #include "maths/base/Constants.hpp"       // IWYU pragma: keep
 #include "maths/base/FloatingPoint.hpp"   // IWYU pragma: keep
 #include "threading/sync/Mutex.hpp"
-#include <cmath>
+#include <cmath>                          // IWYU pragma: keep
 
 namespace gp::math
 {
@@ -233,7 +233,7 @@ Vector2<gp::Float64>
 
         const gp::Float64 du = up - um;
         const gp::Float64 dv = vp - vm;
-        const gp::Float64 len = std::sqrt(du * du + dv * dv);
+        const gp::Float64 len = gp::math::sqrt(du * du + dv * dv);
         if (len > 1.0e-12)
         {
             // Standard Delta_uv scale (0.05 max excursion for tint in [-1, 1])

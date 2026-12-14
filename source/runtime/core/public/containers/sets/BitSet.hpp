@@ -18,7 +18,7 @@ namespace gp
 {
 
 /// @brief Compile-time fixed-size bitset packed into 64-bit machine words with zero heap allocations.
-/// @details Modeled after Decima and Anvil component signature masks, render pass filters, and job dependency masks.
+/// @details Modeled after ECS component signature masks, render pass filters, and job dependency masks.
 ///          Every 64-bit storage word packs 512 flags into one 64-byte cache line inline inside `m_words`.
 ///          Zero-bit instantiations retain a single standard-layout word (`kStorageWords = 1`) with `data() ==
 ///          nullptr`. All mutating paths zero unused padding bits past `InBitCount` so word-wide scans, `popcnt`,

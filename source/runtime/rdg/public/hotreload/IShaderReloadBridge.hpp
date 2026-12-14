@@ -6,9 +6,10 @@
 
 #include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
+#include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"
-#include "RDGBase.hpp"                       // IWYU pragma: keep
-#include "RDGHandle.hpp"
+#include "RDGBase.hpp"   // IWYU pragma: keep
+#include "shaders/RDGShaderBindingTable.hpp"
 #include "shaders/ShaderForward.hpp"
 
 namespace gp::rdg
@@ -25,6 +26,9 @@ struct ShaderReloadEvent
 
     /// @brief 128-bit hash of `bytecode`.
     rhi::shader::ShaderHash hash{};
+
+    /// @brief Bindings the compiler kept for `bytecode`; swapped into the registry with the shader.
+    RDGShaderBindingTable bindings{};
 };
 
 /// @brief One failed recompile; the registry keeps the last-known-good shader.

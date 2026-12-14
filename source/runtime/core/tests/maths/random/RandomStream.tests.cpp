@@ -18,10 +18,10 @@
 #include "maths/vector/Vector3.hpp"
 #include "maths/vector/Vector4.hpp"
 #include "templates/Interval.hpp"
+#include "templates/NumericLimits.hpp"
 #include "templates/Pair.hpp"
 #include <cmath>
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::math::tests
 {
@@ -541,7 +541,7 @@ TEST(RandomStreamSpecificTest, BytesShufflePickAndSamplingWithoutReplacement)
 
     const gp::Float32 nonFiniteWeights[3]{ Constants<gp::Float32>::infinity,
                                            2.0f,
-                                           std::numeric_limits<gp::Float32>::quiet_NaN() };
+                                           gp::NumericLimits<gp::Float32>::quietNaN() };
     EXPECT_EQ(a.pickIndex(nonFiniteWeights, 3u), 1u);
 
     const gp::Int32& constChoice = a.pickElement(deck);

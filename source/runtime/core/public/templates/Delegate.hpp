@@ -6,9 +6,9 @@
 
 #include "CoreMinimal.hpp"
 #include "diagnostics/AssertionMacros.hpp"
+#include "memory/Memory.hpp"
 #include "templates/Optional.hpp"
 #include <cstddef>
-#include <cstring>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -481,7 +481,7 @@ private:
         }
         else
         {
-            std::memcpy(m_storage, other.m_storage, kInlineStorageSize);
+            gp::memory::copyMemory(m_storage, other.m_storage, kInlineStorageSize);
         }
     }
 
@@ -500,7 +500,7 @@ private:
         }
         else
         {
-            std::memcpy(m_storage, other.m_storage, kInlineStorageSize);
+            gp::memory::copyMemory(m_storage, other.m_storage, kInlineStorageSize);
         }
         other.m_invoke = nullptr;
         other.m_ops = nullptr;

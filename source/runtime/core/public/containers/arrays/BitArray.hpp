@@ -12,10 +12,10 @@
 #include "memory/allocators/HeapAllocator.hpp"   // IWYU pragma: keep
 #include "memory/MemoryBase.hpp"
 #include "memory/utils/AllocatorUtilities.hpp"
+#include "templates/NumericLimits.hpp"
 #include <compare>
 #include <initializer_list>
 #include <iterator>
-#include <limits>
 #include <type_traits>
 #include <utility>
 
@@ -23,7 +23,7 @@ namespace gp
 {
 
 /// @brief Dynamically sized, allocator-aware bit array packed into 64-bit words.
-/// @details Modeled after Unreal's `TBitArray` and Decima / Anvil sparse occupancy masks. Storage occupies 24 bytes
+/// @details Modeled after engine sparse occupancy masks. Storage occupies 24 bytes
 ///          for stateless allocators via `GP_NO_UNIQUE_ADDRESS`, grows through the bound `gp::concepts::IsAllocator`
 ///          using amortized slack calculation, and packs 512 bits per 64-byte cache line. Unused padding bits in the
 ///          final active word stay strictly zeroed so word-wide `popcnt`, comparisons, scans, and hashing stay
@@ -749,10 +749,10 @@ public:
     }
 
     /// @brief Returns the maximum theoretical bit count representable without iterator difference overflow.
-    /// @return Maximum addressable bit count (`std::numeric_limits<DifferenceType>::max()`).
+    /// @return Maximum addressable bit count (`gp::NumericLimits<DifferenceType>::max()`).
     [[nodiscard]] constexpr SizeType maxSize() const noexcept
     {
-        return static_cast<SizeType>(std::numeric_limits<DifferenceType>::max());
+        return static_cast<SizeType>(gp::NumericLimits<DifferenceType>::max());
     }
 
     /// @brief Checks whether the array contains zero bits (`size() == 0`).

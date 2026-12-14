@@ -7,6 +7,7 @@
 #include "console/ConsoleForward.hpp"
 #include "console/ImGuiConsole.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
+#include "EcsTypes.hpp"
 #include "HALForward.hpp"
 #include "ImGuiLayer.hpp"
 #include "maths/color/Color.hpp"
@@ -17,6 +18,7 @@
 #include "RDGForward.hpp"
 #include "time/TimeTypes.hpp"
 #include "ui/RenderGraphPanel.hpp"
+#include "ui/VirtualGeometryPanel.hpp"
 
 namespace gp::rhi::resource
 {
@@ -28,9 +30,27 @@ class Texture;
 namespace gp::renderer
 {
 
+class GpuResourceManager;
+struct ClusterDagLiveStats;
 struct DeferredRendererSettings;
+struct GpuSceneLodStats;
+struct VirtualGeometryInspectData;
 
 }   // namespace gp::renderer
+
+namespace gp::ecs
+{
+
+class World;
+
+}   // namespace gp::ecs
+
+namespace gp::engine
+{
+
+struct RenderAssetStreamingStats;
+
+}   // namespace gp::engine
 
 namespace gp::editor
 {
@@ -67,6 +87,24 @@ struct EditorUIFrame
 
     /// @brief Last captured render graph shown by the Render Graph panel, or `nullptr` to hide it.
     const gp::rdg::RDGGraphSnapshot* renderGraph{ nullptr };
+
+    /// @brief Live asynchronous asset streaming statistics, or `nullptr` when streaming is inactive.
+    const gp::engine::RenderAssetStreamingStats* streamingStats{ nullptr };
+
+    /// @brief Live ECS world shown in the Outliner and edited by the Details panel (may be `nullptr`).
+    gp::ecs::World* world{ nullptr };
+
+    /// @brief GPU resource manager used by Details to inspect selected mesh metadata (may be `nullptr`).
+    const gp::renderer::GpuResourceManager* resources{ nullptr };
+
+    /// @brief Live Virtualized Geometry LOD selection telemetry (may be `nullptr`).
+    const gp::renderer::GpuSceneLodStats* lodStats{ nullptr };
+
+    /// @brief Live continuous Cluster DAG GPU traversal telemetry (may be `nullptr`).
+    const gp::renderer::ClusterDagLiveStats* dagStats{ nullptr };
+
+    /// @brief Live Virtual Geometry pixel-pick and hierarchy-depth histogram readback (may be `nullptr`).
+    const gp::renderer::VirtualGeometryInspectData* vgInspect{ nullptr };
 };
 
 /// @brief Editor shell UI: Dear ImGui layer, drop-down console, menu bar, status bar, Scene and Statistics panels.
@@ -140,11 +178,55 @@ public:
         return m_isViewportFocused;
     }
 
+    /// @brief Returns the mouse position across the Viewport image, `(0, 0)` top-left to `(1, 1)` bottom-right.
+    /// @return Normalized position (outside `[0, 1]` when the mouse is off the image); valid while
+    ///         `getViewportPixelWidth()` is non-zero.
+    [[nodiscard]] gp::math::Vector2<gp::Float32> getViewportMouseUv() const noexcept
+    {
+        return m_viewportMouseUv;
+    }
+
+    /// @brief Returns the entity selected in the Outliner (the one the transform gizmo edits).
+    /// @return Selected entity, or an invalid one.
+    [[nodiscard]] gp::ecs::Entity getSelectedEntity() const noexcept
+    {
+        return m_selectedEntity;
+    }
+
+    /// @brief Selects an entity, as a click on its Outliner row would (e.g. after a viewport pick).
+    /// @param[in] entity Entity to select, or an invalid one to clear the selection.
+    void setSelectedEntity(const gp::ecs::Entity entity) noexcept
+    {
+        m_selectedEntity = entity;
+    }
+
+    /// @brief Checks whether the left mouse button was clicked on the Viewport image this frame.
+    /// @return True on the release of a press that started in the viewport and moved less than the drag threshold
+    ///         (a drag orbits the camera instead).
+    [[nodiscard]] bool wasViewportClicked() const noexcept
+    {
+        return m_wasViewportClicked;
+    }
+
     /// @brief Returns whether the Render Graph panel showed its contents last frame (so the graph is worth capturing).
     /// @return True if the panel is open and not a hidden tab.
     [[nodiscard]] bool isRenderGraphPanelVisible() const noexcept
     {
         return m_isRenderGraphPanelVisible;
+    }
+
+    /// @brief Returns whether the Virtual Geometry inspector panel showed its contents last frame.
+    /// @return True if the panel is open and not a hidden tab.
+    [[nodiscard]] bool isVirtualGeometryPanelVisible() const noexcept
+    {
+        return m_isVirtualGeometryPanelVisible;
+    }
+
+    /// @brief Returns whether the Virtual Geometry picker follows the viewport hover cursor automatically.
+    /// @return True for live cursor picking; false for click-to-lock picking.
+    [[nodiscard]] bool isVirtualGeometryFollowCursorEnabled() const noexcept
+    {
+        return m_virtualGeometryPanel.isFollowCursorEnabled();
     }
 
 private:
@@ -168,7 +250,7 @@ private:
     void drawStatusBar(const EditorUIFrame& frame) noexcept;
 
     /// @brief Draws the toolbar strip under the menu bar: animation transport (play, pause, step, stop), view mode and
-    ///        camera reset, as in the play-in-editor bars of UE5 and REDengine.
+    ///        camera reset, the usual play-in-editor bar layout.
     /// @param[in,out] scene Scene state driven by the toolbar.
     void drawToolbar(SandboxScene& scene) noexcept;
 
@@ -178,16 +260,27 @@ private:
     /// @param[in] dockspaceId ID of the viewport dockspace.
     void buildDefaultDockLayout(gp::UInt32 dockspaceId) noexcept;
 
-    /// @brief Draws the Outliner panel: searchable scene hierarchy with a type column.
-    void drawOutlinerPanel() noexcept;
+    /// @brief Draws the Outliner panel: searchable live ECS scene hierarchy with a type column.
+    /// @param[in] frame Frame inputs (ECS world, camera for double-click focus).
+    void drawOutlinerPanel(const EditorUIFrame& frame) noexcept;
 
-    /// @brief Draws the Scene details panel (camera, rendering, post-processing, theme accent).
+    /// @brief Draws the Scene details panel (camera, rendering, virtualized geometry, path tracing, post-processing).
     /// @param[in,out] scene Scene state edited in place.
     /// @param[in,out] rendererSettings Live deferred renderer settings edited in place (may be `nullptr`).
-    void drawScenePanel(SandboxScene& scene, gp::renderer::DeferredRendererSettings* rendererSettings) noexcept;
+    /// @param[in] lodStats Live Virtualized Geometry LOD telemetry (may be `nullptr`).
+    /// @param[in] dagStats Live continuous Cluster DAG GPU traversal telemetry (may be `nullptr`).
+    /// @param[in] resources GPU resource manager whose geometry page pool usage is shown (may be `nullptr`).
+    void drawScenePanel(
+        SandboxScene& scene,
+        gp::renderer::DeferredRendererSettings* rendererSettings,
+        const gp::renderer::GpuSceneLodStats* lodStats,
+        const gp::renderer::ClusterDagLiveStats* dagStats,
+        const gp::renderer::GpuResourceManager* resources
+    ) noexcept;
 
-    /// @brief Draws the Details showcase panel: engine math types edited with the `gp::imgui` property widgets.
-    void drawDetailsPanel() noexcept;
+    /// @brief Draws the Details panel for the entity currently selected in the Outliner.
+    /// @param[in] frame Frame inputs (ECS world, GPU resources, camera).
+    void drawDetailsPanel(const EditorUIFrame& frame) noexcept;
 
     /// @brief Draws frame timing, presentation controls and ImGui renderer statistics.
     /// @param[in] frame Frame inputs.
@@ -221,8 +314,8 @@ private:
     /// @brief Outliner search query (UTF-8).
     char m_outlinerQuery[64]{};
 
-    /// @brief Index of the selected Outliner row.
-    gp::Int32 m_outlinerSelection{ 2 };
+    /// @brief Currently selected ECS entity in the Outliner (`gp::ecs::Entity::invalid()` when none).
+    gp::ecs::Entity m_selectedEntity{};
 
     /// @brief Animation speed restored by the toolbar's Play button after a pause.
     gp::Float32 m_resumeAnimationSpeed{ 1.0f };
@@ -233,8 +326,14 @@ private:
     /// @brief Viewport image height in framebuffer pixels (`0` while hidden).
     gp::UInt32 m_viewportPixelHeight{ 0u };
 
+    /// @brief Mouse position across the Viewport image, normalized to `[0, 1]` over the image.
+    gp::math::Vector2<gp::Float32> m_viewportMouseUv{ 0.0f, 0.0f };
+
     /// @brief True while the Viewport panel is hovered or being dragged.
     bool m_isViewportMouseOwner{ false };
+
+    /// @brief True on the frame the Viewport image was left-clicked (see `wasViewportClicked()`).
+    bool m_wasViewportClicked{ false };
 
     /// @brief True while the Viewport panel has keyboard focus.
     bool m_isViewportFocused{ false };
@@ -280,6 +379,15 @@ private:
 
     /// @brief Render Graph panel state (selection, per-frame scratch).
     RenderGraphPanel m_renderGraphPanel{};
+
+    /// @brief Virtual Geometry inspector panel visibility.
+    bool m_showVirtualGeometryPanel{ false };
+
+    /// @brief True if the Virtual Geometry inspector panel's contents were drawn last frame.
+    bool m_isVirtualGeometryPanelVisible{ false };
+
+    /// @brief Virtual Geometry inspector panel state (P3.9).
+    VirtualGeometryPanel m_virtualGeometryPanel{};
 
     /// @brief True once the default dock layout has been applied.
     bool m_isDockLayoutBuilt{ false };

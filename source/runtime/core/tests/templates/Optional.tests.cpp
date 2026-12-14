@@ -3,8 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "templates/Optional.hpp"
+#include "containers/strings/String.hpp"
 #include <gtest/gtest.h>
-#include <string>
 #include <utility>
 
 namespace gp::tests
@@ -112,7 +112,7 @@ TEST(OptionalTest, ValueConstruction)
 
 TEST(OptionalTest, VariadicConstruction)
 {
-    Optional<std::string> opt(5, 'a');
+    Optional<gp::String> opt(5, 'a');
     EXPECT_TRUE(opt.hasValue());
     EXPECT_EQ(opt.value(), "aaaaa");
 }
@@ -258,19 +258,19 @@ TEST(OptionalTest, EqualityComparison)
 
 TEST(OptionalTest, Accessors)
 {
-    Optional<std::string> opt("hello");
+    Optional<gp::String> opt("hello");
     EXPECT_EQ(*opt, "hello");
     EXPECT_EQ(opt->length(), 5);
 
-    const Optional<std::string> copt("world");
+    const Optional<gp::String> copt("world");
     EXPECT_EQ(*copt, "world");
     EXPECT_EQ(copt->length(), 5);
 
     EXPECT_EQ(std::move(opt).value(), "hello");
-    EXPECT_EQ(std::move(opt).valueOr(std::string("default")), "hello");
+    EXPECT_EQ(std::move(opt).valueOr(gp::String("default")), "hello");
 
-    Optional<std::string> emptyOpt;
-    EXPECT_EQ(emptyOpt.valueOr(std::string("default")), "default");
+    Optional<gp::String> emptyOpt;
+    EXPECT_EQ(emptyOpt.valueOr(gp::String("default")), "default");
 }
 
 TEST(OptionalTest, Emplace)
@@ -331,7 +331,7 @@ TEST(OptionalTest, Swap)
 
 TEST(OptionalTest, MakeOptional)
 {
-    auto opt = makeOptional<std::string>(5, 'x');
+    auto opt = makeOptional<gp::String>(5, 'x');
     EXPECT_TRUE(opt.hasValue());
     EXPECT_EQ(opt.value(), "xxxxx");
 }

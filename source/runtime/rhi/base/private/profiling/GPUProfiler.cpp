@@ -6,13 +6,13 @@
 #include "containers/arrays/Vector.hpp"
 #include "containers/strings/String.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "logging/LogFormatter.hpp"
 #include "memory/GlobalMemory.hpp"
 #include "memory/MemoryOrder.hpp"
 #include "profiling/GpuProfilerTrace.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include "threading/sync/Mutex.hpp"
 #include "threading/sync/UniqueLock.hpp"
-#include <cstdio>
 #include <new>   // IWYU pragma: keep
 
 namespace gp::rhi::profiling
@@ -212,21 +212,19 @@ ProfilerGlobalState& getProfilerState() noexcept
     gp::String json{};
     json.reserve(128u + records.size() * 128u);
     char buf[512]{};
-    const int headerLen = std::snprintf(
-        buf, sizeof(buf), "{\"frameNumber\":%llu,\"events\":[", static_cast<unsigned long long>(frameNumber)
-    );
-    if (headerLen > 0)
+    const gp::USize headerLen =
+        gp::log::formatTo(buf, "{{\"frameNumber\":{},\"events\":[", static_cast<unsigned long long>(frameNumber));
+    if (headerLen > 0u)
     {
-        json.append(buf, static_cast<gp::USize>(headerLen));
+        json.append(buf, headerLen);
     }
 
     for (gp::USize idx = 0u; idx < records.size(); ++idx)
     {
         const CapturedEventRecord& rec = records[idx];
-        const int entryLen = std::snprintf(
+        const gp::USize entryLen = gp::log::formatTo(
             buf,
-            sizeof(buf),
-            "%s{\"queue\":\"%s\",\"gpu\":%u,\"name\":\"%s\",\"startUs\":%llu,\"endUs\":%llu,\"durationUs\":%llu," "\"draws\":%u,\"primitives\":%u,\"dispatches\":%u}",
+            "{}{{\"queue\":\"{}\",\"gpu\":{},\"name\":\"{}\",\"startUs\":{},\"endUs\":{},\"durationUs\":{}," "\"draws\":{},\"primitives\":{},\"dispatches\":{}}}",
             (idx > 0u) ? "," : "",
             rec.queue.getTypeString(),
             static_cast<gp::UInt32>(rec.queue.gpu),
@@ -238,9 +236,9 @@ ProfilerGlobalState& getProfilerState() noexcept
             rec.primitives,
             rec.dispatches
         );
-        if (entryLen > 0)
+        if (entryLen > 0u)
         {
-            json.append(buf, static_cast<gp::USize>(entryLen));
+            json.append(buf, entryLen);
         }
     }
 
@@ -369,17 +367,12 @@ void initializeQueues(const gp::ConstVectorView<Queue> queues) noexcept
         static_cast<void>(state.findOrAddQueue(q));
 
         char labelBuf[64]{};
-        const int len = std::snprintf(
-            labelBuf,
-            sizeof(labelBuf),
-            "%s_GPU%u_%u",
-            q.getTypeString(),
-            static_cast<gp::UInt32>(q.gpu),
-            static_cast<gp::UInt32>(q.index)
+        const gp::USize len = gp::log::formatTo(
+            labelBuf, "{}_GPU{}_{}", q.getTypeString(), static_cast<gp::UInt32>(q.gpu), static_cast<gp::UInt32>(q.index)
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            GpuProfilerTrace::initQueue(q.value, gp::StringView(labelBuf, static_cast<gp::USize>(len)));
+            GpuProfilerTrace::initQueue(q.value, gp::StringView(labelBuf, len));
         }
     }
 }

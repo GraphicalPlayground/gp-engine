@@ -5,15 +5,15 @@
 #pragma once
 
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
+#include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"                // IWYU pragma: keep
-#include "DeferredRenderer.hpp"
+#include "deferred/DeferredRenderer.hpp"
 #include "FileSystemIncludeResolver.hpp"
 #include "hotreload/IShaderReloadBridge.hpp"
 #include "hotreload/PollingShaderFileWatcher.hpp"
 #include "hotreload/ShaderHotReloadManager.hpp"
 #include "modules/ModuleForward.hpp"
 #include "RDGForward.hpp"
-#include "RDGHandle.hpp"
 #include "ShaderCache.hpp"
 #include "ShaderCompilerManager.hpp"
 #include "ShaderDependencyGraph.hpp"
@@ -66,7 +66,7 @@ public:
     }
 
     /// @brief Returns the deferred renderer's shader set.
-    /// @return Registry handles of `DepthPrePass`, `GBuffer`, `LightCull`, `DeferredLighting` and `Tonemap`.
+    /// @return Registry handles of `DepthPrePass`, `GBuffer`, `LightGridBuild`, `DeferredLighting` and `Tonemap`.
     [[nodiscard]] const gp::renderer::DeferredRendererShaders& getDeferredShaders() const noexcept
     {
         return m_deferredShaders;
@@ -108,12 +108,18 @@ private:
     };
 
     /// @brief Compiles one entry point, registers it in the host registry and tracks it for hot reload.
-    /// @param[in] fileName File name under the shader directory (e.g. `"GBuffer.hlsl"`).
+    /// @param[in] fileName File name under the shader directory (e.g. `"deferred/GBuffer.hlsl"`).
     /// @param[in] entryPoint Entry point name.
     /// @param[in] frequency Pipeline stage.
+    /// @param[in] shaderModel Optional shader model override (`SM_6_6` for mesh/BDA shaders; default `SM_6_0`).
+    /// @param[in] defineName Optional preprocessor macro name defined as `"1"` for multi-entry compute files.
     /// @return Registry handle, or an invalid handle on failure (logged).
     [[nodiscard]] gp::rdg::ShaderAssetHandle compileAndRegister(
-        gp::StringView fileName, gp::StringView entryPoint, gp::rhi::shader::ShaderFrequency frequency
+        gp::StringView fileName,
+        gp::StringView entryPoint,
+        gp::rhi::shader::ShaderFrequency frequency,
+        gp::shaderc::ShaderModel shaderModel = gp::shaderc::ShaderModel::SM_6_0,
+        gp::StringView defineName = gp::StringView{}
     ) noexcept;
 
     /// @brief Returns the registry handle fed by a tracked compile.

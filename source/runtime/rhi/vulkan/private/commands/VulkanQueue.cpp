@@ -405,6 +405,7 @@ VkResult VulkanQueue::submitPayloadLegacy(VulkanPayload& payload) noexcept
     gp::Vector<VkSemaphore> waitHandles{};
     gp::Vector<VkPipelineStageFlags> waitStageMasks{};
     gp::Vector<gp::UInt64> waitValues{};
+    bool hasTimelineWait = false;
     for (gp::USize index = 0u; index < payload.waitSemaphores.size(); ++index)
     {
         const VulkanSemaphoreRef& sem = payload.waitSemaphores[index];
@@ -416,7 +417,13 @@ VkResult VulkanQueue::submitPayloadLegacy(VulkanPayload& payload) noexcept
         const VkPipelineStageFlags stageMask =
             (index < payload.waitFlags.size()) ? payload.waitFlags[index] : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
         waitStageMasks.pushBack(stageMask);
-        waitValues.pushBack(0u);
+        const gp::UInt64 waitValue =
+            (sem->isTimeline() && (index < payload.waitTimelineValues.size())) ? payload.waitTimelineValues[index] : 0u;
+        waitValues.pushBack(waitValue);
+        if (sem->isTimeline())
+        {
+            hasTimelineWait = true;
+        }
     }
 
     gp::Vector<VkCommandBuffer> cmdHandles{};
@@ -444,11 +451,15 @@ VkResult VulkanQueue::submitPayloadLegacy(VulkanPayload& payload) noexcept
 
     VkTimelineSemaphoreSubmitInfo timelineInfo =
         zeroVulkanStruct<VkTimelineSemaphoreSubmitInfo>(VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO);
-    const bool hasTimeline = usesTimelineSemaphore();
-    if (hasTimeline)
+    const bool hasTimelineSignal = usesTimelineSemaphore();
+    const bool hasTimeline = hasTimelineSignal || hasTimelineWait;
+    if (hasTimelineSignal)
     {
         signalHandles.pushBack(m_timelineSemaphore->getHandle());
         signalValues.pushBack(payload.timelineSemaphoreValue);
+    }
+    if (hasTimeline)
+    {
         timelineInfo.waitSemaphoreValueCount = static_cast<gp::UInt32>(waitValues.size());
         timelineInfo.pWaitSemaphoreValues = waitValues.isEmpty() ? nullptr : waitValues.data();
         timelineInfo.signalSemaphoreValueCount = static_cast<gp::UInt32>(signalValues.size());
@@ -507,7 +518,8 @@ VkResult VulkanQueue::submitPayloadSync2(VulkanPayload& payload) noexcept
         }
         VkSemaphoreSubmitInfo info = zeroVulkanStruct<VkSemaphoreSubmitInfo>(VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO);
         info.semaphore = sem->getHandle();
-        info.value = 0u;
+        info.value =
+            (sem->isTimeline() && (index < payload.waitTimelineValues.size())) ? payload.waitTimelineValues[index] : 0u;
         info.stageMask = static_cast<VkPipelineStageFlags2>(
             (index < payload.waitFlags.size()) ? payload.waitFlags[index] : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
         );

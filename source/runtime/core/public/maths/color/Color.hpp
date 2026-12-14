@@ -14,7 +14,7 @@ namespace gp::math
 {
 
 /// @brief An 8-bit-per-channel RGBA color (`32-bit` packed BGRA layout on little-endian architectures).
-/// @details Mirrors Unreal Engine's `FColor`. Stores `{ b, g, r, a }` in byte order on little-endian targets so a
+/// @details Stores `{ b, g, r, a }` in byte order on little-endian targets so a
 ///          32-bit load yields `0xAARRGGBB` (`B8G8R8A8_UNorm` GPU layout).
 /// @note 8-bit integer precision is insufficient for linear-light calculations; store display-referred sRGB values in
 ///       `Color` via `LinearColor::toColor(true)` and use `LinearColor` for linear arithmetic and shading.

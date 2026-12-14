@@ -13,8 +13,8 @@
 #include "maths/simd/matrix/Matrix2x2D.hpp"   // IWYU pragma: keep
 #include "maths/simd/matrix/Matrix2x2F.hpp"   // IWYU pragma: keep
 #include "maths/vector/Vector2.hpp"
-#include <cmath>                              // IWYU pragma: keep
-#include <limits>
+#include "templates/NumericLimits.hpp"
+#include <cmath>   // IWYU pragma: keep
 #include <type_traits>
 
 namespace gp::math
@@ -164,14 +164,14 @@ public:
     /// @param[in] epsilon Singularity threshold on `|det|`.
     /// @return Inverted matrix or `fallback`.
     [[nodiscard]] constexpr Matrix2x2<T>
-        inversed(const Matrix2x2<T>& fallback = identity(), T epsilon = (std::numeric_limits<T>::min)()) const noexcept;
+        inversed(const Matrix2x2<T>& fallback = identity(), T epsilon = (gp::NumericLimits<T>::min)()) const noexcept;
 
     /// @brief Attempts to invert this matrix; writes `outInverse` and returns `true` on success.
     /// @param[out] outInverse Receives the inverse when invertible.
     /// @param[in] epsilon Singularity threshold on `|det|`.
     /// @return `true` if invertible, `false` otherwise.
     [[nodiscard]] constexpr bool
-        tryInverse(Matrix2x2<T>& outInverse, T epsilon = (std::numeric_limits<T>::min)()) const noexcept;
+        tryInverse(Matrix2x2<T>& outInverse, T epsilon = (gp::NumericLimits<T>::min)()) const noexcept;
 
     /// @brief Transforms a 2D column vector (`M * v`).
     /// @param[in] v Input 2D vector.

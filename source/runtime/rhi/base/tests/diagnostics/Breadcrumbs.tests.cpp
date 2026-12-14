@@ -32,9 +32,9 @@ TEST(RHIBreadcrumbsTests, NodeHierarchyLevelAncestorAndFullPath)
     EXPECT_EQ(BreadcrumbNode::getNonNullRoot(nullptr), nullptr);
     EXPECT_EQ(BreadcrumbNode::getNonNullRoot(sentinel), nullptr);
 
-    BreadcrumbNode* const frameNode = alloc->allocFormattedBreadcrumb(BreadcrumbData("Frame", "Frame %u"), 42u);
+    BreadcrumbNode* const frameNode = alloc->allocFormattedBreadcrumb(BreadcrumbData("Frame", "Frame {}"), 42u);
     BreadcrumbNode* const basePass = alloc->allocBreadcrumb(BreadcrumbData("BasePass"));
-    BreadcrumbNode* const opaque = alloc->allocFormattedBreadcrumb(BreadcrumbData("Opaque", "Opaque Batch %d"), 3);
+    BreadcrumbNode* const opaque = alloc->allocFormattedBreadcrumb(BreadcrumbData("Opaque", "Opaque Batch {}"), 3);
     BreadcrumbNode* const shadowPass = alloc->allocBreadcrumb(BreadcrumbData("ShadowDepths"));
 
     ASSERT_NE(frameNode, nullptr);
@@ -172,7 +172,7 @@ TEST(RHIBreadcrumbsTests, CommandListScopeAndManualEventRecordCPUAndGPUMarkers)
     EXPECT_EQ(cmdList.getCurrentBreadcrumbCPU(), nullptr);
 
     {
-        GP_RHI_BREADCRUMB_EVENT_F(cmdList, "SceneRender", "SceneRender View=%d", 1);
+        GP_RHI_BREADCRUMB_EVENT_F(cmdList, "SceneRender", "SceneRender View={}", 1);
         BreadcrumbNode* const outer = cmdList.getCurrentBreadcrumbCPU();
         ASSERT_NE(outer, nullptr);
         EXPECT_EQ(outer->getParent(), BreadcrumbNode::getSentinel());

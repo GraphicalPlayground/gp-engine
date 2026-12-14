@@ -12,7 +12,7 @@
 #include "hardware/MemoryInfo.hpp"
 #include "hardware/OSInfo.hpp"
 #include "hardware/PowerStateInfo.hpp"
-#include <optional>
+#include "templates/Optional.hpp"
 
 namespace gp::hal
 {
@@ -44,26 +44,26 @@ public:
 
     /// @brief Get detailed information about the system's memory, including total and available physical memory and
     /// page size.
-    /// @return An optional MemoryInfo struct containing the memory details, or std::nullopt if the information could
+    /// @return An optional MemoryInfo struct containing the memory details, or gp::nullopt if the information could
     /// not be queried.
-    /// @todo Replace `std::optional` with a custom Result type that can provide error details on failure.
-    [[nodiscard]] virtual std::optional<MemoryInfo> getMemoryStatus() const noexcept = 0;
+    /// @todo Replace `gp::Optional` with a custom Result type that can provide error details on failure.
+    [[nodiscard]] virtual gp::Optional<MemoryInfo> getMemoryStatus() const noexcept = 0;
 
     /// @brief Get detailed information about a specific storage device, such as a hard drive or SSD.
     /// @param path The file system path to the storage device (e.g., "C:\\" on Windows or "/dev/sda" on Linux).
-    /// @return An optional DiskInfo struct containing the storage device details, or std::nullopt if the device could
+    /// @return An optional DiskInfo struct containing the storage device details, or gp::nullopt if the device could
     /// not be queried.
-    /// @todo Replace `std::optional` with a custom Result type that can provide error details on failure.
+    /// @todo Replace `gp::Optional` with a custom Result type that can provide error details on failure.
     /// @todo Replace `const char*` with a more robust path type that can handle platform-specific path formats and
     /// encodings.
-    [[nodiscard]] virtual std::optional<DiskInfo> getDiskStatus(const char* path) const noexcept = 0;
+    [[nodiscard]] virtual gp::Optional<DiskInfo> getDiskStatus(const char* path) const noexcept = 0;
 
     /// @brief Get information about the current power state of the system, including power source, battery level, and
     /// low power mode status.
-    /// @return An optional PowerStateInfo struct containing the power state details, or std::nullopt if the information
+    /// @return An optional PowerStateInfo struct containing the power state details, or gp::nullopt if the information
     /// could not be queried.
-    /// @todo Replace `std::optional` with a custom Result type that can provide error details on failure.
-    [[nodiscard]] virtual std::optional<PowerStateInfo> getPowerState() const noexcept = 0;
+    /// @todo Replace `gp::Optional` with a custom Result type that can provide error details on failure.
+    [[nodiscard]] virtual gp::Optional<PowerStateInfo> getPowerState() const noexcept = 0;
 };
 
 }   // namespace gp::hal

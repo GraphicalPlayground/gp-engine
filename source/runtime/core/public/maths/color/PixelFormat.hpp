@@ -39,7 +39,7 @@ namespace detail
 }   // namespace detail
 
 /// @brief Immutable compile-time metadata describing the encoded memory layout of a `PixelFormat`.
-/// @details Unlike Unreal Engine's mutable global `GPixelFormats[]` table, `PixelFormatInfo` stores strictly
+/// @details Unlike a mutable global pixel-format table, `PixelFormatInfo` stores strictly
 ///          static, API-agnostic mathematical properties (block geometry, byte stride, channel masks, numeric
 ///          encoding, and compression family). Runtime GPU capabilities and native API format handles live
 ///          separately in the RHI layer.

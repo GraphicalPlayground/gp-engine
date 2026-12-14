@@ -289,6 +289,53 @@ TEST(VulkanPipelineBarrierTest, AddImageLayoutTransitionStoresAllFields)
     EXPECT_EQ(barrier.imageBarriers[0].subresourceRange.layerCount, 3u);
 }
 
+TEST(VulkanPipelineBarrierTest, QueueFamilyOwnershipTransferBarriersPreserveFamilyIndices)
+{
+    const VkBuffer fakeBuffer = reinterpret_cast<VkBuffer>(static_cast<gp::UIntPtr>(0x5100u));
+    const VkImage fakeImage = reinterpret_cast<VkImage>(static_cast<gp::UIntPtr>(0x5200u));
+    const VkImageSubresourceRange range =
+        VulkanPipelineBarrier::makeSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u);
+
+    VulkanPipelineBarrier barrier{};
+    barrier.addBufferQueueFamilyTransfer(
+        fakeBuffer,
+        64u,
+        256u,
+        2u,
+        0u,
+        VK_PIPELINE_STAGE_2_COPY_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_NONE,
+        VK_ACCESS_2_NONE
+    );
+    barrier.addImageQueueFamilyTransfer(
+        fakeImage,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        range,
+        2u,
+        0u,
+        VK_PIPELINE_STAGE_2_COPY_BIT,
+        VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_2_NONE,
+        VK_ACCESS_2_NONE
+    );
+
+    ASSERT_EQ(barrier.bufferBarriers.size(), 1u);
+    EXPECT_EQ(barrier.bufferBarriers[0].buffer, fakeBuffer);
+    EXPECT_EQ(barrier.bufferBarriers[0].offset, 64u);
+    EXPECT_EQ(barrier.bufferBarriers[0].size, 256u);
+    EXPECT_EQ(barrier.bufferBarriers[0].srcQueueFamilyIndex, 2u);
+    EXPECT_EQ(barrier.bufferBarriers[0].dstQueueFamilyIndex, 0u);
+
+    ASSERT_EQ(barrier.imageBarriers.size(), 1u);
+    EXPECT_EQ(barrier.imageBarriers[0].image, fakeImage);
+    EXPECT_EQ(barrier.imageBarriers[0].srcQueueFamilyIndex, 2u);
+    EXPECT_EQ(barrier.imageBarriers[0].dstQueueFamilyIndex, 0u);
+    EXPECT_EQ(barrier.imageBarriers[0].oldLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    EXPECT_EQ(barrier.imageBarriers[0].newLayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
 TEST(VulkanPipelineBarrierTest, AddImageLayoutTransitionDepthAspectDeterminesDepthPath)
 {
     const VkImage fakeImageColor = reinterpret_cast<VkImage>(static_cast<gp::UIntPtr>(0x6000u));

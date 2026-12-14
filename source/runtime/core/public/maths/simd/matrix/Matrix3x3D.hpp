@@ -11,7 +11,7 @@
 #include "maths/simd/SimdConfig.hpp"
 #include "maths/simd/SimdTypes.hpp"
 #include "maths/simd/vector/Vector4D.hpp"
-#include <limits>
+#include "templates/NumericLimits.hpp"
 
 namespace gp::simd
 {
@@ -210,7 +210,7 @@ namespace gp::simd
 /// @param[in] threshold Minimum absolute determinant or comparison tolerance.
 /// @return Resulting SIMD matrix.
 [[nodiscard]] inline Matrix3x3D GP_SIMD_CALL matrixInverse(
-    Matrix3x3DArg input, Matrix3x3DArg fallback, const gp::Float64 threshold = (std::numeric_limits<gp::Float64>::min)()
+    Matrix3x3DArg input, Matrix3x3DArg fallback, const gp::Float64 threshold = (gp::NumericLimits<gp::Float64>::min)()
 ) noexcept
 {
     const Matrix3x3D cof = matrixCofactor(input);

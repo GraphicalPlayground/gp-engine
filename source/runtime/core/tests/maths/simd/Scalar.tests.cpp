@@ -2,12 +2,14 @@
 // For more information, see https://graphical-playground.com/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "maths/base/Arithmetic.hpp"
+#include "maths/base/FloatingPoint.hpp"
 #include "maths/simd/scalar/ScalarD.hpp"
 #include "maths/simd/scalar/ScalarF.hpp"
 #include "maths/simd/SimdTraits.hpp"
+#include "templates/NumericLimits.hpp"
 #include <cmath>
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::simd::tests
 {
@@ -136,9 +138,9 @@ TYPED_TEST(ScalarTypedTest, MinMaxClampSelectLerpAndComparisons)
     EXPECT_FALSE(scalarNearEqual(lo, hi, scalarSet(static_cast<Real>(1.0e-4))));
 
     EXPECT_TRUE(scalarIsFinite(mid));
-    EXPECT_FALSE(scalarIsFinite(scalarSet(std::numeric_limits<Real>::infinity())));
-    EXPECT_FALSE(scalarIsFinite(scalarSet(-std::numeric_limits<Real>::infinity())));
-    EXPECT_FALSE(scalarIsFinite(scalarSet(std::numeric_limits<Real>::quiet_NaN())));
+    EXPECT_FALSE(scalarIsFinite(scalarSet(gp::NumericLimits<Real>::infinity())));
+    EXPECT_FALSE(scalarIsFinite(scalarSet(-gp::NumericLimits<Real>::infinity())));
+    EXPECT_FALSE(scalarIsFinite(scalarSet(gp::NumericLimits<Real>::quietNaN())));
 }
 
 TYPED_TEST(ScalarTypedTest, FloorCeilAndRoundingEdgeCases)
@@ -173,11 +175,11 @@ TYPED_TEST(ScalarTypedTest, FloorCeilAndRoundingEdgeCases)
     EXPECT_NEAR(scalarRoundBankers(largeVal), largeVal, static_cast<Real>(0.0));
 
     // NaN passes through unchanged
-    const Real qNaN = std::numeric_limits<Real>::quiet_NaN();
-    EXPECT_TRUE(std::isnan(scalarFloor(qNaN)));
-    EXPECT_TRUE(std::isnan(scalarCeil(qNaN)));
-    EXPECT_TRUE(std::isnan(scalarRoundSymmetric(qNaN)));
-    EXPECT_TRUE(std::isnan(scalarRoundBankers(qNaN)));
+    const Real qNaN = gp::NumericLimits<Real>::quietNaN();
+    EXPECT_TRUE(gp::math::isNaN(scalarFloor(qNaN)));
+    EXPECT_TRUE(gp::math::isNaN(scalarCeil(qNaN)));
+    EXPECT_TRUE(gp::math::isNaN(scalarRoundSymmetric(qNaN)));
+    EXPECT_TRUE(gp::math::isNaN(scalarRoundBankers(qNaN)));
 
     // Fraction
     EXPECT_NEAR(scalarFraction(static_cast<Real>(3.25)), static_cast<Real>(0.25), static_cast<Real>(1.0e-6));
@@ -204,14 +206,14 @@ TYPED_TEST(ScalarTypedTest, ExpLogPowAndEerp)
     {
         const Real expected = std::log(x);
         const Real actual = scalarLog(x);
-        EXPECT_NEAR(actual, expected, std::fabs(expected) * Tol::kExpLogTol + Tol::kExpLogTol);
+        EXPECT_NEAR(actual, expected, gp::math::abs(expected) * Tol::kExpLogTol + Tol::kExpLogTol);
     }
 
     // Special values
     EXPECT_TRUE(std::isinf(scalarLog(static_cast<Real>(0.0))));
     EXPECT_LT(scalarLog(static_cast<Real>(0.0)), static_cast<Real>(0.0));
-    EXPECT_TRUE(std::isnan(scalarLog(static_cast<Real>(-1.0))));
-    EXPECT_TRUE(std::isnan(scalarExp(std::numeric_limits<Real>::quiet_NaN())));
+    EXPECT_TRUE(gp::math::isNaN(scalarLog(static_cast<Real>(-1.0))));
+    EXPECT_TRUE(gp::math::isNaN(scalarExp(gp::NumericLimits<Real>::quietNaN())));
 
     // Pow & Eerp
     EXPECT_NEAR(

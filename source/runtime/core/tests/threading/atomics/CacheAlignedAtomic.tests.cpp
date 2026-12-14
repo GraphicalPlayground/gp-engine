@@ -3,12 +3,13 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "threading/atomics/CacheAlignedAtomic.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "memory/HardwareConstants.hpp"
 #include "memory/MemoryOrder.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::thread::tests
 {
@@ -34,12 +35,13 @@ TEST(CacheAlignedAtomicTest, MultiThreadedContention)
     CacheAlignedAtomic<gp::UInt64> sharedCounter(0ULL);
     Atomic<bool> startGate(false);
 
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
     {
-        workers.emplace_back([&sharedCounter, &startGate]()
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>([&sharedCounter, &startGate]()
         {
             while (!startGate.load(MemoryOrder::Acquire))
             {
@@ -49,14 +51,15 @@ TEST(CacheAlignedAtomicTest, MultiThreadedContention)
             {
                 sharedCounter.value.fetchAdd(1ULL, MemoryOrder::Relaxed);
             }
-        });
+        })
+        );
     }
 
     startGate.store(true, MemoryOrder::Release);
 
-    for (auto& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     EXPECT_EQ(

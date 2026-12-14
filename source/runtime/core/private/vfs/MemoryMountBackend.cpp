@@ -3,11 +3,11 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "vfs/MemoryMountBackend.hpp"
+#include "memory/Memory.hpp"
 #include "platforms/base/system/Paths.hpp"
 #include "platforms/base/system/Time.hpp"
 #include "threading/sync/SharedLock.hpp"
 #include "threading/sync/UniqueLock.hpp"
-#include <cstring>
 
 namespace gp::vfs
 {
@@ -254,7 +254,7 @@ gp::Expected<gp::USize, VfsError> MemoryMountBackend::readBytesAt(
     const gp::USize startOffset = static_cast<gp::USize>(offset);
     const gp::USize available = content.size() - startOffset;
     const gp::USize toCopy = (bytesToRead < available) ? bytesToRead : available;
-    std::memcpy(outBuffer, content.data() + startOffset, toCopy);
+    gp::memory::copyMemory(outBuffer, content.data() + startOffset, toCopy);
     return toCopy;
 }
 

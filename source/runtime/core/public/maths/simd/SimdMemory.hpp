@@ -7,9 +7,10 @@
 #include "concepts/Concepts.hpp"
 #include "CoreMinimal.hpp"
 #include "maths/simd/SimdConfig.hpp"   // IWYU pragma: keep
+#include "memory/Memory.hpp"
+#include "templates/NumericLimits.hpp"
 #include <bit>
 #include <cstring>
-#include <limits>
 #include <type_traits>
 
 namespace gp::simd
@@ -136,7 +137,7 @@ requires(concepts::IsArithmetic<InSrcType> || concepts::IsEnum<InSrcType>)
     }
     else
     {
-        return static_cast<gp::UInt64>(input) <= static_cast<gp::UInt64>((std::numeric_limits<InDestType>::max)());
+        return static_cast<gp::UInt64>(input) <= static_cast<gp::UInt64>((gp::NumericLimits<InDestType>::max)());
     }
 }
 
@@ -167,7 +168,7 @@ template <concepts::IsTriviallyCopyable InDataType>
 {
     GP_ASSERT(input != nullptr, "Input pointer cannot be null.");
     InDataType result;
-    std::memcpy(&result, input, sizeof(InDataType));
+    gp::memory::copyMemory(&result, input, sizeof(InDataType));
     return result;
 }
 
@@ -181,7 +182,7 @@ template <concepts::IsTriviallyCopyable InDataType>
     GP_ASSERT(input != nullptr, "Input pointer cannot be null.");
     GP_ASSERT(isAlignedTo(input, alignof(InDataType)), "Pointer does not satisfy natural alignment for alignedLoad.");
     InDataType result;
-    std::memcpy(&result, input, sizeof(InDataType));
+    gp::memory::copyMemory(&result, input, sizeof(InDataType));
     return result;
 }
 
@@ -193,7 +194,7 @@ template <concepts::IsTriviallyCopyable InDataType>
 GP_FORCEINLINE void unalignedStore(const InDataType& input, void* const output) noexcept
 {
     GP_ASSERT(output != nullptr, "Output pointer cannot be null.");
-    std::memcpy(output, &input, sizeof(InDataType));
+    gp::memory::copyMemory(output, &input, sizeof(InDataType));
 }
 
 /// @brief Writes a trivially copyable value to an address verified to meet `alignof(InDataType)`.
@@ -205,7 +206,7 @@ GP_FORCEINLINE void alignedStore(const InDataType& input, void* const output) no
 {
     GP_ASSERT(output != nullptr, "Output pointer cannot be null.");
     GP_ASSERT(isAlignedTo(output, alignof(InDataType)), "Pointer does not satisfy natural alignment for alignedStore.");
-    std::memcpy(output, &input, sizeof(InDataType));
+    gp::memory::copyMemory(output, &input, sizeof(InDataType));
 }
 
 }   // namespace gp::simd

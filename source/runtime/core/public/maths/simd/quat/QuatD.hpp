@@ -14,7 +14,7 @@
 #include "maths/simd/SimdMemory.hpp"   // IWYU pragma: keep
 #include "maths/simd/SimdTypes.hpp"
 #include "maths/simd/vector/Vector4D.hpp"
-#include <limits>
+#include "templates/NumericLimits.hpp"
 
 namespace gp::simd
 {
@@ -910,17 +910,17 @@ inline void GP_SIMD_CALL quatToAxisAngle(QuatDArg input, Vector4D& outAxis, gp::
     const __m128d absMask = _mm_castsi128_pd(_mm_set1_epi64x(static_cast<gp::Int64>(constants::kAbsMaskD)));
     const __m128d absXy = _mm_and_pd(input.xy, absMask);
     const __m128d absZw = _mm_and_pd(input.zw, absMask);
-    const __m128d infinity = _mm_set1_pd(std::numeric_limits<gp::Float64>::infinity());
+    const __m128d infinity = _mm_set1_pd(gp::NumericLimits<gp::Float64>::infinity());
     const __m128d notFiniteXy = _mm_or_pd(_mm_cmpeq_pd(absXy, infinity), _mm_cmpneq_pd(input.xy, input.xy));
     const __m128d notFiniteZw = _mm_or_pd(_mm_cmpeq_pd(absZw, infinity), _mm_cmpneq_pd(input.zw, input.zw));
     return _mm_movemask_pd(_mm_or_pd(notFiniteXy, notFiniteZw)) == 0;
 #elif GP_WASM128_INTRINSICS
-    const v128_t infinity = wasm_f64x2_splat(std::numeric_limits<gp::Float64>::infinity());
+    const v128_t infinity = wasm_f64x2_splat(gp::NumericLimits<gp::Float64>::infinity());
     return maskAllTrue(
         Mask4D{ wasm_f64x2_lt(wasm_f64x2_abs(input.xy), infinity), wasm_f64x2_lt(wasm_f64x2_abs(input.zw), infinity) }
     );
 #elif GP_NEON64_INTRINSICS
-    const float64x2_t infinity = vdupq_n_f64(std::numeric_limits<gp::Float64>::infinity());
+    const float64x2_t infinity = vdupq_n_f64(gp::NumericLimits<gp::Float64>::infinity());
     return maskAllTrue(Mask4D{ vcltq_f64(vabsq_f64(input.xy), infinity), vcltq_f64(vabsq_f64(input.zw), infinity) });
 #else
     return scalarIsFinite(quatGetX(input)) && scalarIsFinite(quatGetY(input)) && scalarIsFinite(quatGetZ(input)) &&

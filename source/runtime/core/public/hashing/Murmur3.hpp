@@ -112,7 +112,7 @@ private:
 };
 
 /// @brief Streaming and `constexpr` MurmurHash3 x64 128-bit digest accumulator producing `Hash128`.
-/// @details Modeled after Decima-style 128-bit content and path digests. Buffers partial 16-byte blocks across
+/// @details Used for 128-bit content and path digests. Buffers partial 16-byte blocks across
 ///          `update()` calls so incremental streaming produces the exact same `Hash128` as a single contiguous pass.
 class Murmur3_128 final : public StreamingHasherBase<Murmur3_128, Hash128, Hash128{}, HashAlgorithm::Murmur3_128>
 {

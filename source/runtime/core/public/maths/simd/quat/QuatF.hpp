@@ -14,7 +14,7 @@
 #include "maths/simd/SimdMemory.hpp"   // IWYU pragma: keep
 #include "maths/simd/SimdTypes.hpp"
 #include "maths/simd/vector/Vector4F.hpp"
-#include <limits>
+#include "templates/NumericLimits.hpp"
 
 namespace gp::simd
 {
@@ -1091,12 +1091,12 @@ inline void GP_SIMD_CALL quatToAxisAngle(QuatFArg input, Vector4F& outAxis, gp::
 #if GP_SSE2_INTRINSICS
     const __m128 absMask = _mm_castsi128_ps(_mm_set1_epi32(static_cast<gp::Int32>(constants::kAbsMaskF)));
     const __m128 absInput = _mm_and_ps(input, absMask);
-    const __m128 infinity = _mm_set_ps1(std::numeric_limits<gp::Float32>::infinity());
+    const __m128 infinity = _mm_set_ps1(gp::NumericLimits<gp::Float32>::infinity());
     const __m128 isNotFinite = _mm_or_ps(_mm_cmpeq_ps(absInput, infinity), _mm_cmpneq_ps(input, input));
     return _mm_movemask_ps(isNotFinite) == 0;
 #elif GP_WASM128_INTRINSICS
     const v128_t isFinite =
-        wasm_f32x4_lt(wasm_f32x4_abs(input), wasm_f32x4_splat(std::numeric_limits<gp::Float32>::infinity()));
+        wasm_f32x4_lt(wasm_f32x4_abs(input), wasm_f32x4_splat(gp::NumericLimits<gp::Float32>::infinity()));
     return maskAllTrue(isFinite);
 #else
     return scalarIsFinite(quatGetX(input)) && scalarIsFinite(quatGetY(input)) && scalarIsFinite(quatGetZ(input)) &&

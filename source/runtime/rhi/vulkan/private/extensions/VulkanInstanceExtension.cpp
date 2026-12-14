@@ -17,7 +17,6 @@
 #include "utils/VulkanResult.hpp"
 #include "VulkanCommon.hpp"
 #include "VulkanConfiguration.hpp"
-#include <cstring>
 
 namespace gp::rhi::vulkan
 {
@@ -37,7 +36,8 @@ void sortExtensionProperties(gp::Vector<VkExtensionProperties>& properties) noex
     {
         const VkExtensionProperties key = properties[i];
         gp::USize j = i;
-        while (j > 0u && std::strcmp(key.extensionName, properties[j - 1u].extensionName) < 0)
+        while (j > 0u &&
+               gp::StringView(key.extensionName).compare(gp::StringView(properties[j - 1u].extensionName)) < 0)
         {
             properties[j] = properties[j - 1u];
             --j;

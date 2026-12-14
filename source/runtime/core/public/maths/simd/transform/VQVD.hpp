@@ -13,7 +13,7 @@
 #include "maths/simd/SimdTypes.hpp"
 #include "maths/simd/transform/TransformCommon.hpp"
 #include "maths/simd/vector/Vector4D.hpp"
-#include <limits>
+#include "templates/NumericLimits.hpp"
 
 namespace gp::simd
 {
@@ -101,7 +101,7 @@ namespace gp::simd
     Vector4DArg point,
     VQVDArg vqv,
     Vector4DArg fallbackScale,
-    const gp::Float64 threshold = (std::numeric_limits<gp::Float64>::min)()
+    const gp::Float64 threshold = (gp::NumericLimits<gp::Float64>::min)()
 ) noexcept
 {
     const Mask4D isZero = vectorLessEqual(vectorAbs(vqv.scale), vectorSet(threshold));

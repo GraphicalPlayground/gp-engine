@@ -16,6 +16,8 @@
 #include "diagnostics/DiagnosticsForward.hpp"
 #include "maths/vector/Vector4.hpp"
 #include "pipeline/PipelineForward.hpp"
+#include "pipeline/RayTracingPipelineState.hpp"
+#include "resources/RayTracingAccelerationStructure.hpp"
 #include "RHIBase.hpp"
 #include "shaders/ShaderForward.hpp"
 #include "shaders/ShaderParameters.hpp"
@@ -442,6 +444,71 @@ public:
         getTrackedPipelines(const resource::ViewableResource* const resource) const noexcept
     {
         return (resource != nullptr) ? resource->getTrackedPipelinesForContext() : sync::PipelineStage::Graphics;
+    }
+
+public:
+    /// @brief Builds or refits one or more bottom-level acceleration structures (BLAS).
+    /// @param[in] params Per-BLAS build/update descriptors.
+    /// @param[in] scratchBuffer Scratch buffer (`BufferUsageFlags::RayTracingScratch`) large enough for all builds.
+    /// @param[in] scratchOffset Starting byte offset into `scratchBuffer`.
+    virtual void buildAccelerationStructures(
+        gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
+        resource::Buffer* scratchBuffer,
+        gp::UInt64 scratchOffset = 0u
+    ) noexcept
+    {
+        static_cast<void>(params);
+        static_cast<void>(scratchBuffer);
+        static_cast<void>(scratchOffset);
+    }
+
+    /// @brief Builds or refits a top-level acceleration structure (TLAS) from packed `RayTracingInstanceDesc` records.
+    /// @param[in] params TLAS target, instance buffer, count, and build mode.
+    /// @param[in] scratchBuffer Scratch buffer (`BufferUsageFlags::RayTracingScratch`).
+    /// @param[in] scratchOffset Starting byte offset into `scratchBuffer`.
+    virtual void buildRayTracingScene(
+        const resource::RayTracingSceneBuildParams& params,
+        resource::Buffer* scratchBuffer,
+        gp::UInt64 scratchOffset = 0u
+    ) noexcept
+    {
+        static_cast<void>(params);
+        static_cast<void>(scratchBuffer);
+        static_cast<void>(scratchOffset);
+    }
+
+    /// @brief Compacts a previously built BLAS into a tighter destination BLAS
+    /// (`VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR`).
+    /// @param[in] dstCompacted Destination compacted BLAS.
+    /// @param[in] srcGeometry Source BLAS built with `RayTracingBuildFlags::AllowCompaction`.
+    virtual void compactAccelerationStructure(
+        resource::RayTracingGeometry* dstCompacted, resource::RayTracingGeometry* srcGeometry
+    ) noexcept
+    {
+        static_cast<void>(dstCompacted);
+        static_cast<void>(srcGeometry);
+    }
+
+    /// @brief Binds a hardware ray-tracing pipeline state object for subsequent `traceRays()` calls.
+    /// @param[in] pipelineState Target ray-tracing PSO.
+    virtual void setRayTracingPipelineState(pipeline::RayTracingPipelineState* pipelineState) noexcept
+    {
+        static_cast<void>(pipelineState);
+    }
+
+    /// @brief Launches a 3D grid of hardware rays using the bound ray-tracing pipeline and `sbt`.
+    /// @param[in] sbt Shader Binding Table holding raygen, miss, hit, and callable regions.
+    /// @param[in] width Launch grid width.
+    /// @param[in] height Launch grid height.
+    /// @param[in] depth Launch grid depth (default 1).
+    virtual void traceRays(
+        pipeline::ShaderBindingTable* sbt, gp::UInt32 width, gp::UInt32 height, gp::UInt32 depth = 1u
+    ) noexcept
+    {
+        static_cast<void>(sbt);
+        static_cast<void>(width);
+        static_cast<void>(height);
+        static_cast<void>(depth);
     }
 
 protected:

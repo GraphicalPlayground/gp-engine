@@ -8,12 +8,12 @@
 #include "device/DynamicRHI.hpp"
 #include "device/IDynamicRHIModule.hpp"
 #include "device/RHIModuleDiscovery.hpp"
+#include "execution/RDGHost.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
+#include "memory/Memory.hpp"
 #include "modules/ModuleManager.hpp"
-#include "RDGHost.hpp"
 #include "validation/ValidationRHI.hpp"
 #include "validation/ValidationTypes.hpp"
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::rdg::tests
@@ -94,7 +94,7 @@ public:
     {
         if (settings.size() == sizeof(m_settings))
         {
-            std::memcpy(&m_settings, settings.data(), sizeof(m_settings));
+            gp::memory::copyMemory(&m_settings, settings.data(), sizeof(m_settings));
         }
     }
 

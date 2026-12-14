@@ -13,8 +13,8 @@
 #include "maths/color/ColorSpace.hpp"
 #include "maths/vector/Vector3.hpp"
 #include "maths/vector/Vector4.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::math::tests
 {
@@ -186,7 +186,7 @@ TEST(LinearColorTest, ExhaustiveSRGBAndPow22RoundTripAndEdgeCases)
     convertLinearColorsToColorSRGB(srcBatch, dstBatch, 0);
 
     // NaNs, negatives, and > 1.0f values in toColorSRGB, quantizeRound, and quantizeFloor
-    const gp::Float32 nanVal = std::numeric_limits<gp::Float32>::quiet_NaN();
+    const gp::Float32 nanVal = gp::NumericLimits<gp::Float32>::quietNaN();
     const LinearColor weird(nanVal, -10.0f, 5.0f, nanVal);
     EXPECT_EQ(weird.toColorSRGB(), Color(0u, 0u, 255u, 0u));
     EXPECT_EQ(weird.toColor(false), Color(0u, 0u, 255u, 0u));
@@ -213,8 +213,8 @@ TEST(LinearColorTest, RGBEConversionAndEdgeCases)
     EXPECT_EQ(negative.toRGBE(), Color(0u, 0u, 0u, 0u));
 
     // NaN and Inf guard in toRGBE
-    const gp::Float32 nanVal = std::numeric_limits<gp::Float32>::quiet_NaN();
-    const gp::Float32 infVal = std::numeric_limits<gp::Float32>::infinity();
+    const gp::Float32 nanVal = gp::NumericLimits<gp::Float32>::quietNaN();
+    const gp::Float32 infVal = gp::NumericLimits<gp::Float32>::infinity();
     EXPECT_EQ(LinearColor(nanVal, 1.0f, 1.0f, 1.0f).toRGBE(), Color(0u, 0u, 0u, 0u));
     EXPECT_EQ(LinearColor(infVal, 1.0f, 1.0f, 1.0f).toRGBE(), Color(0u, 0u, 0u, 0u));
     EXPECT_EQ(LinearColor(1.0e-35f, 1.0e-35f, 1.0e-35f, 1.0f).toRGBE(), Color(0u, 0u, 0u, 0u));

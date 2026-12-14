@@ -80,7 +80,8 @@ namespace gp::simd
     return viewLookTo(position, vectorSub(location, position), up);
 }
 
-/// @brief Builds a left-handed 4x4 perspective projection matrix (Z+ forward, clip-space Z in `[0, 1]`).
+/// @brief Builds a left-handed 4x4 Reverse-Z perspective projection matrix (Z+ forward, clip-space Z: `1` near, `0`
+/// far).
 [[nodiscard]] inline Matrix4x4F GP_SIMD_CALL projPerspective(
     const gp::Float32 viewWidth,
     const gp::Float32 viewHeight,
@@ -94,16 +95,16 @@ namespace gp::simd
     GP_ASSERT((farDistance - nearDistance) > 1.0e-8f, "Near and far distances cannot be equal.");
 
     const gp::Float32 twoNear = nearDistance + nearDistance;
-    const gp::Float32 scaledFar = farDistance / (farDistance - nearDistance);
+    const gp::Float32 scaledNear = nearDistance / (nearDistance - farDistance);
 
     return Matrix4x4F{ vectorSet(twoNear / viewWidth, 0.0f, 0.0f, 0.0f),
                        vectorSet(0.0f, twoNear / viewHeight, 0.0f, 0.0f),
-                       vectorSet(0.0f, 0.0f, scaledFar, 1.0f),
-                       vectorSet(0.0f, 0.0f, -scaledFar * nearDistance, 0.0f) };
+                       vectorSet(0.0f, 0.0f, scaledNear, 1.0f),
+                       vectorSet(0.0f, 0.0f, -scaledNear * farDistance, 0.0f) };
 }
 
-/// @brief Builds a left-handed 4x4 perspective projection matrix from vertical FoV (radians) and aspect ratio (clip Z
-/// in `[0, 1]`).
+/// @brief Builds a left-handed 4x4 Reverse-Z perspective projection matrix from vertical FoV (radians) and aspect ratio
+/// (clip-space Z: `1` near, `0` far).
 [[nodiscard]] inline Matrix4x4F GP_SIMD_CALL projPerspectiveFov(
     const gp::Float32 fovAngleY,
     const gp::Float32 aspectRatio,
@@ -122,15 +123,16 @@ namespace gp::simd
 
     const gp::Float32 scaledHeight = cosFov / sinFov;
     const gp::Float32 scaledWidth = scaledHeight / aspectRatio;
-    const gp::Float32 scaledFar = farDistance / (farDistance - nearDistance);
+    const gp::Float32 scaledNear = nearDistance / (nearDistance - farDistance);
 
     return Matrix4x4F{ vectorSet(scaledWidth, 0.0f, 0.0f, 0.0f),
                        vectorSet(0.0f, scaledHeight, 0.0f, 0.0f),
-                       vectorSet(0.0f, 0.0f, scaledFar, 1.0f),
-                       vectorSet(0.0f, 0.0f, -scaledFar * nearDistance, 0.0f) };
+                       vectorSet(0.0f, 0.0f, scaledNear, 1.0f),
+                       vectorSet(0.0f, 0.0f, -scaledNear * farDistance, 0.0f) };
 }
 
-/// @brief Builds a left-handed 4x4 orthographic projection matrix (Z+ forward, clip-space Z in `[0, 1]`).
+/// @brief Builds a left-handed 4x4 Reverse-Z orthographic projection matrix (Z+ forward, clip-space Z: `1` near, `0`
+/// far).
 [[nodiscard]] inline Matrix4x4F GP_SIMD_CALL projOrthographic(
     const gp::Float32 viewWidth,
     const gp::Float32 viewHeight,
@@ -143,11 +145,11 @@ namespace gp::simd
     GP_ASSERT(nearDistance > 0.0f && farDistance > 0.0f, "Near and far distances must be positive.");
     GP_ASSERT((farDistance - nearDistance) > 1.0e-8f, "Near and far distances cannot be equal.");
 
-    const gp::Float32 invRange = 1.0f / (farDistance - nearDistance);
+    const gp::Float32 invRange = 1.0f / (nearDistance - farDistance);
     return Matrix4x4F{ vectorSet(2.0f / viewWidth, 0.0f, 0.0f, 0.0f),
                        vectorSet(0.0f, 2.0f / viewHeight, 0.0f, 0.0f),
                        vectorSet(0.0f, 0.0f, invRange, 0.0f),
-                       vectorSet(0.0f, 0.0f, -invRange * nearDistance, 1.0f) };
+                       vectorSet(0.0f, 0.0f, -invRange * farDistance, 1.0f) };
 }
 
 }   // namespace gp::simd

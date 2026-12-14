@@ -12,10 +12,10 @@
 #include "containers/views/StringView.hpp"
 #include "CoreMinimal.hpp"
 #include "platforms/base/Platform.hpp"
+#include "templates/NumericLimits.hpp"
 #include <compare>
 #include <format>
 #include <iterator>
-#include <limits>
 #include <ostream>
 #include <string_view>
 #include <type_traits>
@@ -34,7 +34,7 @@ class BasicFixedString
 {
 public:
     using SmallSizeType = std::conditional_t<N <= 0xFFu, gp::UInt8, gp::UInt16>;
-    static_assert(N < std::numeric_limits<gp::UInt16>::max(), "BasicFixedString: N must be less than 65535.");
+    static_assert(N < gp::NumericLimits<gp::UInt16>::max(), "BasicFixedString: N must be less than 65535.");
 
     using TraitsType = CharTraits<InCharT>;
     using ValueType = InCharT;

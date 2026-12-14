@@ -16,8 +16,8 @@ namespace gp::memory
 {
 
 /// @brief Manages the execution-context-swapped fiber scratchpad arenas and their shared lock-free `PagePool`.
-/// @details Inspired by Naughty Dog's fiber job system (GDC 2015), Frostbite's Scope Stacks, and Decima's job
-///          scratchpads ([ADR-0048](../../../../docs/adr/ADR-0048.md)).
+/// @details Inspired by Naughty Dog's fiber job system (GDC 2015) and scope-stack allocation (GDC 2010)
+///          ([ADR-0048](../../../../docs/adr/ADR-0048.md)).
 ///          Unlike `ThreadScratchArena` (which is permanently pinned to an OS worker thread and corrupts if a fiber
 ///          yields at `waitForCounter()`), `FiberScratchArena` binds a `PagedLinearAllocator` to the **currently
 ///          executing Fiber context** via `bindFiberArena()` / `ScopedFiberArenaBind`.

@@ -3,18 +3,19 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "EditorShaderLibrary.hpp"
+#include "deferred/DeferredRendererShaderManifest.hpp"
 #include "device/DynamicRHI.hpp"
 #include "EditorLog.hpp"
+#include "execution/RDGHost.hpp"
 #include "modules/ModuleManager.hpp"
 #include "platforms/base/system/FileSystem.hpp"
 #include "platforms/base/system/Paths.hpp"
-#include "RDGHost.hpp"
 #include "reflection/ShaderReflectionBridge.hpp"
-#include "resources/RuntimeShaderRegistry.hpp"
 #include "ShaderCEnums.hpp"
 #include "ShaderCModuleDiscovery.hpp"
 #include "ShaderCompileDesc.hpp"
 #include "ShaderFormatRegistry.hpp"
+#include "shaders/RuntimeShaderRegistry.hpp"
 
 namespace gp::editor
 {
@@ -48,12 +49,17 @@ void logShaderDiagnostics(const gp::StringView label, const gp::shaderc::ShaderC
 
 /// @brief Locates the physical shader root, preferring `<repo>/source/shaders` over packaged content.
 /// @details Walks up to 4 parent directories from `Paths::executableDir()` looking for
-///          `source/shaders/private/GBuffer.hlsl`, so live edits in a checkout trigger hot reload. Falls back to
-///          `<executableDir>/content/shaders` outside a source checkout.
-/// @param[out] outPhysicalRoot Receives the directory mounted at `"/Engine/Shaders"`.
+///          `source/shaders/private/deferred/GBuffer.hlsl`, so live edits in a checkout trigger hot reload. Falls back
+///          to
+///          `<executableDir>/content/shaders` outside a source checkout. The `rendercore` layout headers live with
+///          their module (`source/runtime/rendercore/shaders`), or under `content/shaders/rendercore` when packaged.
+/// @param[out] outPhysicalRoot Receives the directory mounted at `kShaderMount`.
+/// @param[out] outRenderCoreRoot Receives the directory mounted at `kRenderCoreMount`.
 /// @param[out] outVirtualDirectory Receives the virtual directory of the `.hlsl` files, with a trailing slash.
 /// @return True if a root containing `GBuffer.hlsl` was found.
-[[nodiscard]] bool resolveShaderRoot(gp::String& outPhysicalRoot, gp::String& outVirtualDirectory) noexcept
+[[nodiscard]] bool resolveShaderRoot(
+    gp::String& outPhysicalRoot, gp::String& outRenderCoreRoot, gp::String& outVirtualDirectory
+) noexcept
 {
     gp::String currentDir(gp::platform::Paths::executableDir());
     while (currentDir.size() > 1u &&
@@ -68,9 +74,11 @@ void logShaderDiagnostics(const gp::StringView label, const gp::shaderc::ShaderC
         gp::String candidateRoot = probeDir;
         candidateRoot.append("/source/shaders");
         gp::String candidateFile = candidateRoot;
-        candidateFile.append("/private/GBuffer.hlsl");
+        candidateFile.append("/private/deferred/GBuffer.hlsl");
         if (gp::platform::FileSystem::isFile(candidateFile))
         {
+            outRenderCoreRoot = probeDir;
+            outRenderCoreRoot.append("/source/runtime/rendercore/shaders");
             outPhysicalRoot = std::move(candidateRoot);
             outVirtualDirectory = gp::String("/Engine/Shaders/private/");
             return true;
@@ -87,15 +95,23 @@ void logShaderDiagnostics(const gp::StringView label, const gp::shaderc::ShaderC
     gp::String fallbackRoot = currentDir;
     fallbackRoot.append("/content/shaders");
     gp::String fallbackFile = fallbackRoot;
-    fallbackFile.append("/GBuffer.hlsl");
+    fallbackFile.append("/deferred/GBuffer.hlsl");
     if (gp::platform::FileSystem::isFile(fallbackFile))
     {
+        outRenderCoreRoot = fallbackRoot;
+        outRenderCoreRoot.append("/rendercore");
         outPhysicalRoot = std::move(fallbackRoot);
         outVirtualDirectory = gp::String("/Engine/Shaders/");
         return true;
     }
     return false;
 }
+
+/// @brief Virtual mount of the engine shader sources.
+constexpr const char* kShaderMount = "/Engine/Shaders";
+
+/// @brief Virtual mount of the `rendercore` GPU layout headers (`RenderCoreLayouts.hlsli`).
+constexpr const char* kRenderCoreMount = "/Engine/RenderCore";
 
 }   // namespace
 
@@ -110,7 +126,8 @@ bool EditorShaderLibrary::initialize(
     }
 
     gp::String physicalRoot{};
-    if (!resolveShaderRoot(physicalRoot, m_virtualDirectory))
+    gp::String renderCoreRoot{};
+    if (!resolveShaderRoot(physicalRoot, renderCoreRoot, m_virtualDirectory))
     {
         GP_LOG_ERROR(LogEditor, "Failed to locate the engine shaders under source/shaders or content/shaders.");
         return false;
@@ -120,9 +137,10 @@ bool EditorShaderLibrary::initialize(
         GP_LOG_ERROR(LogEditor, "Failed to load the shader compiler module for RHI '{}'.", activeRHI->getName());
         return false;
     }
-    if (!m_includeResolver.mountDirectory("/Engine/Shaders", physicalRoot))
+    if (!m_includeResolver.mountDirectory(kShaderMount, physicalRoot) ||
+        !m_includeResolver.mountDirectory(kRenderCoreMount, renderCoreRoot))
     {
-        GP_LOG_ERROR(LogEditor, "Failed to mount shader source directory '{}'.", physicalRoot);
+        GP_LOG_ERROR(LogEditor, "Failed to mount shader source directories '{}' / '{}'.", physicalRoot, renderCoreRoot);
         return false;
     }
 
@@ -149,9 +167,12 @@ bool EditorShaderLibrary::initialize(
     m_compilerManager.initialize(managerConfig);
 
     m_fileWatcher.setPollIntervalNs(gp::shaderc::PollingShaderFileWatcher::kDefaultPollIntervalNs);
-    if (!m_fileWatcher.addWatchRoot("/Engine/Shaders", physicalRoot))
+    if (!m_fileWatcher.addWatchRoot(kShaderMount, physicalRoot) ||
+        !m_fileWatcher.addWatchRoot(kRenderCoreMount, renderCoreRoot))
     {
-        GP_LOG_WARNING(LogEditor, "Failed to watch shader directory '{}' for hot-reload.", physicalRoot);
+        GP_LOG_WARNING(
+            LogEditor, "Failed to watch shader directories '{}' / '{}' for hot-reload.", physicalRoot, renderCoreRoot
+        );
     }
 
     gp::shaderc::ShaderHotReloadConfig hotReloadConfig{};
@@ -164,31 +185,22 @@ bool EditorShaderLibrary::initialize(
 
     using gp::rhi::shader::ShaderFrequency;
     gp::renderer::DeferredRendererShaders& shaders = m_deferredShaders;
-    shaders.depthPrePassVS = compileAndRegister("DepthPrePass.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.depthPrePassPS = compileAndRegister("DepthPrePass.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.gbufferVS = compileAndRegister("GBuffer.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.gbufferPS = compileAndRegister("GBuffer.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.velocityVS = compileAndRegister("Velocity.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.velocityPS = compileAndRegister("Velocity.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.skyIBLCS = compileAndRegister("SkyIBL.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.lightCullCS = compileAndRegister("LightCull.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.ssaoCS = compileAndRegister("SSAO.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.ssaoBlurCS = compileAndRegister("SSAOBlur.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.lightingCS = compileAndRegister("DeferredLighting.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.taaCS = compileAndRegister("TAA.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.histogramClearCS = compileAndRegister("LuminanceHistogramClear.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.histogramCS = compileAndRegister("LuminanceHistogram.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.autoExposureCS = compileAndRegister("AutoExposure.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.bloomDownsampleCS = compileAndRegister("Bloom.hlsl", "downsampleCS", ShaderFrequency::Compute);
-    shaders.bloomUpsampleCS = compileAndRegister("Bloom.hlsl", "upsampleCS", ShaderFrequency::Compute);
-    shaders.buildHzbCS = compileAndRegister("BuildHZB.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.instanceCullCS = compileAndRegister("InstanceCull.hlsl", "mainCS", ShaderFrequency::Compute);
-    shaders.tonemapVS = compileAndRegister("Tonemap.hlsl", "mainVS", ShaderFrequency::Vertex);
-    shaders.tonemapPS = compileAndRegister("Tonemap.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.bufferVisualizationPS = compileAndRegister("BufferVisualization.hlsl", "mainPS", ShaderFrequency::Pixel);
-    shaders.debugInspectPS = compileAndRegister("DebugInspect.hlsl", "mainPS", ShaderFrequency::Pixel);
-    m_gizmoVertexShader = compileAndRegister("EditorGizmo.hlsl", "mainVS", ShaderFrequency::Vertex);
-    m_gizmoPixelShader = compileAndRegister("EditorGizmo.hlsl", "mainPS", ShaderFrequency::Pixel);
+    for (const gp::renderer::DeferredRendererShaderEntry& entry: gp::renderer::getDeferredRendererShaderManifest())
+    {
+        if (!gp::renderer::isShaderRequirementMet(entry.requirement))
+        {
+            continue;
+        }
+        shaders.*entry.slot = compileAndRegister(
+            entry.path,
+            entry.entryPoint,
+            entry.frequency,
+            entry.requiresShaderModel66 ? gp::shaderc::ShaderModel::SM_6_6 : gp::shaderc::ShaderModel::SM_6_0,
+            (entry.defineName != nullptr) ? gp::StringView(entry.defineName) : gp::StringView{}
+        );
+    }
+    m_gizmoVertexShader = compileAndRegister("editor/EditorGizmo.hlsl", "mainVS", ShaderFrequency::Vertex);
+    m_gizmoPixelShader = compileAndRegister("editor/EditorGizmo.hlsl", "mainPS", ShaderFrequency::Pixel);
     if (!shaders.isComplete() || !m_gizmoVertexShader.isValid() || !m_gizmoPixelShader.isValid())
     {
         shutdown();
@@ -211,7 +223,8 @@ void EditorShaderLibrary::shutdown() noexcept
             static_cast<void>(registry.unregisterShader(tracked.asset));
         }
     }
-    static_cast<void>(m_fileWatcher.removeWatchRoot("/Engine/Shaders"));
+    static_cast<void>(m_fileWatcher.removeWatchRoot(kShaderMount));
+    static_cast<void>(m_fileWatcher.removeWatchRoot(kRenderCoreMount));
     m_includeResolver.clearAll();
 
     m_trackedShaders.clear();
@@ -256,7 +269,8 @@ void EditorShaderLibrary::pollReloadEvents(gp::Vector<gp::rdg::ShaderReloadEvent
         event.shader = asset;
         event.bytecode = gp::ConstVectorView<gp::UInt8>(reload.result.bytecode.data(), reload.result.bytecode.size());
         event.hash = reload.result.codeHash;
-        outEvents.pushBack(event);
+        gp::shaderc::ShaderReflectionBridge::buildBindingTable(reload.result.reflection, event.bindings);
+        outEvents.pushBack(std::move(event));
         GP_LOG_INFO(
             LogEditor,
             "Hot-reloaded shader '{}' (gen={}, {} bytes).",
@@ -279,7 +293,11 @@ void EditorShaderLibrary::pollErrorEvents(gp::Vector<gp::rdg::ShaderReloadError>
 }
 
 gp::rdg::ShaderAssetHandle EditorShaderLibrary::compileAndRegister(
-    const gp::StringView fileName, const gp::StringView entryPoint, const gp::rhi::shader::ShaderFrequency frequency
+    const gp::StringView fileName,
+    const gp::StringView entryPoint,
+    const gp::rhi::shader::ShaderFrequency frequency,
+    const gp::shaderc::ShaderModel shaderModel,
+    const gp::StringView defineName
 ) noexcept
 {
     gp::shaderc::ShaderCompileRequest request{};
@@ -288,9 +306,16 @@ gp::rdg::ShaderAssetHandle EditorShaderLibrary::compileAndRegister(
     request.entryPoint = gp::String(entryPoint);
     request.frequency = frequency;
     request.targetFormat = m_targetFormat;
-    request.shaderModel = gp::shaderc::ShaderModel::SM_6_0;
+    request.shaderModel = (frequency == gp::rhi::shader::ShaderFrequency::Mesh ||
+                           frequency == gp::rhi::shader::ShaderFrequency::Amplification)
+                              ? gp::shaderc::ShaderModel::SM_6_6
+                              : shaderModel;
     request.optimizationLevel = gp::shaderc::ShaderOptimizationLevel::Level3;
     request.matrixPacking = gp::shaderc::ShaderMatrixPacking::ColumnMajor;
+    if (!defineName.isEmpty())
+    {
+        request.macros.define(defineName, "1");
+    }
 
     gp::String key(fileName);
     key.append(":");
@@ -305,9 +330,14 @@ gp::rdg::ShaderAssetHandle EditorShaderLibrary::compileAndRegister(
         return gp::rdg::ShaderAssetHandle{};
     }
 
+    gp::rdg::RDGShaderBindingTable bindings{};
+    gp::shaderc::ShaderReflectionBridge::buildBindingTable(result.reflection, bindings);
     gp::rdg::RuntimeShaderRegistry& registry = m_host->getShaderRegistry();
     const gp::rdg::ShaderAssetHandle asset = registry.registerShader(
-        frequency, gp::ConstVectorView<gp::UInt8>(result.bytecode.data(), result.bytecode.size()), result.codeHash
+        frequency,
+        gp::ConstVectorView<gp::UInt8>(result.bytecode.data(), result.bytecode.size()),
+        result.codeHash,
+        bindings
     );
     gp::rhi::shader::Shader* const shader = registry.getShader(asset);
     if (shader == nullptr)

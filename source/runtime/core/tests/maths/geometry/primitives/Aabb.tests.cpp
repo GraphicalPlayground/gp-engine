@@ -3,6 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "maths/geometry/primitives/Aabb.hpp"
+#include "maths/matrix/Matrix3x4.hpp"
+#include "maths/matrix/Matrix4x4.hpp"
 #include "maths/simd/Simd.hpp"
 #include <gtest/gtest.h>
 
@@ -146,6 +148,44 @@ TEST(AabbTest, TransformKeepsEmptyBoxEmpty)
     const Aabb result = Aabb{}.transform(simd::matrixIdentity());
 
     EXPECT_TRUE(result.isEmpty());
+}
+
+TEST(AabbTest, ScalarMatrix3x4TransformMatchesSimdPath)
+{
+    const Aabb box{
+        Vector3<Float32>{ -1.0f, -2.0f, 0.5f },
+        Vector3<Float32>{  2.0f,  1.0f, 3.0f }
+    };
+    const simd::Matrix3x4F simdTransform = simd::matrixFromQuatTranslationScale(
+        simd::quatFromAxisAngle(simd::vectorNormalize3(simd::vectorSet(1.0f, 2.0f, 3.0f, 0.0f)), 0.7f),
+        simd::vectorSet(4.0f, -1.0f, 2.0f, 0.0f),
+        simd::vectorSet(2.0f, 1.0f, 0.5f, 0.0f)
+    );
+    const Aabb expected = box.transform(simdTransform);
+
+    const Aabb result = box.transform(Matrix3x4F::fromSimd(simdTransform));
+
+    expectVectorNear(result.min, expected.min);
+    expectVectorNear(result.max, expected.max);
+    EXPECT_TRUE(Aabb{}.transform(Matrix3x4F::identity()).isEmpty());
+}
+
+TEST(AabbTest, ScalarMatrix4x4TransformMatchesSimdPathAndIgnoresProjectiveRow)
+{
+    const Aabb box = Aabb::fromCenterExtent(Vector3<Float32>{ 1.0f, 2.0f, 3.0f }, Vector3<Float32>{ 2.0f, 1.0f, 1.0f });
+    const simd::Matrix3x4F simdTransform = simd::matrixFromQuatTranslation(
+        simd::quatFromAxisAngle(simd::vectorSet(0.0f, 1.0f, 0.0f, 0.0f), Constants<Float32>::halfPi),
+        simd::vectorSet(10.0f, 0.0f, -5.0f, 0.0f)
+    );
+    const Aabb expected = box.transform(simdTransform);
+    Matrix4x4F affine{ Matrix3x4F::fromSimd(simdTransform) };
+    affine.m30 = 7.0f;   // A projective row would change a perspective transform; the affine overload drops it.
+
+    const Aabb result = box.transform(affine);
+
+    expectVectorNear(result.min, expected.min);
+    expectVectorNear(result.max, expected.max);
+    EXPECT_TRUE(Aabb{}.transform(Matrix4x4F::identity()).isEmpty());
 }
 
 }   // namespace gp::math::tests

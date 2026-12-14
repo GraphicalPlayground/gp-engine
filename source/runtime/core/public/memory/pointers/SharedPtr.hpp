@@ -41,7 +41,7 @@ namespace detail
 {
 
 /// @brief Base control block managing strong and weak reference counts for `SharedRef`, `SharedPtr`, and `WeakPtr`.
-/// @details Modeled after Unreal Engine 5 (`TReferenceControllerBase<Mode>`) and Boost (`sp_counted_base`).
+/// @details Modeled after Boost (`sp_counted_base`), with a compile-time thread-safety mode.
 ///          Occupies 16 bytes on 64-bit targets (`8B vptr + 4B m_sharedRefs + 4B m_weakRefs`).
 ///
 ///          **The "+1 Weak Reference" Invariant:**
@@ -520,7 +520,7 @@ constexpr void updateSharedFromThis(const SharedRef<InOwnerType, InMode>* owner,
 }   // namespace detail
 
 /// @brief Non-nullable 16-byte shared smart reference guaranteeing a valid, live heap-allocated object.
-/// @details Modeled after Unreal Engine's `TSharedRef<ObjectType, Mode>` ([ADR-0059]).
+/// @details Non-nullable counterpart of `SharedPtr` ([ADR-0059]).
 ///          Unlike `SharedPtr<T, Mode>`, `SharedRef<T, Mode>` has no default constructor, cannot be constructed from
 ///          or assigned `nullptr`, and exposes no `reset()` method. APIs accepting or returning `SharedRef<T, Mode>`
 ///          statically guarantee non-null ownership without defensive null checks.
@@ -692,8 +692,8 @@ public:
         m_controller->addSharedRef();
     }
 
-    /// @brief Move constructor; retains a valid non-null state on @p other by copying the reference (mirroring Unreal
-    ///        Engine `TSharedRef`, which can never leave a moved-from `SharedRef` null).
+    /// @brief Move constructor; retains a valid non-null state on @p other by copying the reference, so a moved-from
+    ///        `SharedRef` is never null.
     /// @note Moving a `SharedRef` into a nullable `SharedPtr` transfers ownership with zero atomic operations.
     /// @param[in] other Source `SharedRef`.
     constexpr SharedRef(SharedRef&& other) noexcept
@@ -955,7 +955,7 @@ public:
 };
 
 /// @brief Nullable 16-byte non-intrusive shared smart pointer backed by an external or in-place reference controller.
-/// @details Modeled after Unreal Engine's `TSharedPtr<ObjectType, Mode>` and `eastl::shared_ptr` ([ADR-0059]).
+/// @details Modeled after `std::shared_ptr` and `eastl::shared_ptr` ([ADR-0059]).
 ///          Supports configurable `RefCountThreadSafety` (`ThreadSafe` lock-free atomics or `SingleThreaded` plain
 ///          integers), subobject aliasing, custom deleters, `gp::concepts::IsAllocator` control-block allocation,
 ///          `WeakPtr` weak observation, and seamless conversion from `SharedRef`.
@@ -1705,7 +1705,7 @@ template <typename InOtherType>
 
 /// @brief CRTP mixin enabling an object managed by `SharedRef` or `SharedPtr` to safely generate additional
 ///        `SharedRef`, `SharedPtr`, or `WeakPtr` instances from `this`.
-/// @details Modeled after Unreal Engine's `TSharedFromThis<ObjectType, Mode>` and `std::enable_shared_from_this`.
+/// @details Modeled after `std::enable_shared_from_this`.
 ///          Embeds a mutable `WeakPtr<InElementType, InMode> m_weakThis` that is automatically bound whenever a
 ///          `SharedRef` or `SharedPtr` takes ownership of the derived object.
 /// @note Never call `asShared()` or `asWeak()` inside `InElementType`'s constructor before the outer control block has
@@ -2059,7 +2059,7 @@ template <typename InElementTypeA, typename InElementTypeB, RefCountThreadSafety
 
 /// @brief Allocates and constructs an object of type `InElementType` and its reference control block in a single
 ///        contiguous heap allocation, returning a non-nullable `SharedRef<InElementType, InMode>`.
-/// @details Modeled after Unreal Engine's `MakeShared<T, Mode>(args...)`. The returned `SharedRef` converts implicitly
+/// @details Equivalent of `std::make_shared<T>(args...)`. The returned `SharedRef` converts implicitly
 ///          to `SharedPtr<InElementType, InMode>` with zero atomic operations.
 /// @tparam InElementType Non-array, non-const object type to construct.
 /// @tparam InMode Thread-safety policy (`ThreadSafe` by default, or `SingleThreaded`).
@@ -2154,7 +2154,7 @@ requires(
 
 /// @brief Wraps a raw pointer @p ptr (and optional custom @p deleter and @p allocator) so it can implicitly initialize
 ///        a `SharedPtr<T, Mode>` or `SharedRef<T, Mode>` of either thread-safety mode.
-/// @details Modeled after Unreal Engine's `MakeShareable(ptr, deleter)`. Useful when wrapping objects with private
+/// @details Deferred-ownership wrapper for a raw pointer. Useful when wrapping objects with private
 ///          constructors, third-party factory outputs, or custom deletion hooks.
 /// @tparam InObjectType Pointee type of @p ptr.
 /// @tparam InDeleter Custom deleter callable type (defaults to `DefaultDelete<InObjectType>`).

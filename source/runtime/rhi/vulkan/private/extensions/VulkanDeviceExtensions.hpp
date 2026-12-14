@@ -970,6 +970,24 @@ private:
     VkPhysicalDeviceBufferDeviceAddressFeatures m_features{};
 };
 
+/// @brief Descriptor for `VK_KHR_draw_indirect_count` (promoted to Vulkan 1.2 core `drawIndirectCount`).
+class GP_RHI_VULKAN_API VulkanKHRDrawIndirectCountExtension final : public VulkanDeviceExtension
+{
+public:
+    /// @brief Constructs the `VK_KHR_draw_indirect_count` extension descriptor.
+    /// @param[in] inDevice Owning `VulkanDevice` pointer (may be null in unit tests).
+    explicit VulkanKHRDrawIndirectCountExtension(VulkanDevice* inDevice) noexcept;
+
+    /// @copydoc VulkanDeviceExtension::postPhysicalDeviceFeatures()
+    virtual void postPhysicalDeviceFeatures(OptionalVulkanDeviceExtensions& extensionFlags) noexcept override;
+
+    /// @copydoc VulkanDeviceExtension::handleCoreFeaturesAndProperties()
+    /// @note Redirects `vkCmdDrawIndirectCountKHR` and `vkCmdDrawIndexedIndirectCountKHR` to core Vulkan 1.2.
+    virtual void handleCoreFeaturesAndProperties(
+        const VulkanCoreFeaturesAndProperties& coreFeaturesAndProperties, OptionalVulkanDeviceExtensions& extensionFlags
+    ) noexcept override;
+};
+
 /// @brief Descriptor for `VK_KHR_acceleration_structure`.
 class GP_RHI_VULKAN_API VulkanKHRAccelerationStructureExtension final : public VulkanDeviceExtension
 {

@@ -11,8 +11,8 @@
 #include "containers/views/StringView.hpp"
 #include "CoreMinimal.hpp"
 #include "profiling/Profiler.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::profiling::tests
 {
@@ -73,9 +73,7 @@ TEST_F(ProfilingControlTest, RuntimeProfileCVarsUpdateAtomicsAndClampHitchThresh
     // Non-finite values are rejected cleanly by the underlying Float64 CVar without corrupting state.
     gp::console::IConsoleVariable* const hitchVar = console.findConsoleVariable("prof.HitchThresholdMs");
     ASSERT_NE(hitchVar, nullptr);
-    EXPECT_EQ(
-        hitchVar->set(std::numeric_limits<gp::Float64>::quiet_NaN()), gp::console::ConsoleResult::InvalidArguments
-    );
+    EXPECT_EQ(hitchVar->set(gp::NumericLimits<gp::Float64>::quietNaN()), gp::console::ConsoleResult::InvalidArguments);
     EXPECT_DOUBLE_EQ(ProfilingControl::getHitchThresholdMs(), 16.5);
 }
 

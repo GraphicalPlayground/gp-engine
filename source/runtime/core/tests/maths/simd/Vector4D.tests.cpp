@@ -4,9 +4,9 @@
 
 #include "maths/simd/vector/Vector4D.hpp"
 #include "maths/simd/vector/Vector4F.hpp"
+#include "templates/NumericLimits.hpp"
 #include <cmath>   // IWYU pragma: keep
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::simd::tests
 {
@@ -117,7 +117,7 @@ TEST(Vector4DTest, ArithmeticGeometricTranscendentalsAndPredicates)
     vectorSinCos(angles, s, c);
     EXPECT_TRUE(vectorAllNearEqual(vectorAdd(vectorMul(s, s), vectorMul(c, c)), vectorSet(1.0), 1.0e-12));
 
-    const Vector4D withNaN = vectorSet(1.0, 2.0, 3.0, std::numeric_limits<gp::Float64>::quiet_NaN());
+    const Vector4D withNaN = vectorSet(1.0, 2.0, 3.0, gp::NumericLimits<gp::Float64>::quietNaN());
     EXPECT_FALSE(vectorIsFinite(withNaN));
     EXPECT_TRUE(vectorIsFinite3(withNaN));
 }

@@ -155,7 +155,7 @@ constexpr void normalizeAndStreamPath(
 }
 
 /// @brief Hashes a lexically normalized asset or VFS path using compile-time algorithm @p InHasher.
-/// @details Modeled after Decima and Anvil asset-path normalization so `"Textures\\Hero/../Hero/./Body.dds"` and
+/// @details Normalizes asset paths so `"Textures\\Hero/../Hero/./Body.dds"` and
 ///          `"textures/hero/body.dds"` produce identical digests across platforms.
 /// @tparam InHasher Concrete hasher satisfying `concepts::IsStreamingHasher` (defaults to `Fnv1a64`).
 /// @param[in] path Raw path view.
@@ -230,7 +230,7 @@ requires(!gp::concepts::IsSameAs<std::remove_cvref_t<InStrT>, gp::StringView>)
     return hasher.finalize();
 }
 
-/// @brief Lightweight canonical asset-path digest handle modeled after Decima path digests and Anvil resource IDs.
+/// @brief Lightweight canonical asset-path digest handle (a stable resource ID).
 /// @tparam InHasher Concrete hasher satisfying `concepts::IsStreamingHasher`.
 /// @tparam InCase ASCII case-sensitivity mode (`HashCase::IgnoreCase` by default).
 template <concepts::IsStreamingHasher InHasher = Fnv1a64, HashCase InCase = HashCase::IgnoreCase>
@@ -389,7 +389,7 @@ namespace gp::literals
     return gp::hashing::PathHash64(str, len);
 }
 
-/// @brief Compile-time normalized 128-bit Decima-style asset-path digest literal (`"Meshes\\Hero.mesh"_path128`).
+/// @brief Compile-time normalized 128-bit asset-path digest literal (`"Meshes\\Hero.mesh"_path128`).
 /// @param[in] str Literal path string.
 /// @param[in] len Byte length excluding null terminator.
 /// @return Compile-time `PathHash128`.

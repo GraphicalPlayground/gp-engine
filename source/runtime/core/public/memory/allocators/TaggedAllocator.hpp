@@ -19,7 +19,7 @@ namespace gp::memory
 /// @brief Profiler-instrumented decorator allocator that attributes every allocation, reallocation, and deallocation
 ///        to a named subsystem pool in Tracy (`GP_MEM_ALLOC_N`, `GP_MEM_FREE_N`, `GP_PLOT`) and maintains live
 ///        `AllocatorStats`.
-/// @details Inspired by Decima, Anvil, and Unreal Engine LLM (Low-Level Memory Tracker) subsystem tagging. Can wrap
+/// @details Inspired by low-level memory tracker (LLM) subsystem tagging. Can wrap
 ///          any `gp::concepts::IsAllocator` type (defaults to `HeapAllocator`).
 /// @tparam InInnerAllocator Underlying allocator satisfying `gp::concepts::IsAllocator`.
 template <typename InInnerAllocator = HeapAllocator>

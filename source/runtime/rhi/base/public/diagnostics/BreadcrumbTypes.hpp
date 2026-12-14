@@ -48,7 +48,8 @@ struct BreadcrumbData
     ///        `"<unnamed>"`).
     const char* staticName{ "<unnamed>" };
 
-    /// @brief Optional `printf`-style format string when the breadcrumb carries dynamic arguments, or `nullptr`.
+    /// @brief Optional `{}`-placeholder format string (`gp::log::formatTo` syntax) when the breadcrumb carries dynamic
+    /// arguments, or `nullptr`.
     const char* dynamicFormat{ nullptr };
 
     /// @brief Call-site source file and line metadata.

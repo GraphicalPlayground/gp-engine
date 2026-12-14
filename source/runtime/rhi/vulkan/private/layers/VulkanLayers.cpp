@@ -6,6 +6,7 @@
 #include "console/AutoConsoleVariable.hpp"
 #include "console/ConsoleEnums.hpp"
 #include "containers/arrays/Vector.hpp"
+#include "containers/views/StringView.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "loader/VulkanCommandWrappers.hpp"
@@ -15,7 +16,6 @@
 #include "templates/Optional.hpp"
 #include "utils/VulkanResult.hpp"
 #include "VulkanConfiguration.hpp"
-#include <cstring>
 #include <utility>
 
 namespace gp::rhi::vulkan
@@ -72,7 +72,8 @@ void sortLayersByName(gp::Vector<VulkanLayerWithExtensions>& layers) noexcept
     {
         VulkanLayerWithExtensions key = std::move(layers[i]);
         gp::USize j = i;
-        while (j > 0u && std::strcmp(key.layerProperties.layerName, layers[j - 1u].layerProperties.layerName) < 0)
+        while (j > 0u && gp::StringView(key.layerProperties.layerName)
+                                 .compare(gp::StringView(layers[j - 1u].layerProperties.layerName)) < 0)
         {
             layers[j] = std::move(layers[j - 1u]);
             --j;
@@ -96,7 +97,7 @@ void deduplicateAndSortNames(gp::Vector<const char*>& names) noexcept
         bool duplicate = false;
         for (gp::USize prev = 0u; prev < writeIndex; ++prev)
         {
-            if (std::strcmp(names[prev], candidate) == 0)
+            if (gp::StringView(names[prev]).compare(gp::StringView(candidate)) == 0)
             {
                 duplicate = true;
                 break;
@@ -116,7 +117,7 @@ void deduplicateAndSortNames(gp::Vector<const char*>& names) noexcept
     {
         const char* const key = names[i];
         gp::USize j = i;
-        while (j > 0u && std::strcmp(key, names[j - 1u]) < 0)
+        while (j > 0u && gp::StringView(key).compare(gp::StringView(names[j - 1u])) < 0)
         {
             names[j] = names[j - 1u];
             --j;
@@ -310,7 +311,7 @@ gp::Int32 findLayerIndexInList(
 
     for (gp::USize index = 0u; index < layerProperties.size(); ++index)
     {
-        if (std::strcmp(layerProperties[index].layerProperties.layerName, layerName) == 0)
+        if (gp::StringView(layerProperties[index].layerProperties.layerName).compare(gp::StringView(layerName)) == 0)
         {
             return static_cast<gp::Int32>(index);
         }

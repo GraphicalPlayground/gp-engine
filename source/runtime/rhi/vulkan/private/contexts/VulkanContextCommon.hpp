@@ -94,7 +94,10 @@ public:
     /// @brief Makes the next recorded work wait on `semaphore` at `waitFlags`.
     /// @param[in] waitFlags Pipeline stages that must wait.
     /// @param[in] semaphore Semaphore to wait on; ignored when null.
-    void addWaitSemaphore(VkPipelineStageFlags waitFlags, const VulkanSemaphoreRef& semaphore) noexcept;
+    /// @param[in] timelineValue Target counter value when `semaphore` is a timeline semaphore (`0` for binary).
+    void addWaitSemaphore(
+        VkPipelineStageFlags waitFlags, const VulkanSemaphoreRef& semaphore, gp::UInt64 timelineValue = 0u
+    ) noexcept;
 
     /// @brief Makes the current work signal `semaphore` once it completes.
     /// @param[in] semaphore Semaphore to signal; ignored when null.

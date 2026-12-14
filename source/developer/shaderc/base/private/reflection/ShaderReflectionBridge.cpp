@@ -8,7 +8,6 @@
 #include "reflection/ShaderReflectionData.hpp"
 #include "RHIBase.hpp"
 #include "shaders/Shader.hpp"
-#include <algorithm>
 #include <utility>
 
 namespace gp::shaderc
@@ -165,9 +164,7 @@ bool ShaderReflectionBridge::buildVertexDeclarationElements(
         sortedInputs.pushBack(&input);
     }
 
-    std::stable_sort(
-        sortedInputs.begin(),
-        sortedInputs.end(),
+    sortedInputs.stableSort(
         [](const ReflectedStageVariable* const lhs, const ReflectedStageVariable* const rhs) noexcept -> bool
     {
         return lhs->location < rhs->location;
@@ -240,6 +237,53 @@ void ShaderReflectionBridge::populateShaderValidationData(
     outShader.setCodeValidationUAVTypes(reflection.validationUAVTypes);
     outShader.setCodeValidationUBSizes(reflection.validationUBSizes);
 #endif
+}
+
+void ShaderReflectionBridge::buildBindingTable(
+    const ShaderReflectionData& reflection, rdg::RDGShaderBindingTable& outTable
+) noexcept
+{
+    outTable.clear();
+    for (const ReflectedResourceBinding& reflected: reflection.bindings)
+    {
+        if (reflected.name.isEmpty() || reflected.isBindless)
+        {
+            continue;
+        }
+        rdg::RDGShaderBinding binding{};
+        binding.nameHash = rdg::hashShaderParameterName(reflected.name.view());
+        binding.set = reflected.set;
+        binding.binding = reflected.binding;
+        binding.arrayCount = reflected.arrayCount;
+        binding.type = toBindingType(reflected.bindingClass);
+        static_cast<void>(outTable.addBinding(binding));
+    }
+}
+
+rdg::RDGShaderBindingType ShaderReflectionBridge::toBindingType(const ReflectedBindingClass bindingClass) noexcept
+{
+    switch (bindingClass)
+    {
+    case ReflectedBindingClass::UniformBuffer:
+        return rdg::RDGShaderBindingType::UniformBuffer;
+    case ReflectedBindingClass::Sampler:
+        return rdg::RDGShaderBindingType::Sampler;
+    case ReflectedBindingClass::SampledTexture:
+        return rdg::RDGShaderBindingType::SampledTexture;
+    case ReflectedBindingClass::StorageTexture:
+        return rdg::RDGShaderBindingType::StorageTexture;
+    case ReflectedBindingClass::ReadOnlyBuffer:
+        return rdg::RDGShaderBindingType::ReadOnlyBuffer;
+    case ReflectedBindingClass::StorageBuffer:
+        return rdg::RDGShaderBindingType::StorageBuffer;
+    case ReflectedBindingClass::InputAttachment:
+        return rdg::RDGShaderBindingType::InputAttachment;
+    case ReflectedBindingClass::AccelerationStructure:
+        return rdg::RDGShaderBindingType::AccelerationStructure;
+    default:
+        break;
+    }
+    return rdg::RDGShaderBindingType::Unknown;
 }
 
 }   // namespace gp::shaderc

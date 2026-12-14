@@ -28,7 +28,7 @@ enum class GammaSpace : gp::UInt8
 };
 
 /// @brief Standard RGB color space definitions (primaries and white point).
-/// @details Mirrors Unreal Engine's `UE::Color::EColorSpace` catalog for working-color-space and ACES/HDR pipelines.
+/// @details Catalog for working-color-space and ACES/HDR pipelines.
 enum class ColorSpaceType : gp::UInt8
 {
     /// @brief Unspecified or custom user-defined primaries.
@@ -120,7 +120,7 @@ enum class ChromaticAdaptationMethod : gp::UInt8
     /// @brief Direct XYZ scaling without cone-response transformation (diagonal XYZ ratio).
     None = 0u,
 
-    /// @brief Bradford cone-response matrix (ICC profile and Unreal Engine default).
+    /// @brief Bradford cone-response matrix (ICC profile default).
     Bradford = 1u,
 
     /// @brief CAT02 CIECAM02 chromatic adaptation matrix.

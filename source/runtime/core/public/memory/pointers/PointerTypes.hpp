@@ -43,7 +43,7 @@ inline constexpr RetainRefTag kRetainRef{};
 ///          lifecycle state bits (`RefStateFlags::MarkedForDelete` at bit 30 and `RefStateFlags::Deleting` at bit 31)
 ///          inside a single `gp::thread::Atomic<gp::UInt32>`.
 ///
-///          This design—modeled after Unreal Engine 5 (`FRHIResource::FAtomicFlags`) and Frostbite/Decima deferred
+///          This design—modeled after frame-fenced RHI deferred
 ///          deletion queues—solves multi-threaded ABA resurrection and double-enqueue bugs when RHI resources reach
 ///          zero CPU references and are placed into a frame-fenced GPU retirement queue:
 ///          1. When `release()` drops the count to `0`, calling `tryMarkForDelete()` atomically latches bit 30 and

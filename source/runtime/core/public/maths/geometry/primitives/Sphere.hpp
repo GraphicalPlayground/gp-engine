@@ -6,6 +6,8 @@
 
 #include "CoreMinimal.hpp"
 #include "maths/geometry/primitives/Aabb.hpp"
+#include "maths/matrix/Matrix3x4.hpp"
+#include "maths/matrix/Matrix4x4.hpp"
 #include "maths/simd/matrix/Matrix3x4F.hpp"
 #include "maths/simd/vector/Vector4F.hpp"
 #include "maths/vector/Vector3.hpp"
@@ -108,6 +110,21 @@ public:
             Vector3<Float32>{ simd::vectorGetX(newCenter), simd::vectorGetY(newCenter), simd::vectorGetZ(newCenter) },
             radius * simd::scalarSqrt(maxScaleSquared)
         };
+    }
+
+    /// @copydoc Sphere::transform(const simd::Matrix3x4F&) const
+    /// @note Scalar column-vector overload: converts once through `Matrix3x4F::toSimd()` (which transposes into the
+    ///       SIMD row-vector convention), so renderer code never hand-converts.
+    [[nodiscard]] inline Sphere transform(const Matrix3x4F& transform) const noexcept
+    {
+        return this->transform(transform.toSimd());
+    }
+
+    /// @copydoc Sphere::transform(const simd::Matrix3x4F&) const
+    /// @note Affine-only: the projective fourth row is ignored (`toMatrix3x4()`). Never pass a projection matrix.
+    [[nodiscard]] inline Sphere transform(const Matrix4x4F& transform) const noexcept
+    {
+        return this->transform(transform.toMatrix3x4().toSimd());
     }
 };
 

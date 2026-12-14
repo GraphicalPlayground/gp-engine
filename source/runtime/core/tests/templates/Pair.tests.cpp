@@ -3,8 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "templates/Pair.hpp"
+#include "containers/strings/String.hpp"   // IWYU pragma: keep
 #include <gtest/gtest.h>
-#include <string>
 #include <utility>
 
 namespace gp::tests
@@ -100,7 +100,7 @@ TEST(PairTest, DefaultConstruction)
 
 TEST(PairTest, ValueConstruction)
 {
-    Pair<int, std::string> p(42, "hello");
+    Pair<int, gp::String> p(42, "hello");
     EXPECT_EQ(p.first, 42);
     EXPECT_EQ(p.second, "hello");
 }
@@ -120,7 +120,7 @@ TEST(PairTest, MoveConstruction)
 
 TEST(PairTest, ForwardingConstruction)
 {
-    Pair<std::string, std::string> p("first", "second");
+    Pair<gp::String, gp::String> p("first", "second");
     EXPECT_EQ(p.first, "first");
     EXPECT_EQ(p.second, "second");
 }
@@ -186,8 +186,8 @@ TEST(PairTest, Swap)
 
 TEST(PairTest, MakePair)
 {
-    auto p = makePair(42, std::string("test"));
-    static_assert(std::is_same_v<decltype(p), Pair<int, std::string>>);
+    auto p = makePair(42, gp::String("test"));
+    static_assert(std::is_same_v<decltype(p), Pair<int, gp::String>>);
     EXPECT_EQ(p.first, 42);
     EXPECT_EQ(p.second, "test");
 }

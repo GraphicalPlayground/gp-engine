@@ -11,7 +11,7 @@ namespace ImGui
 
 bool BeginPropertyGrid(const char* const strId, const gp::Float32 labelRatio) noexcept
 {
-    // Inner vertical border + resizable columns: the draggable label/value splitter of UE5's Details view.
+    // Inner vertical border + resizable columns: the draggable label/value splitter of a details panel.
     constexpr ImGuiTableFlags kFlags = ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV |
                                        ImGuiTableFlags_Resizable | ImGuiTableFlags_NoSavedSettings;
     if (!ImGui::BeginTable(strId, 2, kFlags))

@@ -9,11 +9,11 @@
 #include "instance/VulkanInstanceDesc.hpp"
 #include "instance/VulkanPhysicalDevice.hpp"
 #include "loader/VulkanLoader.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
+#include "threading/atomics/Atomic.hpp"
 #include "VulkanThirdParty.hpp"   // IWYU pragma: keep
-#include <atomic>
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::rhi::vulkan::tests
 {
@@ -117,57 +117,61 @@ TEST(VulkanBarrierEventPoolTest, ConcurrentReleaseAndAcquireAllHandlesAccountedF
 
     // Phase 1: all threads release their own fake handles.
     {
-        std::vector<std::thread> workers;
+        gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
         workers.reserve(kThreadCount);
 
         for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
         {
-            workers.emplace_back([&pool, t]() noexcept
+            workers.pushBack(
+                gp::makeUnique<gp::platform::ScopedThread>([&pool, t]() noexcept
             {
                 for (gp::UInt32 i = 0u; i < kHandlesPerThread; ++i)
                 {
                     const gp::UIntPtr value = static_cast<gp::UIntPtr>(t * kHandlesPerThread + i + 1u);
                     pool.release(reinterpret_cast<VkEvent>(value));
                 }
-            });
+            })
+            );
         }
 
-        for (std::thread& worker: workers)
+        for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
         {
-            worker.join();
+            worker->join();
         }
     }
 
     EXPECT_EQ(pool.getPooledCount(), static_cast<gp::USize>(kTotalHandles));
 
     // Phase 2: all threads acquire handles back from the pool using a null device.
-    std::atomic<gp::UInt32> acquiredCount{ 0u };
+    gp::thread::Atomic<gp::UInt32> acquiredCount{ 0u };
     {
-        std::vector<std::thread> workers;
+        gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
         workers.reserve(kThreadCount);
 
         for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
         {
-            workers.emplace_back([&pool, &acquiredCount]() noexcept
+            workers.pushBack(
+                gp::makeUnique<gp::platform::ScopedThread>([&pool, &acquiredCount]() noexcept
             {
                 for (gp::UInt32 i = 0u; i < kHandlesPerThread; ++i)
                 {
                     const VkEvent handle = pool.acquire(VK_NULL_HANDLE);
                     if (handle != VK_NULL_HANDLE)
                     {
-                        acquiredCount.fetch_add(1u, std::memory_order_relaxed);
+                        acquiredCount.fetchAdd(1u, gp::MemoryOrder::Relaxed);
                     }
                 }
-            });
+            })
+            );
         }
 
-        for (std::thread& worker: workers)
+        for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
         {
-            worker.join();
+            worker->join();
         }
     }
 
-    EXPECT_EQ(acquiredCount.load(std::memory_order_relaxed), kTotalHandles);
+    EXPECT_EQ(acquiredCount.load(gp::MemoryOrder::Relaxed), kTotalHandles);
     EXPECT_EQ(pool.getPooledCount(), 0u);
     EXPECT_EQ(pool.getCreatedCount(), 0u);
 

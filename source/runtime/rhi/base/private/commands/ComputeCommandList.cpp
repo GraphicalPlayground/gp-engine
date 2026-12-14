@@ -450,4 +450,86 @@ void ComputeCommandList::endUAVOverlap(const gp::ConstVectorView<view::Unordered
     emplaceCommand<CommandEndSpecificUAVOverlap>(allocArray(uavs));
 }
 
+void ComputeCommandList::buildAccelerationStructures(
+    const gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
+    resource::Buffer* const scratchBuffer,
+    const gp::UInt64 scratchOffset
+) noexcept
+{
+    if (params.isEmpty())
+    {
+        return;
+    }
+    if (isBottomOfPipe())
+    {
+        getComputeContext().buildAccelerationStructures(params, scratchBuffer, scratchOffset);
+        return;
+    }
+    const gp::ConstVectorView<resource::RayTracingGeometryBuildParams> copied = allocArray(params);
+    enqueueLambda([copied, scratchBuffer, scratchOffset](ComputeCommandList& cmdList) noexcept
+    {
+        cmdList.getComputeContext().buildAccelerationStructures(copied, scratchBuffer, scratchOffset);
+    });
+}
+
+void ComputeCommandList::buildRayTracingScene(
+    const resource::RayTracingSceneBuildParams& params,
+    resource::Buffer* const scratchBuffer,
+    const gp::UInt64 scratchOffset
+) noexcept
+{
+    if (isBottomOfPipe())
+    {
+        getComputeContext().buildRayTracingScene(params, scratchBuffer, scratchOffset);
+        return;
+    }
+    enqueueLambda([params, scratchBuffer, scratchOffset](ComputeCommandList& cmdList) noexcept
+    {
+        cmdList.getComputeContext().buildRayTracingScene(params, scratchBuffer, scratchOffset);
+    });
+}
+
+void ComputeCommandList::compactAccelerationStructure(
+    resource::RayTracingGeometry* const dstCompacted, resource::RayTracingGeometry* const srcGeometry
+) noexcept
+{
+    if (isBottomOfPipe())
+    {
+        getComputeContext().compactAccelerationStructure(dstCompacted, srcGeometry);
+        return;
+    }
+    enqueueLambda([dstCompacted, srcGeometry](ComputeCommandList& cmdList) noexcept
+    {
+        cmdList.getComputeContext().compactAccelerationStructure(dstCompacted, srcGeometry);
+    });
+}
+
+void ComputeCommandList::setRayTracingPipelineState(pipeline::RayTracingPipelineState* const pipelineState) noexcept
+{
+    if (isBottomOfPipe())
+    {
+        getComputeContext().setRayTracingPipelineState(pipelineState);
+        return;
+    }
+    enqueueLambda([pipelineState](ComputeCommandList& cmdList) noexcept
+    {
+        cmdList.getComputeContext().setRayTracingPipelineState(pipelineState);
+    });
+}
+
+void ComputeCommandList::traceRays(
+    pipeline::ShaderBindingTable* const sbt, const gp::UInt32 width, const gp::UInt32 height, const gp::UInt32 depth
+) noexcept
+{
+    if (isBottomOfPipe())
+    {
+        getComputeContext().traceRays(sbt, width, height, depth);
+        return;
+    }
+    enqueueLambda([sbt, width, height, depth](ComputeCommandList& cmdList) noexcept
+    {
+        cmdList.getComputeContext().traceRays(sbt, width, height, depth);
+    });
+}
+
 }   // namespace gp::rhi::command

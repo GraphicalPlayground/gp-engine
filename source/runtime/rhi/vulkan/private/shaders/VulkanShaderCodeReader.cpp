@@ -4,7 +4,7 @@
 
 #include "shaders/VulkanShaderCodeReader.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
-#include <cstring>
+#include "memory/Memory.hpp"
 
 namespace gp::rhi::vulkan
 {
@@ -78,7 +78,7 @@ bool VulkanShaderCodeReader::readBytes(void* const outDestination, const gp::USi
     }
     if (sizeInBytes != 0u)
     {
-        std::memcpy(outDestination, m_data + m_offset, sizeInBytes);
+        gp::memory::copyMemory(outDestination, m_data + m_offset, sizeInBytes);
     }
     m_offset += sizeInBytes;
     return true;

@@ -16,7 +16,7 @@ namespace gp
 {
 
 /// @brief Non-owning 16-byte weak observer for objects managed by `SharedRef<T, Mode>` or `SharedPtr<T, Mode>`.
-/// @details Modeled after Unreal Engine's `TWeakPtr<ObjectType, Mode>` and `eastl::weak_ptr` ([ADR-0059]).
+/// @details Modeled after `std::weak_ptr` and `eastl::weak_ptr`, with a thread-safety mode ([ADR-0059]).
 ///          `WeakPtr<T, Mode>` holds a pointer to the shared `ReferenceControllerBase<Mode>` and increments its weak
 ///          reference count (`m_weakRefs`) without preventing the managed object from being destroyed when its strong
 ///          reference count (`m_sharedRefs`) reaches zero.
@@ -345,7 +345,7 @@ public:
 public:
     /// @brief Atomically promotes this weak reference into a strong `SharedPtr<InElementType, InMode>` if the observed
     ///        object is still alive (`getSharedReferenceCount() > 0`).
-    /// @details Modeled after Unreal Engine's `TWeakPtr::Pin()`. In `ThreadSafe` mode, executes a lock-free
+    /// @details Equivalent of `std::weak_ptr::lock()`. In `ThreadSafe` mode, executes a lock-free
     ///          compare-and-swap loop (`tryAddSharedRef()`) to prevent races against concurrent destruction on another
     ///          thread.
     /// @return Valid `SharedPtr<InElementType, InMode>` if the object is still live; null `SharedPtr` if expired.

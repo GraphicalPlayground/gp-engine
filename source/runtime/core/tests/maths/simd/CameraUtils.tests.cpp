@@ -84,23 +84,23 @@ TYPED_TEST(CameraUtilsTypedTest, PerspectiveAndOrthographicClipSpaceZ01)
     const Scalar nearZ = Scalar(0.5);
     const Scalar farZ = Scalar(100.0);
 
-    // Perspective FoV: near plane -> NDC z = 0, far plane -> NDC z = 1.
+    // Perspective FoV (Reverse-Z): near plane -> NDC z = 1, far plane -> NDC z = 0.
     const Mat4 persp = projPerspectiveFov(constants::kHalfPi<Scalar>, Scalar(16.0 / 9.0), nearZ, farZ);
     const Vector nearClip = matrixMulVector4(vectorSet(Scalar(0.0), Scalar(0.0), nearZ, Scalar(1.0)), persp);
     const Vector farClip = matrixMulVector4(vectorSet(Scalar(0.0), Scalar(0.0), farZ, Scalar(1.0)), persp);
-    EXPECT_NEAR(vectorGetZ(nearClip) / vectorGetW(nearClip), Scalar(0.0), Traits::kEps);
-    EXPECT_NEAR(vectorGetZ(farClip) / vectorGetW(farClip), Scalar(1.0), Traits::kEps);
+    EXPECT_NEAR(vectorGetZ(nearClip) / vectorGetW(nearClip), Scalar(1.0), Traits::kEps);
+    EXPECT_NEAR(vectorGetZ(farClip) / vectorGetW(farClip), Scalar(0.0), Traits::kEps);
 
-    // Orthographic: near -> z = 0, far -> z = 1, (w/2, h/2) -> (1, 1).
+    // Orthographic (Reverse-Z): near -> z = 1, far -> z = 0, (w/2, h/2) -> (1, 1).
     const Mat4 ortho = projOrthographic(Scalar(20.0), Scalar(10.0), nearZ, farZ);
     const Vector orthoNear = matrixMulVector4(vectorSet(Scalar(10.0), Scalar(5.0), nearZ, Scalar(1.0)), ortho);
     const Vector orthoFar = matrixMulVector4(vectorSet(Scalar(-10.0), Scalar(-5.0), farZ, Scalar(1.0)), ortho);
     EXPECT_NEAR(vectorGetX(orthoNear), Scalar(1.0), Traits::kEps);
     EXPECT_NEAR(vectorGetY(orthoNear), Scalar(1.0), Traits::kEps);
-    EXPECT_NEAR(vectorGetZ(orthoNear), Scalar(0.0), Traits::kEps);
+    EXPECT_NEAR(vectorGetZ(orthoNear), Scalar(1.0), Traits::kEps);
     EXPECT_NEAR(vectorGetX(orthoFar), Scalar(-1.0), Traits::kEps);
     EXPECT_NEAR(vectorGetY(orthoFar), Scalar(-1.0), Traits::kEps);
-    EXPECT_NEAR(vectorGetZ(orthoFar), Scalar(1.0), Traits::kEps);
+    EXPECT_NEAR(vectorGetZ(orthoFar), Scalar(0.0), Traits::kEps);
 }
 
 }   // namespace gp::simd::tests

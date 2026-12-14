@@ -50,7 +50,7 @@
 #endif
 
 #ifndef GP_VULKAN_API_VERSION
-    #define GP_VULKAN_API_VERSION VK_API_VERSION_1_1
+    #define GP_VULKAN_API_VERSION VK_API_VERSION_1_2
 #endif
 
 /// @brief Platform-specific base Vulkan entry points loaded directly from `libvulkan.so.1`.

@@ -244,6 +244,8 @@
     EnumMacro(PFN_vkGetCalibratedTimestampsEXT, vkGetCalibratedTimestampsEXT)                                        \
     EnumMacro(PFN_vkGetCalibratedTimestampsKHR, vkGetCalibratedTimestampsKHR)                                        \
     EnumMacro(PFN_vkGetBufferDeviceAddressKHR, vkGetBufferDeviceAddressKHR)                                          \
+    EnumMacro(PFN_vkCmdDrawIndirectCountKHR, vkCmdDrawIndirectCountKHR)                                              \
+    EnumMacro(PFN_vkCmdDrawIndexedIndirectCountKHR, vkCmdDrawIndexedIndirectCountKHR)                                \
     EnumMacro(PFN_vkGetDescriptorSetLayoutSizeEXT, vkGetDescriptorSetLayoutSizeEXT)                                  \
     EnumMacro(PFN_vkGetDescriptorSetLayoutBindingOffsetEXT, vkGetDescriptorSetLayoutBindingOffsetEXT)                \
     EnumMacro(PFN_vkCmdBindDescriptorBuffersEXT, vkCmdBindDescriptorBuffersEXT)                                      \

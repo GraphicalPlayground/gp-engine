@@ -166,8 +166,8 @@ GP_FORCEINLINE_HINT constexpr void
 }
 
 /// @brief Writable proxy reference to a single bit inside a `BitWord`.
-/// @details Assignment writes through to the target bit rather than rebinding the proxy, matching `std::bitset` and
-///          Unreal's `FBitReference`. Leaving mutating operators `const`-qualified allows C++23 proxy ranges and
+/// @details Assignment writes through to the target bit rather than rebinding the proxy, matching `std::bitset`.
+///          Leaving mutating operators `const`-qualified allows C++23 proxy ranges and
 ///          `std::ranges::swap` to operate on temporary references returned by `operator*()`.
 class BitReference
 {

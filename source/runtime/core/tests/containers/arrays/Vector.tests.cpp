@@ -568,6 +568,70 @@ TEST(VectorTests, SearchCountSortAndComparisons)
     EXPECT_GT(vec, inlineVec);
 }
 
+namespace
+{
+
+/// @brief Sort record whose `order` exposes whether equal `key`s kept their insertion order.
+struct StableRecord
+{
+    gp::UInt32 key{ 0u };
+    gp::UInt32 order{ 0u };
+};
+
+/// @brief Fills `out` with `count` records whose keys repeat (`i % 5`, descending), so every key has many ties.
+template <typename InVector>
+void fillStableRecords(InVector& out, const gp::UInt32 count)
+{
+    for (gp::UInt32 i = 0u; i < count; ++i)
+    {
+        out.pushBack(StableRecord{ 4u - (i % 5u), i });
+    }
+}
+
+/// @brief True when `records` is ordered by key and, within one key, by ascending insertion order.
+template <typename InVector>
+[[nodiscard]] bool isStablySorted(const InVector& records)
+{
+    for (gp::USize i = 1u; i < records.size(); ++i)
+    {
+        const StableRecord& prev = records[i - 1u];
+        const StableRecord& curr = records[i];
+        if (prev.key > curr.key || (prev.key == curr.key && prev.order > curr.order))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+}   // namespace
+
+TEST(VectorTests, StableSortKeepsTiesInInsertionOrderAcrossMergePasses)
+{
+    const auto byKey = [](const StableRecord& lhs, const StableRecord& rhs) noexcept -> bool
+    {
+        return lhs.key < rhs.key;
+    };
+
+    // Sizes cover: empty, one insertion run, a partial run, and several doubling merge passes.
+    for (const gp::UInt32 count: { 0u, 1u, 7u, 16u, 17u, 33u, 100u, 257u })
+    {
+        gp::Vector<StableRecord> records{};
+        fillStableRecords(records, count);
+
+        records.stableSort(byKey);
+
+        EXPECT_EQ(records.size(), static_cast<gp::USize>(count));
+        EXPECT_TRUE(isStablySorted(records)) << "count=" << count;
+    }
+
+    // Inline storage: the scratch buffer is built without copying the allocator.
+    gp::InlineVector<StableRecord, 64u> inlineRecords{};
+    fillStableRecords(inlineRecords, 50u);
+    inlineRecords.stableSort(byKey);
+    EXPECT_TRUE(isStablySorted(inlineRecords));
+}
+
 TEST(VectorTests, ArenaIntegrationLinearInlineFixedScratchAndAligned)
 {
     // 1. LinearAllocator top-of-bumper O(1) in-place expansion

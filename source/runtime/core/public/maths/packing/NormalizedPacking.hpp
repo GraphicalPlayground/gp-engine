@@ -6,7 +6,7 @@
 
 #include "concepts/Concepts.hpp"
 #include "CoreMinimal.hpp"
-#include <limits>
+#include "templates/NumericLimits.hpp"
 
 namespace gp::math
 {
@@ -21,7 +21,7 @@ template <concepts::IsUnsignedIntegral InIntType>
 [[nodiscard]] constexpr InIntType toUNorm(const Float32 value) noexcept
 {
     static_assert(sizeof(InIntType) <= 2, "Float32 cannot represent 2^N - 1 exactly beyond 16 bits.");
-    constexpr Float32 kMaxValue = static_cast<Float32>(std::numeric_limits<InIntType>::max());
+    constexpr Float32 kMaxValue = static_cast<Float32>(gp::NumericLimits<InIntType>::max());
 
     // NaN fails every comparison, so it falls through to 0.
     const Float32 clamped = value > 0.0f ? (value < 1.0f ? value : 1.0f) : 0.0f;
@@ -35,7 +35,7 @@ template <concepts::IsUnsignedIntegral InIntType>
 template <concepts::IsUnsignedIntegral InIntType>
 [[nodiscard]] constexpr Float32 fromUNorm(const InIntType bits) noexcept
 {
-    constexpr Float32 kMaxValue = static_cast<Float32>(std::numeric_limits<InIntType>::max());
+    constexpr Float32 kMaxValue = static_cast<Float32>(gp::NumericLimits<InIntType>::max());
     return static_cast<Float32>(bits) / kMaxValue;
 }
 
@@ -50,7 +50,7 @@ template <concepts::IsSignedIntegral InIntType>
 [[nodiscard]] constexpr InIntType toSNorm(const Float32 value) noexcept
 {
     static_assert(sizeof(InIntType) <= 2, "Float32 cannot represent 2^N - 1 exactly beyond 16 bits.");
-    constexpr Float32 kMaxValue = static_cast<Float32>(std::numeric_limits<InIntType>::max());
+    constexpr Float32 kMaxValue = static_cast<Float32>(gp::NumericLimits<InIntType>::max());
 
     // NaN fails every comparison, so it falls through to 0.
     const Float32 clamped = value > -1.0f ? (value < 1.0f ? value : 1.0f) : (value <= -1.0f ? -1.0f : 0.0f);
@@ -66,7 +66,7 @@ template <concepts::IsSignedIntegral InIntType>
 template <concepts::IsSignedIntegral InIntType>
 [[nodiscard]] constexpr Float32 fromSNorm(const InIntType bits) noexcept
 {
-    constexpr Float32 kMaxValue = static_cast<Float32>(std::numeric_limits<InIntType>::max());
+    constexpr Float32 kMaxValue = static_cast<Float32>(gp::NumericLimits<InIntType>::max());
 
     const Float32 value = static_cast<Float32>(bits) / kMaxValue;
     return value < -1.0f ? -1.0f : value;

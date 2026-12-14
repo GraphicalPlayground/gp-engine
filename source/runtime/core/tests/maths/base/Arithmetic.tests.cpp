@@ -4,8 +4,8 @@
 
 #include "maths/base/Arithmetic.hpp"
 #include "CoreMinimal.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::math::tests
 {
@@ -19,7 +19,7 @@ TEST(ArithmeticTest, DivideAndRoundUpUnsignedNominalAndBoundaryCases)
     EXPECT_EQ(divideAndRoundUp(1920u, 16u), 120u);
     EXPECT_EQ(divideAndRoundUp(1921u, 16u), 121u);
 
-    constexpr UInt32 kMaxU32 = std::numeric_limits<UInt32>::max();
+    constexpr UInt32 kMaxU32 = gp::NumericLimits<UInt32>::max();
     EXPECT_EQ(divideAndRoundUp(kMaxU32, 1u), kMaxU32);
     EXPECT_EQ(divideAndRoundUp(kMaxU32, 4u), (kMaxU32 / 4u) + 1u);
     EXPECT_EQ(divideAndRoundUp<UInt8>(255u, 16u), 16u);
@@ -40,7 +40,7 @@ TEST(ArithmeticTest, DivideAndRoundUpSignedAndNegativeValues)
     EXPECT_EQ(divideAndRoundUp(-5, 4), -1);
     EXPECT_EQ(divideAndRoundUp(-5, -4), 2);
 
-    constexpr Int32 kMaxI32 = std::numeric_limits<Int32>::max();
+    constexpr Int32 kMaxI32 = gp::NumericLimits<Int32>::max();
     EXPECT_EQ(divideAndRoundUp(kMaxI32, 2), (kMaxI32 / 2) + 1);
 
     static_assert(divideAndRoundUp(-5, 4) == -1);

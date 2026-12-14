@@ -166,6 +166,7 @@ struct RecordedCalls
     gp::UInt32 shadingRateCalls{ 0u };
     gp::UInt32 drawPrimitiveCalls{ 0u };
     gp::UInt32 drawPrimitiveIndirectCalls{ 0u };
+    gp::UInt32 multiDrawPrimitiveIndirectCalls{ 0u };
     gp::UInt32 drawIndexedCalls{ 0u };
     gp::UInt32 drawIndexedIndirectCalls{ 0u };
     gp::UInt32 multiDrawIndexedIndirectCalls{ 0u };
@@ -821,6 +822,13 @@ public:
         ++graphicsLog.drawPrimitiveIndirectCalls;
     }
 
+    virtual void multiDrawPrimitiveIndirect(
+        resource::Buffer*, gp::UInt32, resource::Buffer*, gp::UInt32, gp::UInt32
+    ) noexcept override
+    {
+        ++graphicsLog.multiDrawPrimitiveIndirectCalls;
+    }
+
     virtual void drawIndexedPrimitive(
         resource::Buffer*, gp::Int32, gp::UInt32, gp::UInt32, gp::UInt32, const gp::UInt32 numPrimitives, gp::UInt32
     ) noexcept override
@@ -1087,6 +1095,7 @@ protected:
         cmdList.beginRenderQuery(query.get());
         cmdList.drawPrimitive(0u, 12u, 1u);
         cmdList.drawPrimitiveIndirect(bufA.get(), 0u);
+        cmdList.multiDrawPrimitiveIndirect(bufA.get(), 0u, bufA.get(), 64u, 4u);
         cmdList.drawIndexedPrimitive(bufB.get(), 0, 0u, 36u, 0u, 12u, 1u);
         cmdList.drawIndexedPrimitiveIndirect(bufB.get(), bufA.get(), 0u);
         cmdList.multiDrawIndexedPrimitiveIndirect(bufB.get(), bufA.get(), 0u, bufA.get(), 64u, 4u);
@@ -1162,6 +1171,7 @@ protected:
         EXPECT_EQ(log.shadingRateCalls, 1u);
         EXPECT_EQ(log.drawPrimitiveCalls, 1u);
         EXPECT_EQ(log.drawPrimitiveIndirectCalls, 1u);
+        EXPECT_EQ(log.multiDrawPrimitiveIndirectCalls, 1u);
         EXPECT_EQ(log.drawIndexedCalls, 1u);
         EXPECT_EQ(log.lastDrawPrimitives, 12u);
         EXPECT_EQ(log.drawIndexedIndirectCalls, 1u);

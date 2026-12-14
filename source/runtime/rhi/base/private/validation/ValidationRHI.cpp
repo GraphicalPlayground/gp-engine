@@ -8,6 +8,7 @@
 #include "core/RHIStrings.hpp"
 #include "CoreMinimal.hpp"
 #include "device/RHIGlobals.hpp"
+#include "logging/LogFormatter.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "memory/GlobalMemory.hpp"
 #include "pipeline/PipelineEnums.hpp"
@@ -17,7 +18,6 @@
 #include "validation/ValidationResource.hpp"
 #include "validation/ValidationTypes.hpp"
 #include "views/UnorderedAccessView.hpp"
-#include <cstdio>
 #include <new>   // IWYU pragma: keep
 #include <utility>
 
@@ -118,6 +118,53 @@ public:
     return mode;
 }
 
+[[nodiscard]] gp::thread::Mutex& getTrackedBvhMutex() noexcept
+{
+    static gp::thread::Mutex s_mutex{};
+    return s_mutex;
+}
+
+[[nodiscard]] gp::Vector<const void*>& getTrackedBvhSet() noexcept
+{
+    static gp::Vector<const void*> s_set{};
+    return s_set;
+}
+
+void registerTrackedBvh(const void* const ptr) noexcept
+{
+    if (ptr == nullptr)
+    {
+        return;
+    }
+    gp::thread::UniqueLock<gp::thread::Mutex> lock(getTrackedBvhMutex());
+    auto& set = getTrackedBvhSet();
+    for (const void* const entry: set)
+    {
+        if (entry == ptr)
+        {
+            return;
+        }
+    }
+    set.pushBack(ptr);
+}
+
+[[nodiscard]] bool isTrackedBvh(const void* const ptr) noexcept
+{
+    if (ptr == nullptr)
+    {
+        return false;
+    }
+    gp::thread::UniqueLock<gp::thread::Mutex> lock(getTrackedBvhMutex());
+    for (const void* const entry: getTrackedBvhSet())
+    {
+        if (entry == ptr)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 [[nodiscard]] validation::ResourceIdentity resolveTransitionIdentity(const sync::TransitionInfo& info) noexcept
 {
     validation::ResourceIdentity id{};
@@ -127,6 +174,19 @@ public:
         if (info.uav != nullptr)
         {
             id = info.uav->getViewIdentity();
+        }
+        return id;
+    }
+
+    if (info.type == sync::TransitionResourceType::BVH)
+    {
+        if (info.bvh != nullptr && isTrackedBvh(info.bvh))
+        {
+            validation::Resource* const res = info.bvh->getValidationTrackerResource();
+            if (res != nullptr && res->isBarrierTrackingInitialized())
+            {
+                id = res->getWholeResourceIdentity();
+            }
         }
         return id;
     }
@@ -945,15 +1005,14 @@ void ValidationRHI::createTransition(
             if (sync::isInvalidAccess(info.accessAfter))
             {
                 char msg[256]{};
-                const int len = std::snprintf(
+                const gp::USize len = gp::log::formatTo(
                     msg,
-                    sizeof(msg),
-                    "TransitionInfo::accessAfter (%s) combines mutually incompatible read/write states.",
+                    "TransitionInfo::accessAfter ({}) combines mutually incompatible read/write states.",
                     getRHIAccessName(info.accessAfter).cString()
                 );
-                if (len > 0)
+                if (len > 0u)
                 {
-                    validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                    validation::reportValidationFailure(gp::StringView(msg, len));
                 }
                 continue;
             }
@@ -1347,17 +1406,16 @@ void ValidationRHI::validateThreadGroupCount(
     if (threadGroupCountX == 0u || threadGroupCountY == 0u || threadGroupCountZ == 0u)
     {
         char msg[256]{};
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Dispatch thread group count (%u, %u, %u) has a zero dimension; all dimensions must be >= 1.",
+            "Dispatch thread group count ({}, {}, {}) has a zero dimension; all dimensions must be >= 1.",
             threadGroupCountX,
             threadGroupCountY,
             threadGroupCountZ
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            validation::reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
@@ -1369,10 +1427,9 @@ void ValidationRHI::validateThreadGroupCount(
     if (threadGroupCountX > maxPerDim || threadGroupCountY > maxPerDim || threadGroupCountZ > maxPerDim)
     {
         char msg[256]{};
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Dispatch thread group count (%u, %u, %u) exceeds device limits (%u, %u, %u).",
+            "Dispatch thread group count ({}, {}, {}) exceeds device limits ({}, {}, {}).",
             threadGroupCountX,
             threadGroupCountY,
             threadGroupCountZ,
@@ -1380,9 +1437,9 @@ void ValidationRHI::validateThreadGroupCount(
             maxPerDim,
             maxPerDim
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            validation::reportValidationFailure(gp::StringView(msg, len));
         }
     }
 }
@@ -1405,15 +1462,14 @@ void ValidationRHI::validateIndirectArgsBuffer(
     {
         char msg[256]{};
         const gp::String bufName = argumentBuffer->getName().toString();
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Buffer '%s' used as indirect argument buffer without BufferUsageFlags::DrawIndirect.",
+            "Buffer '{}' used as indirect argument buffer without BufferUsageFlags::DrawIndirect.",
             bufName.cString()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            validation::reportValidationFailure(gp::StringView(msg, len));
         }
     }
 
@@ -1427,18 +1483,17 @@ void ValidationRHI::validateIndirectArgsBuffer(
     {
         char msg[256]{};
         const gp::String bufName = argumentBuffer->getName().toString();
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Indirect argument range [offset=%u, size=%u] exceeds Buffer '%s' size (%u).",
+            "Indirect argument range [offset={}, size={}] exceeds Buffer '{}' size ({}).",
             argumentOffset,
             argumentSizeInBytes,
             bufName.cString(),
             argumentBuffer->getSize()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            validation::reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            validation::reportValidationFailure(gp::StringView(msg, len));
         }
     }
 }
@@ -1453,6 +1508,80 @@ void ValidationRHI::validateDispatchIndirectArgsBuffer(
         static_cast<gp::UInt32>(sizeof(command::DispatchIndirectParameters)),
         static_cast<gp::UInt32>(sizeof(command::DispatchIndirectParameters))
     );
+}
+
+shader::RayGenShaderRef ValidationRHI::createRayGenShader(
+    const gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash
+) noexcept
+{
+    return m_rhi->createRayGenShader(code, hash);
+}
+
+shader::RayMissShaderRef ValidationRHI::createRayMissShader(
+    const gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash
+) noexcept
+{
+    return m_rhi->createRayMissShader(code, hash);
+}
+
+shader::RayHitGroupShaderRef ValidationRHI::createRayHitGroupShader(
+    const gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash
+) noexcept
+{
+    return m_rhi->createRayHitGroupShader(code, hash);
+}
+
+shader::RayCallableShaderRef ValidationRHI::createRayCallableShader(
+    const gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash
+) noexcept
+{
+    return m_rhi->createRayCallableShader(code, hash);
+}
+
+resource::RayTracingAccelerationStructureSizeInfo
+    ValidationRHI::calcRayTracingGeometrySize(const resource::RayTracingGeometryInitializer& initializer) noexcept
+{
+    return m_rhi->calcRayTracingGeometrySize(initializer);
+}
+
+resource::RayTracingGeometryRef
+    ValidationRHI::createRayTracingGeometry(const resource::RayTracingGeometryInitializer& initializer) noexcept
+{
+    resource::RayTracingGeometryRef ref = m_rhi->createRayTracingGeometry(initializer);
+    if (ref.isValid())
+    {
+        registerTrackedBvh(ref.get());
+    }
+    return ref;
+}
+
+resource::RayTracingAccelerationStructureSizeInfo
+    ValidationRHI::calcRayTracingSceneSize(const resource::RayTracingSceneInitializer& initializer) noexcept
+{
+    return m_rhi->calcRayTracingSceneSize(initializer);
+}
+
+resource::RayTracingSceneRef
+    ValidationRHI::createRayTracingScene(const resource::RayTracingSceneInitializer& initializer) noexcept
+{
+    resource::RayTracingSceneRef ref = m_rhi->createRayTracingScene(initializer);
+    if (ref.isValid())
+    {
+        registerTrackedBvh(ref.get());
+    }
+    return ref;
+}
+
+pipeline::RayTracingPipelineStateRef
+    ValidationRHI::createRayTracingPipelineState(const pipeline::RayTracingPipelineStateDesc& desc) noexcept
+{
+    return m_rhi->createRayTracingPipelineState(desc);
+}
+
+pipeline::ShaderBindingTableRef
+    ValidationRHI::createShaderBindingTable(pipeline::RayTracingPipelineState* const pipelineState) noexcept
+{
+    return m_rhi->createShaderBindingTable(pipelineState);
 }
 
 }   // namespace gp::rhi

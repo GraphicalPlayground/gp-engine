@@ -15,7 +15,7 @@ namespace gp::memory
 {
 
 /// @brief Manages the per-thread `thread_local` linear scratchpad arena for zero-synchronization temporary allocations.
-/// @details Inspired by id Tech 7, Decima, and Glacier 2 job-worker scratchpads. Each worker thread owns an independent
+/// @details Inspired by job-worker scratchpads in production job systems. Each worker thread owns an independent
 ///          `LinearAllocator` (lazily initialized to `kDefaultScratchCapacityBytes` on first use, or explicitly sized
 ///          via `initializeThreadScratch()`).
 class GP_CORE_API ThreadScratchArena final

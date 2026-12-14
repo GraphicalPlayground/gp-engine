@@ -15,8 +15,8 @@
 #include "maths/simd/matrix/Matrix3x4F.hpp"   // IWYU pragma: keep
 #include "maths/vector/Vector3.hpp"
 #include "maths/vector/Vector4.hpp"
+#include "templates/NumericLimits.hpp"
 #include <cmath>   // IWYU pragma: keep
-#include <limits>
 #include <type_traits>
 
 namespace gp::math
@@ -206,14 +206,14 @@ public:
     /// @param[in] epsilon Minimum absolute determinant considered invertible.
     /// @return Affine inverse matrix, or `fallback` if singular.
     [[nodiscard]] constexpr Matrix3x4<T>
-        inversed(const Matrix3x4<T>& fallback = identity(), T epsilon = (std::numeric_limits<T>::min)()) const noexcept;
+        inversed(const Matrix3x4<T>& fallback = identity(), T epsilon = (gp::NumericLimits<T>::min)()) const noexcept;
 
     /// @brief Attempts to compute the affine inverse; writes `outInverse` and returns `true` on success.
     /// @param[out] outInverse Receives the affine inverse when invertible; unmodified on failure.
     /// @param[in] epsilon Minimum absolute determinant considered invertible.
     /// @return `true` if inversion succeeded, `false` if singular.
     [[nodiscard]] constexpr bool
-        tryInverse(Matrix3x4<T>& outInverse, T epsilon = (std::numeric_limits<T>::min)()) const noexcept;
+        tryInverse(Matrix3x4<T>& outInverse, T epsilon = (gp::NumericLimits<T>::min)()) const noexcept;
 
     /// @brief Transforms a 3D point (implicit `w = 1`, includes translation).
     /// @param[in] point 3D point to transform.

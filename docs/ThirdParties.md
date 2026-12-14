@@ -185,6 +185,65 @@ languages where required.
 - **License**: [MIT](https://github.com/KhronosGroup/SPIRV-Headers/blob/main/LICENSE)
 - **Repository**: [KhronosGroup/SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers)
 
+## Asset Cooking
+
+These libraries are linked only by `developer/cooker/*` modules. Runtime code never links them.
+
+### meshoptimizer
+
+- **Version**: `0.25`
+- **Role**: Mesh cooker vertex welding, vertex cache and fetch ordering, LOD simplification, and
+  meshlet generation with culling bounds.
+- **License**: [MIT](https://github.com/zeux/meshoptimizer/blob/master/LICENSE.md)
+- **Repository**: [zeux/meshoptimizer](https://github.com/zeux/meshoptimizer)
+
+### MikkTSpace
+
+- **Version**: commit `3e895b49` (2020-03-26)
+- **Role**: Generates tangents in the mesh cooker when a source mesh has UVs but no tangents. This
+  is the tangent basis that baked normal maps expect.
+- **License**: zlib-style, see `thirdparty/mikktspace/LICENSE.md`
+- **Repository**: [mmikk/MikkTSpace](https://github.com/mmikk/MikkTSpace)
+
+### Compressonator (CMP_Core)
+
+- **Version**: `4.5.52`
+- **Role**: CPU block encoders for the texture cooker's `DesktopBC` platform: BC4, BC5, BC6H and
+  BC7.
+- Only the four kernels are built. The BC1-3 SIMD dispatch code is left out so that no AVX-512
+  code is compiled. The kernels need SSE4.1.
+- **License**: [MIT](https://github.com/GPUOpen-Tools/compressonator/blob/master/LICENSE)
+- **Repository**: [GPUOpen-Tools/compressonator](https://github.com/GPUOpen-Tools/compressonator)
+
+### astc-encoder
+
+- **Version**: `5.3.0`
+- **Role**: ASTC encoder for the texture cooker's `MobileASTC` platform, built as a single SSE4.1
+  static core library without the command-line tool.
+- **License**: [Apache-2.0](https://github.com/ARM-software/astc-encoder/blob/main/LICENSE.txt)
+- **Repository**: [ARM-software/astc-encoder](https://github.com/ARM-software/astc-encoder)
+
+### fastgltf
+
+- **Version**: `1.0.2`
+- **Role**: glTF 2.0 parser for the `cooker/gltf` importer. It parses JSON through simdjson.
+- **License**: MIT, see `thirdparty/fastgltf/LICENSE.md`
+- **Repository**: [spnda/fastgltf](https://github.com/spnda/fastgltf)
+
+### simdjson
+
+- **Version**: `5.3.0`
+- **Role**: JSON parser used by fastgltf.
+- **License**: Apache-2.0 (or MIT), see `thirdparty/simdjson/LICENSE.md`
+- **Repository**: [simdjson/simdjson](https://github.com/simdjson/simdjson)
+
+### stb
+
+- **Version**: `2.30` (`stb_image`)
+- **Role**: PNG, JPEG, TGA and HDR decoding in the texture cooker (`decodeImage`).
+- **License**: MIT or public domain, see `thirdparty/stb/LICENSE.md`
+- **Repository**: [nothings/stb](https://github.com/nothings/stb)
+
 ## Profiling
 
 ### Tracy

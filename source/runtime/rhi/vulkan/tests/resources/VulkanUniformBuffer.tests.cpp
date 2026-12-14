@@ -10,6 +10,7 @@
 #include "CoreMinimal.hpp"
 #include "device/VulkanDevice.hpp"
 #include "extensions/VulkanExtensionTypes.hpp"
+#include "memory/Memory.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "memory/VulkanTempBlockAllocator.hpp"
 #include "memory/VulkanUniformBufferMemory.hpp"
@@ -20,7 +21,6 @@
 #include "resources/UniformBufferLayout.hpp"   // IWYU pragma: keep
 #include "resources/VulkanResourceServices.hpp"
 #include "VulkanThirdParty.hpp"                // IWYU pragma: keep
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::rhi::vulkan::tests
@@ -78,7 +78,7 @@ protected:
     {
         const VulkanUniformBuffer* const vulkanBuffer = static_cast<const VulkanUniformBuffer*>(uniformBuffer.get());
         return (vulkanBuffer->getMappedConstants() != nullptr) &&
-               (std::memcmp(vulkanBuffer->getMappedConstants(), &expected, sizeof(expected)) == 0);
+               (gp::memory::compareMemory(vulkanBuffer->getMappedConstants(), &expected, sizeof(expected)) == 0);
     }
 
     VulkanTempBlockAllocator* m_tempBlockAllocator{ nullptr };

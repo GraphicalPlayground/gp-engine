@@ -3,8 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "world/World.hpp"
+#include "containers/arrays/Vector.hpp"
 #include <gtest/gtest.h>
-#include <vector>
 
 namespace gp::ecs::tests
 {
@@ -127,12 +127,12 @@ TEST(WorldTest, MovesKeepEveryOtherEntityConsistent)
     constexpr UInt32 kEntityCount = 2000u;   // Several chunks per archetype.
 
     World world;
-    std::vector<Entity> entities;
+    gp::Vector<Entity> entities;
     for (UInt32 i = 0u; i < kEntityCount; ++i)
     {
         const Entity entity = world.create();
         ASSERT_TRUE(world.add(entity, Position{ static_cast<Float32>(i), 0.0f, 0.0f }));
-        entities.push_back(entity);
+        entities.pushBack(entity);
     }
 
     // Every third entity moves out (swap-back in the source), every seventh is destroyed.

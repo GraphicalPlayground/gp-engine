@@ -13,6 +13,7 @@
 #include "imgui.h"
 #include "ImGuiLog.hpp"
 #include "ImGuiScopedContext.hpp"
+#include "memory/Memory.hpp"
 #include "pipeline/BlendState.hpp"   // IWYU pragma: keep
 #include "pipeline/BlendStateDesc.hpp"
 #include "pipeline/BoundShaderState.hpp"
@@ -41,7 +42,6 @@
 #include "shaders/VertexShader.hpp"   // IWYU pragma: keep
 #include "sync/SyncEnums.hpp"
 #include <cstdint>
-#include <cstring>
 
 namespace gp::imgui
 {
@@ -399,8 +399,8 @@ void ImGuiRHIRenderer::prepareDrawData(
         {
             const gp::USize listVertexBytes = static_cast<gp::USize>(drawList->VtxBuffer.Size) * sizeof(ImDrawVert);
             const gp::USize listIndexBytes = static_cast<gp::USize>(drawList->IdxBuffer.Size) * sizeof(ImDrawIdx);
-            std::memcpy(vertexCursor, drawList->VtxBuffer.Data, listVertexBytes);
-            std::memcpy(indexCursor, drawList->IdxBuffer.Data, listIndexBytes);
+            gp::memory::copyMemory(vertexCursor, drawList->VtxBuffer.Data, listVertexBytes);
+            gp::memory::copyMemory(indexCursor, drawList->IdxBuffer.Data, listIndexBytes);
             vertexCursor += drawList->VtxBuffer.Size;
             indexCursor += drawList->IdxBuffer.Size;
         }

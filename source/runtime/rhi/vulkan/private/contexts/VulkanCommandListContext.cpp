@@ -18,7 +18,9 @@
 #include "contexts/VulkanDrawUtils.hpp"
 #include "contexts/VulkanResourceTable.hpp"
 #include "CoreMinimal.hpp"
+#include "descriptors/VulkanBindlessDescriptorManager.hpp"
 #include "device/RHIGlobals.hpp"
+#include "device/VulkanDevice.hpp"
 #include "diagnostics/AssertionMacros.hpp"
 #include "loader/VulkanCommandWrappers.hpp"
 #include "logging/LogMacros.hpp"
@@ -37,6 +39,8 @@
 #include "pipeline/VulkanWrappedPipelineStates.hpp"
 #include "queries/VulkanQueryRecording.hpp"
 #include "queries/VulkanRenderQuery.hpp"
+#include "raytracing/VulkanRayTracingAccelerationStructure.hpp"
+#include "raytracing/VulkanRayTracingPipeline.hpp"
 #include "renderpass/VulkanFramebuffer.hpp"
 #include "renderpass/VulkanRenderPassManager.hpp"
 #include "renderpass/VulkanRenderTargetLayout.hpp"
@@ -289,14 +293,15 @@ void VulkanCommandListContext::onFinalize(VulkanPayload& signalPayload) noexcept
         signalPayload.descriptorPoolsManager = getServices().descriptorPoolsManager;
     }
 
-    // Sets allocated so far now belong to the payload: force fresh ones on the next draw.
+    // Sets and transient packed globals allocated so far belong to the finalized payload's sync point:
+    // reset() forces both fresh descriptor sets and fresh temp-block uploads on the next draw or dispatch.
     if (m_gfxState->getCurrentState() != nullptr)
     {
-        m_gfxState->getCurrentState()->markDirty();
+        m_gfxState->getCurrentState()->reset();
     }
     if (m_computeState->getCurrentState() != nullptr)
     {
-        m_computeState->getCurrentState()->markDirty();
+        m_computeState->getCurrentState()->reset();
     }
 }
 
@@ -940,6 +945,65 @@ void VulkanCommandListContext::copyBufferRegion(
     recordVulkanBufferCopy(*recorder, source.getHandle(), dest.getHandle(), region);
 }
 
+void VulkanCommandListContext::copyBufferToTexture(
+    resource::Buffer* const sourceBuffer,
+    const gp::UInt64 sourceOffset,
+    resource::Texture* const destTexture,
+    const command::CopyTextureInfo& copyInfo
+) noexcept
+{
+    if ((sourceBuffer == nullptr) || (destTexture == nullptr))
+    {
+        return;
+    }
+    if (m_isInsideRenderPass)
+    {
+        GP_LOG_ERROR(LogVulkanRHI, "copyBufferToTexture() must be recorded outside of a render pass.");
+        return;
+    }
+    IVulkanTransferCommandRecorder* const recorder = getTransferRecorder();
+    if (recorder == nullptr)
+    {
+        return;
+    }
+
+    const VulkanBuffer& source = *static_cast<const VulkanBuffer*>(sourceBuffer);
+    const VulkanTexture& dest = *static_cast<const VulkanTexture*>(destTexture);
+    const resource::TextureDesc& destDesc = dest.getDesc();
+    const gp::UInt32 mip = copyInfo.destMipIndex;
+    const gp::UInt32 mipW = (destDesc.extent.x > 0) ? ((static_cast<gp::UInt32>(destDesc.extent.x) >> mip) > 0u
+                                                           ? (static_cast<gp::UInt32>(destDesc.extent.x) >> mip)
+                                                           : 1u)
+                                                    : 1u;
+    const gp::UInt32 mipH = (destDesc.extent.y > 0) ? ((static_cast<gp::UInt32>(destDesc.extent.y) >> mip) > 0u
+                                                           ? (static_cast<gp::UInt32>(destDesc.extent.y) >> mip)
+                                                           : 1u)
+                                                    : 1u;
+    const gp::UInt32 mipD = (destDesc.depth > 0u) ? ((destDesc.depth >> mip) > 0u ? (destDesc.depth >> mip) : 1u) : 1u;
+
+    VkBufferImageCopy region{};
+    region.bufferOffset = source.getOffset() + sourceOffset;
+    region.bufferRowLength = 0u;
+    region.bufferImageHeight = 0u;
+    region.imageSubresource.aspectMask = dest.getFullAspectMask();
+    region.imageSubresource.mipLevel = mip;
+    region.imageSubresource.baseArrayLayer = copyInfo.destSliceIndex;
+    region.imageSubresource.layerCount = (copyInfo.numSlices > 0u) ? copyInfo.numSlices : 1u;
+    region.imageOffset.x = copyInfo.destPosition.x;
+    region.imageOffset.y = copyInfo.destPosition.y;
+    region.imageOffset.z = copyInfo.destPosition.z;
+    region.imageExtent.width = (copyInfo.size.x > 0) ? static_cast<gp::UInt32>(copyInfo.size.x) : mipW;
+    region.imageExtent.height = (copyInfo.size.y > 0) ? static_cast<gp::UInt32>(copyInfo.size.y) : mipH;
+    region.imageExtent.depth = (copyInfo.size.z > 0) ? static_cast<gp::UInt32>(copyInfo.size.z) : mipD;
+
+    recorder->copyBufferToImage(
+        source.getHandle(),
+        dest.getImage(),
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        gp::ConstVectorView<VkBufferImageCopy>(&region, 1u)
+    );
+}
+
 void VulkanCommandListContext::setGraphicsPipelineState(
     pipeline::GraphicsPipelineState* const graphicsState, const gp::UInt32 stencilRef, const bool applyAdditionalState
 ) noexcept
@@ -1163,6 +1227,62 @@ void VulkanCommandListContext::drawIndexedPrimitiveIndirect(
     recordDrawStats(1u, 0u);
 }
 
+void VulkanCommandListContext::multiDrawPrimitiveIndirect(
+    resource::Buffer* const argumentBuffer,
+    const gp::UInt32 argumentOffset,
+    resource::Buffer* const countBuffer,
+    const gp::UInt32 countBufferOffset,
+    const gp::UInt32 maxDrawArguments
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (argumentBuffer == nullptr) || (maxDrawArguments == 0u))
+    {
+        return;
+    }
+    if ((countBuffer != nullptr) && (dynamic_api::vkCmdDrawIndirectCountKHR == nullptr))
+    {
+        GP_LOG_ERROR(
+            LogVulkanRHI, "multiDrawPrimitiveIndirect with a GPU count buffer requires Vulkan 1.2 drawIndirectCount."
+        );
+        return;
+    }
+    commitGraphicsResourceTables();
+    if (!m_gfxState->prepareForDraw(*commandBuffer))
+    {
+        return;
+    }
+    const VulkanBuffer& arguments = *static_cast<const VulkanBuffer*>(argumentBuffer);
+    const VkCommandBuffer handle = commandBuffer->getHandle();
+    constexpr gp::UInt32 kStride = static_cast<gp::UInt32>(sizeof(VkDrawIndirectCommand));
+    const VkDeviceSize baseOffset =
+        static_cast<VkDeviceSize>(arguments.getOffset()) + static_cast<VkDeviceSize>(argumentOffset);
+
+    if (countBuffer != nullptr)
+    {
+        const VulkanBuffer& count = *static_cast<const VulkanBuffer*>(countBuffer);
+        const VkDeviceSize countOffset =
+            static_cast<VkDeviceSize>(count.getOffset()) + static_cast<VkDeviceSize>(countBufferOffset);
+        vkCmdDrawIndirectCountKHR(
+            handle, arguments.getHandle(), baseOffset, count.getHandle(), countOffset, maxDrawArguments, kStride
+        );
+    }
+    else if (getRHIGlobals().supportsMultiDrawIndirect)
+    {
+        vkCmdDrawIndirect(handle, arguments.getHandle(), baseOffset, maxDrawArguments, kStride);
+    }
+    else
+    {
+        for (gp::UInt32 drawIndex = 0u; drawIndex < maxDrawArguments; ++drawIndex)
+        {
+            vkCmdDrawIndirect(
+                handle, arguments.getHandle(), baseOffset + static_cast<VkDeviceSize>(drawIndex) * kStride, 1u, kStride
+            );
+        }
+    }
+    recordDrawStats(maxDrawArguments, 0u);
+}
+
 void VulkanCommandListContext::multiDrawIndexedPrimitiveIndirect(
     resource::Buffer* const indexBuffer,
     resource::Buffer* const argumentBuffer,
@@ -1174,19 +1294,20 @@ void VulkanCommandListContext::multiDrawIndexedPrimitiveIndirect(
     const gp::UInt32 maxMaterialIndex
 ) noexcept
 {
-    static_cast<void>(countBufferOffset);
     static_cast<void>(minMaterialIndex);
     static_cast<void>(maxMaterialIndex);
-    if (countBuffer != nullptr)
-    {
-        // shortcut: no `vkCmdDrawIndexedIndirectCount` path yet, add it when a pass compacts draws on the GPU.
-        GP_LOG_ERROR(LogVulkanRHI, "multiDrawIndexedPrimitiveIndirect does not support a GPU count buffer yet.");
-        return;
-    }
     VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
     if ((commandBuffer == nullptr) || (indexBuffer == nullptr) || (argumentBuffer == nullptr) ||
         (maxDrawArguments == 0u))
     {
+        return;
+    }
+    if ((countBuffer != nullptr) && (dynamic_api::vkCmdDrawIndexedIndirectCountKHR == nullptr))
+    {
+        GP_LOG_ERROR(
+            LogVulkanRHI,
+            "multiDrawIndexedPrimitiveIndirect with a GPU count buffer requires Vulkan 1.2 drawIndirectCount."
+        );
         return;
     }
     commitGraphicsResourceTables();
@@ -1204,7 +1325,16 @@ void VulkanCommandListContext::multiDrawIndexedPrimitiveIndirect(
     constexpr gp::UInt32 kStride = static_cast<gp::UInt32>(sizeof(VkDrawIndexedIndirectCommand));
     const VkDeviceSize baseOffset =
         static_cast<VkDeviceSize>(arguments.getOffset()) + static_cast<VkDeviceSize>(argumentOffset);
-    if (getRHIGlobals().supportsMultiDrawIndirect)
+    if (countBuffer != nullptr)
+    {
+        const VulkanBuffer& count = *static_cast<const VulkanBuffer*>(countBuffer);
+        const VkDeviceSize countOffset =
+            static_cast<VkDeviceSize>(count.getOffset()) + static_cast<VkDeviceSize>(countBufferOffset);
+        vkCmdDrawIndexedIndirectCountKHR(
+            handle, arguments.getHandle(), baseOffset, count.getHandle(), countOffset, maxDrawArguments, kStride
+        );
+    }
+    else if (getRHIGlobals().supportsMultiDrawIndirect)
     {
         vkCmdDrawIndexedIndirect(handle, arguments.getHandle(), baseOffset, maxDrawArguments, kStride);
     }
@@ -1218,6 +1348,62 @@ void VulkanCommandListContext::multiDrawIndexedPrimitiveIndirect(
         }
     }
     recordDrawStats(maxDrawArguments, 0u);
+}
+
+void VulkanCommandListContext::dispatchMeshShader(
+    const gp::UInt32 threadGroupCountX, const gp::UInt32 threadGroupCountY, const gp::UInt32 threadGroupCountZ
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (threadGroupCountX == 0u) || (threadGroupCountY == 0u) ||
+        (threadGroupCountZ == 0u))
+    {
+        return;
+    }
+    if (dynamic_api::vkCmdDrawMeshTasksEXT == nullptr)
+    {
+        GP_LOG_ERROR(LogVulkanRHI, "dispatchMeshShader requires VK_EXT_mesh_shader.");
+        return;
+    }
+    commitGraphicsResourceTables();
+    if (!m_gfxState->prepareForDraw(*commandBuffer))
+    {
+        return;
+    }
+    vkCmdDrawMeshTasksEXT(commandBuffer->getHandle(), threadGroupCountX, threadGroupCountY, threadGroupCountZ);
+    recordDrawStats(1u, 0u);
+}
+
+void VulkanCommandListContext::dispatchIndirectMeshShader(
+    resource::Buffer* const argumentBuffer, const gp::UInt32 argumentOffset
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (argumentBuffer == nullptr))
+    {
+        return;
+    }
+    if (dynamic_api::vkCmdDrawMeshTasksIndirectEXT == nullptr)
+    {
+        GP_LOG_ERROR(LogVulkanRHI, "dispatchIndirectMeshShader requires VK_EXT_mesh_shader.");
+        return;
+    }
+    commitGraphicsResourceTables();
+    if (!m_gfxState->prepareForDraw(*commandBuffer))
+    {
+        return;
+    }
+    const VulkanBuffer& arguments = *static_cast<const VulkanBuffer*>(argumentBuffer);
+    const VkDeviceSize offset =
+        static_cast<VkDeviceSize>(arguments.getOffset()) + static_cast<VkDeviceSize>(argumentOffset);
+    vkCmdDrawMeshTasksIndirectEXT(
+        commandBuffer->getHandle(),
+        arguments.getHandle(),
+        offset,
+        1u,
+        static_cast<gp::UInt32>(sizeof(VkDrawMeshTasksIndirectCommandEXT))
+    );
+    recordDrawStats(1u, 0u);
 }
 
 void VulkanCommandListContext::resetViewportToRenderArea(const VkRect2D& renderArea) noexcept
@@ -1489,6 +1675,260 @@ bool VulkanCommandListContext::getInputAttachmentView(
     outView = VulkanTextureView{ color->getDefaultView(), color->getImage(), 0u };
     outLayout = VK_IMAGE_LAYOUT_GENERAL;
     return outView.view != VK_NULL_HANDLE;
+}
+
+void VulkanCommandListContext::buildAccelerationStructures(
+    const gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
+    resource::Buffer* const scratchBuffer,
+    const gp::UInt64 scratchOffset
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (scratchBuffer == nullptr) || params.isEmpty() ||
+        (dynamic_api::vkCmdBuildAccelerationStructuresKHR == nullptr))
+    {
+        return;
+    }
+
+    const gp::UInt64 scratchAlign = gp::math::max<gp::UInt64>(
+        getDevice()
+            .getOptionalExtensionProperties()
+            .accelerationStructureProps.minAccelerationStructureScratchOffsetAlignment,
+        16u
+    );
+    const auto alignUp = [scratchAlign](const gp::UInt64 v) noexcept -> gp::UInt64
+    {
+        return (v + scratchAlign - 1u) & ~(scratchAlign - 1u);
+    };
+
+    const gp::UInt64 baseScratchAddr = scratchBuffer->getDeviceAddress();
+    gp::UInt64 cursor = alignUp(baseScratchAddr + scratchOffset);
+
+    for (const resource::RayTracingGeometryBuildParams& p: params)
+    {
+        if (p.geometry == nullptr)
+        {
+            continue;
+        }
+        auto* const vkGeom = static_cast<VulkanRayTracingGeometry*>(p.geometry);
+        if (vkGeom->getHandle() == VK_NULL_HANDLE)
+        {
+            continue;
+        }
+
+        gp::Vector<VkAccelerationStructureGeometryKHR> geometries;
+        gp::Vector<gp::UInt32> maxPrimitives;
+        buildVulkanGeometryDescriptions(vkGeom->getInitializer(), geometries, maxPrimitives);
+        if (geometries.isEmpty())
+        {
+            continue;
+        }
+
+        gp::Vector<VkAccelerationStructureBuildRangeInfoKHR> ranges;
+        ranges.reserve(maxPrimitives.size());
+        for (const gp::UInt32 primCount: maxPrimitives)
+        {
+            VkAccelerationStructureBuildRangeInfoKHR r{};
+            r.primitiveCount = primCount;
+            ranges.pushBack(r);
+        }
+
+        VkAccelerationStructureBuildGeometryInfoKHR buildInfo =
+            zeroVulkanStruct<VkAccelerationStructureBuildGeometryInfoKHR>(
+                VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR
+            );
+        buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+        buildInfo.flags = translateVulkanBuildFlags(vkGeom->getInitializer().buildFlags);
+        buildInfo.mode = (p.buildMode == resource::RayTracingBuildMode::Update)
+                             ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR
+                             : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+        if (p.buildMode == resource::RayTracingBuildMode::Update)
+        {
+            const auto* const srcGeom =
+                static_cast<const VulkanRayTracingGeometry*>((p.srcGeometry != nullptr) ? p.srcGeometry : p.geometry);
+            buildInfo.srcAccelerationStructure = srcGeom->getHandle();
+        }
+        buildInfo.dstAccelerationStructure = vkGeom->getHandle();
+        buildInfo.geometryCount = static_cast<gp::UInt32>(geometries.size());
+        buildInfo.pGeometries = geometries.data();
+        buildInfo.scratchData.deviceAddress = static_cast<VkDeviceAddress>(cursor);
+
+        const VkAccelerationStructureBuildRangeInfoKHR* const pRange = ranges.data();
+        dynamic_api::vkCmdBuildAccelerationStructuresKHR(commandBuffer->getHandle(), 1u, &buildInfo, &pRange);
+
+        if ((vkGeom->getCompactionQueryPool() != VK_NULL_HANDLE) &&
+            (dynamic_api::vkCmdWriteAccelerationStructuresPropertiesKHR != nullptr))
+        {
+            VkMemoryBarrier barrier = zeroVulkanStruct<VkMemoryBarrier>(VK_STRUCTURE_TYPE_MEMORY_BARRIER);
+            barrier.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+            barrier.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+            vkCmdPipelineBarrier(
+                commandBuffer->getHandle(),
+                VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                0u,
+                1u,
+                &barrier,
+                0u,
+                nullptr,
+                0u,
+                nullptr
+            );
+            vkCmdResetQueryPool(commandBuffer->getHandle(), vkGeom->getCompactionQueryPool(), 0u, 1u);
+            const VkAccelerationStructureKHR asHandle = vkGeom->getHandle();
+            dynamic_api::vkCmdWriteAccelerationStructuresPropertiesKHR(
+                commandBuffer->getHandle(),
+                1u,
+                &asHandle,
+                VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
+                vkGeom->getCompactionQueryPool(),
+                0u
+            );
+        }
+
+        const gp::UInt64 usedScratch = (p.buildMode == resource::RayTracingBuildMode::Update)
+                                           ? vkGeom->getSizeInfo().updateScratchSize
+                                           : vkGeom->getSizeInfo().buildScratchSize;
+        cursor = alignUp(cursor + usedScratch);
+    }
+}
+
+void VulkanCommandListContext::buildRayTracingScene(
+    const resource::RayTracingSceneBuildParams& params,
+    resource::Buffer* const scratchBuffer,
+    const gp::UInt64 scratchOffset
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (params.scene == nullptr) || (scratchBuffer == nullptr) ||
+        (dynamic_api::vkCmdBuildAccelerationStructuresKHR == nullptr))
+    {
+        return;
+    }
+
+    auto* const vkScene = static_cast<VulkanRayTracingScene*>(params.scene);
+    if (vkScene->getHandle() == VK_NULL_HANDLE)
+    {
+        return;
+    }
+
+    const gp::UInt64 scratchAlign = gp::math::max<gp::UInt64>(
+        getDevice()
+            .getOptionalExtensionProperties()
+            .accelerationStructureProps.minAccelerationStructureScratchOffsetAlignment,
+        16u
+    );
+    const gp::UInt64 scratchAddr =
+        ((scratchBuffer->getDeviceAddress() + scratchOffset) + scratchAlign - 1u) & ~(scratchAlign - 1u);
+
+    VkAccelerationStructureGeometryKHR instancesGeom =
+        zeroVulkanStruct<VkAccelerationStructureGeometryKHR>(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR);
+    instancesGeom.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+    instancesGeom.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+    instancesGeom.geometry.instances.arrayOfPointers = VK_FALSE;
+    if (params.instanceBuffer != nullptr)
+    {
+        instancesGeom.geometry.instances.data.deviceAddress =
+            static_cast<VkDeviceAddress>(params.instanceBuffer->getDeviceAddress() + params.instanceBufferOffset);
+    }
+
+    VkAccelerationStructureBuildGeometryInfoKHR buildInfo =
+        zeroVulkanStruct<VkAccelerationStructureBuildGeometryInfoKHR>(
+            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR
+        );
+    buildInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+    buildInfo.flags = translateVulkanBuildFlags(vkScene->getInitializer().buildFlags);
+    buildInfo.mode = (params.buildMode == resource::RayTracingBuildMode::Update)
+                         ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR
+                         : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    if (params.buildMode == resource::RayTracingBuildMode::Update)
+    {
+        buildInfo.srcAccelerationStructure = vkScene->getHandle();
+    }
+    buildInfo.dstAccelerationStructure = vkScene->getHandle();
+    buildInfo.geometryCount = 1u;
+    buildInfo.pGeometries = &instancesGeom;
+    buildInfo.scratchData.deviceAddress = static_cast<VkDeviceAddress>(scratchAddr);
+
+    VkAccelerationStructureBuildRangeInfoKHR range{};
+    range.primitiveCount = params.instanceCount;
+    const VkAccelerationStructureBuildRangeInfoKHR* const pRange = &range;
+    dynamic_api::vkCmdBuildAccelerationStructuresKHR(commandBuffer->getHandle(), 1u, &buildInfo, &pRange);
+}
+
+void VulkanCommandListContext::compactAccelerationStructure(
+    resource::RayTracingGeometry* const dstCompacted, resource::RayTracingGeometry* const srcGeometry
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (dstCompacted == nullptr) || (srcGeometry == nullptr) ||
+        (dynamic_api::vkCmdCopyAccelerationStructureKHR == nullptr))
+    {
+        return;
+    }
+
+    const auto* const vkSrc = static_cast<const VulkanRayTracingGeometry*>(srcGeometry);
+    const auto* const vkDst = static_cast<const VulkanRayTracingGeometry*>(dstCompacted);
+    if ((vkSrc->getHandle() == VK_NULL_HANDLE) || (vkDst->getHandle() == VK_NULL_HANDLE))
+    {
+        return;
+    }
+
+    VkCopyAccelerationStructureInfoKHR copyInfo =
+        zeroVulkanStruct<VkCopyAccelerationStructureInfoKHR>(VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR);
+    copyInfo.src = vkSrc->getHandle();
+    copyInfo.dst = vkDst->getHandle();
+    copyInfo.mode = VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR;
+    dynamic_api::vkCmdCopyAccelerationStructureKHR(commandBuffer->getHandle(), &copyInfo);
+}
+
+void VulkanCommandListContext::setRayTracingPipelineState(
+    pipeline::RayTracingPipelineState* const pipelineState
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (pipelineState == nullptr))
+    {
+        return;
+    }
+    const auto* const vkPipe = static_cast<const VulkanRayTracingPipelineState*>(pipelineState);
+    if (vkPipe->getPipeline() == VK_NULL_HANDLE)
+    {
+        return;
+    }
+    vkCmdBindPipeline(commandBuffer->getHandle(), VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, vkPipe->getPipeline());
+    if ((m_descriptorDefaults.bindlessManager != nullptr) && m_descriptorDefaults.bindlessManager->isEnabled() &&
+        (vkPipe->getPipelineLayout() != VK_NULL_HANDLE))
+    {
+        m_descriptorDefaults.bindlessManager->bind(
+            commandBuffer->getHandle(), VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, vkPipe->getPipelineLayout()
+        );
+    }
+}
+
+void VulkanCommandListContext::traceRays(
+    pipeline::ShaderBindingTable* const sbt, const gp::UInt32 width, const gp::UInt32 height, const gp::UInt32 depth
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (sbt == nullptr) || (dynamic_api::vkCmdTraceRaysKHR == nullptr))
+    {
+        return;
+    }
+
+    const auto toVkRegion = [](const pipeline::ShaderBindingTableRegion& r) noexcept -> VkStridedDeviceAddressRegionKHR
+    {
+        return VkStridedDeviceAddressRegionKHR{ static_cast<VkDeviceAddress>(r.deviceAddress),
+                                                static_cast<VkDeviceSize>(r.stride),
+                                                static_cast<VkDeviceSize>(r.size) };
+    };
+
+    const VkStridedDeviceAddressRegionKHR rgen = toVkRegion(sbt->getRayGenRegion());
+    const VkStridedDeviceAddressRegionKHR miss = toVkRegion(sbt->getMissRegion());
+    const VkStridedDeviceAddressRegionKHR hit = toVkRegion(sbt->getHitGroupRegion());
+    const VkStridedDeviceAddressRegionKHR call = toVkRegion(sbt->getCallableRegion());
+    dynamic_api::vkCmdTraceRaysKHR(commandBuffer->getHandle(), &rgen, &miss, &hit, &call, width, height, depth);
+    recordDispatchStats();
 }
 
 }   // namespace gp::rhi::vulkan

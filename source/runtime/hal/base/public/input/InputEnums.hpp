@@ -694,7 +694,7 @@ enum class InputDeviceType : gp::UInt8
 
 /// @brief State machine for input actions (used by action maps).
 /// @details Maps to the lifecycle of a binding: Waiting -> Started -> Ongoing -> Completed
-///          (or Cancelled). Mirrors patterns in UE Enhanced Input and Unity's Input System.
+///          (or Cancelled), the common action-mapping input model.
 enum class InputActionPhase : gp::UInt8
 {
     Disabled = 0,    // Action is disabled and won't process input

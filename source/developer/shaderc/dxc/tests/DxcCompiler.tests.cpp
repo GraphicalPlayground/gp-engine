@@ -4,11 +4,11 @@
 
 #include "DxcCompiler.hpp"
 #include "FileSystemIncludeResolver.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "ShaderCompileDesc.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::shaderc::dxc::tests
 {
@@ -207,13 +207,14 @@ TEST(DxcCompilerTest, ParallelMultiThreadedCompilationIsThreadSafe)
     constexpr gp::UInt32 kCompilesPerThread = 4u;
 
     gp::thread::Atomic<gp::UInt32> successCount{ 0u };
-    std::vector<std::thread> workers{};
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers{};
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
     {
-        workers.emplace_back(
-            [t, &successCount]() -> void
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>(
+                [t, &successCount]() -> void
         {
             DxcCompileOptions options{};
             options.targetIR = DxcTargetIR::Spirv;
@@ -238,12 +239,13 @@ TEST(DxcCompilerTest, ParallelMultiThreadedCompilationIsThreadSafe)
                 }
             }
         }
+            )
         );
     }
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     EXPECT_EQ(successCount.load(gp::MemoryOrder::Acquire), kThreadCount * kCompilesPerThread);

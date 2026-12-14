@@ -5,6 +5,10 @@
 include(gp-build-tool)
 
 gpStartModule(cooker/mesh)
+  gpEnableTests()
+
   gpAddDependency(PUBLIC cooker/base)
   gpAddDependency(PUBLIC rendercore)
+  gpAddDependency(PRIVATE gp::thirdparty::meshoptimizer)
+  gpAddDependency(PRIVATE gp::thirdparty::mikktspace)
 gpEndModule()

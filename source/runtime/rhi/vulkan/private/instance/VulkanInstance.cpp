@@ -18,7 +18,6 @@
 #include "utils/VulkanResult.hpp"
 #include "VulkanCommon.hpp"
 #include "VulkanConfiguration.hpp"
-#include <cstring>
 #include <utility>
 
 namespace gp::rhi::vulkan
@@ -84,7 +83,7 @@ gp::Vector<const char*> VulkanInstance::findMissingInstanceExtensions(
         bool found = false;
         for (const VkExtensionProperties& available: availableExtensions)
         {
-            if (std::strcmp(available.extensionName, requested) == 0)
+            if (gp::StringView(available.extensionName).compare(gp::StringView(requested)) == 0)
             {
                 found = true;
                 break;

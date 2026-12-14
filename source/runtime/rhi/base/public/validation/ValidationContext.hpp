@@ -161,6 +161,33 @@ public:
     /// @copydoc command::IComputeContext::endUAVOverlap(gp::ConstVectorView<view::UnorderedAccessView*>)
     virtual void endUAVOverlap(gp::ConstVectorView<view::UnorderedAccessView*> uavs) noexcept override;
 
+    /// @copydoc command::IComputeContext::buildAccelerationStructures()
+    virtual void buildAccelerationStructures(
+        gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
+        resource::Buffer* scratchBuffer,
+        gp::UInt64 scratchOffset = 0u
+    ) noexcept override;
+
+    /// @copydoc command::IComputeContext::buildRayTracingScene()
+    virtual void buildRayTracingScene(
+        const resource::RayTracingSceneBuildParams& params,
+        resource::Buffer* scratchBuffer,
+        gp::UInt64 scratchOffset = 0u
+    ) noexcept override;
+
+    /// @copydoc command::IComputeContext::compactAccelerationStructure()
+    virtual void compactAccelerationStructure(
+        resource::RayTracingGeometry* dstCompacted, resource::RayTracingGeometry* srcGeometry
+    ) noexcept override;
+
+    /// @copydoc command::IComputeContext::setRayTracingPipelineState()
+    virtual void setRayTracingPipelineState(pipeline::RayTracingPipelineState* pipelineState) noexcept override;
+
+    /// @copydoc command::IComputeContext::traceRays()
+    virtual void traceRays(
+        pipeline::ShaderBindingTable* sbt, gp::UInt32 width, gp::UInt32 height, gp::UInt32 depth = 1u
+    ) noexcept override;
+
 #if GP_WITH_RHI_BREADCRUMBS
     /// @copydoc command::IComputeContext::beginBreadcrumbGPU()
     virtual void beginBreadcrumbGPU(diagnostics::BreadcrumbNode* node) noexcept override;
@@ -199,6 +226,7 @@ private:
     validation::StaticUniformBuffers m_staticUniformBuffers{};
     validation::BoundUniformBuffers m_boundUniformBuffers{};
     pipeline::ComputePipelineState* m_boundComputePSO{ nullptr };
+    pipeline::RayTracingPipelineState* m_boundRayTracingPSO{ nullptr };
 };
 
 /// @brief Validation proxy wrapping an `ICommandContext` to audit render passes, graphics/compute PSOs, draws, copies,
@@ -343,6 +371,33 @@ public:
     /// @copydoc command::IComputeContext::endUAVOverlap(gp::ConstVectorView<view::UnorderedAccessView*>)
     virtual void endUAVOverlap(gp::ConstVectorView<view::UnorderedAccessView*> uavs) noexcept override;
 
+    /// @copydoc command::IComputeContext::buildAccelerationStructures()
+    virtual void buildAccelerationStructures(
+        gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
+        resource::Buffer* scratchBuffer,
+        gp::UInt64 scratchOffset = 0u
+    ) noexcept override;
+
+    /// @copydoc command::IComputeContext::buildRayTracingScene()
+    virtual void buildRayTracingScene(
+        const resource::RayTracingSceneBuildParams& params,
+        resource::Buffer* scratchBuffer,
+        gp::UInt64 scratchOffset = 0u
+    ) noexcept override;
+
+    /// @copydoc command::IComputeContext::compactAccelerationStructure()
+    virtual void compactAccelerationStructure(
+        resource::RayTracingGeometry* dstCompacted, resource::RayTracingGeometry* srcGeometry
+    ) noexcept override;
+
+    /// @copydoc command::IComputeContext::setRayTracingPipelineState()
+    virtual void setRayTracingPipelineState(pipeline::RayTracingPipelineState* pipelineState) noexcept override;
+
+    /// @copydoc command::IComputeContext::traceRays()
+    virtual void traceRays(
+        pipeline::ShaderBindingTable* sbt, gp::UInt32 width, gp::UInt32 height, gp::UInt32 depth = 1u
+    ) noexcept override;
+
 #if GP_WITH_RHI_BREADCRUMBS
     /// @copydoc command::IComputeContext::beginBreadcrumbGPU()
     virtual void beginBreadcrumbGPU(diagnostics::BreadcrumbNode* node) noexcept override;
@@ -415,6 +470,15 @@ public:
     /// @copydoc command::ICommandContext::drawPrimitiveIndirect()
     virtual void drawPrimitiveIndirect(resource::Buffer* argumentBuffer, gp::UInt32 argumentOffset) noexcept override;
 
+    /// @copydoc command::ICommandContext::multiDrawPrimitiveIndirect()
+    virtual void multiDrawPrimitiveIndirect(
+        resource::Buffer* argumentBuffer,
+        gp::UInt32 argumentOffset,
+        resource::Buffer* countBuffer,
+        gp::UInt32 countBufferOffset,
+        gp::UInt32 maxDrawArguments
+    ) noexcept override;
+
     /// @copydoc command::ICommandContext::drawIndexedPrimitive()
     virtual void drawIndexedPrimitive(
         resource::Buffer* indexBuffer,
@@ -482,6 +546,14 @@ public:
         gp::UInt64 numBytes
     ) noexcept override;
 
+    /// @copydoc command::ICommandContext::copyBufferToTexture()
+    virtual void copyBufferToTexture(
+        resource::Buffer* sourceBuffer,
+        gp::UInt64 sourceOffset,
+        resource::Texture* destTexture,
+        const command::CopyTextureInfo& copyInfo
+    ) noexcept override;
+
     /// @brief Resets cached PSO, vertex stream, render pass, and UB bindings at command list boundaries.
     void resetContextState() noexcept;
 
@@ -517,6 +589,7 @@ private:
     VertexStreamBinding m_vertexStreams[kMaxVertexElementCount]{};
     pipeline::GraphicsPipelineState* m_boundGraphicsPSO{ nullptr };
     pipeline::ComputePipelineState* m_boundComputePSO{ nullptr };
+    pipeline::RayTracingPipelineState* m_boundRayTracingPSO{ nullptr };
     bool m_insideRenderPass{ false };
 };
 

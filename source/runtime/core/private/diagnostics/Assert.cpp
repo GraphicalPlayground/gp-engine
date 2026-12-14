@@ -3,7 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "diagnostics/Assert.hpp"
-#include <atomic>
+#include "platforms/base/PlatformAtomics.hpp"
+#include "threading/atomics/Atomic.hpp"
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -28,7 +29,7 @@ namespace gp::diagnostics
 namespace
 {
 
-std::atomic<AssertHandlerFn> g_assertHandler{ nullptr };
+gp::thread::Atomic<AssertHandlerFn> g_assertHandler{ nullptr };
 thread_local UInt32 t_reentrancyDepth = 0u;
 
 [[nodiscard]] const char* assertKindToString(const AssertKind kind) noexcept
@@ -126,7 +127,7 @@ void dispatchFailure(const AssertContext& context, const bool isFatal) noexcept
         return;
     }
 
-    const AssertHandlerFn customHandler = g_assertHandler.load(std::memory_order_acquire);
+    const AssertHandlerFn customHandler = g_assertHandler.load(gp::MemoryOrder::Acquire);
     if (customHandler != nullptr)
     {
         const AssertAction action = customHandler(context);
@@ -185,12 +186,11 @@ void formatVarArgsMessage(
 
 [[nodiscard]] bool tryClaimEnsureSite(UInt8& triggeredFlag) noexcept
 {
-    std::atomic_ref<UInt8> atomicFlag(triggeredFlag);
-    if (atomicFlag.load(std::memory_order_acquire) != 0u)
+    if (gp::platform::Atomics::load(&triggeredFlag, gp::MemoryOrder::Acquire) != 0u)
     {
         return false;
     }
-    return atomicFlag.exchange(1u, std::memory_order_acq_rel) == 0u;
+    return gp::platform::Atomics::exchange(&triggeredFlag, static_cast<UInt8>(1u), gp::MemoryOrder::AcqRel) == 0u;
 }
 
 }   // namespace
@@ -265,12 +265,12 @@ bool isDebuggerPresent() noexcept
 
 AssertHandlerFn setAssertHandler(const AssertHandlerFn handler) noexcept
 {
-    return g_assertHandler.exchange(handler, std::memory_order_acq_rel);
+    return g_assertHandler.exchange(handler, gp::MemoryOrder::AcqRel);
 }
 
 AssertHandlerFn getAssertHandler() noexcept
 {
-    return g_assertHandler.load(std::memory_order_acquire);
+    return g_assertHandler.load(gp::MemoryOrder::Acquire);
 }
 
 void reportCheckFailure(

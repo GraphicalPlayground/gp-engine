@@ -20,8 +20,8 @@ struct ImGuiInputTextCallbackData;
 namespace gp::imgui
 {
 
-/// @brief Drop-down developer console for console variables and commands, with Unreal-style auto-completion.
-/// @details Mirrors the behavior of Unreal Engine's in-game console (`~`):
+/// @brief Drop-down developer console for console variables and commands, with ranked auto-completion.
+/// @details Behaves like a classic in-game developer console (`~`):
 ///          - Typing filters every registered CVar/command: exact match first, then prefix matches, then names that
 ///            merely contain the query, each group sorted alphabetically.
 ///          - Up/Down walks the suggestion list and writes the highlighted name into the input line *without*

@@ -310,6 +310,13 @@ void CommandDrawPrimitiveIndirect::execute(CommandListBase& cmdList) noexcept
     cmdList.getContext().drawPrimitiveIndirect(argumentBuffer, argumentOffset);
 }
 
+void CommandMultiDrawPrimitiveIndirect::execute(CommandListBase& cmdList) noexcept
+{
+    cmdList.getContext().multiDrawPrimitiveIndirect(
+        argumentBuffer, argumentOffset, countBuffer, countBufferOffset, maxDrawArguments
+    );
+}
+
 void CommandDrawIndexedPrimitive::execute(CommandListBase& cmdList) noexcept
 {
     cmdList.getContext().drawIndexedPrimitive(
@@ -369,6 +376,11 @@ void CommandCopyTexture::execute(CommandListBase& cmdList) noexcept
 void CommandCopyBufferRegion::execute(CommandListBase& cmdList) noexcept
 {
     cmdList.getContext().copyBufferRegion(destBuffer, dstOffset, sourceBuffer, srcOffset, numBytes);
+}
+
+void CommandCopyBufferToTexture::execute(CommandListBase& cmdList) noexcept
+{
+    cmdList.getContext().copyBufferToTexture(sourceBuffer, sourceOffset, destTexture, copyInfo);
 }
 
 void CommandResummarizeHTile::execute(CommandListBase& cmdList) noexcept

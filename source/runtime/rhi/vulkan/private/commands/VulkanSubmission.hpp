@@ -50,6 +50,9 @@ struct GP_RHI_VULKAN_API VulkanPayload final
     /// @brief Semaphores that must be signaled before this payload's command buffers execute.
     gp::Vector<VulkanSemaphoreRef> waitSemaphores{};
 
+    /// @brief Timeline wait values corresponding 1:1 with `waitSemaphores` (`0` for binary semaphores).
+    gp::Vector<gp::UInt64> waitTimelineValues{};
+
     /// @brief Recorded command buffers submitted in order by this payload.
     gp::Vector<VulkanCommandBuffer*> commandBuffers{};
 

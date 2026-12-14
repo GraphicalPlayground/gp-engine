@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "maths/base/FloatingPoint.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
 
 namespace gp::math
@@ -331,6 +332,76 @@ constexpr Matrix4x4<T> Matrix4x4<T>::orthographicRH(const T width, const T heigh
     const T invRange = T{ 1 } / (nearZ - farZ);
     return Matrix4x4<T>{ T{ 2 } / width, T{ 0 }, T{ 0 },   T{ 0 },           T{ 0 }, T{ 2 } / height, T{ 0 }, T{ 0 },
                          T{ 0 },         T{ 0 }, invRange, invRange * nearZ, T{ 0 }, T{ 0 },          T{ 0 }, T{ 1 } };
+}
+
+template <concepts::IsFloatingPoint T>
+constexpr Matrix4x4<T>
+    Matrix4x4<T>::orthographicReverseZLH(const T width, const T height, const T nearZ, const T farZ) noexcept
+{
+    const T halfWidth = width * T{ 0.5 };
+    const T halfHeight = height * T{ 0.5 };
+    return orthographicOffCenterReverseZLH(-halfWidth, halfWidth, -halfHeight, halfHeight, nearZ, farZ);
+}
+
+template <concepts::IsFloatingPoint T>
+constexpr Matrix4x4<T>
+    Matrix4x4<T>::orthographicReverseZRH(const T width, const T height, const T nearZ, const T farZ) noexcept
+{
+    const T halfWidth = width * T{ 0.5 };
+    const T halfHeight = height * T{ 0.5 };
+    return orthographicOffCenterReverseZRH(-halfWidth, halfWidth, -halfHeight, halfHeight, nearZ, farZ);
+}
+
+template <concepts::IsFloatingPoint T>
+constexpr Matrix4x4<T> Matrix4x4<T>::orthographicOffCenterReverseZLH(
+    const T left, const T right, const T bottom, const T top, const T nearZ, const T farZ
+) noexcept
+{
+    const T invWidth = T{ 1 } / (right - left);
+    const T invHeight = T{ 1 } / (top - bottom);
+    const T invDepth = T{ 1 } / (nearZ - farZ);
+    return Matrix4x4<T>{ T{ 2 } * invWidth,
+                         T{ 0 },
+                         T{ 0 },
+                         -(right + left) * invWidth,
+                         T{ 0 },
+                         T{ 2 } * invHeight,
+                         T{ 0 },
+                         -(top + bottom) * invHeight,
+                         T{ 0 },
+                         T{ 0 },
+                         invDepth,
+                         -farZ * invDepth,
+                         T{ 0 },
+                         T{ 0 },
+                         T{ 0 },
+                         T{ 1 } };
+}
+
+template <concepts::IsFloatingPoint T>
+constexpr Matrix4x4<T> Matrix4x4<T>::orthographicOffCenterReverseZRH(
+    const T left, const T right, const T bottom, const T top, const T nearZ, const T farZ
+) noexcept
+{
+    const T invWidth = T{ 1 } / (right - left);
+    const T invHeight = T{ 1 } / (top - bottom);
+    const T invDepth = T{ 1 } / (nearZ - farZ);
+    return Matrix4x4<T>{ T{ 2 } * invWidth,
+                         T{ 0 },
+                         T{ 0 },
+                         -(right + left) * invWidth,
+                         T{ 0 },
+                         T{ 2 } * invHeight,
+                         T{ 0 },
+                         -(top + bottom) * invHeight,
+                         T{ 0 },
+                         T{ 0 },
+                         -invDepth,
+                         -farZ * invDepth,
+                         T{ 0 },
+                         T{ 0 },
+                         T{ 0 },
+                         T{ 1 } };
 }
 
 template <concepts::IsFloatingPoint T>
@@ -817,7 +888,7 @@ bool Matrix4x4<T>::isFinite() const noexcept
     const T* const p = data();
     for (gp::USize i = 0; i < 16; ++i)
     {
-        if (!std::isfinite(p[i]))
+        if (!gp::math::isFinite(p[i]))
         {
             return false;
         }

@@ -300,7 +300,7 @@ public:
         return substr(pos, count);
     }
 
-    /// @brief Returns the leftmost `min(count, size())` characters as a view (Unreal `FStringView::Left` parity).
+    /// @brief Returns the leftmost `min(count, size())` characters as a view.
     /// @param[in] count Number of characters from the start.
     /// @return Prefix view of length `min(count, size())`.
     [[nodiscard]] constexpr BasicStringView left(const SizeType count) const noexcept
@@ -309,7 +309,7 @@ public:
         return BasicStringView(m_data, clamped);
     }
 
-    /// @brief Returns the rightmost `min(count, size())` characters as a view (Unreal `FStringView::Right` parity).
+    /// @brief Returns the rightmost `min(count, size())` characters as a view.
     /// @param[in] count Number of characters from the end.
     /// @return Suffix view of length `min(count, size())`.
     [[nodiscard]] constexpr BasicStringView right(const SizeType count) const noexcept
@@ -318,7 +318,7 @@ public:
         return BasicStringView(m_data + (m_size - clamped), clamped);
     }
 
-    /// @brief Clamped, non-asserting substring view starting at `pos` (Unreal `FStringView::Mid` parity).
+    /// @brief Clamped, non-asserting substring view starting at `pos`.
     /// @param[in] pos Starting index (returns an empty view if `pos >= size()`).
     /// @param[in] count Maximum number of characters to include.
     /// @return Clamped sub-view.

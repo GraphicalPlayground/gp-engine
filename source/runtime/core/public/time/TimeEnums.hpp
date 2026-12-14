@@ -9,7 +9,7 @@
 namespace gp::time
 {
 
-/// @brief Predefined engine simulation clock domains (Frostbite / Decima pattern, ADR-0032).
+/// @brief Predefined engine simulation clock domains (ADR-0032).
 enum class ClockDomain : gp::UInt8
 {
     /// @brief Unscaled, unpausable real wall-clock time (used for profiling, networking timeouts, and OS transitions).
@@ -43,7 +43,7 @@ enum class DeltaSmoothingMode : gp::UInt8
     /// @brief Applies an exponential moving average (90% history, 10% current frame).
     ExponentialMovingAverage = 1,
 
-    /// @brief Unreal-style rolling window that discards the highest and lowest outliers before averaging.
+    /// @brief Rolling window that discards the highest and lowest outliers before averaging.
     OutlierRejectedAverage = 2,
 
     /// @brief Ignores hardware timer variance and advances by a constant `1 / targetFps` on every tick

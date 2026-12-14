@@ -15,6 +15,7 @@
 #include "loader/VulkanCommandWrappers.hpp"
 #include "loader/VulkanLoader.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
+#include "platforms/base/system/ScopedThread.hpp"
 #include "sync/GPUFence.hpp"                   // IWYU pragma: keep
 #include "sync/SyncForward.hpp"
 #include "sync/VulkanFence.hpp"
@@ -24,7 +25,6 @@
 #include "sync/VulkanSyncPoint.hpp"
 #include "VulkanThirdParty.hpp"   // IWYU pragma: keep
 #include <gtest/gtest.h>
-#include <thread>
 
 namespace gp::rhi::vulkan::tests
 {
@@ -92,7 +92,7 @@ TEST(VulkanSyncPointTest, CreateSignalPollAndWaitPumpCallback)
     const VulkanSyncPoint& constRef = *defaultNamed;
     EXPECT_FALSE(constRef.getCpuEvent().isSignaled());
 
-    std::thread signaler([defaultNamed]() noexcept
+    gp::platform::ScopedThread signaler([defaultNamed]() noexcept
     {
         defaultNamed->signal();
         defaultNamed->signal();   // Idempotent second signal.

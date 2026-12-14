@@ -91,7 +91,7 @@ public:
     /// @return Non-owning `StringView` pointing to the static `.bss` user configuration directory cache.
     [[nodiscard]] static gp::StringView userConfigDir() noexcept;
 
-    /// @brief Alias for `userConfigDir()` matching Unreal Engine `FPlatformProcess::UserSettingsDir()` semantics.
+    /// @brief Alias for `userConfigDir()`.
     /// @return Non-owning `StringView` pointing to the static `.bss` user configuration directory cache.
     [[nodiscard]] static gp::StringView userSettingsDir() noexcept;
 
@@ -102,7 +102,7 @@ public:
     /// @return Non-owning `StringView` pointing to the static `.bss` Documents directory cache.
     [[nodiscard]] static gp::StringView documentsDir() noexcept;
 
-    /// @brief Alias for `documentsDir()` matching Unreal Engine `FPlatformProcess::UserDir()` semantics.
+    /// @brief Alias for `documentsDir()`.
     /// @return Non-owning `StringView` pointing to the static `.bss` Documents directory cache.
     [[nodiscard]] static gp::StringView userDir() noexcept;
 
@@ -341,7 +341,7 @@ public:
     }
 
     /// @brief Extracts the filename and extension portion after the last path separator.
-    /// @details Matches Unreal Engine `FPaths::GetCleanFilename`: if `path` ends with a directory slash (e.g.,
+    /// @details If `path` ends with a directory slash (e.g.,
     ///          `"Engine/Content/"`), returns an empty `StringView`.
     /// @param[in] path Input path view.
     /// @return Sub-view containing the filename and extension.
@@ -367,7 +367,7 @@ public:
     }
 
     /// @brief Extracts the final path component, stripping any trailing directory separators first.
-    /// @details Matches Unreal Engine `FPathViews::GetPathLeaf`: unlike `getCleanFilename()`, `"Engine/Content/"`
+    /// @details Unlike `getCleanFilename()`, `"Engine/Content/"`
     ///          returns `"Content"`.
     /// @param[in] path Input path view.
     /// @return Sub-view containing the leaf component name.
@@ -1218,7 +1218,7 @@ public:
         return compareCaseInsensitive(stdLhs.view(), stdRhs.view()) == 0;
     }
 
-    /// @brief Alias for `equals()` matching Unreal Engine `FPaths::IsSamePath()` terminology.
+    /// @brief Alias for `equals()`.
     /// @param[in] lhs First path view.
     /// @param[in] rhs Second path view.
     /// @param[in] caseSensitive If false (default), performs ASCII case-insensitive comparison.
@@ -1257,7 +1257,7 @@ public:
     }
 
     /// @brief Attempts to slice `child` as a relative sub-view of `parent` without allocating or mutating buffers.
-    /// @details Matches Unreal Engine `FPathViews::TryMakeChildPathRelativeTo`. If `child` is identical to `parent`,
+    /// @details If `child` is identical to `parent`,
     ///          `outRelPath` is set to an empty `StringView` and `true` is returned. If `child` is inside `parent`,
     ///          `outRelPath` slices the portion of `child` after the `parent` prefix and separator.
     /// @param[in] child Candidate child path view.
@@ -1453,7 +1453,7 @@ public:
     }
 
     /// @brief Replaces the extension of `path` only if `path` already has an extension.
-    /// @details Matches Unreal Engine `FPaths::ChangeExtension`: if `path` has no existing extension, returns `path`
+    /// @details If `path` has no existing extension, returns `path`
     ///          unchanged. If `newExtension` is empty, strips the existing extension.
     /// @param[in] path Input file path view.
     /// @param[in] newExtension Replacement extension (with or without a leading `'.'`), or empty view to remove.
@@ -1480,7 +1480,7 @@ public:
     }
 
     /// @brief Sets the extension of `path`, replacing any existing extension or appending one if none exists.
-    /// @details Matches Unreal Engine `FPaths::SetExtension`: if `newExtension` is empty, removes any existing
+    /// @details If `newExtension` is empty, removes any existing
     ///          extension.
     /// @param[in] path Input file path view.
     /// @param[in] newExtension Target extension (with or without a leading `'.'`), or empty view to remove.
@@ -1530,7 +1530,7 @@ public:
     /// @return Standardized full `PathBuffer`.
     [[nodiscard]] static PathBuffer resolve(const gp::StringView path) noexcept;
 
-    /// @brief Unreal Engine `FPaths::ConvertRelativePathToFull(BasePath, InPath)` compatibility overload.
+    /// @brief Converts @p inPath to a full path, resolved against @p basePath.
     /// @param[in] basePath Base directory path view.
     /// @param[in] inPath Relative or absolute target path view.
     /// @return Standardized full `PathBuffer`.
@@ -1540,7 +1540,7 @@ public:
         return resolve(inPath, basePath);
     }
 
-    /// @brief Unreal Engine `FPaths::ConvertRelativePathToFull(InPath)` compatibility overload using `baseDir()`.
+    /// @brief Converts @p inPath to a full path, resolved against `baseDir()`.
     /// @param[in] inPath Relative or absolute target path view.
     /// @return Standardized full `PathBuffer`.
     [[nodiscard]] static PathBuffer convertRelativePathToFull(const gp::StringView inPath) noexcept;

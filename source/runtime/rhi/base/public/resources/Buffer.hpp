@@ -68,6 +68,15 @@ public:
         return m_desc.usage;
     }
 
+    /// @brief Returns the 64-bit GPU virtual address of the first byte of this buffer.
+    /// @details Valid when the backend supports Buffer Device Address (`RHIGlobals::supportsBufferDeviceAddress`) and
+    ///          the buffer has backing GPU memory (including any sub-allocation offset).
+    /// @return GPU virtual address, or `0` when Buffer Device Address is unsupported or the buffer has no memory.
+    [[nodiscard]] virtual gp::UInt64 getDeviceAddress() const noexcept
+    {
+        return 0u;
+    }
+
     /// @brief Replaces the debug name stored on this buffer.
     /// @param[in] inName New interned debug identifier.
     GP_FORCEINLINE_HINT void setName(const gp::Name inName) noexcept

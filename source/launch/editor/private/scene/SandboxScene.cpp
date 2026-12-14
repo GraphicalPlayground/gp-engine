@@ -5,7 +5,7 @@
 #include "SandboxScene.hpp"
 #include "input/IInputSystem.hpp"
 #include "maths/base/Arithmetic.hpp"
-#include "maths/base/Constants.hpp"
+#include "maths/base/Constants.hpp"   // IWYU pragma: keep
 #include <cmath>
 
 namespace gp::editor
@@ -22,11 +22,23 @@ void ViewportCamera::reset() noexcept
 {
     yaw = kDefaultYaw;
     pitch = kDefaultPitch;
-    distance = kDefaultDistance;
-    moveSpeed = kDefaultMoveSpeed;
+    distance = homeDistance;
+    moveSpeed = homeMoveSpeed;
     fovDegrees = kDefaultFovDegrees;
     isFlying = false;
-    position = -getForward() * distance;
+    position = homePivot - getForward() * distance;
+}
+
+void ViewportCamera::frame(const gp::math::Vector3<gp::Float32>& center, const gp::Float32 radius) noexcept
+{
+    // Twice the radius matches the old fixed framing (a radius-1.5 scene seen from 3 m).
+    const gp::Float32 scale = (radius > 0.0f) ? radius / 1.5f : 1.0f;
+    homePivot = center;
+    homeDistance = gp::math::max(kDefaultDistance * scale, kMinDistance);
+    homeMoveSpeed = gp::math::clamp(kDefaultMoveSpeed * scale, kMinMoveSpeed, kMaxMoveSpeed);
+    maxDistance = gp::math::max(kMaxDistance, homeDistance * 4.0f);
+    farPlane = gp::math::max(100.0f, (homeDistance + radius) * 4.0f);
+    reset();
 }
 
 gp::math::Vector3<gp::Float32> ViewportCamera::getForward() const noexcept
@@ -183,32 +195,17 @@ void ViewportCamera::updateFromInput(
         const gp::hal::input::Stick2D wheelDelta = mouse.getWheelDelta();
         if (wheelDelta.y != 0.0f)
         {
-            distance = gp::math::clamp(distance * std::pow(kWheelZoomFactor, wheelDelta.y), kMinDistance, kMaxDistance);
+            distance = gp::math::clamp(distance * std::pow(kWheelZoomFactor, wheelDelta.y), kMinDistance, maxDistance);
             updatePositionFromPivot = true;
         }
     }
 
     pitch = gp::math::clamp(pitch, -kMaxPitch, kMaxPitch);
-    distance = gp::math::clamp(distance, kMinDistance, kMaxDistance);
+    distance = gp::math::clamp(distance, kMinDistance, maxDistance);
     if (updatePositionFromPivot)
     {
         position = pivot - getForward() * distance;
     }
-}
-
-gp::math::Matrix4x4F
-    ViewportCamera::buildViewProjection(const gp::Float32 aspectRatio, gp::Float32 (&outEye)[3]) const noexcept
-{
-    outEye[0] = position.x;
-    outEye[1] = position.y;
-    outEye[2] = position.z;
-
-    const gp::math::Vector3<gp::Float32> target = position + getForward();
-    const gp::math::Matrix4x4F view = gp::math::Matrix4x4F::lookAtRH(position, target, kWorldUp);
-    const gp::Float32 fovRadians =
-        gp::math::clamp(fovDegrees, 20.0f, 120.0f) * (gp::math::Constants<gp::Float32>::pi / 180.0f);
-    const gp::math::Matrix4x4F proj = gp::math::Matrix4x4F::perspectiveRH(fovRadians, aspectRatio, 0.1f, 100.0f);
-    return proj * view;
 }
 
 }   // namespace gp::editor

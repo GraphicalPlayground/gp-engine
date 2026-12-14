@@ -17,7 +17,7 @@ TEST(RHIGPUCrashHooksTests, IntelBreadcrumbsLifecycleAndMarkerResolution)
     EXPECT_FALSE(intel::isEnabled());
 
     gp::SharedRef<BreadcrumbAllocator> alloc = BreadcrumbAllocator::create();
-    BreadcrumbNode* const node = alloc->allocFormattedBreadcrumb(BreadcrumbData("Pass", "Pass %d"), 5);
+    BreadcrumbNode* const node = alloc->allocFormattedBreadcrumb(BreadcrumbData("Pass", "Pass {}"), 5);
 
     const intel::Marker nullMarker(nullptr);
     EXPECT_STREQ(nullMarker.getText(), "<root>");

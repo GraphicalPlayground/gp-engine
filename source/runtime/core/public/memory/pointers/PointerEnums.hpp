@@ -26,7 +26,7 @@ enum class RefCountThreadSafety : gp::UInt8
 };
 
 /// @brief Bit-packed lifecycle state flags stored in the upper 2 bits of a 32-bit `AtomicRefStateCounter`.
-/// @details Inspired by Unreal Engine 5 (`FRHIResource::FAtomicFlags`) and Frostbite/Decima RHI retirement queues.
+/// @details Inspired by frame-fenced RHI retirement queues.
 ///          Packing these flags into the same 32-bit atomic word as the 30-bit reference count (`[0..29]`) enables
 ///          single-instruction lock-free state transitions during multi-threaded deferred GPU deletion.
 enum class RefStateFlags : gp::UInt32

@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "containers/arrays/Array.hpp"
+#include "containers/strings/String.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::tests
@@ -592,7 +593,7 @@ TEST(ArrayTest, CustomAlignment)
 
 TEST(ArrayTest, NonTrivialTypeConstruction)
 {
-    Array<std::string, 3> arr = { "hello", "world", "!" };
+    Array<gp::String, 3> arr = { "hello", "world", "!" };
     EXPECT_EQ(arr[0], "hello");
     EXPECT_EQ(arr[1], "world");
     EXPECT_EQ(arr[2], "!");
@@ -600,7 +601,7 @@ TEST(ArrayTest, NonTrivialTypeConstruction)
 
 TEST(ArrayTest, NonTrivialTypeFind)
 {
-    Array<std::string, 3> arr = { "alpha", "beta", "gamma" };
+    Array<gp::String, 3> arr = { "alpha", "beta", "gamma" };
     EXPECT_TRUE(arr.contains("beta"));
     EXPECT_FALSE(arr.contains("delta"));
     EXPECT_EQ(arr.indexOf("gamma"), 2u);
@@ -608,7 +609,7 @@ TEST(ArrayTest, NonTrivialTypeFind)
 
 TEST(ArrayTest, NonTrivialTypeFillAndClear)
 {
-    Array<std::string, 3> arr = { "a", "b", "c" };
+    Array<gp::String, 3> arr = { "a", "b", "c" };
     arr.fill("x");
     EXPECT_EQ(arr[0], "x");
     EXPECT_EQ(arr[2], "x");
@@ -618,8 +619,8 @@ TEST(ArrayTest, NonTrivialTypeFillAndClear)
 
 TEST(ArrayTest, NonTrivialTypeSwap)
 {
-    Array<std::string, 2> a = { "foo", "bar" };
-    Array<std::string, 2> b = { "baz", "qux" };
+    Array<gp::String, 2> a = { "foo", "bar" };
+    Array<gp::String, 2> b = { "baz", "qux" };
     a.swap(b);
     EXPECT_EQ(a[0], "baz");
     EXPECT_EQ(a[1], "qux");

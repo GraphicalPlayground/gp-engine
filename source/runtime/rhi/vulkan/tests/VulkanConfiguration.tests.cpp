@@ -85,9 +85,9 @@ TEST(VulkanConfigurationTest, DynamicLoaderPrototypesAndPlatformWSIDefines)
 
 TEST(VulkanConfigurationTest, ApiVersionValidationAndFeatureDefaults)
 {
-    EXPECT_EQ(kVulkanApiVersion, VK_API_VERSION_1_1);
+    EXPECT_EQ(kVulkanApiVersion, VK_API_VERSION_1_2);
     EXPECT_EQ(VK_API_VERSION_MAJOR(kVulkanApiVersion), 1u);
-    EXPECT_EQ(VK_API_VERSION_MINOR(kVulkanApiVersion), 1u);
+    EXPECT_EQ(VK_API_VERSION_MINOR(kVulkanApiVersion), 2u);
 
     EXPECT_EQ(static_cast<gp::Int32>(VulkanValidationLevel::Disabled), 0);
     EXPECT_EQ(static_cast<gp::Int32>(VulkanValidationLevel::Errors), 1);

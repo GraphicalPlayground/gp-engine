@@ -13,7 +13,7 @@
 
 /// @brief Base Vulkan API version targeted by the backend during instance creation.
 #ifndef GP_VULKAN_API_VERSION
-    #define GP_VULKAN_API_VERSION VK_API_VERSION_1_1
+    #define GP_VULKAN_API_VERSION VK_API_VERSION_1_2
 #endif
 
 /// @brief Enables Vulkan debugging support in Development builds unless disabled by the active platform.
@@ -275,7 +275,7 @@ enum class VulkanValidationLevel : gp::Int32
     All = 5
 };
 
-/// @brief Base Vulkan API version requested during instance initialization (defaults to `VK_API_VERSION_1_1`).
+/// @brief Base Vulkan API version requested during instance initialization (defaults to `VK_API_VERSION_1_2`).
 inline constexpr gp::UInt32 kVulkanApiVersion = GP_VULKAN_API_VERSION;
 
 /// @brief Compile-time default validation severity (`ErrorsAndWarnings` in Debug, `Disabled` otherwise).

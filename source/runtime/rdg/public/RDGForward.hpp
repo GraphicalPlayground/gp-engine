@@ -42,11 +42,13 @@ using RDGAccelStructHandle = RDGHandle<AccelStructTag>;
 struct PooledTextureTag;
 struct PooledBufferTag;
 struct ShaderAssetTag;
+struct ShaderPermutationSetTag;
 struct PipelineTag;
 
 using RDGPooledTextureHandle = gp::Handle<PooledTextureTag>;
 using RDGPooledBufferHandle = gp::Handle<PooledBufferTag>;
 using ShaderAssetHandle = gp::Handle<ShaderAssetTag>;
+using ShaderPermutationSetHandle = gp::Handle<ShaderPermutationSetTag>;
 using PipelineHandle = gp::Handle<PipelineTag>;
 
 /// @section RDG Type & Class Forward Declarations
@@ -62,6 +64,7 @@ struct RDGBufferNode;
 struct RDGAccelStructNode;
 struct RDGViewNode;
 struct RDGGraphSnapshot;
+struct RDGEventScope;
 
 class RDGBlackboard;
 class RDGBuilder;
@@ -71,9 +74,11 @@ class RDGResourcePool;
 class SubresourceStateTracker;
 class RDGHost;
 class RDGDebugDumper;
+class RDGEventScopeStack;
 class RDGModule;
 class RuntimeShaderRegistry;
 class RuntimePSOCache;
+class RDGShaderBindingTable;
 class IRenderFeatureModule;
 class IShaderReloadBridge;
 

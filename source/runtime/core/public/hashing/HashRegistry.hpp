@@ -20,7 +20,7 @@ namespace gp::hashing
 {
 
 /// @brief Fixed-capacity, zero-allocation reverse lookup table mapping numeric digests back to original strings.
-/// @details Modeled after Ubisoft Anvil's `StringID` debug registry and Decima's string-hash diagnostics. Stores
+/// @details A string-ID debug registry for string-hash diagnostics. Stores
 ///          entries inside an inline open-addressed hash table backed by a contiguous character arena so logs, crash
 ///          reports, and editor inspectors can resolve `0x...` hashes back to readable names without heap allocation.
 /// @tparam InSlotCapacity Power-of-two slot capacity of the open-addressed table.

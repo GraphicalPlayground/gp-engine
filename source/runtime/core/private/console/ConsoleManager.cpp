@@ -11,16 +11,17 @@
 #include "hashing/HashingEnums.hpp"
 #include "logging/Logger.hpp"   // IWYU pragma: keep
 #include "logging/LogMacros.hpp"
+#include "maths/base/FloatingPoint.hpp"
+#include "memory/Memory.hpp"
 #include "miscellaneous/CommandLine.hpp"
 #include "platforms/base/system/Thread.hpp"
 #include "profiling/Profiler.hpp"
 #include "profiling/ProfilingControl.hpp"
+#include "templates/NumericLimits.hpp"
 #include "templates/ScopeExit.hpp"
-#include <atomic>
+#include "threading/Fences.hpp"
 #include <charconv>
-#include <cmath>
-#include <cstring>
-#include <limits>
+#include <cmath>   // IWYU pragma: keep
 #include <system_error>
 #include <utility>
 
@@ -189,8 +190,8 @@ void emitConsoleTraceBookmark(
         return payload.intValue;
     case ConsoleVarType::UInt32:
     {
-        constexpr gp::UInt32 kMaxInt32 = static_cast<gp::UInt32>(std::numeric_limits<gp::Int32>::max());
-        return (payload.uintValue > kMaxInt32) ? std::numeric_limits<gp::Int32>::max()
+        constexpr gp::UInt32 kMaxInt32 = static_cast<gp::UInt32>(gp::NumericLimits<gp::Int32>::max());
+        return (payload.uintValue > kMaxInt32) ? gp::NumericLimits<gp::Int32>::max()
                                                : static_cast<gp::Int32>(payload.uintValue);
     }
     case ConsoleVarType::Float32:
@@ -528,7 +529,7 @@ bool ConsoleCommandArgs::parse(
     if (tailStartOffset < trimmed.size())
     {
         const gp::USize tailLen = trimmed.size() - tailStartOffset;
-        std::memcpy(outArgs.m_rawTail, trimmed.data() + tailStartOffset, tailLen);
+        gp::memory::copyMemory(outArgs.m_rawTail, trimmed.data() + tailStartOffset, tailLen);
         outArgs.m_rawTail[tailLen] = '\0';
         outArgs.m_rawArgs = gp::StringView(outArgs.m_rawTail, tailLen);
     }
@@ -670,19 +671,19 @@ gp::Optional<gp::Int32> parseConsoleInt32(const gp::StringView text) noexcept
         }
         if (!negative)
         {
-            if (hexVal <= static_cast<gp::UInt32>(std::numeric_limits<gp::Int32>::max()))
+            if (hexVal <= static_cast<gp::UInt32>(gp::NumericLimits<gp::Int32>::max()))
             {
                 return gp::Optional<gp::Int32>(static_cast<gp::Int32>(hexVal));
             }
             return gp::Optional<gp::Int32>{};
         }
-        if (hexVal <= static_cast<gp::UInt32>(std::numeric_limits<gp::Int32>::max()))
+        if (hexVal <= static_cast<gp::UInt32>(gp::NumericLimits<gp::Int32>::max()))
         {
             return gp::Optional<gp::Int32>(-static_cast<gp::Int32>(hexVal));
         }
         if (hexVal == 0x80000000u)
         {
-            return gp::Optional<gp::Int32>(std::numeric_limits<gp::Int32>::min());
+            return gp::Optional<gp::Int32>(gp::NumericLimits<gp::Int32>::min());
         }
         return gp::Optional<gp::Int32>{};
     }
@@ -773,7 +774,7 @@ gp::Optional<gp::Float32> parseConsoleFloat32(const gp::StringView text) noexcep
     const char* const begin = trimmed.data();
     const char* const end = trimmed.data() + trimmed.size();
     const std::from_chars_result res = std::from_chars(begin, end, value);
-    if (res.ec == std::errc{} && res.ptr == end && std::isfinite(value))
+    if (res.ec == std::errc{} && res.ptr == end && gp::math::isFinite(value))
     {
         return gp::Optional<gp::Float32>(value);
     }
@@ -801,7 +802,7 @@ gp::Optional<gp::Float64> parseConsoleFloat64(const gp::StringView text) noexcep
     const char* const begin = trimmed.data();
     const char* const end = trimmed.data() + trimmed.size();
     const std::from_chars_result res = std::from_chars(begin, end, value);
-    if (res.ec == std::errc{} && res.ptr == end && std::isfinite(value))
+    if (res.ec == std::errc{} && res.ptr == end && gp::math::isFinite(value))
     {
         return gp::Optional<gp::Float64>(value);
     }
@@ -837,7 +838,7 @@ ConsoleString formatConsoleUInt32(const gp::UInt32 value) noexcept
 
 ConsoleString formatConsoleFloat32(const gp::Float32 value) noexcept
 {
-    if (!std::isfinite(value))
+    if (!gp::math::isFinite(value))
     {
         return ConsoleString("0");
     }
@@ -852,7 +853,7 @@ ConsoleString formatConsoleFloat32(const gp::Float32 value) noexcept
 
 ConsoleString formatConsoleFloat64(const gp::Float64 value) noexcept
 {
-    if (!std::isfinite(value))
+    if (!gp::math::isFinite(value))
     {
         return ConsoleString("0");
     }
@@ -1166,7 +1167,7 @@ ConsoleResult ConsoleVariableBase::set(const gp::UInt32 value, const ConsoleVarS
         payload.boolValue = (value != 0u);
         break;
     case ConsoleVarType::Int32:
-        if (value > static_cast<gp::UInt32>(std::numeric_limits<gp::Int32>::max()))
+        if (value > static_cast<gp::UInt32>(gp::NumericLimits<gp::Int32>::max()))
         {
             return ConsoleResult::InvalidArguments;
         }
@@ -1192,7 +1193,7 @@ ConsoleResult ConsoleVariableBase::set(const gp::UInt32 value, const ConsoleVarS
 
 ConsoleResult ConsoleVariableBase::set(const gp::Float32 value, const ConsoleVarSetBy setBy) noexcept
 {
-    if (!std::isfinite(value))
+    if (!gp::math::isFinite(value))
     {
         return ConsoleResult::InvalidArguments;
     }
@@ -1231,7 +1232,7 @@ ConsoleResult ConsoleVariableBase::set(const gp::Float32 value, const ConsoleVar
 
 ConsoleResult ConsoleVariableBase::set(const gp::Float64 value, const ConsoleVarSetBy setBy) noexcept
 {
-    if (!std::isfinite(value))
+    if (!gp::math::isFinite(value))
     {
         return ConsoleResult::InvalidArguments;
     }
@@ -1648,7 +1649,7 @@ gp::UInt64 scalarPayloadToBits(const ConsoleVarType type, const ConsoleVarPayloa
     case ConsoleVarType::Int32:
     {
         gp::UInt32 raw = 0u;
-        std::memcpy(&raw, &payload.intValue, sizeof(gp::Int32));
+        gp::memory::copyMemory(&raw, &payload.intValue, sizeof(gp::Int32));
         bits = static_cast<gp::UInt64>(raw);
         break;
     }
@@ -1658,12 +1659,12 @@ gp::UInt64 scalarPayloadToBits(const ConsoleVarType type, const ConsoleVarPayloa
     case ConsoleVarType::Float32:
     {
         gp::UInt32 raw = 0u;
-        std::memcpy(&raw, &payload.floatValue, sizeof(gp::Float32));
+        gp::memory::copyMemory(&raw, &payload.floatValue, sizeof(gp::Float32));
         bits = static_cast<gp::UInt64>(raw);
         break;
     }
     case ConsoleVarType::Float64:
-        std::memcpy(&bits, &payload.doubleValue, sizeof(gp::Float64));
+        gp::memory::copyMemory(&bits, &payload.doubleValue, sizeof(gp::Float64));
         break;
     case ConsoleVarType::String:
     default:
@@ -1683,7 +1684,7 @@ void bitsToScalarPayload(const ConsoleVarType type, const gp::UInt64 bits, Conso
     case ConsoleVarType::Int32:
     {
         const gp::UInt32 raw = static_cast<gp::UInt32>(bits & 0xFFFFFFFFULL);
-        std::memcpy(&outPayload.intValue, &raw, sizeof(gp::Int32));
+        gp::memory::copyMemory(&outPayload.intValue, &raw, sizeof(gp::Int32));
         break;
     }
     case ConsoleVarType::UInt32:
@@ -1692,11 +1693,11 @@ void bitsToScalarPayload(const ConsoleVarType type, const gp::UInt64 bits, Conso
     case ConsoleVarType::Float32:
     {
         const gp::UInt32 raw = static_cast<gp::UInt32>(bits & 0xFFFFFFFFULL);
-        std::memcpy(&outPayload.floatValue, &raw, sizeof(gp::Float32));
+        gp::memory::copyMemory(&outPayload.floatValue, &raw, sizeof(gp::Float32));
         break;
     }
     case ConsoleVarType::Float64:
-        std::memcpy(&outPayload.doubleValue, &bits, sizeof(gp::Float64));
+        gp::memory::copyMemory(&outPayload.doubleValue, &bits, sizeof(gp::Float64));
         break;
     case ConsoleVarType::String:
     default:
@@ -1717,9 +1718,9 @@ void readConsoleStringSeqlock(
             continue;
         }
         char localBuf[kMaxConsoleStringLength + 1u]{};
-        std::memcpy(localBuf, buffer, kMaxConsoleStringLength + 1u);
+        gp::memory::copyMemory(localBuf, buffer, kMaxConsoleStringLength + 1u);
         localBuf[kMaxConsoleStringLength] = '\0';
-        std::atomic_thread_fence(std::memory_order_acquire);
+        gp::thread::atomicThreadFence(gp::MemoryOrder::Acquire);
         const gp::UInt32 after = seq.load(gp::MemoryOrder::Relaxed);
         if (before == after)
         {
@@ -1735,11 +1736,11 @@ void writeConsoleStringSeqlock(
 {
     const gp::UInt32 current = seq.load(gp::MemoryOrder::Relaxed);
     seq.store(current + 1u, gp::MemoryOrder::Relaxed);
-    std::atomic_thread_fence(std::memory_order_acq_rel);
+    gp::thread::atomicThreadFence(gp::MemoryOrder::AcqRel);
     const gp::USize copyLen = (str.size() > kMaxConsoleStringLength) ? kMaxConsoleStringLength : str.size();
     if (copyLen > 0u)
     {
-        std::memcpy(buffer, str.data(), copyLen);
+        gp::memory::copyMemory(buffer, str.data(), copyLen);
     }
     buffer[copyLen] = '\0';
     seq.store(current + 2u, gp::MemoryOrder::Release);

@@ -4,15 +4,16 @@
 
 #include "maths/random/StatelessRandom.hpp"
 #include "containers/arrays/Array.hpp"
+#include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
 #include "containers/views/StringView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "maths/base/FloatingPoint.hpp"
 #include "maths/vector/Vector2.hpp"
 #include "maths/vector/Vector3.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "templates/Interval.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::math::tests
 {
@@ -65,23 +66,25 @@ TEST(StatelessRandomTest, EntropySeedProducesDistinctSeedsAcrossThreads)
     constexpr gp::USize kThreads = 4u;
     constexpr gp::USize kPerThread = 200u;
     gp::Array<gp::Array<gp::UInt64, kPerThread>, kThreads> results{};
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreads);
 
     for (gp::USize t = 0u; t < kThreads; ++t)
     {
-        workers.emplace_back([t, &results]()
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>([t, &results]()
         {
             for (gp::USize i = 0u; i < kPerThread; ++i)
             {
                 results[t][i] = makeEntropySeed();
             }
-        });
+        })
+        );
     }
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     gp::UInt64 prev = results[0][0];

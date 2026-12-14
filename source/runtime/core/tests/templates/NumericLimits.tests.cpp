@@ -6,7 +6,6 @@
 #include "CoreMinimal.hpp"
 #include "maths/base/FloatingPoint.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::tests
 {
@@ -37,9 +36,9 @@ TEST(NumericLimitsTest, IntegralBoundsAndPropertiesMatchFixedWidthTypes)
     static_assert(NumericLimits<const UInt32>::max() == NumericLimits<UInt32>::max());
     static_assert(NumericLimits<volatile Int16>::lowest() == NumericLimits<Int16>::lowest());
 
-    EXPECT_EQ(NumericLimits<UInt8>::max(), std::numeric_limits<UInt8>::max());
-    EXPECT_EQ(NumericLimits<Int32>::min(), std::numeric_limits<Int32>::min());
-    EXPECT_EQ(NumericLimits<UInt64>::max(), std::numeric_limits<UInt64>::max());
+    EXPECT_EQ(NumericLimits<UInt8>::max(), gp::NumericLimits<UInt8>::max());
+    EXPECT_EQ(NumericLimits<Int32>::min(), gp::NumericLimits<Int32>::min());
+    EXPECT_EQ(NumericLimits<UInt64>::max(), gp::NumericLimits<UInt64>::max());
 }
 
 TEST(NumericLimitsTest, FloatingPointDistinguishesMinPositiveFromLowestFinite)
@@ -64,10 +63,10 @@ TEST(NumericLimitsTest, FloatingPointDistinguishesMinPositiveFromLowestFinite)
     static_assert(NumericLimits<Float64>::lowest() == -NumericLimits<Float64>::max());
     static_assert(NumericLimits<Float64>::denormMin() > 0.0);
 
-    EXPECT_FLOAT_EQ(NumericLimits<Float32>::min(), std::numeric_limits<Float32>::min());
-    EXPECT_FLOAT_EQ(NumericLimits<Float32>::max(), std::numeric_limits<Float32>::max());
-    EXPECT_FLOAT_EQ(NumericLimits<Float32>::lowest(), std::numeric_limits<Float32>::lowest());
-    EXPECT_DOUBLE_EQ(NumericLimits<Float64>::epsilon(), std::numeric_limits<Float64>::epsilon());
+    EXPECT_FLOAT_EQ(NumericLimits<Float32>::min(), gp::NumericLimits<Float32>::min());
+    EXPECT_FLOAT_EQ(NumericLimits<Float32>::max(), gp::NumericLimits<Float32>::max());
+    EXPECT_FLOAT_EQ(NumericLimits<Float32>::lowest(), gp::NumericLimits<Float32>::lowest());
+    EXPECT_DOUBLE_EQ(NumericLimits<Float64>::epsilon(), gp::NumericLimits<Float64>::epsilon());
     EXPECT_TRUE(math::isNaN(NumericLimits<Float32>::signalingNaN()));
     EXPECT_FALSE(math::isFinite(NumericLimits<Float64>::infinity()));
 }

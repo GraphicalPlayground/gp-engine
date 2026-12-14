@@ -13,7 +13,7 @@
 #include "maths/simd/SimdTypes.hpp"
 #include "maths/simd/transform/TransformCommon.hpp"   // IWYU pragma: keep
 #include "maths/simd/vector/Vector4F.hpp"
-#include <limits>
+#include "templates/NumericLimits.hpp"
 
 namespace gp::simd
 {
@@ -116,7 +116,7 @@ namespace gp::simd
 [[nodiscard]] inline VQSF GP_SIMD_CALL vqsInverse(
     VQSFArg input,
     const gp::Float32 fallbackScale,
-    const gp::Float32 threshold = (std::numeric_limits<gp::Float32>::min)()
+    const gp::Float32 threshold = (gp::NumericLimits<gp::Float32>::min)()
 ) noexcept
 {
     const QuatF invRot = quatConjugate(input.rotation);

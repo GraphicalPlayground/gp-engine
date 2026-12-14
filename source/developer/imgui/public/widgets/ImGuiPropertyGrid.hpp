@@ -12,7 +12,7 @@ namespace ImGui
 {
 
 /// @brief Opens a two-column "details panel" grid (label column, value column) separated by a draggable splitter, as
-///        in UE5's Details view. Every widget placed after `PropertyRow()` fills the value column.
+///        in a typical editor details panel. Every widget placed after `PropertyRow()` fills the value column.
 /// @details Both columns stretch proportionally, so the split holds at any panel width and DPI: a fixed-pixel label
 ///          column would swallow the whole value column in a narrow docked panel.
 /// @note Pair with `EndPropertyGrid()` only when this returns true (the `BeginTable()` / `EndTable()` contract).

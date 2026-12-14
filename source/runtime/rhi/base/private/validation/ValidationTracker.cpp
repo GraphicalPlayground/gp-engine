@@ -8,6 +8,7 @@
 #include "core/RHIStrings.hpp"
 #include "core/ViewableResource.hpp"
 #include "CoreMinimal.hpp"
+#include "logging/LogFormatter.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "memory/GlobalMemory.hpp"
 #include "memory/MemoryOrder.hpp"
@@ -24,7 +25,6 @@
 #include "validation/ValidationTypes.hpp"
 #include "views/UnorderedAccessView.hpp"
 #include "views/ViewDesc.hpp"
-#include <cstdio>
 
 namespace gp::rhi::validation
 {
@@ -84,15 +84,18 @@ GlobalTrackerQueues& getGlobalTrackerQueues() noexcept
     return s_queues;
 }
 
-void formatSubresourceSuffix(char* const outBuf, const gp::USize cap, const SubresourceIndex& index) noexcept
+template <gp::USize N>
+void formatSubresourceSuffix(char (&outBuf)[N], const SubresourceIndex& index) noexcept
 {
     if (index.isWholeResource())
     {
-        std::snprintf(outBuf, cap, "WholeResource");
+        (void)gp::log::formatTo(outBuf, "WholeResource");
     }
     else
     {
-        std::snprintf(outBuf, cap, "Mip=%d, Slice=%d, Plane=%d", index.mipIndex, index.arraySlice, index.planeIndex);
+        (void)gp::log::formatTo(
+            outBuf, "Mip={}, Slice={}, Plane={}", index.mipIndex, index.arraySlice, index.planeIndex
+        );
     }
 }
 
@@ -304,17 +307,15 @@ void StaticUniformBuffers::validateShaderUniformBuffer(
     {
         char msg[256]{};
         const gp::StringView layoutName = layout.getDebugName();
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Uniform buffer '%.*s' has global static slot %u and should be bound via setStaticUniformBuffers outside render passes.",
-            static_cast<int>(layoutName.size()),
-            layoutName.data(),
+            "Uniform buffer '{}' has global static slot {} and should be bound via setStaticUniformBuffers outside render passes.",
+            layoutName,
             static_cast<gp::UInt32>(layout.getStaticSlot())
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
     }
 }
@@ -388,52 +389,49 @@ void SubresourceState::beginTransition(
 
     if (!resource.getTransientState().isAcquired())
     {
-        formatSubresourceSuffix(subStr, sizeof(subStr), subresourceIndex);
-        const int len = std::snprintf(
+        formatSubresourceSuffix(subStr, subresourceIndex);
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Resource '%s' (%s): cannot begin transition on an unacquired or discarded transient resource.",
+            "Resource '{}' ({}): cannot begin transition on an unacquired or discarded transient resource.",
             resource.getDebugName(),
             subStr
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
 
     if (pipe.isTransitioning)
     {
-        formatSubresourceSuffix(subStr, sizeof(subStr), subresourceIndex);
-        const int len = std::snprintf(
+        formatSubresourceSuffix(subStr, subresourceIndex);
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Resource '%s' (%s): duplicate beginTransitions while another split transition is already in progress on pipeline %s.",
+            "Resource '{}' ({}): duplicate beginTransitions while another split transition is already in progress on pipeline {}.",
             resource.getDebugName(),
             subStr,
             getRHIPipelineName(executePipeline).cString()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
 
     if (pipe.explicitUAVOverlap)
     {
-        formatSubresourceSuffix(subStr, sizeof(subStr), subresourceIndex);
-        const int len = std::snprintf(
+        formatSubresourceSuffix(subStr, subresourceIndex);
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Resource '%s' (%s): cannot transition resource while an explicit beginUAVOverlap scope is still open.",
+            "Resource '{}' ({}): cannot transition resource while an explicit beginUAVOverlap scope is still open.",
             resource.getDebugName(),
             subStr
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
     }
 
@@ -445,22 +443,21 @@ void SubresourceState::beginTransition(
 
         if (!accessMatches || !pipeMatches)
         {
-            formatSubresourceSuffix(subStr, sizeof(subStr), subresourceIndex);
+            formatSubresourceSuffix(subStr, subresourceIndex);
             const gp::String currStr = pipe.current.toString();
             const gp::String expectedStr = stateBefore.toString();
-            const int len = std::snprintf(
+            const gp::USize len = gp::log::formatTo(
                 msg,
-                sizeof(msg),
-                "Resource '%s' (%s): beginTransitions state mismatch on pipeline %s. Tracked=[%s], ExpectedBefore=[%s].",
+                "Resource '{}' ({}): beginTransitions state mismatch on pipeline {}. Tracked=[{}], ExpectedBefore=[{}].",
                 resource.getDebugName(),
                 subStr,
                 getRHIPipelineName(executePipeline).cString(),
                 currStr.cString(),
                 expectedStr.cString()
             );
-            if (len > 0)
+            if (len > 0u)
             {
-                reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                reportValidationFailure(gp::StringView(msg, len));
             }
         }
     }
@@ -503,18 +500,17 @@ void SubresourceState::endTransition(
 
     if (!pipe.isTransitioning)
     {
-        formatSubresourceSuffix(subStr, sizeof(subStr), subresourceIndex);
-        const int len = std::snprintf(
+        formatSubresourceSuffix(subStr, subresourceIndex);
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Resource '%s' (%s): endTransitions called without a matching beginTransitions on pipeline %s.",
+            "Resource '{}' ({}): endTransitions called without a matching beginTransitions on pipeline {}.",
             resource.getDebugName(),
             subStr,
             getRHIPipelineName(executePipeline).cString()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
@@ -536,35 +532,33 @@ void SubresourceState::assertAccess(
 
     if (!resource.getTransientState().isAcquired())
     {
-        formatSubresourceSuffix(subStr, sizeof(subStr), subresourceIndex);
-        const int len = std::snprintf(
+        formatSubresourceSuffix(subStr, subresourceIndex);
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Resource '%s' (%s): accessed on GPU while transient state is not Acquired.",
+            "Resource '{}' ({}): accessed on GPU while transient state is not Acquired.",
             resource.getDebugName(),
             subStr
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
 
     if (pipe.isTransitioning)
     {
-        formatSubresourceSuffix(subStr, sizeof(subStr), subresourceIndex);
-        const int len = std::snprintf(
+        formatSubresourceSuffix(subStr, subresourceIndex);
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Resource '%s' (%s): accessed on pipeline %s while an unfinished split transition is still in progress.",
+            "Resource '{}' ({}): accessed on pipeline {} while an unfinished split transition is still in progress.",
             resource.getDebugName(),
             subStr,
             getRHIPipelineName(requiredState.pipelines).cString()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
@@ -573,21 +567,20 @@ void SubresourceState::assertAccess(
     const bool hasPipeline = (pipe.current.pipelines & requiredState.pipelines) == requiredState.pipelines;
     if (!hasAccess || !hasPipeline)
     {
-        formatSubresourceSuffix(subStr, sizeof(subStr), subresourceIndex);
+        formatSubresourceSuffix(subStr, subresourceIndex);
         const gp::String currStr = pipe.current.toString();
         const gp::String reqStr = requiredState.toString();
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Resource '%s' (%s): missing barrier before GPU access. Current=[%s], Required=[%s].",
+            "Resource '{}' ({}): missing barrier before GPU access. Current=[{}], Required=[{}].",
             resource.getDebugName(),
             subStr,
             currStr.cString(),
             reqStr.cString()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
@@ -598,17 +591,16 @@ void SubresourceState::assertAccess(
         const bool overlapActive = allowAllUAVsOverlap || pipe.allUAVsOverlap || pipe.explicitUAVOverlap;
         if (!overlapActive && (pipe.usedWithAllUAVsOverlap || pipe.usedWithExplicitUAVOverlap))
         {
-            formatSubresourceSuffix(subStr, sizeof(subStr), subresourceIndex);
-            const int len = std::snprintf(
+            formatSubresourceSuffix(subStr, subresourceIndex);
+            const gp::USize len = gp::log::formatTo(
                 msg,
-                sizeof(msg),
-                "Resource '%s' (%s): UAV accessed after UAV overlap ended without an intervening UAV barrier.",
+                "Resource '{}' ({}): UAV accessed after UAV overlap ended without an intervening UAV barrier.",
                 resource.getDebugName(),
                 subStr
             );
-            if (len > 0)
+            if (len > 0u)
             {
-                reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                reportValidationFailure(gp::StringView(msg, len));
             }
         }
 
@@ -635,20 +627,19 @@ void SubresourceState::assertTracked(
     {
         char subStr[64]{};
         char msg[512]{};
-        formatSubresourceSuffix(subStr, sizeof(subStr), subresourceIndex);
-        const int len = std::snprintf(
+        formatSubresourceSuffix(subStr, subresourceIndex);
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Resource '%s' (%s): tracked access mismatch on pipeline %s. Actual=%s, Expected=%s.",
+            "Resource '{}' ({}): tracked access mismatch on pipeline {}. Actual={}, Expected={}.",
             resource.getDebugName(),
             subStr,
             getRHIPipelineName(executePipeline).cString(),
             getRHIAccessName(pipe.current.access).cString(),
             getRHIAccessName(expectedAccess).cString()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
     }
 }
@@ -683,17 +674,13 @@ void SubresourceState::beginUAVOverlap(
     {
         char subStr[64]{};
         char msg[256]{};
-        formatSubresourceSuffix(subStr, sizeof(subStr), subresourceIndex);
-        const int len = std::snprintf(
-            msg,
-            sizeof(msg),
-            "Resource '%s' (%s): duplicate beginUAVOverlap on resource.",
-            resource.getDebugName(),
-            subStr
+        formatSubresourceSuffix(subStr, subresourceIndex);
+        const gp::USize len = gp::log::formatTo(
+            msg, "Resource '{}' ({}): duplicate beginUAVOverlap on resource.", resource.getDebugName(), subStr
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
     }
     pipe.explicitUAVOverlap = true;
@@ -708,17 +695,16 @@ void SubresourceState::endUAVOverlap(
     {
         char subStr[64]{};
         char msg[256]{};
-        formatSubresourceSuffix(subStr, sizeof(subStr), subresourceIndex);
-        const int len = std::snprintf(
+        formatSubresourceSuffix(subStr, subresourceIndex);
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Resource '%s' (%s): endUAVOverlap called without matching beginUAVOverlap.",
+            "Resource '{}' ({}): endUAVOverlap called without matching beginUAVOverlap.",
             resource.getDebugName(),
             subStr
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
     }
     pipe.explicitUAVOverlap = false;
@@ -730,30 +716,26 @@ void TransientState::acquire(Resource& resource, const sync::PipelineStage pipel
     char msg[384]{};
     if (!isTransient)
     {
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Resource '%s': TransientAliasingInfo::acquire issued for a non-transient resource.",
+            "Resource '{}': TransientAliasingInfo::acquire issued for a non-transient resource.",
             resource.getDebugName()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
 
     if (status == TransientStatus::Acquired)
     {
-        const int len = std::snprintf(
-            msg,
-            sizeof(msg),
-            "Transient resource '%s': duplicate Acquire without an intervening Discard.",
-            resource.getDebugName()
+        const gp::USize len = gp::log::formatTo(
+            msg, "Transient resource '{}': duplicate Acquire without an intervening Discard.", resource.getDebugName()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
@@ -767,30 +749,28 @@ void TransientState::discardBegin(Resource& resource, const sync::PipelineStage 
     char msg[384]{};
     if (!isTransient)
     {
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Resource '%s': TransientAliasingInfo::discard issued for a non-transient resource.",
+            "Resource '{}': TransientAliasingInfo::discard issued for a non-transient resource.",
             resource.getDebugName()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
 
     if (status != TransientStatus::Acquired)
     {
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Transient resource '%s': Discard issued when resource is not currently Acquired.",
+            "Transient resource '{}': Discard issued when resource is not currently Acquired.",
             resource.getDebugName()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
@@ -809,15 +789,14 @@ void TransientState::discardEnd(Resource& resource, const sync::PipelineStage pi
     if (status != TransientStatus::Discarding)
     {
         char msg[384]{};
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Transient resource '%s': endTransitions Discard completed without a matching beginTransitions Discard.",
+            "Transient resource '{}': endTransitions Discard completed without a matching beginTransitions Discard.",
             resource.getDebugName()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
@@ -832,33 +811,31 @@ void TransientState::aliasingOverlap(
     char msg[512]{};
     if (!overlappedResource.m_transientState.isTransient)
     {
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Transient acquire of '%s' specified non-transient overlap resource '%s'.",
+            "Transient acquire of '{}' specified non-transient overlap resource '{}'.",
             acquiringResource.getDebugName(),
             overlappedResource.getDebugName()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
         return;
     }
 
     if (overlappedResource.m_transientState.status != TransientStatus::Discarded)
     {
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "Transient acquire of '%s' overlaps prior transient resource '%s' before '%s' finished its Discard transition.",
+            "Transient acquire of '{}' overlaps prior transient resource '{}' before '{}' finished its Discard transition.",
             acquiringResource.getDebugName(),
             overlappedResource.getDebugName(),
             overlappedResource.getDebugName()
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
     }
 }
@@ -1045,19 +1022,19 @@ void UniformBufferResource::validateLifeTime(
     {
         char msg[384]{};
         const int nameLen = static_cast<int>(layoutName.size());
-        const int len = std::snprintf(
+        const gp::USize len = gp::log::formatTo(
             msg,
-            sizeof(msg),
-            "UniformBuffer '%.*s' created with %s usage on frame %llu was bound on later frame %llu!",
-            nameLen > 0 ? nameLen : 9,
-            nameLen > 0 ? layoutName.data() : "<unnamed>",
+            "UniformBuffer '{}' created with {} usage on frame {} was bound on later frame {}!",
+            gp::StringView(
+                nameLen > 0 ? layoutName.data() : "<unnamed>", static_cast<gp::USize>(nameLen > 0 ? nameLen : 9)
+            ),
             usage == resource::UniformBufferUsage::SingleDraw ? "SingleDraw" : "SingleFrame",
             static_cast<unsigned long long>(allocatedFrameID),
             static_cast<unsigned long long>(currentFrameID)
         );
-        if (len > 0)
+        if (len > 0u)
         {
-            reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+            reportValidationFailure(gp::StringView(msg, len));
         }
     }
 }
@@ -1206,18 +1183,17 @@ void Tracker::dispatchOrDrawBarrier(const UAVMode mode) noexcept
                 table[j].identity.subresourceRange == table[i].identity.subresourceRange)
             {
                 char msg[256]{};
-                const int len = std::snprintf(
+                const gp::USize len = gp::log::formatTo(
                     msg,
-                    sizeof(msg),
-                    "Resource '%s' bound simultaneously to multiple UAV slots (%u and %u) in the same %s call.",
+                    "Resource '{}' bound simultaneously to multiple UAV slots ({} and {}) in the same {} call.",
                     table[i].identity.resource->getDebugName(),
                     i,
                     j,
                     mode == UAVMode::Graphics ? "draw" : "dispatch"
                 );
-                if (len > 0)
+                if (len > 0u)
                 {
-                    reportValidationFailure(gp::StringView(msg, static_cast<gp::USize>(len)));
+                    reportValidationFailure(gp::StringView(msg, len));
                 }
             }
         }

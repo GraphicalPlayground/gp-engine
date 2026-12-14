@@ -10,8 +10,9 @@
 #include "hashing/HashingEnums.hpp"
 #include "hashing/HashingForward.hpp"   // IWYU pragma: keep
 #include "hashing/HashMix.hpp"
+#include "memory/Memory.hpp"
 #include <bit>
-#include <cstring>
+#include <cstring>   // IWYU pragma: keep
 #include <type_traits>
 
 namespace gp::hashing
@@ -85,7 +86,7 @@ template <gp::concepts::IsCharacter InCharT>
         if constexpr (std::endian::native == std::endian::little)
         {
             gp::UInt32 value = 0u;
-            std::memcpy(&value, ptr, sizeof(gp::UInt32));
+            gp::memory::copyMemory(&value, ptr, sizeof(gp::UInt32));
             return value;
         }
     }
@@ -103,7 +104,7 @@ template <gp::concepts::IsCharacter InCharT>
         if constexpr (std::endian::native == std::endian::little)
         {
             gp::UInt64 value = 0ULL;
-            std::memcpy(&value, ptr, sizeof(gp::UInt64));
+            gp::memory::copyMemory(&value, ptr, sizeof(gp::UInt64));
             return value;
         }
     }
@@ -126,7 +127,7 @@ GP_FORCEINLINE_HINT constexpr void
     }
     if (!std::is_constant_evaluated())
     {
-        std::memcpy(dst, src, count);
+        gp::memory::copyMemory(dst, src, count);
         return;
     }
     for (gp::USize i = 0u; i < count; ++i)

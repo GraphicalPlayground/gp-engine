@@ -56,7 +56,6 @@ public:
     [[nodiscard]] virtual bool isImmutable() const noexcept override;
 
     /// @copydoc pipeline::SamplerState::getBindlessHandle()
-    /// @note Always invalid until bindless descriptors exist.
     [[nodiscard]] virtual view::DescriptorHandle getBindlessHandle() const noexcept override;
 
     /// @brief Returns the native sampler.

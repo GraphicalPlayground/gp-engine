@@ -3,12 +3,13 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "containers/strings/Name.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include <format>
 #include <gtest/gtest.h>
 #include <sstream>
-#include <thread>
-#include <vector>
 
 namespace gp::tests
 {
@@ -253,16 +254,17 @@ TEST(NameTests, MultiThreadedConcurrentInterningAndLookup)
     constexpr gp::UInt32 kNamesPerThread = 250u;
 
     gp::thread::Atomic<bool> startFlag(false);
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
     {
-        workers.emplace_back([t, &startFlag]()
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>([t, &startFlag]()
         {
             while (!startFlag.load(gp::memory::MemoryOrder::Acquire))
             {
-                std::this_thread::yield();
+                gp::platform::Thread::yieldExecution();
             }
 
             for (gp::UInt32 i = 0u; i < kNamesPerThread; ++i)
@@ -281,14 +283,15 @@ TEST(NameTests, MultiThreadedConcurrentInterningAndLookup)
                 EXPECT_TRUE(uniqueName.hasNumber());
                 EXPECT_EQ(uniqueName.getNumber(), static_cast<gp::Int32>(i));
             }
-        });
+        })
+        );
     }
 
     startFlag.store(true, gp::memory::MemoryOrder::Release);
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     // Verify all shared and unique names resolve deterministically after contention

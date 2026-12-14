@@ -238,6 +238,11 @@ void VulkanView::initAsAccelerationStructureView(
         }
     }
 
+    if (m_bindlessHandle.isValid() && (accelerationStructureView.handle != VK_NULL_HANDLE))
+    {
+        m_services.bindlessManager->updateAccelerationStructure(m_bindlessHandle, accelerationStructureView.handle);
+    }
+
     m_storage.accelerationStructure = accelerationStructureView;
     m_kind = VulkanViewKind::AccelerationStructure;
 }

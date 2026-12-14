@@ -3,12 +3,14 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "memory/allocators/PagePool.hpp"
-#include "memory/Memory.hpp"   // IWYU pragma: keep
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
+#include "memory/Memory.hpp"              // IWYU pragma: keep
 #include "memory/MemoryOrder.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
+#include "platforms/base/system/Thread.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::memory::tests
 {
@@ -154,17 +156,18 @@ TEST(PagePoolTest, MultiThreadedLockFreeContentionStressTest)
     gp::thread::Atomic<gp::UInt32> readyCount(0u);
     gp::thread::Atomic<bool> startLatch(false);
 
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 threadIndex = 0u; threadIndex < kThreadCount; ++threadIndex)
     {
-        workers.emplace_back([threadIndex, &pool, &readyCount, &startLatch]()
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>([threadIndex, &pool, &readyCount, &startLatch]()
         {
             readyCount.fetchAdd(1u, gp::MemoryOrder::Release);
             while (!startLatch.load(gp::MemoryOrder::Acquire))
             {
-                std::this_thread::yield();
+                gp::platform::Thread::yieldExecution();
             }
 
             void* localPages[kPagesPerThread]{};
@@ -211,18 +214,19 @@ TEST(PagePoolTest, MultiThreadedLockFreeContentionStressTest)
                     pool.releasePageChain(localPages[0], localPages[acquiredCount - 1u], acquiredCount);
                 }
             }
-        });
+        })
+        );
     }
 
     while (readyCount.load(gp::MemoryOrder::Acquire) < kThreadCount)
     {
-        std::this_thread::yield();
+        gp::platform::Thread::yieldExecution();
     }
     startLatch.store(true, gp::MemoryOrder::Release);
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     EXPECT_EQ(pool.getLeasedPageCount(), 0u);

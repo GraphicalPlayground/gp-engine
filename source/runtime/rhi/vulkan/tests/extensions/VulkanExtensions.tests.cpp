@@ -5,6 +5,7 @@
 #include "console/IConsoleManager.hpp"
 #include "console/IConsoleVariable.hpp"
 #include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
+#include "containers/strings/CharTraits.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "extensions/VulkanDeviceExtension.hpp"
@@ -18,7 +19,6 @@
 #include "miscellaneous/CommandLine.hpp"
 #include "VulkanCommon.hpp"
 #include "VulkanThirdParty.hpp"   // IWYU pragma: keep
-#include <cstring>
 #include <gtest/gtest.h>
 
 namespace gp::rhi::vulkan::tests
@@ -31,7 +31,7 @@ VkExtensionProperties makeExtensionProperties(const char* const name, const gp::
 {
     VkExtensionProperties props{};
     gp::memory::zeroMemory(&props, sizeof(props));
-    const gp::USize length = std::strlen(name);
+    const gp::USize length = gp::CharTraits<char>::length(name);
     const gp::USize copyLen =
         (length < VK_MAX_EXTENSION_NAME_SIZE - 1u) ? length : static_cast<gp::USize>(VK_MAX_EXTENSION_NAME_SIZE - 1u);
     gp::memory::copyMemory(props.extensionName, name, copyLen);
@@ -680,6 +680,11 @@ TEST(VulkanExtensionsTest, FeatureGatedExtensionsChainIntoFeatures2AndDeviceCrea
     descIndexingFeatures->descriptorBindingPartiallyBound = VK_TRUE;
     descIndexingFeatures->descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
     descIndexingFeatures->descriptorBindingVariableDescriptorCount = VK_TRUE;
+    descIndexingFeatures->shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+    descIndexingFeatures->shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
+    descIndexingFeatures->shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
+    descIndexingFeatures->shaderUniformTexelBufferArrayNonUniformIndexing = VK_TRUE;
+    descIndexingFeatures->shaderStorageTexelBufferArrayNonUniformIndexing = VK_TRUE;
     descIndexingFeatures->descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
     descIndexingFeatures->descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
     descIndexingFeatures->descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
@@ -847,11 +852,17 @@ TEST(VulkanExtensionsTest, PromotedExtensionsPopulateFlagsFromCoreFeaturesAndOrd
         zeroVulkanStruct<VkPhysicalDeviceVulkan12Features>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES);
     core12.timelineSemaphore = VK_TRUE;
     core12.bufferDeviceAddress = VK_TRUE;
+    core12.drawIndirectCount = VK_TRUE;
     core12.separateDepthStencilLayouts = VK_TRUE;
     core12.runtimeDescriptorArray = VK_TRUE;
     core12.descriptorBindingPartiallyBound = VK_TRUE;
     core12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
     core12.descriptorBindingVariableDescriptorCount = VK_TRUE;
+    core12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+    core12.shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
+    core12.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
+    core12.shaderUniformTexelBufferArrayNonUniformIndexing = VK_TRUE;
+    core12.shaderStorageTexelBufferArrayNonUniformIndexing = VK_TRUE;
     core12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
     core12.descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
     core12.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
@@ -881,6 +892,7 @@ TEST(VulkanExtensionsTest, PromotedExtensionsPopulateFlagsFromCoreFeaturesAndOrd
     VulkanKHR16BitStorageExtension(nullptr).handleCoreFeaturesAndProperties(coreData, flags);
     VulkanKHRTimelineSemaphoreExtension(nullptr).handleCoreFeaturesAndProperties(coreData, flags);
     VulkanKHRBufferDeviceAddressExtension(nullptr).handleCoreFeaturesAndProperties(coreData, flags);
+    VulkanKHRDrawIndirectCountExtension(nullptr).handleCoreFeaturesAndProperties(coreData, flags);
     VulkanKHRSeparateDepthStencilLayoutsExtension(nullptr).handleCoreFeaturesAndProperties(coreData, flags);
     VulkanEXTDescriptorIndexingExtension(nullptr).handleCoreFeaturesAndProperties(coreData, flags);
     VulkanKHRSynchronization2Extension(nullptr).handleCoreFeaturesAndProperties(coreData, flags);
@@ -896,6 +908,7 @@ TEST(VulkanExtensionsTest, PromotedExtensionsPopulateFlagsFromCoreFeaturesAndOrd
     EXPECT_EQ(flags.hasKHR16bitStorage, 1u);
     EXPECT_EQ(flags.hasKHRTimelineSemaphore, 1u);
     EXPECT_EQ(flags.hasBufferDeviceAddress, 1u);
+    EXPECT_EQ(flags.hasDrawIndirectCount, 1u);
     EXPECT_EQ(flags.hasSeparateDepthStencilLayouts, 1u);
     EXPECT_EQ(flags.hasEXTDescriptorIndexing, 1u);
     EXPECT_EQ(flags.hasKHRSynchronization2, 1u);

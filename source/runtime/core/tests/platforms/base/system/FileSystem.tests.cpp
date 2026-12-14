@@ -3,12 +3,14 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "platforms/base/system/FileSystem.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "memory/allocators/LinearAllocator.hpp"
+#include "memory/pointers/UniquePtr.hpp"
 #include "platforms/base/system/Paths.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
+#include "platforms/base/system/Thread.hpp"
 #include "threading/atomics/Atomic.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::platform::tests
 {
@@ -198,18 +200,19 @@ TEST_F(FileSystemTest, PositionalReadAtWriteAtAndMultiThreadedConcurrentReads)
     gp::thread::Atomic<gp::UInt32> readyCount(0u);
     gp::thread::Atomic<gp::UInt32> mismatchCount(0u);
 
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
     {
-        workers.emplace_back(
-            [&sharedHandle, &readyCount, &mismatchCount, t]() -> void
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>(
+                [&sharedHandle, &readyCount, &mismatchCount, t]() -> void
         {
             readyCount.fetchAdd(1u, gp::memory::MemoryOrder::AcqRel);
             while (readyCount.load(gp::memory::MemoryOrder::Acquire) < kThreadCount)
             {
-                std::this_thread::yield();
+                gp::platform::Thread::yieldExecution();
             }
 
             gp::Byte localBuf[kBlockSize]{};
@@ -236,12 +239,13 @@ TEST_F(FileSystemTest, PositionalReadAtWriteAtAndMultiThreadedConcurrentReads)
                 }
             }
         }
+            )
         );
     }
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     EXPECT_EQ(mismatchCount.load(gp::memory::MemoryOrder::Acquire), 0u);
@@ -520,17 +524,18 @@ TEST_F(FileSystemTest, ConcurrentWriteAtomicAndEmptyFileEdgeCases)
     gp::thread::Atomic<gp::UInt32> startLatch(0u);
     gp::thread::Atomic<gp::UInt32> tornReads(0u);
 
-    std::vector<std::thread> threads;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> threads;
     threads.reserve(kWriterThreads);
     for (gp::UInt32 t = 0u; t < kWriterThreads; ++t)
     {
-        threads.emplace_back(
-            [&sharedSave, &startLatch, &tornReads, payloadA, payloadB, t]() -> void
+        threads.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>(
+                [&sharedSave, &startLatch, &tornReads, payloadA, payloadB, t]() -> void
         {
             startLatch.fetchAdd(1u, gp::memory::MemoryOrder::AcqRel);
             while (startLatch.load(gp::memory::MemoryOrder::Acquire) < kWriterThreads)
             {
-                std::this_thread::yield();
+                gp::platform::Thread::yieldExecution();
             }
 
             for (gp::UInt32 i = 0u; i < kWritesPerThread; ++i)
@@ -549,12 +554,13 @@ TEST_F(FileSystemTest, ConcurrentWriteAtomicAndEmptyFileEdgeCases)
                 }
             }
         }
+            )
         );
     }
 
-    for (std::thread& th: threads)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& th: threads)
     {
-        th.join();
+        th->join();
     }
 
     EXPECT_EQ(tornReads.load(gp::memory::MemoryOrder::Acquire), 0u);

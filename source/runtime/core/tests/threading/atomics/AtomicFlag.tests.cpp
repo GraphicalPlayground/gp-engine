@@ -4,10 +4,11 @@
 
 #include "threading/atomics/AtomicFlag.hpp"
 #include "concepts/Concepts.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "memory/MemoryOrder.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::thread::tests
 {
@@ -67,12 +68,13 @@ TEST(AtomicFlagTest, MultiThreadedSpinlockContention)
     AtomicFlag spinlock;
     gp::UInt64 nonAtomicProtectedCounter = 0ULL;
 
-    std::vector<std::thread> workers;
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers;
     workers.reserve(kThreadCount);
 
     for (gp::UInt32 t = 0u; t < kThreadCount; ++t)
     {
-        workers.emplace_back([&spinlock, &nonAtomicProtectedCounter]()
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>([&spinlock, &nonAtomicProtectedCounter]()
         {
             for (gp::UInt32 i = 0u; i < kIterationsPerThread; ++i)
             {
@@ -84,12 +86,13 @@ TEST(AtomicFlagTest, MultiThreadedSpinlockContention)
 
                 spinlock.clear(MemoryOrder::Release);
             }
-        });
+        })
+        );
     }
 
-    for (auto& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     EXPECT_EQ(nonAtomicProtectedCounter, static_cast<gp::UInt64>(kThreadCount) * kIterationsPerThread);

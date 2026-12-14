@@ -14,10 +14,10 @@ namespace gp::math
 {
 
 /// @brief Zero-allocation catalog of 99 standard named 8-bit sRGB colors with case-insensitive name and index lookup.
-/// @details Mirrors Unreal Engine's `FColorList` (`GColorList`) while replacing heap-allocated `TMap<FString, ...>`
-///          with an immutable `constexpr` table in `.rdata` so queries work in `constexpr` contexts and before or
+/// @details Stores the catalog
+///          as an immutable `constexpr` table in `.rdata` so queries work in `constexpr` contexts and before or
 ///          without calling `createColorMap()`.
-/// @note Preserves the exact 99-entry index assignment (`0..98`) of Unreal Engine's `FColorList::CreateColorMap()`.
+/// @note The 99-entry index assignment (`0..98`) is stable: entry `0` is black, the rest are sorted by name.
 class ColorList final
 {
 public:
@@ -136,7 +136,7 @@ public:
     /// @brief Default constructor. The static catalog is pre-populated and ready immediately.
     [[nodiscard]] constexpr ColorList() noexcept = default;
 
-    /// @brief Initializes the color map (retained for Unreal `FColorList::CreateColorMap()` parity; idempotent).
+    /// @brief Initializes the color map (kept for API compatibility; idempotent).
     GP_CORE_API void createColorMap() noexcept;
 
     /// @brief Reports whether the color catalog is initialized and ready for queries.
@@ -166,7 +166,7 @@ public:
     /// @return Const reference to the matching `Color`, or `ColorList::White` if not found.
     [[nodiscard]] GP_CORE_API const Color& getColorByName(gp::StringView colorName) const noexcept;
 
-    /// @brief Alias for `getColorByName()` matching Unreal `GetFColorByName()`.
+    /// @brief Alias for `getColorByName()`.
     /// @param[in] colorName Case-insensitive ASCII color name.
     /// @return Const reference to the matching `Color`, or `ColorList::White` if not found.
     [[nodiscard]] const Color& getFColorByName(const gp::StringView colorName) const noexcept
@@ -179,7 +179,7 @@ public:
     /// @return Decoded `LinearColor`, or `LinearColor::kWhite` if not found.
     [[nodiscard]] GP_CORE_API LinearColor getLinearColorByName(gp::StringView colorName) const noexcept;
 
-    /// @brief Alias for `getLinearColorByName()` matching Unreal `GetFLinearColorByName()`.
+    /// @brief Alias for `getLinearColorByName()`.
     /// @param[in] colorName Case-insensitive ASCII color name.
     /// @return Decoded `LinearColor`, or `LinearColor::kWhite` if not found.
     [[nodiscard]] LinearColor getFLinearColorByName(const gp::StringView colorName) const noexcept
@@ -194,7 +194,7 @@ public:
 
     /// @brief Returns the zero-based catalog index of `colorName` (case-insensitive), or `0` if not found.
     /// @note Index `0` is `"black"` and indices `1..98` are `"aquamarine"` through `"yellowgreen"`. Unknown names
-    ///       return `0` matching Unreal's `FColorList::GetColorIndex()`.
+    ///       return `0`.
     /// @param[in] colorName Candidate color name.
     /// @return Zero-based index in `[0, 98]`, or `0` if not found.
     [[nodiscard]] GP_CORE_API gp::Int32 getColorIndex(gp::StringView colorName) const noexcept;
@@ -204,7 +204,7 @@ public:
     /// @return Const reference to the color at `colorIndex`, or `ColorList::White` if out of bounds.
     [[nodiscard]] GP_CORE_API const Color& getColorByIndex(gp::Int32 colorIndex) const noexcept;
 
-    /// @brief Alias for `getColorByIndex()` matching Unreal `GetFColorByIndex()`.
+    /// @brief Alias for `getColorByIndex()`.
     /// @param[in] colorIndex Zero-based catalog index.
     /// @return Const reference to the color at `colorIndex`, or `ColorList::White` if out of bounds.
     [[nodiscard]] const Color& getFColorByIndex(const gp::Int32 colorIndex) const noexcept

@@ -5,10 +5,10 @@
 #pragma once
 
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
+#include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"
 #include "RDGBase.hpp"
 #include "RDGForward.hpp"
-#include "RDGHandle.hpp"
 
 namespace gp::rdg
 {

@@ -165,7 +165,7 @@ template <gp::concepts::IsFloatingPoint InFloatT>
     return gp::hashing::cityHash128To64(low, high);
 }
 
-/// @brief Stateless pure-function random sampling utilities inspired by Decima, Anvil, and Frostbite world systems.
+/// @brief Stateless pure-function random sampling utilities for open-world procedural systems.
 /// @details Open-world streaming and parallel jobs cannot rely on mutable global state or draw-order assumptions.
 ///          Every function here evaluates a deterministic mapping from `(seed, coordinate/index)` to random outputs
 ///          with zero mutable state and zero thread synchronization.

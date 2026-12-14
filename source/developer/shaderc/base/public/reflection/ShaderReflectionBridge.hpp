@@ -10,6 +10,7 @@
 #include "reflection/ShaderReflectionEnums.hpp"
 #include "resources/UniformBufferLayoutDesc.hpp"
 #include "ShaderC.hpp"
+#include "shaders/RDGShaderBindingTable.hpp"
 
 namespace gp::rhi::shader
 {
@@ -80,6 +81,21 @@ public:
     /// @param[in,out] outShader Target RHI shader object to populate.
     static void
         populateShaderValidationData(const ShaderReflectionData& reflection, rhi::shader::Shader& outShader) noexcept;
+
+    /// @brief Converts the reflected resource bindings into the render graph's runtime binding table.
+    /// @details One entry per named, non-bindless binding (uniform buffers included, so the loose globals land under
+    ///          `rdg::kShaderGlobalConstantsName`), keyed by the same FNV-1a name hash as `ShaderParameterMap`. Slots
+    ///          are the final ones after the backend compacted the bindings the optimizer stripped, which is what lets
+    ///          a pass bind by name without ever shifting a slot.
+    /// @param[in] reflection Reflected shader metadata.
+    /// @param[out] outTable Cleared and filled with one entry per binding.
+    static void
+        buildBindingTable(const ShaderReflectionData& reflection, rdg::RDGShaderBindingTable& outTable) noexcept;
+
+    /// @brief Maps a reflected descriptor class to the render graph's binding type.
+    /// @param[in] bindingClass Reflected descriptor class.
+    /// @return Matching `rdg::RDGShaderBindingType` (`Unknown` for `Unknown`).
+    [[nodiscard]] static rdg::RDGShaderBindingType toBindingType(ReflectedBindingClass bindingClass) noexcept;
 };
 
 }   // namespace gp::shaderc

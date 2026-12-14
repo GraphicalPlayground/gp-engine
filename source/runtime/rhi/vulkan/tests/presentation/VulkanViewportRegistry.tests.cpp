@@ -4,10 +4,10 @@
 
 #include "presentation/VulkanViewportRegistry.hpp"
 #include "CoreMinimal.hpp"
+#include "memory/pointers/UniquePtr.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include "presentation/VulkanPresentationForward.hpp"
 #include <gtest/gtest.h>
-#include <thread>
-#include <vector>
 
 namespace gp::rhi::vulkan::tests
 {
@@ -83,13 +83,14 @@ TEST(VulkanViewportRegistryConcurrencyTest, ConcurrentAddAndRemoveLeaveTheRegist
     constexpr gp::UInt32 kIterationsPerThread = 2000u;
 
     VulkanViewportRegistry registry{};
-    std::vector<std::thread> workers{};
+    gp::Vector<gp::UniquePtr<gp::platform::ScopedThread>> workers{};
     workers.reserve(kThreadCount);
 
     for (gp::USize threadIndex = 0u; threadIndex < kThreadCount; ++threadIndex)
     {
-        workers.emplace_back(
-            [&registry, threadIndex]() -> void
+        workers.pushBack(
+            gp::makeUnique<gp::platform::ScopedThread>(
+                [&registry, threadIndex]() -> void
         {
             VulkanViewport* const viewport = makeFakeViewport(threadIndex);
             for (gp::UInt32 iteration = 0u; iteration < kIterationsPerThread; ++iteration)
@@ -99,12 +100,13 @@ TEST(VulkanViewportRegistryConcurrencyTest, ConcurrentAddAndRemoveLeaveTheRegist
                 EXPECT_TRUE(registry.remove(viewport));
             }
         }
+            )
         );
     }
 
-    for (std::thread& worker: workers)
+    for (gp::UniquePtr<gp::platform::ScopedThread>& worker: workers)
     {
-        worker.join();
+        worker->join();
     }
 
     EXPECT_EQ(registry.getNumViewports(), 0u);

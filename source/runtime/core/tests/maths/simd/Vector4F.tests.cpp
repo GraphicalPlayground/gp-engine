@@ -4,9 +4,9 @@
 
 #include "maths/simd/vector/Vector4F.hpp"
 #include "maths/simd/vector/Vector4D.hpp"
+#include "templates/NumericLimits.hpp"
 #include <cmath>
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::simd::tests
 {
@@ -186,7 +186,7 @@ TEST(Vector4FTest, TranscendentalsAndComparisons)
     ));
 
     EXPECT_TRUE(vectorIsFinite(x));
-    const Vector4F withInf = vectorSet(1.0f, 2.0f, 3.0f, std::numeric_limits<gp::Float32>::infinity());
+    const Vector4F withInf = vectorSet(1.0f, 2.0f, 3.0f, gp::NumericLimits<gp::Float32>::infinity());
     EXPECT_FALSE(vectorIsFinite(withInf));
     EXPECT_TRUE(vectorIsFinite3(withInf));
     EXPECT_TRUE(vectorIsFinite2(withInf));

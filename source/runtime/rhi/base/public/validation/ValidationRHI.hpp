@@ -524,6 +524,47 @@ public:
     virtual void submitCommandLists(SubmitCommandListsArgs&& args) noexcept override;
 
 public:
+    /// @copydoc DynamicRHI::createRayGenShader()
+    [[nodiscard]] virtual shader::RayGenShaderRef
+        createRayGenShader(gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash) noexcept override;
+
+    /// @copydoc DynamicRHI::createRayMissShader()
+    [[nodiscard]] virtual shader::RayMissShaderRef
+        createRayMissShader(gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash) noexcept override;
+
+    /// @copydoc DynamicRHI::createRayHitGroupShader()
+    [[nodiscard]] virtual shader::RayHitGroupShaderRef
+        createRayHitGroupShader(gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash) noexcept override;
+
+    /// @copydoc DynamicRHI::createRayCallableShader()
+    [[nodiscard]] virtual shader::RayCallableShaderRef
+        createRayCallableShader(gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash) noexcept override;
+
+    /// @copydoc DynamicRHI::calcRayTracingGeometrySize()
+    [[nodiscard]] virtual resource::RayTracingAccelerationStructureSizeInfo
+        calcRayTracingGeometrySize(const resource::RayTracingGeometryInitializer& initializer) noexcept override;
+
+    /// @copydoc DynamicRHI::createRayTracingGeometry()
+    [[nodiscard]] virtual resource::RayTracingGeometryRef
+        createRayTracingGeometry(const resource::RayTracingGeometryInitializer& initializer) noexcept override;
+
+    /// @copydoc DynamicRHI::calcRayTracingSceneSize()
+    [[nodiscard]] virtual resource::RayTracingAccelerationStructureSizeInfo
+        calcRayTracingSceneSize(const resource::RayTracingSceneInitializer& initializer) noexcept override;
+
+    /// @copydoc DynamicRHI::createRayTracingScene()
+    [[nodiscard]] virtual resource::RayTracingSceneRef
+        createRayTracingScene(const resource::RayTracingSceneInitializer& initializer) noexcept override;
+
+    /// @copydoc DynamicRHI::createRayTracingPipelineState()
+    [[nodiscard]] virtual pipeline::RayTracingPipelineStateRef
+        createRayTracingPipelineState(const pipeline::RayTracingPipelineStateDesc& desc) noexcept override;
+
+    /// @copydoc DynamicRHI::createShaderBindingTable()
+    [[nodiscard]] virtual pipeline::ShaderBindingTableRef
+        createShaderBindingTable(pipeline::RayTracingPipelineState* pipelineState) noexcept override;
+
+public:
     /// @brief Returns the current validation frame ID used to audit `SingleFrame` / `SingleDraw` uniform buffers.
     /// @return Monotonic validation frame counter.
     [[nodiscard]] GP_FORCEINLINE_HINT gp::UInt64 getValidationFrameID() const noexcept

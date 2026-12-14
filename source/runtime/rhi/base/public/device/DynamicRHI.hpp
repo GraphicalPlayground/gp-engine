@@ -33,7 +33,8 @@
 #include "pipeline/PipelineForward.hpp"
 #include "pipeline/RasterizerState.hpp"   // IWYU pragma: keep
 #include "pipeline/RasterizerStateDesc.hpp"
-#include "pipeline/SamplerState.hpp"      // IWYU pragma: keep
+#include "pipeline/RayTracingPipelineState.hpp"
+#include "pipeline/SamplerState.hpp"   // IWYU pragma: keep
 #include "pipeline/SamplerStateDesc.hpp"
 #include "pipeline/VertexDeclaration.hpp"
 #include "pipeline/VertexDeclarationDesc.hpp"
@@ -44,6 +45,7 @@
 #include "resources/Buffer.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/BufferInitializer.hpp"
+#include "resources/RayTracingAccelerationStructure.hpp"
 #include "resources/StagingBuffer.hpp"
 #include "resources/Texture.hpp"
 #include "resources/TextureCreateDesc.hpp"
@@ -60,8 +62,12 @@
 #include "shaders/GeometryShader.hpp"
 #include "shaders/MeshShader.hpp"
 #include "shaders/PixelShader.hpp"
+#include "shaders/RayCallableShader.hpp"   // IWYU pragma: keep
+#include "shaders/RayGenShader.hpp"        // IWYU pragma: keep
+#include "shaders/RayHitGroupShader.hpp"   // IWYU pragma: keep
+#include "shaders/RayMissShader.hpp"       // IWYU pragma: keep
 #include "shaders/ShaderForward.hpp"
-#include "shaders/ShaderTypes.hpp"   // IWYU pragma: keep
+#include "shaders/ShaderTypes.hpp"         // IWYU pragma: keep
 #include "shaders/VertexShader.hpp"
 #include "sync/GPUFence.hpp"
 #include "sync/RenderQuery.hpp"
@@ -906,6 +912,116 @@ public:
     virtual void submitCommandLists(SubmitCommandListsArgs&& args) noexcept
     {
         static_cast<void>(args);
+    }
+
+public:
+    /// @brief Creates a ray-generation shader from backend bytecode.
+    /// @param[in] code Compiled shader bytecode.
+    /// @param[in] hash Content hash for caching.
+    /// @return Owning `RayGenShaderRef`, or null if unsupported.
+    [[nodiscard]] virtual shader::RayGenShaderRef
+        createRayGenShader(gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash) noexcept
+    {
+        static_cast<void>(code);
+        static_cast<void>(hash);
+        return {};
+    }
+
+    /// @brief Creates a ray-miss shader from backend bytecode.
+    /// @param[in] code Compiled shader bytecode.
+    /// @param[in] hash Content hash for caching.
+    /// @return Owning `RayMissShaderRef`, or null if unsupported.
+    [[nodiscard]] virtual shader::RayMissShaderRef
+        createRayMissShader(gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash) noexcept
+    {
+        static_cast<void>(code);
+        static_cast<void>(hash);
+        return {};
+    }
+
+    /// @brief Creates a ray hit-group shader from backend bytecode.
+    /// @param[in] code Compiled shader bytecode.
+    /// @param[in] hash Content hash for caching.
+    /// @return Owning `RayHitGroupShaderRef`, or null if unsupported.
+    [[nodiscard]] virtual shader::RayHitGroupShaderRef
+        createRayHitGroupShader(gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash) noexcept
+    {
+        static_cast<void>(code);
+        static_cast<void>(hash);
+        return {};
+    }
+
+    /// @brief Creates a ray-callable shader from backend bytecode.
+    /// @param[in] code Compiled shader bytecode.
+    /// @param[in] hash Content hash for caching.
+    /// @return Owning `RayCallableShaderRef`, or null if unsupported.
+    [[nodiscard]] virtual shader::RayCallableShaderRef
+        createRayCallableShader(gp::ConstVectorView<gp::UInt8> code, const shader::ShaderHash& hash) noexcept
+    {
+        static_cast<void>(code);
+        static_cast<void>(hash);
+        return {};
+    }
+
+    /// @brief Queries backing and scratch buffer sizes required for a BLAS (`RayTracingGeometry`).
+    /// @param[in] initializer BLAS geometry segments and build flags.
+    /// @return Backend size requirements (all zeros if ray tracing is unsupported).
+    [[nodiscard]] virtual resource::RayTracingAccelerationStructureSizeInfo
+        calcRayTracingGeometrySize(const resource::RayTracingGeometryInitializer& initializer) noexcept
+    {
+        static_cast<void>(initializer);
+        return {};
+    }
+
+    /// @brief Allocates a bottom-level acceleration structure (`RayTracingGeometry` / BLAS).
+    /// @param[in] initializer BLAS geometry segments and build flags.
+    /// @return Owning `RayTracingGeometryRef`, or null if unsupported.
+    [[nodiscard]] virtual resource::RayTracingGeometryRef
+        createRayTracingGeometry(const resource::RayTracingGeometryInitializer& initializer) noexcept
+    {
+        static_cast<void>(initializer);
+        return {};
+    }
+
+    /// @brief Queries backing and scratch buffer sizes required for a TLAS (`RayTracingScene`).
+    /// @param[in] initializer TLAS instance capacity and build flags.
+    /// @return Backend size requirements (all zeros if ray tracing is unsupported).
+    [[nodiscard]] virtual resource::RayTracingAccelerationStructureSizeInfo
+        calcRayTracingSceneSize(const resource::RayTracingSceneInitializer& initializer) noexcept
+    {
+        static_cast<void>(initializer);
+        return {};
+    }
+
+    /// @brief Allocates a top-level acceleration structure (`RayTracingScene` / TLAS) and binds it into the bindless
+    ///        acceleration-structure heap when supported.
+    /// @param[in] initializer TLAS instance capacity and build flags.
+    /// @return Owning `RayTracingSceneRef`, or null if unsupported.
+    [[nodiscard]] virtual resource::RayTracingSceneRef
+        createRayTracingScene(const resource::RayTracingSceneInitializer& initializer) noexcept
+    {
+        static_cast<void>(initializer);
+        return {};
+    }
+
+    /// @brief Creates a hardware ray-tracing pipeline state (`VK_KHR_ray_tracing_pipeline`).
+    /// @param[in] desc Pipeline shaders and recursion limits.
+    /// @return Owning `RayTracingPipelineStateRef`, or null if unsupported.
+    [[nodiscard]] virtual pipeline::RayTracingPipelineStateRef
+        createRayTracingPipelineState(const pipeline::RayTracingPipelineStateDesc& desc) noexcept
+    {
+        static_cast<void>(desc);
+        return {};
+    }
+
+    /// @brief Creates an aligned GPU Shader Binding Table (SBT) for `pipelineState`.
+    /// @param[in] pipelineState Target ray-tracing pipeline state.
+    /// @return Owning `ShaderBindingTableRef`, or null if unsupported.
+    [[nodiscard]] virtual pipeline::ShaderBindingTableRef
+        createShaderBindingTable(pipeline::RayTracingPipelineState* pipelineState) noexcept
+    {
+        static_cast<void>(pipelineState);
+        return {};
     }
 
 protected:

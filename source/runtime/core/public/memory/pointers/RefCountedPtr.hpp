@@ -23,7 +23,7 @@ namespace gp
 
 /// @brief An 8-byte intrusive smart pointer managing objects with an embedded reference count.
 /// @details Designed as the primary smart pointer for the Rendering Hardware Interface (`gp::rhi`) and performance-
-///          critical engine subsystems (inspired by Unreal Engine `TRefCountPtr`, EA Frostbite `eastl::intrusive_ptr`,
+///          critical engine subsystems (inspired by `eastl::intrusive_ptr`, COM `Microsoft::WRL::ComPtr`,
 ///          and O3DE Atom `AZStd::intrusive_ptr`).
 ///
 ///          Unlike `SharedPtr<T>`, which allocates a separate heap control block and occupies 16 bytes (two pointers),
@@ -380,7 +380,7 @@ public:
     }
 
     /// @brief Releases any currently managed object and returns the address of the internal raw pointer (`&m_ptr`).
-    /// @details Modeled after Unreal Engine `TRefCountPtr::GetInitReference()` and COM `ReleaseAndGetAddressOf()`.
+    /// @details Modeled after COM `ReleaseAndGetAddressOf()`.
     ///          Enables passing `&m_ptr` directly into C or D3D12/DXGI factory out-parameters (such as
     ///          `IID_PPV_ARGS(resource.initReference())`) that write a pre-incremented pointer into `T**`.
     /// @return Address of the internal `m_ptr` member, guaranteed to hold `nullptr` on return.

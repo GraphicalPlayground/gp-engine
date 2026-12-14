@@ -3,11 +3,11 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "containers/queues/SPSCRingBuffer.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
+#include "memory/Memory.hpp"
+#include "platforms/base/system/ScopedThread.hpp"
 #include <gtest/gtest.h>
 #include <numeric>   // IWYU pragma: keep
-#include <string>
-#include <thread>
-#include <vector>
 
 namespace gp::tests
 {
@@ -461,7 +461,7 @@ TEST(SPSCByteRingBufferPacketTest, PacketBoundaryWrapAround)
     SPSCByteRingBuffer byteQueue(32u);
 
     gp::UInt8 padding[24];
-    std::memset(padding, 0xAA, sizeof(padding));
+    gp::memory::setMemory(padding, 0xAA, sizeof(padding));
     EXPECT_TRUE(byteQueue.tryPushRange(padding, 24u));
     byteQueue.advanceConsumer(24u);
     EXPECT_TRUE(byteQueue.isEmptyApprox());
@@ -493,7 +493,7 @@ TEST(SPSCRingBufferConcurrencyTest, SingleProducerSingleConsumerHighContention)
     SPSCRingBuffer<gp::UInt64> queue(kQueueCapacity);
     ASSERT_TRUE(queue.isValid());
 
-    std::thread producer([&queue]()
+    gp::platform::ScopedThread producer([&queue]()
     {
         for (gp::UInt64 i = 0ULL; i < kTotalItems; ++i)
         {
@@ -503,17 +503,17 @@ TEST(SPSCRingBufferConcurrencyTest, SingleProducerSingleConsumerHighContention)
         }
     });
 
-    std::vector<gp::UInt64> receivedItems;
+    gp::Vector<gp::UInt64> receivedItems;
     receivedItems.reserve(kTotalItems);
 
-    std::thread consumer([&queue, &receivedItems]()
+    gp::platform::ScopedThread consumer([&queue, &receivedItems]()
     {
         gp::UInt64 item = 0ULL;
         while (receivedItems.size() < kTotalItems)
         {
             if (queue.tryPop(item))
             {
-                receivedItems.push_back(item);
+                receivedItems.pushBack(item);
             }
         }
     });
@@ -536,7 +536,7 @@ TEST(SPSCRingBufferConcurrencyTest, ConcurrentPacketStreamProcessing)
     SPSCByteRingBuffer queue(kBufferSize);
     ASSERT_TRUE(queue.isValid());
 
-    std::thread producer([&queue]()
+    gp::platform::ScopedThread producer([&queue]()
     {
         for (gp::UInt32 i = 0u; i < kPacketCount; ++i)
         {
@@ -546,7 +546,7 @@ TEST(SPSCRingBufferConcurrencyTest, ConcurrentPacketStreamProcessing)
             header.payloadSize = payloadLen;
             header.sequenceNumber = i;
 
-            std::vector<gp::UInt8> payload(payloadLen, static_cast<gp::UInt8>(i & 0xFFu));
+            gp::Vector<gp::UInt8> payload(payloadLen, static_cast<gp::UInt8>(i & 0xFFu));
 
             while (!queue.tryWritePacket(header, payload.data(), payloadLen))
             {
@@ -554,7 +554,7 @@ TEST(SPSCRingBufferConcurrencyTest, ConcurrentPacketStreamProcessing)
         }
     });
 
-    std::thread consumer([&queue]()
+    gp::platform::ScopedThread consumer([&queue]()
     {
         for (gp::UInt32 i = 0u; i < kPacketCount; ++i)
         {
@@ -567,7 +567,7 @@ TEST(SPSCRingBufferConcurrencyTest, ConcurrentPacketStreamProcessing)
             const gp::UInt16 expectedLen = static_cast<gp::UInt16>((i % 32u) + 1u);
             ASSERT_EQ(header.payloadSize, expectedLen);
 
-            std::vector<gp::UInt8> payload(header.payloadSize);
+            gp::Vector<gp::UInt8> payload(header.payloadSize);
             while (!queue.tryPeekAt(sizeof(TestPacketHeader), payload.data(), header.payloadSize))
             {
             }

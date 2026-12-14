@@ -7,9 +7,9 @@
 #include "core/ResourceDeletionQueue.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIModuleDiscovery.hpp"
+#include "execution/RDGHost.hpp"
 #include "hotreload/IShaderReloadBridge.hpp"
 #include "modules/ModuleManager.hpp"
-#include "RDGHost.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::rdg::tests
@@ -91,7 +91,7 @@ TEST_F(ShaderHotReloadIntegrationTest, ReloadEventSwapsShaderAndInvalidatesDepen
 {
     RuntimeShaderRegistry& registry = m_host.getShaderRegistry();
     RuntimePSOCache& cache = m_host.getPSOCache();
-    const ShaderAssetHandle cs = registry.registerShader(rhi::shader::ShaderFrequency::Compute, {}, {});
+    const ShaderAssetHandle cs = registry.registerShader(rhi::shader::ShaderFrequency::Compute, {}, {}, {});
     const PipelineHandle pipeline = cache.registerComputePipeline(cs);
     rhi::pipeline::ComputePipelineState* const before = cache.resolveComputePipeline(pipeline);
     ASSERT_NE(before, nullptr);
@@ -127,7 +127,7 @@ TEST_F(ShaderHotReloadIntegrationTest, ReloadEventSwapsShaderAndInvalidatesDepen
 TEST_F(ShaderHotReloadIntegrationTest, ErrorEventAndUnswappableEventPreserveLastKnownGoodShader)
 {
     RuntimeShaderRegistry& registry = m_host.getShaderRegistry();
-    const ShaderAssetHandle vs = registry.registerShader(rhi::shader::ShaderFrequency::Vertex, {}, { 1u, 1u });
+    const ShaderAssetHandle vs = registry.registerShader(rhi::shader::ShaderFrequency::Vertex, {}, { 1u, 1u }, {});
     rhi::shader::Shader* const original = registry.getShader(vs);
     ASSERT_NE(original, nullptr);
 
@@ -135,7 +135,7 @@ TEST_F(ShaderHotReloadIntegrationTest, ErrorEventAndUnswappableEventPreserveLast
     m_host.setShaderReloadBridge(&bridge);
     bridge.pendingErrors.pushBack(ShaderReloadError{ vs, "error: unexpected token" });
     // An event naming a shader that no longer exists cannot be swapped either.
-    const ShaderAssetHandle removed = registry.registerShader(rhi::shader::ShaderFrequency::Pixel, {}, {});
+    const ShaderAssetHandle removed = registry.registerShader(rhi::shader::ShaderFrequency::Pixel, {}, {}, {});
     EXPECT_TRUE(registry.unregisterShader(removed));
     bridge.pendingEvents.pushBack(
         ShaderReloadEvent{

@@ -2,9 +2,10 @@
 // For more information, see https://graphical-playground.com/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "maths/base/FloatingPoint.hpp"
 #include "maths/simd/Simd.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
-#include <limits>
 
 namespace gp::simd::tests
 {
@@ -24,10 +25,10 @@ TEST(PackingTest, Vector4FHalfFloatRoundTrip)
     // Special values: +inf, -inf, subnormal, NaN
     const gp::Float32 tinySubnormal = 6.103515625e-5f * 0.5f;   // 2^-15 (half subnormal)
     const Vector4F specials = vectorSet(
-        std::numeric_limits<gp::Float32>::infinity(),
-        -std::numeric_limits<gp::Float32>::infinity(),
+        gp::NumericLimits<gp::Float32>::infinity(),
+        -gp::NumericLimits<gp::Float32>::infinity(),
         tinySubnormal,
-        std::numeric_limits<gp::Float32>::quiet_NaN()
+        gp::NumericLimits<gp::Float32>::quietNaN()
     );
     gp::UInt16 packedSpec[4] = {};
     vectorPackHalf(specials, packedSpec);
@@ -36,7 +37,7 @@ TEST(PackingTest, Vector4FHalfFloatRoundTrip)
     EXPECT_TRUE(std::isinf(vectorGetX(unpackedSpec)) && vectorGetX(unpackedSpec) > 0.0f);
     EXPECT_TRUE(std::isinf(vectorGetY(unpackedSpec)) && vectorGetY(unpackedSpec) < 0.0f);
     EXPECT_NEAR(vectorGetZ(unpackedSpec), tinySubnormal, 1.0e-7f);
-    EXPECT_TRUE(std::isnan(vectorGetW(unpackedSpec)));
+    EXPECT_TRUE(gp::math::isNaN(vectorGetW(unpackedSpec)));
 }
 
 TEST(PackingTest, QuatPackUnpackXyzAndHalf)

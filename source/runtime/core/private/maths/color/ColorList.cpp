@@ -24,7 +24,7 @@ struct ColorCatalogEntry final
 };
 
 // clang-format off
-/// @brief Immutable `constexpr` lookup table matching the exact 99-entry order of Unreal's `FColorList::CreateColorMap`.
+/// @brief Immutable `constexpr` lookup table in the fixed 99-entry catalog order.
 /// @details Entry `0` is `"black"`, and entries `1..98` are strictly sorted in ASCII lowercase order.
 constexpr gp::Array<ColorCatalogEntry, static_cast<gp::USize>(ColorList::kColorsCount)> kColorCatalogTable{
     ColorCatalogEntry{ "black",              &ColorList::Black },

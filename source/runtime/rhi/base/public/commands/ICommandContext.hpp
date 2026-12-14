@@ -216,6 +216,28 @@ public:
     /// @param[in] argumentOffset Byte offset into `argumentBuffer`.
     virtual void drawPrimitiveIndirect(resource::Buffer* argumentBuffer, gp::UInt32 argumentOffset) noexcept = 0;
 
+    /// @brief Executes up to `maxDrawArguments` non-indexed indirect draws from `argumentBuffer` with optional GPU draw
+    ///        count buffer.
+    /// @param[in] argumentBuffer GPU buffer storing tightly packed `DrawIndirectParameters` records.
+    /// @param[in] argumentOffset Starting byte offset in `argumentBuffer`.
+    /// @param[in] countBuffer Optional GPU buffer storing the actual draw count (`nullptr` uses `maxDrawArguments`).
+    /// @param[in] countBufferOffset Byte offset into `countBuffer`.
+    /// @param[in] maxDrawArguments Upper bound on indirect draw calls executed.
+    virtual void multiDrawPrimitiveIndirect(
+        resource::Buffer* const argumentBuffer,
+        const gp::UInt32 argumentOffset,
+        resource::Buffer* const countBuffer,
+        const gp::UInt32 countBufferOffset,
+        const gp::UInt32 maxDrawArguments
+    ) noexcept
+    {
+        static_cast<void>(argumentBuffer);
+        static_cast<void>(argumentOffset);
+        static_cast<void>(countBuffer);
+        static_cast<void>(countBufferOffset);
+        static_cast<void>(maxDrawArguments);
+    }
+
     /// @brief Draws indexed primitives using `indexBuffer`.
     /// @param[in] indexBuffer Bound index buffer.
     /// @param[in] baseVertexIndex Signed offset added to every fetched index.
@@ -348,6 +370,25 @@ public:
         gp::UInt64 srcOffset,
         gp::UInt64 numBytes
     ) noexcept = 0;
+
+    /// @brief Copies tightly packed texel data from `sourceBuffer + sourceOffset` into `destTexture`.
+    /// @details Supports copying into both color and depth (`D32_Float`) textures using the destination's full aspect.
+    /// @param[in] sourceBuffer Source GPU buffer in `CopySrc` state.
+    /// @param[in] sourceOffset Byte offset into `sourceBuffer`.
+    /// @param[in] destTexture Destination GPU texture in `CopyDest` state.
+    /// @param[in] copyInfo Destination region, mip, and slice parameters (zero size copies the full mip extent).
+    virtual void copyBufferToTexture(
+        resource::Buffer* sourceBuffer,
+        gp::UInt64 sourceOffset,
+        resource::Texture* destTexture,
+        const CopyTextureInfo& copyInfo
+    ) noexcept
+    {
+        static_cast<void>(sourceBuffer);
+        static_cast<void>(sourceOffset);
+        static_cast<void>(destTexture);
+        static_cast<void>(copyInfo);
+    }
 
     /// @brief Returns the active `RenderPassInfo` cached inside this context.
     /// @return Immutable reference to `m_renderPassInfo`.

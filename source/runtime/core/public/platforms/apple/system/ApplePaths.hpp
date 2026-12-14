@@ -61,7 +61,7 @@ public:
     ///         trailing `'/'`).
     [[nodiscard]] static gp::StringView userConfigDir() noexcept;
 
-    /// @brief Alias for `userConfigDir()` matching Unreal Engine `FMacPlatformProcess::UserSettingsDir()`.
+    /// @brief Alias for `userConfigDir()`.
     /// @return Non-owning `StringView` pointing to the static `.bss` user configuration directory cache.
     [[nodiscard]] static gp::StringView userSettingsDir() noexcept;
 
@@ -70,7 +70,7 @@ public:
     /// @return Standardized full `PathBuffer`.
     [[nodiscard]] static PathBuffer resolve(const gp::StringView path) noexcept;
 
-    /// @brief Unreal Engine `FPaths::ConvertRelativePathToFull(InPath)` compatibility overload using
+    /// @brief Converts a relative path to a full path, resolved against
     ///        `apple::Paths::baseDir()`.
     /// @param[in] inPath Relative or absolute target path view.
     /// @return Standardized full `PathBuffer`.

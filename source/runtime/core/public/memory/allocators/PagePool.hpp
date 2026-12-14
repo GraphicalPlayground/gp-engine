@@ -14,7 +14,7 @@ namespace gp::memory
 {
 
 /// @brief Lock-free, ABA-safe fixed-size memory page pool for elastic linear and fiber scratchpad arenas.
-/// @details Inspired by Naughty Dog's `TaggedHeap` page supplier (GDC 2015) and Unreal Engine's `FPageAllocator`.
+/// @details Inspired by Naughty Dog's `TaggedHeap` page supplier (GDC 2015).
 ///          Manages a contiguous memory slab partitioned into uniform pages of `m_pageSize` bytes (default 64 KiB,
 ///          aligned to 64-byte hardware cache lines).
 ///          Unallocated pages are tracked via a 64-bit ABA-tagged Treiber stack (`m_freeStackHead`) paired with a
