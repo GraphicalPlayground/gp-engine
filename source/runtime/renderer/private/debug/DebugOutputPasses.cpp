@@ -86,6 +86,7 @@ GP_SRV_BUFFER(gVisibleClusters)
 GP_SRV_BUFFER(gClusterPageFixups)
 GP_SRV_BUFFER(gPageResidencyTable)
 GP_SRV_BUFFER(gMaterialTable)
+GP_TEXTURE(gVsmMarkedPages)
 GP_END_SHADER_PARAMS()
 
 /// @brief Shader parameters of `Tonemap.hlsl`.
@@ -424,6 +425,9 @@ void DeferredRenderer::addOutputPasses(
                 makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(GpuMaterial)), culling.materialTableCapacity)
             );
         }
+        const VsmFrameData* const vsmFrame = builder.getBlackboard().tryGet<VsmFrameData>();
+        visualization.gVsmMarkedPages =
+            (vsmFrame != nullptr && vsmFrame->markedPagesVis.isValid()) ? vsmFrame->markedPagesVis : visBufferInput;
         FullscreenDraw visualizationDraw = outputDraw;
         visualizationDraw.pixelShader = settings.shaders.bufferVisualizationPS;
         // Without page streaming or material table, optional views stay unbound.
