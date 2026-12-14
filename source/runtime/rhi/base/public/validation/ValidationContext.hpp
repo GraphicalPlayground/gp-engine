@@ -546,6 +546,14 @@ public:
         gp::UInt64 numBytes
     ) noexcept override;
 
+    /// @copydoc command::ICommandContext::copyBufferToTexture()
+    virtual void copyBufferToTexture(
+        resource::Buffer* sourceBuffer,
+        gp::UInt64 sourceOffset,
+        resource::Texture* destTexture,
+        const command::CopyTextureInfo& copyInfo
+    ) noexcept override;
+
     /// @brief Resets cached PSO, vertex stream, render pass, and UB bindings at command list boundaries.
     void resetContextState() noexcept;
 
