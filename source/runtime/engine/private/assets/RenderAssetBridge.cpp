@@ -8,6 +8,7 @@
 #include "geometry/ClusterPageDependencies.hpp"
 #include "geometry/ClusterPageValidation.hpp"
 #include "geometry/MeshLayout.hpp"
+#include "io/AssetCompression.hpp"
 #include "logging/LogMacros.hpp"
 #include "memory/Memory.hpp"
 #include "resources/GpuResourceManager.hpp"
@@ -18,6 +19,7 @@
 #include "texture/TextureLayout.hpp"
 #include "vfs/VirtualFileSystem.hpp"
 #include "virtualgeometry/streaming/GeometryPagePool.hpp"
+#include "virtualgeometry/streaming/PageReadCoalescer.hpp"
 #include <utility>
 
 namespace gp::engine
@@ -149,16 +151,22 @@ struct ParsedClusterPagesView
     gp::ConstVectorView<UInt8> rootPageBytes{};
 };
 
-/// @brief Parses a `ChunkType::ClusterPages` chunk into zero-copy views for root-page pinning and streaming.
-/// @details Trust boundary: besides the table views, checks every directory range and fixup
-///          (`rendercore::isValidClusterPageTables`) and every page payload (`rendercore::isValidClusterPage`), so a
-///          later ranged fetch never leaves the chunk and no installed page holds a cluster offset outside itself.
-/// @param[in] pageChunkBytes Raw (decompressed) bytes of `ChunkType::ClusterPages`.
-/// @param[out] outView Receives the header, directory, fixups, dependency tables, and Root Page 0 bytes.
-/// @return True if parsed and valid, false if empty, malformed, or cooked before the dependency tables.
-[[nodiscard]] bool
-    parseClusterPagesChunk(const gp::ConstVectorView<UInt8> pageChunkBytes, ParsedClusterPagesView& outView) noexcept
+/// @brief Parses a `ChunkType::ClusterPages` chunk into views for root-page pinning and streaming.
+/// @details Trust boundary: checks every directory range and fixup (`rendercore::isValidClusterPageTables`) so a
+///          later ranged fetch never leaves the chunk, and decodes + validates Root Page 0
+///          (`rendercore::isValidClusterPage`). Streaming pages `1..N-1` are decoded and validated on worker threads
+///          when fetched, avoiding synchronous decompression of unstreamed pages during mesh load.
+/// @param[in] pageChunkBytes Raw bytes of `ChunkType::ClusterPages`.
+/// @param[out] outRootPageStorage Storage for decompressed Root Page 0 when stored with `CompressedZstd`.
+/// @param[out] outView Receives the header, directory, fixups, dependency tables, and decoded Root Page 0 bytes.
+/// @return True if parsed and valid, false if empty, malformed, or cooked before v6 per-page compression.
+[[nodiscard]] bool parseClusterPagesChunk(
+    const gp::ConstVectorView<UInt8> pageChunkBytes,
+    gp::Vector<UInt8>& outRootPageStorage,
+    ParsedClusterPagesView& outView
+) noexcept
 {
+    outRootPageStorage.clear();
     outView = ParsedClusterPagesView{};
     if (pageChunkBytes.size() < sizeof(rendercore::ClusterPagesChunkHeader))
     {
@@ -168,9 +176,10 @@ struct ParsedClusterPagesView
     if (outView.header.pageCount == 0u || outView.header.rootPageCount == 0u ||
         outView.header.rootPageCount > outView.header.pageCount || outView.header.clusterCount == 0u ||
         outView.header.maxPageBytes > rendercore::kClusterPageMaxBytes ||
-        outView.header.directoryByteOffset < sizeof(rendercore::ClusterPagesChunkHeader))
+        outView.header.directoryByteOffset < sizeof(rendercore::ClusterPagesChunkHeader) ||
+        outView.header.directoryEntrySize != sizeof(rendercore::ClusterPageDirectoryEntry))
     {
-        // A directory inside the header means a chunk cooked before the dependency tables: re-cook the asset.
+        // A directory inside the header or mismatched entry size means a pre-v6 chunk: re-cook the asset.
         return false;
     }
     if (!viewElements(
@@ -193,22 +202,28 @@ struct ParsedClusterPagesView
     {
         return false;
     }
-    // The table check put every page range inside the chunk, so each slice below is in bounds.
-    for (UInt32 page = 0u; page < outView.header.pageCount; ++page)
+
+    // The table check put every stored page range inside the chunk, so Root Page 0's slice is in bounds.
+    const rendercore::ClusterPageDirectoryEntry& rootEntry = outView.directory[rendercore::kClusterPageRootIndex];
+    const gp::ConstVectorView<UInt8> rootStored = pageChunkBytes.slice(
+        static_cast<USize>(outView.header.pagesByteOffset) + rootEntry.storedOffset, rootEntry.storedSize
+    );
+    const bool isRootCompressed =
+        (rootEntry.flags & rendercore::ClusterPageFlags::CompressedZstd) != rendercore::ClusterPageFlags::None;
+    if (isRootCompressed)
     {
-        const rendercore::ClusterPageDirectoryEntry& entry = outView.directory[page];
-        const gp::ConstVectorView<UInt8> pageBytes =
-            pageChunkBytes.slice(static_cast<USize>(outView.header.pagesByteOffset) + entry.byteOffset, entry.byteSize);
-        if (!rendercore::isValidClusterPage(entry, pageBytes))
+        if (!asset::decompressZstd(rootStored, rootEntry.rawSize, outRootPageStorage))
         {
             return false;
         }
-        if (page == rendercore::kClusterPageRootIndex)
-        {
-            outView.rootPageBytes = pageBytes;
-        }
+        outView.rootPageBytes = gp::ConstVectorView<UInt8>(outRootPageStorage.data(), outRootPageStorage.size());
     }
-    return true;
+    else
+    {
+        outView.rootPageBytes = rootStored;
+    }
+
+    return rendercore::isValidClusterPage(rootEntry, outView.rootPageBytes);
 }
 
 /// @brief Points a mesh upload description at the chunks of a cooked mesh blob.
@@ -329,7 +344,7 @@ RenderAssetBridge::RenderAssetBridge(
             renderer::PageStreamingManagerDesc streamDesc{};
             streamDesc.pagePool = &m_resources->getPagePool();
             streamDesc.uploader = m_uploader.get();
-            streamDesc.fetchCallback = &RenderAssetBridge::onPageFetchRequested;
+            streamDesc.fetchBatchCallback = &RenderAssetBridge::onPageFetchBatchRequested;
             streamDesc.fetchUserData = this;
             m_pageStreamer = gp::makeUnique<renderer::PageStreamingManager>(streamDesc);
             if (m_pageStreamer != nullptr && m_pageStreamer->isValid())
@@ -567,6 +582,11 @@ void RenderAssetBridge::releaseAll() noexcept
     m_materials.clear();
     m_textures.clear();
     m_meshes.clear();
+    m_pageIoReadCount.store(0u, gp::MemoryOrder::Relaxed);
+    m_pageIoBytesRead.store(0u, gp::MemoryOrder::Relaxed);
+    m_pageDecodedBytes.store(0u, gp::MemoryOrder::Relaxed);
+    m_pageFetchedCount.store(0u, gp::MemoryOrder::Relaxed);
+    m_pageCoalescedCount.store(0u, gp::MemoryOrder::Relaxed);
     m_stats = RenderAssetStreamingStats{};
 }
 
@@ -612,14 +632,15 @@ bool RenderAssetBridge::onMeshLoaded(
     const asset::AssetBlobChunk* const pagesChunk = view.findChunk(asset::ChunkType::ClusterPages);
     const gp::ConstVectorView<UInt8> rawPagesBytes = view.getRawChunkBytes(asset::ChunkType::ClusterPages);
     const bool hasPages = pagesChunk != nullptr && !rawPagesBytes.isEmpty();
+    gp::Vector<UInt8> rootPageStorage{};
     ParsedClusterPagesView parsedPages{};
-    if (hasPages && (!parseClusterPagesChunk(rawPagesBytes, parsedPages) ||
+    if (hasPages && (!parseClusterPagesChunk(rawPagesBytes, rootPageStorage, parsedPages) ||
                      parsedPages.header.clusterCount != desc.dagHeader.clusterCount ||
                      parsedPages.header.groupCount != desc.dagHeader.groupCount))
     {
         GP_LOG_ERROR(
             LogRenderAssetBridge,
-            "Mesh {:016x} rejected: corrupt cluster pages chunk (or cooked before mesh cooker v5; re-cook it).",
+            "Mesh {:016x} rejected: corrupt cluster pages chunk (or cooked before mesh cooker v6; re-cook it).",
             id
         );
         return false;
@@ -816,8 +837,8 @@ void RenderAssetBridge::onMeshUploadRetired(const renderer::UploadTicket ticket,
     }
 }
 
-void RenderAssetBridge::onPageFetchRequested(
-    const UInt32 virtualPageId, const renderer::PageKey key, const UInt32 priority, void* const userData
+void RenderAssetBridge::onPageFetchBatchRequested(
+    const gp::ConstVectorView<renderer::PageFetchRequest> requests, void* const userData
 ) noexcept
 {
     // Every early return must report `onFetchFailed`, or the page stays "in flight" and is never requested again.
@@ -826,67 +847,164 @@ void RenderAssetBridge::onPageFetchRequested(
     {
         return;
     }
-    const PagedMeshRecord* const record = self->m_pagedMeshes.findPtr(key.meshId);
-    if (!self->m_ioThread.isRunning() || record == nullptr || record->blobUri.isEmpty() ||
-        key.localPageIndex >= record->directory.size())
+    if (!self->m_ioThread.isRunning())
     {
-        self->m_pageStreamer->onFetchFailed(virtualPageId);
+        for (const renderer::PageFetchRequest& req: requests)
+        {
+            self->m_pageStreamer->onFetchFailed(req.virtualPageId);
+        }
         return;
     }
 
-    const rendercore::ClusterPageDirectoryEntry& dir = record->directory[key.localPageIndex];
-    PageFetchContext* const ctx = new PageFetchContext{};
-    ctx->bridge = self;
-    ctx->virtualPageId = virtualPageId;
+    gp::Vector<renderer::PageReadItem> rangedItems{};
+    rangedItems.reserve(requests.size());
 
-    asset::AssetIORequest req{};
-    req.assetId = record->assetId;
-    req.uri = record->blobUri;
-    req.chunkType = asset::ChunkType::ClusterPages;
-    req.priority = (priority >= 2000u) ? asset::StreamPriority::High : asset::StreamPriority::Normal;
-    req.onComplete = &RenderAssetBridge::onPageReadComplete;
-    req.userData = ctx;
-
-    if (record->chunkCompression == asset::ChunkCompression::None)
+    for (const renderer::PageFetchRequest& req: requests)
     {
-        // Direct zero-waste ranged disk read of the exact <= 128 KiB page payload.
-        req.compression = asset::ChunkCompression::None;
-        req.offset = record->chunkFileOffset + static_cast<UInt64>(record->pagesByteOffset) + dir.byteOffset;
-        req.storedSize = dir.byteSize;
-        req.rawSize = dir.byteSize;
-        ctx->sliceFromChunk = false;
+        const PagedMeshRecord* const record = self->m_pagedMeshes.findPtr(req.key.meshId);
+        if (record == nullptr || record->blobUri.isEmpty() || req.key.localPageIndex >= record->directory.size())
+        {
+            self->m_pageStreamer->onFetchFailed(req.virtualPageId);
+            continue;
+        }
+
+        const rendercore::ClusterPageDirectoryEntry& dir = record->directory[req.key.localPageIndex];
+        if (record->chunkCompression == asset::ChunkCompression::None)
+        {
+            renderer::PageReadItem item{};
+            item.virtualPageId = req.virtualPageId;
+            item.meshId = req.key.meshId;
+            item.localPageIndex = req.key.localPageIndex;
+            item.priority = req.priority;
+            item.fileOffset = record->chunkFileOffset + static_cast<UInt64>(record->pagesByteOffset) + dir.storedOffset;
+            item.storedSize = dir.storedSize;
+            item.rawSize = dir.rawSize;
+            item.isCompressed =
+                (dir.flags & rendercore::ClusterPageFlags::CompressedZstd) != rendercore::ClusterPageFlags::None;
+            rangedItems.pushBack(item);
+        }
+        else
+        {
+            // Fallback for whole-chunk compressed blobs: decompress chunk on a worker, then slice the target page.
+            PageBatchFetchContext* const ctx = new PageBatchFetchContext{};
+            ctx->bridge = self;
+            ctx->ioBytesRead = record->chunkStoredSize;
+            ctx->alreadyDecompressed = false;
+            PageBatchFetchEntry entry{};
+            entry.virtualPageId = req.virtualPageId;
+            entry.sliceOffset = record->pagesByteOffset + dir.storedOffset;
+            entry.directoryEntry = dir;
+            ctx->pages.pushBack(entry);
+
+            asset::AssetIORequest ioReq{};
+            ioReq.assetId = record->assetId;
+            ioReq.uri = record->blobUri;
+            ioReq.chunkType = asset::ChunkType::ClusterPages;
+            ioReq.priority = (req.priority >= 2000u) ? asset::StreamPriority::High : asset::StreamPriority::Normal;
+            ioReq.compression = record->chunkCompression;
+            ioReq.offset = record->chunkFileOffset;
+            ioReq.storedSize = record->chunkStoredSize;
+            ioReq.rawSize = record->chunkRawSize;
+            ioReq.onComplete = &RenderAssetBridge::onPageReadComplete;
+            ioReq.userData = ctx;
+
+            if (self->m_ioThread.submit(std::move(ioReq)) == asset::kInvalidAssetIORequestHandle)
+            {
+                delete ctx;
+                self->m_pageStreamer->onFetchFailed(req.virtualPageId);
+            }
+            else
+            {
+                self->m_pageIoReadCount.fetchAdd(1u, gp::MemoryOrder::Relaxed);
+            }
+        }
     }
-    else
+
+    if (rangedItems.isEmpty())
     {
-        // Compressed chunk: let `AssetIOThread` decompress on a `JobSystem` worker, then slice out the target page.
-        req.compression = record->chunkCompression;
-        req.offset = record->chunkFileOffset;
-        req.storedSize = record->chunkStoredSize;
-        req.rawSize = record->chunkRawSize;
-        ctx->sliceOffset = record->pagesByteOffset + dir.byteOffset;
-        ctx->sliceSize = dir.byteSize;
-        ctx->sliceFromChunk = true;
+        return;
     }
 
-    if (self->m_ioThread.submit(std::move(req)) == asset::kInvalidAssetIORequestHandle)
+    gp::Vector<renderer::CoalescedPageRead> batches{};
+    renderer::coalescePageReads(rangedItems, renderer::PageReadCoalesceSettings{}, batches);
+
+    for (const renderer::CoalescedPageRead& batch: batches)
     {
-        delete ctx;
-        self->m_pageStreamer->onFetchFailed(virtualPageId);
+        const PagedMeshRecord* const record = self->m_pagedMeshes.findPtr(batch.meshId);
+        if (record == nullptr)
+        {
+            for (UInt32 k = 0u; k < batch.itemCount; ++k)
+            {
+                self->m_pageStreamer->onFetchFailed(rangedItems[batch.firstItem + k].virtualPageId);
+            }
+            continue;
+        }
+
+        PageBatchFetchContext* const ctx = new PageBatchFetchContext{};
+        ctx->bridge = self;
+        ctx->ioBytesRead = batch.totalBytes;
+        ctx->pages.reserve(batch.itemCount);
+        for (UInt32 k = 0u; k < batch.itemCount; ++k)
+        {
+            const renderer::PageReadItem& item = rangedItems[batch.firstItem + k];
+            PageBatchFetchEntry entry{};
+            entry.virtualPageId = item.virtualPageId;
+            entry.sliceOffset = static_cast<UInt32>(item.fileOffset - batch.fileOffset);
+            entry.directoryEntry = record->directory[item.localPageIndex];
+            ctx->pages.pushBack(entry);
+        }
+
+        asset::AssetIORequest ioReq{};
+        ioReq.assetId = record->assetId;
+        ioReq.uri = record->blobUri;
+        ioReq.chunkType = asset::ChunkType::ClusterPages;
+        ioReq.priority = (batch.maxPriority >= 2000u) ? asset::StreamPriority::High : asset::StreamPriority::Normal;
+        ioReq.offset = batch.fileOffset;
+        ioReq.storedSize = batch.totalBytes;
+        ioReq.onComplete = &RenderAssetBridge::onPageReadComplete;
+        ioReq.userData = ctx;
+
+        if (batch.itemCount == 1u && rangedItems[batch.firstItem].isCompressed)
+        {
+            // Single compressed page: let `AssetIOThread` decode the zstd frame on a `JobSystem` worker.
+            ioReq.compression = asset::ChunkCompression::Zstd;
+            ioReq.rawSize = rangedItems[batch.firstItem].rawSize;
+            ctx->alreadyDecompressed = true;
+        }
+        else
+        {
+            // Single uncompressed page or coalesced multi-page span: read raw bytes and decode each frame in callback.
+            ioReq.compression = asset::ChunkCompression::None;
+            ioReq.rawSize = batch.totalBytes;
+            ctx->alreadyDecompressed = false;
+        }
+
+        if (self->m_ioThread.submit(std::move(ioReq)) == asset::kInvalidAssetIORequestHandle)
+        {
+            for (const PageBatchFetchEntry& entry: ctx->pages)
+            {
+                self->m_pageStreamer->onFetchFailed(entry.virtualPageId);
+            }
+            delete ctx;
+        }
+        else
+        {
+            self->m_pageIoReadCount.fetchAdd(1u, gp::MemoryOrder::Relaxed);
+        }
     }
 }
 
 void RenderAssetBridge::onPageReadComplete(asset::AssetIOResult&& result, void* const userData) noexcept
 {
-    PageFetchContext* const ctx = static_cast<PageFetchContext*>(userData);
+    PageBatchFetchContext* const ctx = static_cast<PageBatchFetchContext*>(userData);
     if (ctx == nullptr)
     {
         return;
     }
     RenderAssetBridge* const bridge = ctx->bridge;
-    const UInt32 virtualPageId = ctx->virtualPageId;
-    const UInt32 sliceOffset = ctx->sliceOffset;
-    const UInt32 sliceSize = ctx->sliceSize;
-    const bool sliceFromChunk = ctx->sliceFromChunk;
+    const UInt64 ioBytesRead = ctx->ioBytesRead;
+    const bool alreadyDecompressed = ctx->alreadyDecompressed;
+    gp::Vector<PageBatchFetchEntry> pages = std::move(ctx->pages);
     delete ctx;
 
     if (bridge == nullptr || bridge->m_pageStreamer == nullptr)
@@ -895,24 +1013,74 @@ void RenderAssetBridge::onPageReadComplete(asset::AssetIOResult&& result, void* 
     }
     if (result.status != asset::AssetIOStatus::Ok || result.data.isEmpty())
     {
-        bridge->m_pageStreamer->onFetchFailed(virtualPageId);
+        for (const PageBatchFetchEntry& entry: pages)
+        {
+            bridge->m_pageStreamer->onFetchFailed(entry.virtualPageId);
+        }
         return;
     }
 
-    if (!sliceFromChunk)
+    bridge->m_pageIoBytesRead.fetchAdd(ioBytesRead, gp::MemoryOrder::Relaxed);
+    if (pages.size() > 1u)
     {
-        bridge->m_pageStreamer->submitDecodedPage(virtualPageId, std::move(result.data));
-        return;
+        bridge->m_pageCoalescedCount.fetchAdd(static_cast<UInt64>(pages.size()), gp::MemoryOrder::Relaxed);
     }
 
-    if (static_cast<USize>(sliceOffset) + sliceSize > result.data.size())
+    for (USize i = 0u; i < pages.size(); ++i)
     {
-        bridge->m_pageStreamer->onFetchFailed(virtualPageId);
-        return;
+        const PageBatchFetchEntry& entry = pages[i];
+        gp::Vector<UInt8> decodedBytes{};
+
+        if (alreadyDecompressed && pages.size() == 1u)
+        {
+            decodedBytes = std::move(result.data);
+        }
+        else
+        {
+            const USize sliceEnd = static_cast<USize>(entry.sliceOffset) + entry.directoryEntry.storedSize;
+            if (sliceEnd > result.data.size())
+            {
+                bridge->m_pageStreamer->onFetchFailed(entry.virtualPageId);
+                continue;
+            }
+            const gp::ConstVectorView<UInt8> storedSlice(
+                result.data.data() + entry.sliceOffset, entry.directoryEntry.storedSize
+            );
+            const bool isCompressed = (entry.directoryEntry.flags & rendercore::ClusterPageFlags::CompressedZstd) !=
+                                      rendercore::ClusterPageFlags::None;
+            if (isCompressed)
+            {
+                if (!asset::decompressZstd(storedSlice, entry.directoryEntry.rawSize, decodedBytes))
+                {
+                    bridge->m_pageStreamer->onFetchFailed(entry.virtualPageId);
+                    continue;
+                }
+            }
+            else if (
+                pages.size() == 1u && entry.sliceOffset == 0u && result.data.size() == entry.directoryEntry.rawSize
+            )
+            {
+                decodedBytes = std::move(result.data);
+            }
+            else
+            {
+                decodedBytes.assign(storedSlice.data(), storedSlice.size());
+            }
+        }
+
+        // Trust boundary: verify the decoded page header and every cluster stream before GPU upload.
+        if (!rendercore::isValidClusterPage(
+                entry.directoryEntry, gp::ConstVectorView<UInt8>(decodedBytes.data(), decodedBytes.size())
+            ))
+        {
+            bridge->m_pageStreamer->onFetchFailed(entry.virtualPageId);
+            continue;
+        }
+
+        bridge->m_pageDecodedBytes.fetchAdd(static_cast<UInt64>(decodedBytes.size()), gp::MemoryOrder::Relaxed);
+        bridge->m_pageFetchedCount.fetchAdd(1u, gp::MemoryOrder::Relaxed);
+        bridge->m_pageStreamer->submitDecodedPage(entry.virtualPageId, std::move(decodedBytes));
     }
-    gp::Vector<UInt8> pageBytes{};
-    pageBytes.assign(result.data.data() + sliceOffset, sliceSize);
-    bridge->m_pageStreamer->submitDecodedPage(virtualPageId, std::move(pageBytes));
 }
 
 void RenderAssetBridge::refreshStats(const UInt64 lastFrameUploadBytes) noexcept
@@ -934,6 +1102,11 @@ void RenderAssetBridge::refreshStats(const UInt64 lastFrameUploadBytes) noexcept
         m_stats.pendingUploadCount = m_uploader->getPendingUploadCount();
         m_stats.inFlightUploadCount = m_uploader->getInFlightUploadCount();
     }
+    m_stats.pageIoReadCount = m_pageIoReadCount.load(gp::MemoryOrder::Relaxed);
+    m_stats.pageIoBytesRead = m_pageIoBytesRead.load(gp::MemoryOrder::Relaxed);
+    m_stats.pageDecodedBytes = m_pageDecodedBytes.load(gp::MemoryOrder::Relaxed);
+    m_stats.pageFetchedCount = m_pageFetchedCount.load(gp::MemoryOrder::Relaxed);
+    m_stats.pageCoalescedCount = m_pageCoalescedCount.load(gp::MemoryOrder::Relaxed);
 }
 
 }   // namespace gp::engine
