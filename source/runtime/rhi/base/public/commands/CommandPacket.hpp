@@ -979,6 +979,29 @@ struct GP_RHI_API CommandCopyBufferRegion final : public Command<CommandCopyBuff
     void execute(CommandListBase& cmdList) noexcept;
 };
 
+/// @brief Recorded packet copying tightly packed texel data from a GPU buffer into a GPU texture.
+struct GP_RHI_API CommandCopyBufferToTexture final : public Command<CommandCopyBufferToTexture>
+{
+    resource::Buffer* sourceBuffer{ nullptr };
+    gp::UInt64 sourceOffset{ 0u };
+    resource::Texture* destTexture{ nullptr };
+    CopyTextureInfo copyInfo{};
+
+    CommandCopyBufferToTexture(
+        resource::Buffer* const inSource,
+        const gp::UInt64 inSourceOffset,
+        resource::Texture* const inDest,
+        const CopyTextureInfo& inInfo
+    ) noexcept
+        : sourceBuffer(inSource)
+        , sourceOffset(inSourceOffset)
+        , destTexture(inDest)
+        , copyInfo(inInfo)
+    {}
+
+    void execute(CommandListBase& cmdList) noexcept;
+};
+
 /// @brief Recorded packet resummarizing hierarchical depth metadata for a depth texture.
 struct GP_RHI_API CommandResummarizeHTile final : public Command<CommandResummarizeHTile>
 {
