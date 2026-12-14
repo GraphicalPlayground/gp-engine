@@ -330,6 +330,24 @@ public:
         GpuSceneInstanceData& outInstanceData
     ) const noexcept;
 
+    /// @brief Packs `GpuSceneInstanceData` for one section of `sceneInstanceIndex` at an explicit `lodIndex`.
+    /// @details Used by `RayTracingSceneManager` to populate hit-instance index and vertex offsets for the mesh's
+    ///          cooked ray-tracing fallback LOD (`MeshLayoutHeader::rtFallbackLodIndex`).
+    /// @param[in] scene Scene holding the instance.
+    /// @param[in] sceneInstanceIndex Dense `RenderScene` instance index.
+    /// @param[in] localSectionIndex Section index within `lodIndex`.
+    /// @param[in] lodIndex Target LOD index (clamped inside `packInstanceSection()`).
+    /// @param[in] resources Resolves the instance's mesh and material table index.
+    /// @param[out] outInstanceData Receives the LOD-specific instance data.
+    void packLodInstanceData(
+        const RenderScene& scene,
+        UInt32 sceneInstanceIndex,
+        UInt32 localSectionIndex,
+        UInt32 lodIndex,
+        const GpuResourceManager& resources,
+        GpuSceneInstanceData& outInstanceData
+    ) const noexcept;
+
 private:
     /// @brief Contiguous range of GPU draw slots owned by one `RenderScene` instance.
     struct InstanceDrawRange

@@ -827,8 +827,20 @@ void GpuScene::packLod0InstanceData(
     GpuSceneInstanceData& outInstanceData
 ) const noexcept
 {
+    packLodInstanceData(scene, sceneInstanceIndex, localSectionIndex, 0u, resources, outInstanceData);
+}
+
+void GpuScene::packLodInstanceData(
+    const RenderScene& scene,
+    const UInt32 sceneInstanceIndex,
+    const UInt32 localSectionIndex,
+    const UInt32 lodIndex,
+    const GpuResourceManager& resources,
+    GpuSceneInstanceData& outInstanceData
+) const noexcept
+{
     GpuSceneInstance packed{};
-    packInstanceSection(scene, sceneInstanceIndex, localSectionIndex, resources, m_materialCapacity, packed, 0u);
+    packInstanceSection(scene, sceneInstanceIndex, localSectionIndex, resources, m_materialCapacity, packed, lodIndex);
     outInstanceData = packed.instanceData;
 }
 
