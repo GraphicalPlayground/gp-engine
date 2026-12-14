@@ -35,6 +35,7 @@ struct ClusterDagLiveStats;
 struct DeferredRendererSettings;
 struct GpuSceneLodStats;
 struct VirtualGeometryInspectData;
+struct VsmPoolStats;
 
 }   // namespace gp::renderer
 
@@ -105,6 +106,9 @@ struct EditorUIFrame
 
     /// @brief Live Virtual Geometry pixel-pick and hierarchy-depth histogram readback (may be `nullptr`).
     const gp::renderer::VirtualGeometryInspectData* vgInspect{ nullptr };
+
+    /// @brief Live Virtual Shadow Map physical page pool telemetry (may be `nullptr`).
+    const gp::renderer::VsmPoolStats* vsmStats{ nullptr };
 };
 
 /// @brief Editor shell UI: Dear ImGui layer, drop-down console, menu bar, status bar, Scene and Statistics panels.
@@ -270,12 +274,14 @@ private:
     /// @param[in] lodStats Live Virtualized Geometry LOD telemetry (may be `nullptr`).
     /// @param[in] dagStats Live continuous Cluster DAG GPU traversal telemetry (may be `nullptr`).
     /// @param[in] resources GPU resource manager whose geometry page pool usage is shown (may be `nullptr`).
+    /// @param[in] vsmStats Live Virtual Shadow Map physical page pool telemetry (may be `nullptr`).
     void drawScenePanel(
         SandboxScene& scene,
         gp::renderer::DeferredRendererSettings* rendererSettings,
         const gp::renderer::GpuSceneLodStats* lodStats,
         const gp::renderer::ClusterDagLiveStats* dagStats,
-        const gp::renderer::GpuResourceManager* resources
+        const gp::renderer::GpuResourceManager* resources,
+        const gp::renderer::VsmPoolStats* vsmStats
     ) noexcept;
 
     /// @brief Draws the Details panel for the entity currently selected in the Outliner.
