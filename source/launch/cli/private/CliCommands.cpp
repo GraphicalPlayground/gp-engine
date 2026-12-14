@@ -943,6 +943,22 @@ CommandResult CliApplication::cmdStats(const gp::StringView* const args, const g
                 stats.peakFrameUploadBytes
             )
         );
+        const UInt64 avgIoBytes = (stats.pageFetchedCount > 0u) ? (stats.pageIoBytesRead / stats.pageFetchedCount) : 0u;
+        const UInt64 avgDecodedBytes =
+            (stats.pageFetchedCount > 0u) ? (stats.pageDecodedBytes / stats.pageFetchedCount) : 0u;
+        writeOutput(
+            gp::log::formatTo(
+                line,
+                "[streaming.pages] reads={} pagesFetched={} coalescedPages={} ioBytes={} decodedBytes={} " "avgIoBytesPerPage={} avgDecodedBytesPerPage={}",
+                stats.pageIoReadCount,
+                stats.pageFetchedCount,
+                stats.pageCoalescedCount,
+                stats.pageIoBytesRead,
+                stats.pageDecodedBytes,
+                avgIoBytes,
+                avgDecodedBytes
+            )
+        );
     }
     if (wants("app"))
     {
