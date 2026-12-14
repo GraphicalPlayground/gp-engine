@@ -1057,7 +1057,10 @@ TEST(VSMTest, CameraMotionInvalidatesOnlyEdgePages)
     constexpr Float32 kPageWorldSize = (2.0f * kBaseExtent) / static_cast<Float32>(kVsmPageTableDim);
 
     VsmClipmapLevelState levelState{};
-    const math::Vector3F camPos0{ 0.0f, 2.0f, 0.0f };
+    // Start inside the interior of a page cell (away from exact integer `floor()` boundaries) so
+    // architecture-dependent FMA rounding (e.g., ARM64 NEON `fmadd`) cannot straddle a page edge on +1-page shifts.
+    const math::Vector3F camPos0 =
+        math::Vector3F{ 0.0f, 2.0f, 0.0f } + lightRight * (kPageWorldSize * 0.25f) + lightUp * (kPageWorldSize * 0.25f);
     const VsmClipmapUpdateResult initUpdate =
         updateDirectionalClipmapLevel(sunDir, camPos0, 0u, kBaseExtent, 0u, levelState);
     EXPECT_TRUE(initUpdate.requiresFullInvalidation);
