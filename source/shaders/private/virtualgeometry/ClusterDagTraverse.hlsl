@@ -9,11 +9,16 @@
 // range (`PageRequests.hlsli`).
 //
 // Entry points:
-//   - `seedCS`         : publishes the instance list's dispatch args and resets the per-pass counters.
-//   - `traverseNodeCS` : one 64-lane group per input node walks `kDagLevelsPerDispatch` BVH levels in groupshared
-//                        memory, emits the cut clusters it reaches into `gVisibleClusters` + `gClusterIndirectArgs`
-//                        (same format as `ClusterCull.hlsl`), and spills the remaining frontier into a bounded queue
-//                        (`ClusterDagQueue.hlsli`) that the next dispatch consumes indirectly.
+//   - `seedCS`                   : publishes the instance list's dispatch args and resets the per-pass counters.
+//   - `traverseNodeCS`           : one 64-lane group per input node walks `kDagLevelsPerDispatch` BVH levels in
+//                                  groupshared memory, emits the cut clusters it reaches into `gVisibleClusters` +
+//                                  `gClusterIndirectArgs` (same format as `ClusterCull.hlsl`), defers Pass-1
+//                                  Hi-Z-occluded clusters into `gPass1OccludedClusters`, and spills the remaining
+//                                  frontier into a bounded queue (`ClusterDagQueue.hlsli`) that the next dispatch
+//                                  consumes indirectly.
+//   - `retestOccludedClustersCS` : Pass 2 indirect dispatch (1 thread per Pass-1-occluded cluster) re-testing
+//                                  `gInOccludedClusters` against this frame's Pass-1 Hi-Z and emitting disoccluded
+//                                  survivors.
 //
 // Bounded memory, no holes: a node the queue cannot hold (or the frontier of the last dispatch) is replaced by its
 // instance's root group, which always lives in the resident root page. The instance loses LOD, never surface.
@@ -43,6 +48,7 @@ static const uint kClusterCountSlotHeader = 6u;   // Mirrors `kClusterCullCountS
 static const uint kDagMaxViews = 8u;              // Mirrors `kClusterDagMaxViews`.
 static const uint kInstanceSectionCountMask = 0xFFFFu;
 static const uint kDagMaxRootWalkDepth = 32u;   // Bounds the root-group walk on a malformed BVH.
+static const uint kDagOccludedClusterFlagPaged = 1u << 8u;
 
 static const uint kCullFlagFrustum = 1u << 0u;
 static const uint kCullFlagNormalCone = 1u << 1u;
@@ -75,7 +81,7 @@ uint getClusterDagViewCountSlot(uint viewIndex)
 }
 
 uint4 uQueueLimits;    // x: maxQueueItems, y: instanceCount, z: `kDagDispatchFlag*` bits, w: viewCount.
-uint4 uOutputLimits;   // x: visible-list capacity (all views), y: draws per view, z: cullPass (0/1).
+uint4 uOutputLimits;   // x: visible-list capacity (all views), y: draws per view, z: cullPass (0/1), w: maxOccludedClusters.
 
 #if defined(GP_DAG_ENTRY_SEED)
 
@@ -84,6 +90,7 @@ uint4 uOutputLimits;   // x: visible-list capacity (all views), y: draws per vie
 [[vk::binding(3)]] RWStructuredBuffer<uint> gPass1OccludedNodeArgs;
 [[vk::binding(4)]] RWStructuredBuffer<uint> gDagStats;
 [[vk::binding(5)]] RWStructuredBuffer<uint> gSwIndirectArgs;
+[[vk::binding(6)]] RWStructuredBuffer<uint> gPass1OccludedClusterArgs;
 
 // The instance list is the first traversal input: its args are published here, like any queue's args are published
 // by the dispatch that fills it.
@@ -92,6 +99,7 @@ void seedCS()
 {
     writeDagQueueArgs(gDagInstanceArgs, uQueueLimits.y * uQueueLimits.w);
     clearDagQueueArgs(gPass1OccludedNodeArgs);
+    clearDagQueueArgs(gPass1OccludedClusterArgs);
 
     gClusterIndirectCounts[0] = 0u;
     gClusterIndirectCounts[1] = 1u;
@@ -114,6 +122,29 @@ void seedCS()
         gDagStats[s] = 0u;
     }
 }
+
+#else
+
+#if defined(GP_DAG_ENTRY_RETEST_CLUSTERS)
+
+[[vk::binding(1)]] Texture2D<float> gHZB;
+[[vk::binding(2)]] SamplerState gPointClampSampler;
+[[vk::binding(3)]] StructuredBuffer<ClusterDagOccludedCluster> gInOccludedClusters;
+[[vk::binding(4)]] StructuredBuffer<uint> gInOccludedClusterArgs;
+[[vk::binding(5)]] StructuredBuffer<PackedTransform3x4> gWorldFromLocal;
+[[vk::binding(6)]] StructuredBuffer<Meshlet> gMeshlets;
+[[vk::binding(7)]] StructuredBuffer<MeshletBounds> gMeshletBounds;
+[[vk::binding(8)]] StructuredBuffer<ClusterDagInstanceRecord> gDagInstances;
+[[vk::binding(9)]] StructuredBuffer<PackedView> gPackedViews;
+[[vk::binding(10)]] RWStructuredBuffer<VisibleCluster> gVisibleClusters;
+[[vk::binding(11)]] RWStructuredBuffer<DrawIndirectArgs> gClusterIndirectArgs;
+[[vk::binding(12)]] RWStructuredBuffer<uint> gClusterIndirectCounts;
+[[vk::binding(13)]] RWStructuredBuffer<uint> gDagStats;
+[[vk::binding(14)]] RWStructuredBuffer<uint> gSwClusterIndices;
+[[vk::binding(15)]] RWStructuredBuffer<uint> gSwIndirectArgs;
+[[vk::binding(16)]] RWStructuredBuffer<DrawIndirectArgs> gDisoccludedClusterArgs;
+[[vk::binding(17)]] RWStructuredBuffer<uint> gDisoccludedSwClusterIndices;
+[[vk::binding(18)]] RWStructuredBuffer<uint> gGpuMessages;
 
 #else
 
@@ -145,6 +176,8 @@ void seedCS()
 [[vk::binding(26)]] StructuredBuffer<ClusterDagInstanceRecord> gDagInstances;
 [[vk::binding(27)]] RWStructuredBuffer<uint> gGpuMessages;
 [[vk::binding(28)]] StructuredBuffer<PackedView> gPackedViews;
+[[vk::binding(29)]] RWStructuredBuffer<ClusterDagOccludedCluster> gPass1OccludedClusters;
+[[vk::binding(30)]] RWStructuredBuffer<uint> gPass1OccludedClusterArgs;
 
 // Per-group state of one input node's walk (one 64-lane group owns one input node at a time).
 groupshared uint sFrontier[2][kDagFrontierCapacity];   // Ping-pong node indices of the current and next level.
@@ -152,6 +185,8 @@ groupshared uint sFrontierCount[2];                     // Append cursors; may r
 groupshared uint sNeedsRootFallback;                    // Set when part of the subtree cannot be traversed.
 groupshared uint sQueueWriteTotal;                      // Queue appends attempted by this group (flushed once).
 groupshared uint sQueueStored;                          // Queue appends stored by this group (flushed once).
+
+#endif
 
 /// Everything the traversal needs about one queue item (its DAG instance and its view), loaded once per input node.
 struct DagWalkContext
@@ -237,6 +272,7 @@ DagWalkContext loadDagWalkContext(ClusterDagQueueItem item)
 
 /// Returns the instance's root group: the cooker packs groups in BVH order and pushes the root group last, so it is
 /// the last group of the last leaf reached by always taking the last child.
+#if !defined(GP_DAG_ENTRY_RETEST_CLUSTERS)
 uint findDagRootGroup(uint rootNodeIndex)
 {
     uint nodeIndex = rootNodeIndex;
@@ -284,6 +320,7 @@ void spillDagNodes(DagWalkContext ctx, uint firstNode, uint count, bool isLastDi
         sNeedsRootFallback = 1u;
     }
 }
+#endif
 
 void emitVisibleCluster(
     DagWalkContext ctx,
@@ -374,7 +411,61 @@ void emitVisibleCluster(
     }
 }
 
-/// Applies the per-cluster frustum, cone, subpixel and pass-2 Hi-Z tests to one selected cluster and emits survivors.
+#if defined(GP_DAG_ENTRY_RETEST_CLUSTERS)
+
+/// Pass-2 indirect re-test of Pass-1 Hi-Z-occluded clusters against this frame's Pass-1 Hi-Z (`HZBPass1`).
+/// Frustum, normal-cone, subpixel, LOD cut, and page residency already passed in Pass 1; surviving clusters emit
+/// into the Pass-2 disoccluded HW/SW lists.
+[numthreads(64, 1, 1)]
+void retestOccludedClustersCS(uint3 dispatchThreadId : SV_DispatchThreadID)
+{
+    const uint capacity = uOutputLimits.w;
+    const uint total = getDagQueueStoredCount(gInOccludedClusterArgs[kDagQueueArgsWriteTotal], capacity);
+    const uint stride = kDagMaxDispatchGroupsX * 64u;
+    uint ignored = 0u;
+
+    for (uint idx = dispatchThreadId.x; idx < total; idx += stride)
+    {
+        const ClusterDagOccludedCluster rec = gInOccludedClusters[idx];
+        const DagWalkContext ctx = loadDagWalkContext(makeDagQueueItem(rec.dagInstanceIndex, 0u, rec.viewIndex));
+        const Meshlet meshlet = gMeshlets[rec.clusterIndex];
+        const MeshletBounds mb = gMeshletBounds[rec.clusterIndex];
+        const float3 cWorldCenter = transformPoint(ctx.worldFromLocal, mb.center);
+        const float cWorldRadius = mb.radius * ctx.maxScale;
+
+        if (ctx.canTestHzb && isSphereOccludedByHZB(ctx.view, gHZB, gPointClampSampler, cWorldCenter, cWorldRadius))
+        {
+            InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
+            continue;
+        }
+
+        const uint lodLevel = rec.packedFlags & GP_VISIBLE_CLUSTER_LOD_MASK;
+        const bool isPagedCluster = (rec.packedFlags & kDagOccludedClusterFlagPaged) != 0u;
+        const uint meshletFlags = getMeshletFlags(meshlet);
+        const uint triCount = getMeshletTriangleCount(meshlet);
+        const uint emitFlags = meshletFlags | (isPagedCluster ? GP_VISIBLE_CLUSTER_FLAG_PAGED : 0u);
+        const bool isSwRaster = ctx.canRouteSwRaster && isClusterSwRasterCandidate(
+            ctx.view.viewProj, ctx.view.viewportSize, cWorldCenter, cWorldRadius, triCount, meshletFlags
+        );
+        const uint sectionOffset = min(meshlet.materialSlot, ctx.sectionCount - 1u);
+        emitVisibleCluster(
+            ctx,
+            ctx.instanceIndex + sectionOffset,
+            rec.clusterIndex,
+            ctx.materialIndex + sectionOffset,
+            emitFlags,
+            lodLevel,
+            triCount,
+            isSwRaster
+        );
+    }
+}
+
+#else
+
+/// Applies the per-cluster frustum, cone, subpixel and Two-Pass Reverse-Z Hi-Z tests to one selected cluster and emits
+/// survivors. Pass-1 Hi-Z-occluded clusters are deferred to `gPass1OccludedClusters` for Pass-2 re-testing; if that
+/// list is full, the cluster falls through and emits in Pass 1 so no geometry is lost.
 void cullAndEmitCluster(DagWalkContext ctx, uint clusterIdx, uint lodLevel)
 {
     const uint enableMask = ctx.cullFlags;
@@ -408,11 +499,26 @@ void cullAndEmitCluster(DagWalkContext ctx, uint clusterIdx, uint lodLevel)
         InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
         return;
     }
-    if (ctx.canTestHzb && uOutputLimits.z != 0u &&
-        isSphereOccludedByHZB(ctx.view, gHZB, gPointClampSampler, cWorldCenter, cWorldRadius))
+    if (ctx.canTestHzb && isSphereOccludedByHZB(ctx.view, gHZB, gPointClampSampler, cWorldCenter, cWorldRadius))
     {
-        InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
-        return;
+        if (uOutputLimits.z != 0u)
+        {
+            InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
+            return;
+        }
+        uint occludedSlot = 0u;
+        if (reserveDagClusterSlots(gPass1OccludedClusterArgs, 1u, uOutputLimits.w, occludedSlot) != 0u)
+        {
+            InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
+            ClusterDagOccludedCluster rec;
+            rec.dagInstanceIndex = ctx.dagInstanceIndex;
+            rec.clusterIndex = clusterIdx;
+            rec.viewIndex = ctx.viewIndex;
+            rec.packedFlags = (lodLevel & GP_VISIBLE_CLUSTER_LOD_MASK) |
+                              (isPagedCluster ? kDagOccludedClusterFlagPaged : 0u);
+            gPass1OccludedClusters[occludedSlot] = rec;
+            return;
+        }
     }
 
     const uint triCount = getMeshletTriangleCount(meshlet);
@@ -655,4 +761,5 @@ void traverseNodeCS(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupTh
     }
 }
 
+#endif
 #endif

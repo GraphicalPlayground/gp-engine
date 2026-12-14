@@ -646,6 +646,13 @@ TEST(RenderCoreReflectionTest, VirtualGeometryShadersCompileToValidSpirv)
         nullptr
     ));
     EXPECT_TRUE(compileEngineShader(
+        "virtualgeometry/ClusterDagTraverse.hlsl",
+        "retestOccludedClustersCS",
+        ShaderFrequency::Compute,
+        ShaderModel::SM_6_0,
+        "GP_DAG_ENTRY_RETEST_CLUSTERS"
+    ));
+    EXPECT_TRUE(compileEngineShader(
         "virtualgeometry/raster/MicropolyRaster.hlsl", "clearCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr
     ));
     EXPECT_TRUE(compileEngineShader(

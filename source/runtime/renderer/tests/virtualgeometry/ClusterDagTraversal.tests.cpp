@@ -201,11 +201,12 @@ TEST(ClusterDagTraverseParamsTest, LimitsViewCountAndPassAreCarried)
     EXPECT_EQ(pass2.outputLimits[0], 5u * 4096u);
     EXPECT_EQ(pass2.outputLimits[1], 4096u);
     EXPECT_EQ(pass2.outputLimits[2], 1u);
-    EXPECT_EQ(pass2.outputLimits[3], 0u);
+    EXPECT_EQ(pass2.outputLimits[3], 4096u);
 
-    const ClusterDagTraverseParams pass1 = makeClusterDagTraverseParams(64u, 1u, 1u, 256u, 256u, CullPass::Pass1);
+    const ClusterDagTraverseParams pass1 = makeClusterDagTraverseParams(64u, 1u, 1u, 256u, 256u, CullPass::Pass1, 32u);
     EXPECT_EQ(pass1.queueLimits[3], 1u);
     EXPECT_EQ(pass1.outputLimits[2], 0u);
+    EXPECT_EQ(pass1.outputLimits[3], 32u);
 }
 
 }   // namespace gp::renderer::tests

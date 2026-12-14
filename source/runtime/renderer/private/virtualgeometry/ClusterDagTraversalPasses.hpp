@@ -19,8 +19,10 @@ struct ClusterDagTraversalShaders
 public:
     PipelineHandle seedPipeline{};                                   ///< `seedCS`.
     PipelineHandle traversePipeline{};                               ///< `traverseNodeCS`.
+    PipelineHandle retestClustersPipeline{};                         ///< `retestOccludedClustersCS`.
     ShaderAssetHandle seedShader{};                                  ///< `seedCS`.
     ShaderAssetHandle traverseShader{};                              ///< `traverseNodeCS`.
+    ShaderAssetHandle retestClustersShader{};                        ///< `retestOccludedClustersCS`.
     gp::rhi::pipeline::SamplerState* pointClampSampler{ nullptr };   ///< Hi-Z sampler.
 };
 
@@ -39,8 +41,8 @@ public:
 ///          traversal shares them.
 /// @param[in,out] builder Graph the buffers are created in.
 /// @param[in] queueCapacity Nodes each queue holds; appends past it fall back to the root group.
-/// @param[out] outCulling Receives `dagQueueA/B`, `dagInstanceArgs`, `dagLevelArgs`, `pass1OccludedNodes/Args` and
-///             `maxDagQueueItems`.
+/// @param[out] outCulling Receives `dagQueueA/B`, `dagInstanceArgs`, `dagLevelArgs`, `pass1OccludedNodes/Args`,
+///             `pass1OccludedDagClusters/Args`, and `maxDagQueueItems`.
 void createClusterDagQueueBuffers(
     gp::rdg::RDGBuilder& builder, gp::UInt32 queueCapacity, CullingData& outCulling
 ) noexcept;
@@ -96,6 +98,25 @@ void addClusterDagTraversalPasses(
     const ClusterDagViewSet& views,
     const ClusterDagTraverseParams& params,
     ClusterDagNodeList source
+) noexcept;
+
+/// @brief Adds the Pass-2 indirect compute dispatch (`retestOccludedClustersCS`) that re-tests Pass-1 Hi-Z-occluded
+///        clusters against this frame's Pass-1 Hi-Z (`HZBPass1`) and emits disoccluded survivors.
+/// @param[in,out] builder Graph the pass is added to.
+/// @param[in] shaders Traversal shaders (`retestClustersShader` / `retestClustersPipeline`).
+/// @param[in] passResources Shader and pipeline registries.
+/// @param[in] shadedView View being rendered (the pass is skipped when null).
+/// @param[in] culling Buffers of this traversal (`pass1OccludedDagClusters/Args` and output lists).
+/// @param[in] views Views and Pass-1 Hi-Z tested by this pass.
+/// @param[in] params Traversal constants (`outputLimits[2] == 1`, `outputLimits[3]` = occluded capacity).
+void addClusterDagRetestClustersPass(
+    gp::rdg::RDGBuilder& builder,
+    const ClusterDagTraversalShaders& shaders,
+    const PassResources& passResources,
+    const ShadedView* shadedView,
+    const CullingData& culling,
+    const ClusterDagViewSet& views,
+    const ClusterDagTraverseParams& params
 ) noexcept;
 
 }   // namespace gp::renderer::deferred

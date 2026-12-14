@@ -25,4 +25,14 @@ TEST(LayoutsClusterDagTest, QueueItemGoldenBytes)
     GoldenBytes().u32(9u).u32(0x00ABCDEFu).u32(4u).expectMatches(ClusterDagQueueItem{ 9u, 0x00ABCDEFu, 4u });
 }
 
+TEST(LayoutsClusterDagTest, OccludedClusterGoldenBytes)
+{
+    GoldenBytes()
+        .u32(7u)
+        .u32(0x00012345u)
+        .u32(2u)
+        .u32(0x00000103u)
+        .expectMatches(ClusterDagOccludedCluster{ 7u, 0x00012345u, 2u, 0x00000103u });
+}
+
 }   // namespace gp::rendercore::tests

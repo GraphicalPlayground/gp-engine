@@ -35,12 +35,31 @@ public:
     UInt32 viewIndex{ 0u };          ///< Index into the `PackedView` list the node is tested against.
 };
 
+/// @brief One Pass-1 Hi-Z-occluded cluster queued for Pass-2 re-testing (16 bytes, std430).
+/// @details Written by `traverseNodeCS` during Pass 1 when a cut-selected cluster passes frustum, normal-cone, and
+///          subpixel tests but is hidden behind the previous frame's Hi-Z. Consumed by `retestOccludedClustersCS`
+///          during Pass 2 against the current frame's Pass-1 Hi-Z. Mirrors `ClusterDagOccludedCluster` in
+///          `/Engine/RenderCore/culling/CullingTypes.hlsli`.
+struct ClusterDagOccludedCluster
+{
+public:
+    UInt32 dagInstanceIndex{ 0u };   ///< Index into the `ClusterDagInstanceRecord` list.
+    UInt32 clusterIndex{ 0u };       ///< Global `Meshlet` index inside `GeometryPool`.
+    UInt32 viewIndex{ 0u };          ///< Index into the `PackedView` list the cluster is tested against.
+    UInt32 packedFlags{ 0u };        ///< Low 4 bits: LOD level; bit 8: `1` if the cluster lives in a streamed page.
+};
+
 static_assert(sizeof(ClusterDagInstanceRecord) == 16u, "ClusterDagInstanceRecord must match CullingTypes.hlsli.");
 static_assert(offsetof(ClusterDagInstanceRecord, reserved) == 12u);
 static_assert(sizeof(ClusterDagQueueItem) == 12u, "ClusterDagQueueItem must match CullingTypes.hlsli.");
 static_assert(offsetof(ClusterDagQueueItem, nodeIndex) == 4u);
 static_assert(offsetof(ClusterDagQueueItem, viewIndex) == 8u);
+static_assert(sizeof(ClusterDagOccludedCluster) == 16u, "ClusterDagOccludedCluster must match CullingTypes.hlsli.");
+static_assert(offsetof(ClusterDagOccludedCluster, clusterIndex) == 4u);
+static_assert(offsetof(ClusterDagOccludedCluster, viewIndex) == 8u);
+static_assert(offsetof(ClusterDagOccludedCluster, packedFlags) == 12u);
 static_assert(std::is_trivially_copyable_v<ClusterDagInstanceRecord>);
 static_assert(std::is_trivially_copyable_v<ClusterDagQueueItem>);
+static_assert(std::is_trivially_copyable_v<ClusterDagOccludedCluster>);
 
 }   // namespace gp::rendercore

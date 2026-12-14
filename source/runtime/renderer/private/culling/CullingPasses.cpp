@@ -81,7 +81,8 @@ void DeferredRenderer::addCullingPasses(
         gpuScene.sync(*shadedView->scene, *shadedView->resources);
         wantsClusterDag = settings.enableClusterRasterization && settings.useClusterDag &&
                           gpuScene.hasAllClusterDags() && settings.shaders.clusterDagSeedCS.isValid() &&
-                          settings.shaders.clusterDagTraverseCS.isValid();
+                          settings.shaders.clusterDagTraverseCS.isValid() &&
+                          settings.shaders.clusterDagRetestClustersCS.isValid();
         // When continuous Cluster DAG traversal is active, keep `instanceData.vertexOffsets` anchored at LOD 0
         // because all DAG clusters index directly into LOD 0's fetch-reordered GPU vertex streams.
         gpuScene.updateLodSelection(

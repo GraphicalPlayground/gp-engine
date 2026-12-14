@@ -167,6 +167,10 @@ struct DeferredRendererShaders
     ///        (`ClusterDagTraverse.hlsl:traverseNodeCS`, optional).
     gp::rdg::ShaderAssetHandle clusterDagTraverseCS{};
 
+    /// @brief Cluster DAG Pass-2 occluded-cluster Hi-Z re-test compute shader
+    ///        (`ClusterDagTraverse.hlsl:retestOccludedClustersCS`, optional).
+    gp::rdg::ShaderAssetHandle clusterDagRetestClustersCS{};
+
     /// @brief Vertex-pulling cluster geometry vertex shader (`ClusterGeometry.hlsl:mainVS`, optional).
     gp::rdg::ShaderAssetHandle clusterGeometryVS{};
 
@@ -813,6 +817,9 @@ private:
 
     /// @brief Cluster DAG BVH traversal compute pipeline.
     gp::rdg::PipelineHandle m_clusterDagTraversePipeline{};
+
+    /// @brief Cluster DAG Pass-2 occluded-cluster Hi-Z re-test compute pipeline.
+    gp::rdg::PipelineHandle m_clusterDagRetestClustersPipeline{};
 
     /// @brief Single-pass full-chain conservative Hi-Z pyramid builder compute pipeline.
     gp::rdg::PipelineHandle m_buildHzbPipeline{};

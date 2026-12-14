@@ -389,7 +389,7 @@ gp::ConstVectorView<CliApplication::CommandEntry> CliApplication::getCommands() 
          &CliApplication::cmdSelect,
          true                                                                                                                                                                },
         {         "stats",
-         "[rdg|ecs|vfs|streaming|app]",                                         "Prints statistics; no argument prints all.",
+         "[rdg|ecs|vfs|streaming|dag|app]",                                         "Prints statistics; no argument prints all.",
          &CliApplication::cmdStats,
          false                                                                                                                                                               },
     };
@@ -848,7 +848,8 @@ CommandResult CliApplication::cmdStats(const gp::StringView* const args, const g
     {
         return only.isEmpty() || only.equalsIgnoreCase(group);
     };
-    if (!only.isEmpty() && !wants("rdg") && !wants("ecs") && !wants("vfs") && !wants("streaming") && !wants("app"))
+    if (!only.isEmpty() && !wants("rdg") && !wants("ecs") && !wants("vfs") && !wants("streaming") && !wants("dag") &&
+        !wants("app"))
     {
         return CommandResult::Usage;
     }
@@ -957,6 +958,25 @@ CommandResult CliApplication::cmdStats(const gp::StringView* const args, const g
                 stats.pageDecodedBytes,
                 avgIoBytes,
                 avgDecodedBytes
+            )
+        );
+    }
+    if (wants("dag"))
+    {
+        const renderer::ClusterDagLiveStats& dag = m_engine.getDeferredRenderer().getClusterDagStats();
+        writeOutput(
+            gp::log::formatTo(
+                line,
+                "[dag] active={} nodesVisited={} nodesHzbCulled={} groupsEval={} clustersSelected={} " "clustersCulled={} hwClusters={} swClusters={} visibleTriangles={}",
+                dag.isActive ? 1u : 0u,
+                dag.traverse.nodesVisited,
+                dag.traverse.nodesHzbCulled,
+                dag.traverse.groupsEvaluated,
+                dag.traverse.clustersSelected,
+                dag.traverse.clustersCulled,
+                dag.hwClusters,
+                dag.swClusters,
+                dag.traverse.visibleTriangles
             )
         );
     }

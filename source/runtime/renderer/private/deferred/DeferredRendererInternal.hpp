@@ -453,6 +453,8 @@ struct CullingData
     RDGBufferHandle dagLevelArgs[kClusterDagTraverseDispatchCount]{};
     RDGBufferHandle pass1OccludedNodes{};
     RDGBufferHandle pass1OccludedNodeArgs{};
+    RDGBufferHandle pass1OccludedDagClusters{};
+    RDGBufferHandle pass1OccludedDagClusterArgs{};
     gp::UInt32 maxDagQueueItems{ kDefaultMaxVisibleClusters };
 };
 
