@@ -24,10 +24,13 @@
 // | 14   | VisibilityBuffer (VisBufferPass*)      | Overdraw / local micropolygon density heat map (`NG-501`)      |
 // | 15   | VisibilityBuffer + ClusterPageFixups   | DAG `ClusterGroup` ID hash color (`NG-501`)                    |
 // | 16   | VisibilityBuffer + PageResidencyTable  | `GeometryPagePool` residency & physical slot state (`NG-501`)  |
+// | 17   | VisibilityBuffer + MaterialTable       | Raster bin: HW opaque/masked vs. SW opaque/masked (`P3.9`)     |
+// | 18   | VisibilityBuffer                       | Per-material shading-bin ID hash color (`P3.9`)                |
 
 #include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/Shaders/private/lighting/LightGridCommon.hlsli"
+#include "/Engine/Shaders/private/virtualgeometry/raster/RasterBinCommon.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisibilityBuffer.hlsli"
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
 
@@ -56,6 +59,7 @@ LightGridParams uLightGrid;
 [[vk::binding(16)]] StructuredBuffer<VisibleCluster> gVisibleClusters;
 [[vk::binding(17)]] StructuredBuffer<ClusterPageFixupEntry> gClusterPageFixups;
 [[vk::binding(18)]] StructuredBuffer<PageResidencyEntry> gPageResidencyTable;
+[[vk::binding(19)]] StructuredBuffer<GpuMaterial> gMaterialTable;
 
 static const uint kOverviewColumns = 3;
 static const uint kOverviewRows = 2;
@@ -287,6 +291,37 @@ float3 shadeTile(uint tile, uint2 pixel, float2 uv)
             return float3(0.98f, 0.72f, 0.14f);   // Async upload in flight (amber)
         }
         return float3(0.95f, 0.16f, 0.65f);       // Non-resident fallback (magenta)
+    }
+    case 17u:
+    {
+        // P3.9: Raster-bin view (HW vs. SW x FixedFunction opaque vs. Masked).
+        const uint visId = gVisibilityBuffer.Load(location);
+        if (!isVisBufferValid(visId))
+        {
+            return float3(0.05f, 0.06f, 0.09f);
+        }
+        const uint clusterSlot = unpackVisBufferClusterSlot(visId);
+        const VisibleCluster vc = gVisibleClusters[clusterSlot];
+        const bool isSw = (vc.flags & GP_VISIBLE_CLUSTER_FLAG_SW_RASTER) != 0u;
+        const bool isMasked = classifyClusterRasterBin(vc, gMaterialTable) == kRasterBinMasked;
+        const float shade = 0.80f + 0.20f * frac(float(vc.meshletIndex) * 0.61803399f);
+        if (isSw)
+        {
+            return (isMasked ? float3(0.96f, 0.22f, 0.78f) : float3(0.14f, 0.78f, 0.96f)) * shade;
+        }
+        return (isMasked ? float3(0.98f, 0.72f, 0.14f) : float3(0.18f, 0.86f, 0.34f)) * shade;
+    }
+    case 18u:
+    {
+        // P3.9: Per-material shading-bin ID hash color.
+        const uint visId = gVisibilityBuffer.Load(location);
+        if (!isVisBufferValid(visId))
+        {
+            return float3(0.05f, 0.06f, 0.09f);
+        }
+        const uint clusterSlot = unpackVisBufferClusterSlot(visId);
+        const VisibleCluster vc = gVisibleClusters[clusterSlot];
+        return visBufferHashColor(vc.materialIndex * 2654435761u + 17u);
     }
     default:
         return encodeSRGB(tonemapACES(gSceneColorHDR.Load(location).rgb * uParams.z));
