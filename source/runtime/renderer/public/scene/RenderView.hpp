@@ -80,6 +80,9 @@ enum class BufferVisualization : gp::UInt8
 
     /// @brief Per-material shading-bin ID hash color (`P3.6` / `P3.9`).
     ShadingBin,
+
+    /// @brief Virtual Shadow Map screen-space marked pages, colored by clipmap/mip level and page grid (`P4.2`).
+    VsmMarkedPages,
 };
 
 /// @brief Number of buffers `BufferVisualization::Overview` shows.
