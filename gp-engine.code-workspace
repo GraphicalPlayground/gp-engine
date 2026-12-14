@@ -296,6 +296,7 @@
       "builder": "tools",
       "restir": "claude",
       "compiler": "assembly",
+      "shading": "aws",
       "execution": "powershell",
       "support": "layout",
       "culling": "review",
