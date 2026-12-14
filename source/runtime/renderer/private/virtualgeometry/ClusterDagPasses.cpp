@@ -96,6 +96,12 @@ void addClusterDagCullPasses(
         params,
         (pass == CullPass::Pass1) ? ClusterDagNodeList::Instances : ClusterDagNodeList::OccludedNodes
     );
+    if (pass == CullPass::Pass2)
+    {
+        addClusterDagRetestClustersPass(
+            builder, desc.shaders, desc.passResources, desc.shadedView, culling, views, params
+        );
+    }
 }
 
 ClusterDagCullDesc makeMainClusterDagCullDesc(
@@ -195,8 +201,10 @@ ClusterDagTraversalShaders
     ClusterDagTraversalShaders shaders{};
     shaders.seedPipeline = m_clusterDagSeedPipeline;
     shaders.traversePipeline = m_clusterDagTraversePipeline;
+    shaders.retestClustersPipeline = m_clusterDagRetestClustersPipeline;
     shaders.seedShader = settings.shaders.clusterDagSeedCS;
     shaders.traverseShader = settings.shaders.clusterDagTraverseCS;
+    shaders.retestClustersShader = settings.shaders.clusterDagRetestClustersCS;
     shaders.pointClampSampler = m_clampPointSampler.get();
     return shaders;
 }

@@ -28,6 +28,7 @@ namespace
 {
 
 constexpr gp::UInt32 kQueueItemStride = static_cast<gp::UInt32>(sizeof(rendercore::ClusterDagQueueItem));
+constexpr gp::UInt32 kOccludedClusterStride = static_cast<gp::UInt32>(sizeof(rendercore::ClusterDagOccludedCluster));
 constexpr gp::UInt32 kUintStride = static_cast<gp::UInt32>(sizeof(gp::UInt32));
 constexpr gp::UInt32 kQueueArgsBytes = kClusterDagQueueArgsUintCount * kUintStride;
 constexpr gp::UInt32 kClusterIndirectStride = static_cast<gp::UInt32>(sizeof(gp::rhi::command::DrawIndirectParameters));
@@ -57,6 +58,7 @@ GP_UAV_BUFFER(gClusterIndirectCounts)
 GP_UAV_BUFFER(gPass1OccludedNodeArgs)
 GP_UAV_BUFFER(gDagStats)
 GP_UAV_BUFFER(gSwIndirectArgs)
+GP_UAV_BUFFER(gPass1OccludedClusterArgs)
 GP_END_SHADER_PARAMS()
 
 /// @brief Pass data of the level-args reset that opens every traversal.
@@ -96,6 +98,31 @@ GP_UAV_BUFFER(gDisoccludedSwClusterIndices)
 GP_SRV_BUFFER(gDagInstances)
 GP_UAV_BUFFER(gGpuMessages)
 GP_SRV_BUFFER(gPackedViews)
+GP_UAV_BUFFER(gPass1OccludedClusters)
+GP_UAV_BUFFER(gPass1OccludedClusterArgs)
+GP_END_SHADER_PARAMS()
+
+/// @brief Shader parameters of `ClusterDagTraverse.hlsl:retestOccludedClustersCS`.
+GP_BEGIN_SHADER_PARAMS(ClusterDagRetestClustersShaderParams)
+GP_CONSTANTS(ClusterDagTraverseParams, globals)
+GP_TEXTURE(gHZB)
+GP_SAMPLER(gPointClampSampler)
+GP_SRV_BUFFER(gInOccludedClusters)
+GP_SRV_BUFFER(gInOccludedClusterArgs)
+GP_SRV_BUFFER(gWorldFromLocal)
+GP_SRV_BUFFER(gMeshlets)
+GP_SRV_BUFFER(gMeshletBounds)
+GP_SRV_BUFFER(gDagInstances)
+GP_SRV_BUFFER(gPackedViews)
+GP_UAV_BUFFER(gVisibleClusters)
+GP_UAV_BUFFER(gClusterIndirectArgs)
+GP_UAV_BUFFER(gClusterIndirectCounts)
+GP_UAV_BUFFER(gDagStats)
+GP_UAV_BUFFER(gSwClusterIndices)
+GP_UAV_BUFFER(gSwIndirectArgs)
+GP_UAV_BUFFER(gDisoccludedClusterArgs)
+GP_UAV_BUFFER(gDisoccludedSwClusterIndices)
+GP_UAV_BUFFER(gGpuMessages)
 GP_END_SHADER_PARAMS()
 
 /// @brief Node buffers one dispatch binds, resolved from its `ClusterDagDispatchStep`.
@@ -261,6 +288,9 @@ void addTraverseDispatchPass(
     shaderParams.gSwIndirectArgs = builder.createUAV(
         culling.swIndirectArgs, makeStructuredBufferUAVDesc(kUintStride, kSwClusterIndirectArgsUintCount)
     );
+    shaderParams.gPass1OccludedClusterArgs = builder.createUAV(
+        culling.pass1OccludedDagClusterArgs, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
+    );
     shaderParams.gDisoccludedClusterArgs = builder.createUAV(
         culling.disoccludedClusterArgs, makeStructuredBufferUAVDesc(kClusterIndirectStride, culling.maxVisibleClusters)
     );
@@ -294,6 +324,13 @@ void addTraverseDispatchPass(
         builder.createUAV(culling.gpuMessages, makeStructuredBufferUAVDesc(kUintStride, kGpuMessageBufferWords));
     shaderParams.gPackedViews =
         builder.createSRV(views.buffer, makeStructuredBufferSRVDesc(kPackedViewStride, gp::math::max(views.count, 1u)));
+    shaderParams.gPass1OccludedClusters = builder.createUAV(
+        culling.pass1OccludedDagClusters,
+        makeStructuredBufferUAVDesc(kOccludedClusterStride, culling.maxVisibleClusters)
+    );
+    shaderParams.gPass1OccludedClusterArgs = builder.createUAV(
+        culling.pass1OccludedDagClusterArgs, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
+    );
 
     // `gInQueueArgs` is both this dispatch's group count and an SRV the shader reads: both reads merge into one edge.
     static_cast<void>(gp::rdg::addIndirectComputePass(
@@ -333,6 +370,14 @@ void createClusterDagQueueBuffers(
     outCulling.pass1OccludedNodes = createQueue("ClusterDagPass1OccludedNodes");
     outCulling.dagInstanceArgs = createArgs("ClusterDagInstanceArgs");
     outCulling.pass1OccludedNodeArgs = createArgs("ClusterDagPass1OccludedNodeArgs");
+    const gp::UInt32 occludedClusterBytes = outCulling.maxVisibleClusters * kOccludedClusterStride;
+    outCulling.pass1OccludedDagClusters = builder.createBuffer(
+        "ClusterDagPass1OccludedClusters",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "ClusterDagPass1OccludedClusters", occludedClusterBytes, kOccludedClusterStride, kStructuredRW
+        )
+    );
+    outCulling.pass1OccludedDagClusterArgs = createArgs("ClusterDagPass1OccludedClusterArgs");
     for (gp::UInt32 i = 0u; i < kClusterDagTraverseDispatchCount; ++i)
     {
         outCulling.dagLevelArgs[i] = createArgs(kLevelArgsNames[i]);
@@ -406,6 +451,9 @@ void addClusterDagSeedPass(
     shaderParams.gSwIndirectArgs = builder.createUAV(
         culling.swIndirectArgs, makeStructuredBufferUAVDesc(kUintStride, kSwClusterIndirectArgsUintCount)
     );
+    shaderParams.gPass1OccludedClusterArgs = builder.createUAV(
+        culling.pass1OccludedDagClusterArgs, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
+    );
     static_cast<void>(gp::rdg::addComputePass(
         builder,
         passName,
@@ -442,6 +490,94 @@ void addClusterDagTraversalPasses(
             builder, passName, shaders, passResources, shadedView, culling, views, dispatchParams, buffers
         );
     }
+}
+
+void addClusterDagRetestClustersPass(
+    gp::rdg::RDGBuilder& builder,
+    const ClusterDagTraversalShaders& shaders,
+    const PassResources& passResources,
+    const ShadedView* const shadedView,
+    const CullingData& culling,
+    const ClusterDagViewSet& views,
+    const ClusterDagTraverseParams& params
+) noexcept
+{
+    if (!shaders.retestClustersShader.isValid() || !shaders.retestClustersPipeline.isValid())
+    {
+        return;
+    }
+    const gp::UInt32 visibleCapacity = culling.getVisibleClusterCapacity();
+    ClusterDagRetestClustersShaderParams shaderParams{};
+    shaderParams.globals = params;
+    shaderParams.gHZB = views.hzb;
+    shaderParams.gPointClampSampler = shaders.pointClampSampler;
+    shaderParams.gInOccludedClusters = builder.createSRV(
+        culling.pass1OccludedDagClusters,
+        makeStructuredBufferSRVDesc(kOccludedClusterStride, culling.maxVisibleClusters)
+    );
+    shaderParams.gInOccludedClusterArgs = builder.createSRV(
+        culling.pass1OccludedDagClusterArgs, makeStructuredBufferSRVDesc(kUintStride, kClusterDagQueueArgsUintCount)
+    );
+    shaderParams.gWorldFromLocal = builder.createSRV(
+        culling.getGpuScene(GpuSceneBuffer::WorldFromLocal),
+        makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::WorldFromLocal), culling.gpuSceneCapacity)
+    );
+    shaderParams.gMeshlets = builder.createSRV(
+        culling.meshlets,
+        makeStructuredBufferSRVDesc(GeometryPool::getArenaStride(GeometryArena::Meshlet), culling.meshletCapacity)
+    );
+    shaderParams.gMeshletBounds = builder.createSRV(
+        culling.meshletBounds,
+        makeStructuredBufferSRVDesc(GeometryPool::getArenaStride(GeometryArena::MeshletBounds), culling.meshletCapacity)
+    );
+    shaderParams.gDagInstances = builder.createSRV(
+        culling.dagInstances,
+        makeStructuredBufferSRVDesc(
+            static_cast<gp::UInt32>(sizeof(rendercore::ClusterDagInstanceRecord)),
+            gp::math::max(culling.dagInstanceCount, 1u)
+        )
+    );
+    shaderParams.gPackedViews =
+        builder.createSRV(views.buffer, makeStructuredBufferSRVDesc(kPackedViewStride, gp::math::max(views.count, 1u)));
+    shaderParams.gVisibleClusters = builder.createUAV(
+        culling.visibleClusters,
+        makeStructuredBufferUAVDesc(static_cast<gp::UInt32>(sizeof(rendercore::VisibleCluster)), visibleCapacity)
+    );
+    shaderParams.gClusterIndirectArgs = builder.createUAV(
+        culling.clusterIndirectArgs, makeStructuredBufferUAVDesc(kClusterIndirectStride, visibleCapacity)
+    );
+    shaderParams.gClusterIndirectCounts = builder.createUAV(
+        culling.clusterIndirectCounts, makeStructuredBufferUAVDesc(kUintStride, kClusterDagCountSlotCount)
+    );
+    shaderParams.gDagStats =
+        builder.createUAV(culling.clusterStats, makeStructuredBufferUAVDesc(kUintStride, kClusterDagStatsCounterCount));
+    shaderParams.gSwClusterIndices = builder.createUAV(
+        culling.swClusterIndices, makeStructuredBufferUAVDesc(kUintStride, culling.maxVisibleClusters)
+    );
+    shaderParams.gSwIndirectArgs = builder.createUAV(
+        culling.swIndirectArgs, makeStructuredBufferUAVDesc(kUintStride, kSwClusterIndirectArgsUintCount)
+    );
+    shaderParams.gDisoccludedClusterArgs = builder.createUAV(
+        culling.disoccludedClusterArgs, makeStructuredBufferUAVDesc(kClusterIndirectStride, culling.maxVisibleClusters)
+    );
+    shaderParams.gDisoccludedSwClusterIndices = builder.createUAV(
+        culling.disoccludedSwClusterIndices, makeStructuredBufferUAVDesc(kUintStride, culling.maxVisibleClusters)
+    );
+    shaderParams.gGpuMessages =
+        builder.createUAV(culling.gpuMessages, makeStructuredBufferUAVDesc(kUintStride, kGpuMessageBufferWords));
+
+    static_cast<void>(gp::rdg::addIndirectComputePass(
+        builder,
+        "ClusterDagRetestClustersPass2",
+        shaderParams,
+        gp::rdg::RDGComputeShader{ passResources.shaders,
+                                   passResources.pipelines,
+                                   shaders.retestClustersShader,
+                                   shaders.retestClustersPipeline },
+        gp::rdg::RDGIndirectDispatch{ (shadedView != nullptr) ? culling.pass1OccludedDagClusterArgs : RDGBufferHandle{},
+                                      0u },
+        RDGPassFlags::NeverCull
+    ));
 }
 
 }   // namespace gp::renderer::deferred

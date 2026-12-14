@@ -63,7 +63,7 @@ public:
     UInt32 queueLimits[4]{};    ///< `x`: `maxQueueItems`, `y`: `instanceCount`, `z`: `ClusterDagDispatchFlags`,
                                 ///< `w`: `viewCount`.
     UInt32 outputLimits[4]{};   ///< `x`: visible-list capacity (all views), `y`: draws per view, `z`: `cullPass`
-                                ///< (0/1), `w`: 0.
+                                ///< (0/1), `w`: Pass-1 occluded-cluster list capacity.
 };
 
 /// @brief Packs the `ClusterDagTraverse.hlsl` constants of one traversal (`queueLimits.z` is set per dispatch).
@@ -76,6 +76,7 @@ public:
 /// @param[in] visibleCapacity Capacity of the shared visible-cluster list.
 /// @param[in] drawsPerView Hardware draw arguments of one view's slice.
 /// @param[in] pass Pass 1 or Pass 2.
+/// @param[in] maxOccludedClusters Capacity of the Pass-1 occluded-cluster list (0 defaults to `drawsPerView`).
 /// @return The constants block.
 [[nodiscard]] GP_RENDERER_API ClusterDagTraverseParams makeClusterDagTraverseParams(
     UInt32 maxQueueItems,
@@ -83,7 +84,8 @@ public:
     UInt32 viewCount,
     UInt32 visibleCapacity,
     UInt32 drawsPerView,
-    CullPass pass
+    CullPass pass,
+    UInt32 maxOccludedClusters = 0u
 ) noexcept;
 
 static_assert(
