@@ -65,7 +65,7 @@ public:
     PageFetchFn fetchCallback{ nullptr };   ///< Per-page async fetch callback (fallback when batch is null).
     PageFetchBatchFn fetchBatchCallback{
         nullptr
-    };                                ///< Optional batch fetch callback enabling adjacent read coalescing.
+    };   ///< Optional batch fetch callback enabling adjacent read coalescing.
     void* fetchUserData{ nullptr };   ///< Opaque pointer passed to fetch callbacks.
 };
 
