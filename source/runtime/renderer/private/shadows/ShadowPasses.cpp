@@ -11,6 +11,9 @@
 #include "builder/RDGBuilder.hpp"
 #include "core/ClearValueBinding.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
+#include "shadows/vsm/VsmCache.hpp"
+#include "shadows/vsm/VsmClipmap.hpp"
+#include "shadows/vsm/VsmPagePool.hpp"
 #include "virtualgeometry/ClusterDagViews.hpp"
 
 namespace gp::renderer::deferred
@@ -51,6 +54,76 @@ void DeferredRenderer::addShadowPasses(
 
     ShadowData& shadows = builder.getBlackboard().create<ShadowData>();
     shadows.mapSize = shadowMapSize;
+
+    // P4.1: Virtual Shadow Maps physical page pool (`Texture2DArray` with dynamic + static slices) behind
+    // `r.Shadow.Virtual.Enable`. CSM remains the active default shadow path until P4.4-P4.6 complete VSM raster &
+    // projection.
+    VsmFrameData& vsmFrame = builder.getBlackboard().create<VsmFrameData>();
+    if (viewData.useVirtualShadowMaps)
+    {
+        const bool needsRecreate =
+            !renderer.m_vsmPagePool || !renderer.m_vsmPagePool->isValid() ||
+            (renderer.m_vsmPagePool->getStats().maxPhysicalPages != viewData.vsmMaxPhysicalPages);
+        if (needsRecreate)
+        {
+            if (renderer.m_vsmPagePool)
+            {
+                renderer.m_vsmPagePool->releaseGpuResources();
+            }
+            VsmPoolDesc poolDesc{};
+            poolDesc.maxVirtualMaps = kVsmDefaultMaxVirtualMaps;
+            poolDesc.maxPhysicalPages = viewData.vsmMaxPhysicalPages;
+            poolDesc.enableStaticCache = true;
+            poolDesc.allocateGpuBuffers = true;
+            renderer.m_vsmPagePool = gp::makeUnique<VsmPhysicalPagePool>(poolDesc);
+            for (VsmClipmapLevelState& state: renderer.m_vsmClipmapStates)
+            {
+                state = VsmClipmapLevelState{};
+            }
+        }
+
+        if (renderer.m_vsmPagePool && renderer.m_vsmPagePool->isValid())
+        {
+            renderer.m_vsmPagePool->beginFrame(builder.getFrameIndex());
+            if (shadedView != nullptr)
+            {
+                const math::Vector3F sunDir{ shadedView->sunDirection[0],
+                                             shadedView->sunDirection[1],
+                                             shadedView->sunDirection[2] };
+                const math::Vector3F camPos{ shadedView->cameraPosition[0],
+                                             shadedView->cameraPosition[1],
+                                             shadedView->cameraPosition[2] };
+                const Float32 baseHalfExtent = gp::math::max(settings.shadowMaxDistance * 0.25f, 4.0f);
+                static_cast<void>(updateVsmSceneLights(
+                    *renderer.m_vsmPagePool,
+                    sunDir,
+                    camPos,
+                    baseHalfExtent,
+                    kShadowCascadeCount,
+                    renderer.m_vsmClipmapStates,
+                    shadedView->analyticLights
+                ));
+            }
+            if (renderer.m_gpuScene)
+            {
+                static_cast<void>(invalidateVsmCacheFromGpuScene(*renderer.m_vsmPagePool, *renderer.m_gpuScene));
+            }
+            vsmFrame = renderer.m_vsmPagePool->importIntoGraph(builder);
+            renderer.m_vsmPoolStats = renderer.m_vsmPagePool->getStats();
+            renderer.m_vsmPoolStats.isEnabled = vsmFrame.isEnabled;
+        }
+        else
+        {
+            renderer.m_vsmPoolStats = VsmPoolStats{};
+            renderer.m_vsmPoolStats.isEnabled = false;
+        }
+    }
+    else
+    {
+        renderer.m_vsmPoolStats = renderer.m_vsmPagePool ? renderer.m_vsmPagePool->getStats() : VsmPoolStats{};
+        renderer.m_vsmPoolStats.isEnabled = false;
+    }
+
     RDGTextureHandle(&shadowCascades)[kShadowCascadeCount] = shadows.cascades;
     for (gp::UInt32 c = 0u; c < kShadowCascadeCount; ++c)
     {
