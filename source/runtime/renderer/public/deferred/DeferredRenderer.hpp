@@ -15,6 +15,7 @@
 #include "debug/virtualgeometry/VirtualGeometryInspect.hpp"
 #include "debug/VisualizeTexture.hpp"
 #include "deferred/SceneTextures.hpp"
+#include "gi/GiSceneExtension.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
@@ -602,6 +603,10 @@ public:
     /// @return Const reference to the latest VSM pool stats (`isEnabled == false` while CSM is active).
     [[nodiscard]] const VsmPoolStats& getVsmPoolStats() const noexcept;
 
+    /// @brief Returns the latest dynamic global illumination scene extension telemetry snapshot.
+    /// @return Const reference to the latest `GiSceneStats`.
+    [[nodiscard]] const GiSceneStats& getGiStats() const noexcept;
+
     /// @brief Configures the P3.9 Virtual Geometry pixel picker and hierarchy-depth histogram pass.
     /// @param[in] enabled True while the Virtual Geometry inspector panel is visible.
     /// @param[in] pickX Picked viewport X coordinate in render-target pixels.
@@ -651,7 +656,7 @@ public:
     virtual void restoreSettings(gp::ConstVectorView<gp::UInt8> settings) noexcept override;
 
     /// @brief Returns the scene extensions driven each shaded frame, to register a host feature's own.
-    /// @return The registry (already holding the renderer's page streaming and ray tracing scene extensions).
+    /// @return The registry (already holding the renderer's page streaming, ray tracing, and GI scene extensions).
     [[nodiscard]] SceneExtensionRegistry& getSceneExtensions() noexcept
     {
         return m_sceneExtensions;
@@ -1104,6 +1109,9 @@ private:
     /// @brief Hardware ray tracing scene, synced while `DeferredViewData::usePathTracing` (registered in
     ///        `m_sceneExtensions`).
     RayTracingSceneExtension m_rayTracingSceneExtension{};
+
+    /// @brief Global illumination scene state, driven by `r.Gi.Method` (registered in `m_sceneExtensions`).
+    GiSceneExtension m_giSceneExtension{};
 
     /// @brief Scene extensions driven each shaded frame, in registration order.
     SceneExtensionRegistry m_sceneExtensions{};

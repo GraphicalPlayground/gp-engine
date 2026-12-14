@@ -202,6 +202,7 @@ DeferredRenderer::DeferredRenderer() noexcept
     static_cast<void>(m_overflowReporter.registerHandlers(m_gpuMessaging.getDispatcher()));
     static_cast<void>(m_sceneExtensions.registerExtension(m_pageStreamingExtension));
     static_cast<void>(m_sceneExtensions.registerExtension(m_rayTracingSceneExtension));
+    static_cast<void>(m_sceneExtensions.registerExtension(m_giSceneExtension));
 }
 
 DeferredRenderer::~DeferredRenderer() noexcept = default;
@@ -220,6 +221,11 @@ const ClusterDagLiveStats& DeferredRenderer::getClusterDagStats() const noexcept
 const VsmPoolStats& DeferredRenderer::getVsmPoolStats() const noexcept
 {
     return m_vsmPoolStats;
+}
+
+const GiSceneStats& DeferredRenderer::getGiStats() const noexcept
+{
+    return m_giSceneExtension.getStats();
 }
 
 bool DeferredRenderer::supportsDynamicReloading() const noexcept
@@ -1046,7 +1052,9 @@ void DeferredRenderer::addFrameSetup(
                            gp::rhi::getRHIGlobals().supportsBufferAtomicInt64 &&
                            settings.shaders.swRasterClearCS.isValid() && settings.shaders.swRasterCS.isValid() &&
                            settings.shaders.visBufferDepthExportCS.isValid();
-    viewData.usePathTracing = canShade && settings.enablePathTracing && gp::rhi::getRHIGlobals().rayTracing.supported &&
+    viewData.giMethod = getConfiguredGiMethod();
+    const bool wantsPathTracing = settings.enablePathTracing || (viewData.giMethod == GiMethod::PathTraced);
+    viewData.usePathTracing = canShade && wantsPathTracing && gp::rhi::getRHIGlobals().rayTracing.supported &&
                               gp::rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing &&
                               settings.shaders.pathTraceLiveCS.isValid() && renderer.m_pathTraceLivePipeline.isValid();
     const bool vsmDebugRequested = canShade && (view->visualization == BufferVisualization::VsmMarkedPages);
@@ -1060,7 +1068,7 @@ void DeferredRenderer::addFrameSetup(
     // Disable Halton jitter + TAA blending while inspecting buffers or when Path Tracing accumulates
     // (Reference/Denoiser).
     viewData.useCameraJitter = settings.enableTAA && !viewData.isVisualizing && !viewData.hasDebugInspectRequest &&
-                               !(settings.enablePathTracing && (ptReferenceMode || settings.enableDenoiser));
+                               !(wantsPathTracing && (ptReferenceMode || settings.enableDenoiser));
     const bool useCameraJitter = viewData.useCameraJitter;
 
     // Camera jitter for TAA (Halton 2,3 over 16 frames) and cascade matrices.
