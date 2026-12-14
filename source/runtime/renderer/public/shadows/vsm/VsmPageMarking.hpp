@@ -30,7 +30,7 @@ public:
     UInt32 pixelsMarked{ 0u };        ///< Total screen pixels that projected into a valid VSM page.
     UInt32 reserved0{ 0u };
     UInt32 reserved1{ 0u };
-    UInt32 levelPagesMarked[4u]{};    ///< Distinct pages marked per directional clipmap level `[0..3]`.
+    UInt32 levelPagesMarked[4u]{};   ///< Distinct pages marked per directional clipmap level `[0..3]`.
 };
 
 static_assert(sizeof(VsmMarkStats) == 32u);
