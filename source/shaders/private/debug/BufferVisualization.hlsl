@@ -26,10 +26,12 @@
 // | 16   | VisibilityBuffer + PageResidencyTable  | `GeometryPagePool` residency & physical slot state (`NG-501`)  |
 // | 17   | VisibilityBuffer + MaterialTable       | Raster bin: HW opaque/masked vs. SW opaque/masked (`P3.9`)     |
 // | 18   | VisibilityBuffer                       | Per-material shading-bin ID hash color (`P3.9`)                |
+// | 19   | VsmMarkedPages (VsmMarkPages)          | Virtual Shadow Map marked pages by clipmap/mip level (`P4.2`)  |
 
 #include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/Shaders/private/lighting/LightGridCommon.hlsli"
+#include "/Engine/Shaders/private/shadows/vsm/VirtualShadowMaps.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/raster/RasterBinCommon.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisibilityBuffer.hlsli"
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
@@ -60,6 +62,7 @@ LightGridParams uLightGrid;
 [[vk::binding(17)]] StructuredBuffer<ClusterPageFixupEntry> gClusterPageFixups;
 [[vk::binding(18)]] StructuredBuffer<PageResidencyEntry> gPageResidencyTable;
 [[vk::binding(19)]] StructuredBuffer<GpuMaterial> gMaterialTable;
+[[vk::binding(20)]] Texture2D<uint> gVsmMarkedPages;
 
 static const uint kOverviewColumns = 3;
 static const uint kOverviewRows = 2;
@@ -322,6 +325,51 @@ float3 shadeTile(uint tile, uint2 pixel, float2 uv)
         const uint clusterSlot = unpackVisBufferClusterSlot(visId);
         const VisibleCluster vc = gVisibleClusters[clusterSlot];
         return visBufferHashColor(vc.materialIndex * 2654435761u + 17u);
+    }
+    case 19u:
+    {
+        // P4.2: Virtual Shadow Map marked pages colored by clipmap/mip level + per-page hash + page borders.
+        const uint packed = gVsmMarkedPages.Load(location);
+        if (!isVsmMarkedPageVisValid(packed))
+        {
+            return float3(0.04f, 0.05f, 0.08f);
+        }
+        const uint2 pageCoord = unpackVsmMarkedPageCoord(packed);
+        const uint level = unpackVsmMarkedPageLevel(packed);
+        const uint vsmId = unpackVsmMarkedPageVsmId(packed);
+
+        // Clipmap / mip level palette: L0 emerald, L1 cyan, L2 amber, L3 magenta, L4+ violet.
+        float3 levelColor = float3(0.72f, 0.42f, 0.96f);
+        if (level == 0u)
+        {
+            levelColor = float3(0.18f, 0.86f, 0.38f);
+        }
+        else if (level == 1u)
+        {
+            levelColor = float3(0.14f, 0.78f, 0.96f);
+        }
+        else if (level == 2u)
+        {
+            levelColor = float3(0.98f, 0.72f, 0.14f);
+        }
+        else if (level == 3u)
+        {
+            levelColor = float3(0.96f, 0.24f, 0.56f);
+        }
+
+        const uint pageKey = (vsmId * 16384u) + (pageCoord.y * 128u) + pageCoord.x;
+        const float3 pageTint = visBufferHashColor(pageKey * 747796405u + 2891336453u);
+        const float checker = (((pageCoord.x ^ pageCoord.y) & 1u) != 0u) ? 1.0f : 0.82f;
+        float3 color = lerp(levelColor, pageTint, 0.35f) * checker;
+
+        // Crisp 1-pixel screen-space border wherever neighboring pixels cross into a different virtual page.
+        const uint rightPacked = gVsmMarkedPages.Load(int3(min(pixel + uint2(1u, 0u), uMode.zw - 1u), 0));
+        const uint downPacked = gVsmMarkedPages.Load(int3(min(pixel + uint2(0u, 1u), uMode.zw - 1u), 0));
+        if (rightPacked != packed || downPacked != packed)
+        {
+            color = lerp(color, float3(1.0f, 1.0f, 1.0f), 0.45f);
+        }
+        return color;
     }
     default:
         return encodeSRGB(tonemapACES(gSceneColorHDR.Load(location).rgb * uParams.z));
