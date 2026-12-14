@@ -35,6 +35,7 @@
 #include "shaders/RuntimePSOCache.hpp"
 #include "shaders/RuntimeShaderRegistry.hpp"
 #include "shaders/ShaderParameters.hpp"   // IWYU pragma: keep
+#include "visbuffer/shading/ShadingBinPasses.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
 
 namespace gp::renderer::deferred
@@ -474,8 +475,64 @@ void DeferredRenderer::addLightingPasses(
               )
             : gbufferD;
 
-    // 5. Wave 4: Visibility Buffer Tile-Binned Indirect Compute Shading (RND-903) or Legacy DeferredLighting.
-    if (useVisBufferShading)
+    // 5. Wave 4: Per-Material Shading Bins (P3.6) or Legacy 4-Bin Tile Classify + Shade / DeferredLighting.
+    const bool usePerMaterialShadingBins = useVisBufferShading && settings.shaders.shadingBinCountCS.isValid() &&
+                                           settings.shaders.shadingBinReserveCS.isValid() &&
+                                           settings.shaders.shadingBinScatterCS.isValid() &&
+                                           settings.shaders.visBufferShadeBinCS.isValid();
+    if (usePerMaterialShadingBins)
+    {
+        // Re-initialize the background PSO cache if the shader was hot-reloaded.
+        gp::rhi::shader::ComputeShader* const activeShadeShader =
+            (passResources.shaders != nullptr) ? passResources.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(
+                                                     settings.shaders.visBufferShadeBinCS
+                                                 )
+                                               : nullptr;
+        if (activeShadeShader != nullptr && renderer.m_shadingBinPipelines.getShader() != activeShadeShader)
+        {
+            static_cast<void>(renderer.m_shadingBinPipelines.initialize(activeShadeShader));
+        }
+
+        VisBufferShadingBinInputs binInputs{};
+        binInputs.width = width;
+        binInputs.height = height;
+        binInputs.shadowMapSize = shadowMapSize;
+        binInputs.hasView = hasView;
+        binInputs.enableShadows = settings.enableShadows;
+        binInputs.shadedView = shadedView;
+        binInputs.settings = &settings;
+        binInputs.passResources = &passResources;
+        binInputs.culling = &culling;
+        binInputs.lightGrid = &lightGrid;
+        binInputs.gpuScene = renderer.m_gpuScene.get();
+        binInputs.pipelineCache = &renderer.m_shadingBinPipelines;
+        binInputs.countPipeline = renderer.m_shadingBinCountPipeline;
+        binInputs.reservePipeline = renderer.m_shadingBinReservePipeline;
+        binInputs.scatterPipeline = renderer.m_shadingBinScatterPipeline;
+        binInputs.materialSampler = renderer.m_materialSampler.get();
+        binInputs.linearClampSampler = renderer.m_clampLinearSampler.get();
+        binInputs.jitteredVP = jitteredVP;
+        binInputs.invJitteredVP = invJitteredVP;
+        binInputs.prevUnjitteredVP = prevUnjitteredVP;
+        for (gp::UInt32 c = 0u; c < DeferredRenderer::kShadowCascadeCount; ++c)
+        {
+            binInputs.cascadeVP[c] = cascadeVP[c];
+            binInputs.cascadeSplits[c] = cascadeSplits[c];
+            binInputs.shadowCascades[c] = shadowCascades[c];
+        }
+        binInputs.visibilityBuffer = visibilityBuffer;
+        binInputs.ssaoBlurred = ssaoBlurred;
+        binInputs.skyIBL = skyIBL;
+        binInputs.sceneColorHDR = sceneColorHDR;
+        binInputs.gbufferA = gbufferA;
+        binInputs.gbufferB = gbufferB;
+        binInputs.gbufferC = gbufferC;
+        binInputs.linearDepth = linearDepth;
+        binInputs.velocityBuffer = velocityBuffer;
+        binInputs.primaryEmissive = primaryEmissive;
+        addVisBufferShadingBinPasses(builder, binInputs);
+    }
+    else if (useVisBufferShading)
     {
         const gp::UInt32 visTilesX = getGroupCount(width, kVisShadeTileSize);
         const gp::UInt32 visTilesY = getGroupCount(height, kVisShadeTileSize);
