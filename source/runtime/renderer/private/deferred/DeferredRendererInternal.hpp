@@ -264,6 +264,13 @@ struct DeferredViewData
     ///        built. Enables `RayTracingSceneExtension` before the scene extensions update.
     bool usePathTracing{ false };
 
+    /// @brief True when `r.Shadow.Virtual.Enable` (or `settings.enableVirtualShadowMaps`) activates the Virtual Shadow
+    ///        Maps physical page pool this frame.
+    bool useVirtualShadowMaps{ false };
+
+    /// @brief Desired maximum physical 128x128 pages for the Virtual Shadow Map `Texture2DArray` pool.
+    gp::UInt32 vsmMaxPhysicalPages{ kVsmDefaultMaxPhysicalPages };
+
     /// @brief Jittered view-projection of the raster passes.
     math::Matrix4x4F jitteredViewProj{};
 
