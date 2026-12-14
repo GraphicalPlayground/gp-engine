@@ -31,6 +31,7 @@
 #include "scene/GpuLight.hpp"
 #include "transfer/RDGReadbackRing.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"        // IWYU pragma: keep
+#include "virtualgeometry/ClusterDagPermutations.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"   // IWYU pragma: keep
 #include "virtualgeometry/streaming/PageStreamingExtension.hpp"
 
@@ -741,11 +742,27 @@ private:
     /// @brief Persistent instance buffers, updated by the `SceneUpload` + `SceneScatterUpload` passes.
     gp::UniquePtr<GpuScene> m_gpuScene{};
 
-    /// @brief Gathers the seed and traversal pipelines, shaders and Hi-Z sampler of `ClusterDagTraverse.hlsl`.
+    /// @brief Gathers the seed and specialized traversal pipelines, shaders and Hi-Z sampler of
+    ///        `ClusterDagTraverse.hlsl` for `domain`.
+    /// @details Lazily registers the specialized compute pipelines in `RuntimePSOCache` on first use; bounded by
+    ///          `ClusterDagTraverseDomain::kSpecializationVariantCount`.
     /// @param[in] settings Settings that own the shader handles.
-    /// @return The shaders shared by every traversal of the frame.
-    [[nodiscard]] deferred::ClusterDagTraversalShaders
-        getClusterDagTraversalShaders(const DeferredRendererSettings& settings) const noexcept;
+    /// @param[in] domain Specialization domain matching this dispatch's views and cull pass.
+    /// @return The shaders and specialized pipelines for this traversal.
+    [[nodiscard]] deferred::ClusterDagTraversalShaders getClusterDagTraversalShaders(
+        const DeferredRendererSettings& settings, const ClusterDagTraverseDomain& domain
+    ) noexcept;
+
+    /// @brief Looks up or lazily registers a specialized compute pipeline in `table` for `domain`.
+    /// @param[in] shader Compute shader handle.
+    /// @param[in] domain Specialization domain supplying `toSpecializationId()` and constants.
+    /// @param[in,out] table Bounded table indexed by `domain.toSpecializationId()`.
+    /// @return Specialized pipeline handle, or invalid when `shader` or `m_psoCache` is unavailable.
+    [[nodiscard]] gp::rdg::PipelineHandle findOrRegisterClusterDagPipeline(
+        gp::rdg::ShaderAssetHandle shader,
+        const ClusterDagTraverseDomain& domain,
+        gp::Array<gp::rdg::PipelineHandle, ClusterDagTraverseDomain::kSpecializationVariantCount>& table
+    ) noexcept;
 
     /// @brief Shadow-cascade depth pipeline.
     gp::rdg::PipelineHandle m_shadowPipeline{};
@@ -815,11 +832,14 @@ private:
     /// @brief Cluster DAG seed compute pipeline.
     gp::rdg::PipelineHandle m_clusterDagSeedPipeline{};
 
-    /// @brief Cluster DAG BVH traversal compute pipeline.
-    gp::rdg::PipelineHandle m_clusterDagTraversePipeline{};
+    /// @brief Bounded table of specialized Cluster DAG BVH traversal compute pipelines indexed by
+    ///        `ClusterDagTraverseDomain::toSpecializationId()`.
+    gp::Array<gp::rdg::PipelineHandle, ClusterDagTraverseDomain::kSpecializationVariantCount>
+        m_clusterDagTraversePipelines{};
 
-    /// @brief Cluster DAG Pass-2 occluded-cluster Hi-Z re-test compute pipeline.
-    gp::rdg::PipelineHandle m_clusterDagRetestClustersPipeline{};
+    /// @brief Bounded table of specialized Cluster DAG Pass-2 occluded-cluster Hi-Z re-test compute pipelines.
+    gp::Array<gp::rdg::PipelineHandle, ClusterDagTraverseDomain::kSpecializationVariantCount>
+        m_clusterDagRetestClustersPipelines{};
 
     /// @brief Single-pass full-chain conservative Hi-Z pyramid builder compute pipeline.
     gp::rdg::PipelineHandle m_buildHzbPipeline{};
