@@ -99,6 +99,7 @@ void DeferredRenderer::addCullingPasses(
         // Scene extensions see the synchronized GPU Scene, and publish their bindings before any culling pass reads
         // them.
         renderer.m_rayTracingSceneExtension.setEnabled(viewData.usePathTracing);
+        renderer.m_giSceneExtension.setMethod(viewData.giMethod);
         renderer.m_sceneExtensions.onSceneUpdate(*shadedView->scene, *shadedView->resources, gpuScene);
         const RenderFrameInputs& frameInputs = builder.getBlackboard().get<RenderFrameInputs>();
         renderer.m_sceneExtensions.preRender(builder, gp::ConstVectorView<RenderView>(&frameInputs.view, 1u));
