@@ -54,6 +54,7 @@ using DRS = renderer::DeferredRendererSettings;
 
 constexpr SettingField<bool> kBoolSettings[] = {
     {              "enableShadows",              &DRS::enableShadows, false, true },
+    {    "enableVirtualShadowMaps",    &DRS::enableVirtualShadowMaps, false, true },
     {                  "enableTAA",                  &DRS::enableTAA, false, true },
     {                 "enableSSAO",                 &DRS::enableSSAO, false, true },
     {                "enableBloom",                &DRS::enableBloom, false, true },
@@ -135,6 +136,7 @@ constexpr ViewMode kViewModes[] = {
     {     "pageresidency",     renderer::BufferVisualization::PageResidency },
     {         "rasterbin",         renderer::BufferVisualization::RasterBin },
     {        "shadingbin",        renderer::BufferVisualization::ShadingBin },
+    {    "vsmmarkedpages",    renderer::BufferVisualization::VsmMarkedPages },
 };
 
 /// @brief Parses a whole token as a number.
@@ -851,7 +853,7 @@ CommandResult CliApplication::cmdStats(const gp::StringView* const args, const g
         return only.isEmpty() || only.equalsIgnoreCase(group);
     };
     if (!only.isEmpty() && !wants("rdg") && !wants("ecs") && !wants("vfs") && !wants("streaming") && !wants("dag") &&
-        !wants("app"))
+        !wants("vsm") && !wants("app"))
     {
         return CommandResult::Usage;
     }
@@ -979,6 +981,30 @@ CommandResult CliApplication::cmdStats(const gp::StringView* const args, const g
                 dag.hwClusters,
                 dag.swClusters,
                 dag.traverse.visibleTriangles
+            )
+        );
+    }
+    if (wants("vsm"))
+    {
+        const renderer::VsmPoolStats& vsm = m_engine.getDeferredRenderer().getVsmPoolStats();
+        writeOutput(
+            gp::log::formatTo(
+                line,
+                "[vsm] enabled={} maps={}/{} pages={}/{} free={} atlas={}x{}x{} marked={} hits={} dirty={} " "evictions={} vramBytes={}",
+                vsm.isEnabled ? 1u : 0u,
+                vsm.virtualMapCount,
+                vsm.maxVirtualMaps,
+                vsm.allocatedPhysicalPages,
+                vsm.maxPhysicalPages,
+                vsm.freePhysicalPages,
+                vsm.atlasWidth,
+                vsm.atlasHeight,
+                vsm.arraySliceCount,
+                vsm.markedPagesThisFrame,
+                vsm.cachedHitsThisFrame,
+                vsm.dirtyPagesThisFrame,
+                vsm.evictionsThisFrame,
+                vsm.vramBytes
             )
         );
     }
