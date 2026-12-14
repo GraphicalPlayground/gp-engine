@@ -59,6 +59,26 @@ void RayTracingSceneManager::evictMeshBlas(const MeshHandle meshHandle) noexcept
     m_blasCache.erase(meshHandleKey(meshHandle));
 }
 
+UInt64 RayTracingSceneManager::getTotalBlasBytes() const noexcept
+{
+    UInt64 totalBytes = 0ULL;
+    for (const auto& [key, entry]: m_blasCache)
+    {
+        static_cast<void>(key);
+        totalBytes += entry.compactedBytes;
+    }
+    return totalBytes;
+}
+
+const CachedMeshBlas* RayTracingSceneManager::findCachedBlas(const MeshHandle meshHandle) const noexcept
+{
+    if (!meshHandle.isValid())
+    {
+        return nullptr;
+    }
+    return m_blasCache.findPtr(meshHandleKey(meshHandle));
+}
+
 bool RayTracingSceneManager::ensureScratchBuffer(
     const UInt64 requiredBytes, rhi::command::CommandListImmediate& cmdList
 ) noexcept
@@ -164,9 +184,16 @@ const CachedMeshBlas* RayTracingSceneManager::ensureMeshBlas(
         return nullptr;
     }
 
-    // Build the BLAS from LOD 0, one geometry per section: `CommittedGeometryIndex()` picks the section's hit entry and
+    // Build the BLAS from the cooked RT fallback LOD (`MeshLayoutHeader::rtFallbackLodIndex`, defaulting to LOD 0),
+    // one geometry per section: `CommittedGeometryIndex()` picks the section's hit entry and
     // `CommittedPrimitiveIndex()` counts from that section's first index, as `RayHitFetch.hlsli` expects.
-    const UInt32 proxyLodIndex = 0u;
+    UInt32 proxyLodIndex = 0u;
+    if ((mesh.layout.rtFallbackLodIndex < mesh.lods.size()) &&
+        (mesh.lods[mesh.layout.rtFallbackLodIndex].indexCount >= 3u) &&
+        (mesh.lods[mesh.layout.rtFallbackLodIndex].vertexCount > 0u))
+    {
+        proxyLodIndex = static_cast<UInt32>(mesh.layout.rtFallbackLodIndex);
+    }
     const rendercore::MeshLod& proxyLod = mesh.lods[proxyLodIndex];
     if ((proxyLod.indexCount < 3u) || (proxyLod.vertexCount == 0u))
     {
@@ -356,7 +383,9 @@ bool RayTracingSceneManager::syncFromScene(
         const UInt32 slotEnd = gp::math::min(firstDrawSlot + drawCount, gpuDrawCount);
         for (UInt32 slot = firstDrawSlot; slot < slotEnd; ++slot)
         {
-            gpuScene.packLod0InstanceData(scene, i, slot - firstDrawSlot, resources, m_hitInstances[slot]);
+            gpuScene.packLodInstanceData(
+                scene, i, slot - firstDrawSlot, cachedBlas->proxyLodIndex, resources, m_hitInstances[slot]
+            );
         }
     }
 
