@@ -32,9 +32,9 @@ public:
 struct VsmClipmapUpdateResult
 {
 public:
-    VsmProjectionData projection{};   ///< Updated GPU projection record.
-    Int32 deltaPageX{ 0 };            ///< Page-space X scroll delta relative to the previous frame.
-    Int32 deltaPageY{ 0 };            ///< Page-space Y scroll delta relative to the previous frame.
+    VsmProjectionData projection{};          ///< Updated GPU projection record.
+    Int32 deltaPageX{ 0 };                   ///< Page-space X scroll delta relative to the previous frame.
+    Int32 deltaPageY{ 0 };                   ///< Page-space Y scroll delta relative to the previous frame.
     bool requiresFullInvalidation{ true };   ///< True on first frame, sun rotation, extent change, or Z-slab shift.
 };
 
@@ -42,10 +42,10 @@ public:
 struct VsmSceneLightAssignment
 {
 public:
-    UInt32 clipmapCount{ 0u };      ///< Directional clipmap VSM slots `[0 .. clipmapCount - 1]`.
-    UInt32 spotVsmCount{ 0u };      ///< Spot-light VSM slots (1 per spot light).
-    UInt32 pointFaceVsmCount{ 0u }; ///< Point-light cubemap face VSM slots (6 per point light).
-    UInt32 totalVsmCount{ 0u };     ///< Total active VSM slots registered in `VsmPhysicalPagePool`.
+    UInt32 clipmapCount{ 0u };        ///< Directional clipmap VSM slots `[0 .. clipmapCount - 1]`.
+    UInt32 spotVsmCount{ 0u };        ///< Spot-light VSM slots (1 per spot light).
+    UInt32 pointFaceVsmCount{ 0u };   ///< Point-light cubemap face VSM slots (6 per point light).
+    UInt32 totalVsmCount{ 0u };       ///< Total active VSM slots registered in `VsmPhysicalPagePool`.
 };
 
 /// @brief Builds one page-snapped directional clipmap level using `Matrix4x4F::orthographicOffCenterReverseZLH`.
