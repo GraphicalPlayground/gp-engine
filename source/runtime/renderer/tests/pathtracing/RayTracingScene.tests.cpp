@@ -1039,4 +1039,349 @@ TEST(RayHitFetchTest, PrimaryRayTracedAlbedoAndNormalMatchVisibilityBuffer)
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
 }
 
+TEST(RayTracingSceneTest, RtFallbackLodReducesBlasMemoryAndPreservesAlbedoParity)
+{
+    ValidationRHIScope rhiScope{};
+    if (!rhiScope.initialize(kVulkanRHIModuleName))
+    {
+        GTEST_SKIP() << "Vulkan RHI unavailable on this host.";
+    }
+    if (!rhi::getRHIGlobals().rayTracing.supported || !rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing)
+    {
+        GTEST_SKIP() << "Vulkan hardware ray tracing / VK_KHR_ray_query unavailable on this GPU.";
+    }
+
+    rhi::DynamicRHI* const rhi = rhi::getDynamicRHI();
+    rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+
+    GpuResourceManager resources{};
+
+    // Build a 2-LOD planar mesh covering [-1, +1]^2 with UVs [0, 1]^2:
+    //   - LOD 0: dense 32x32 subdivided grid (2,048 triangles, 1,089 vertices)
+    //   - LOD 1: coarse 2x2 fallback grid (8 triangles, 9 vertices)
+    const auto buildSubdividedPlane = [&resources](const gp::UInt8 rtFallbackLodIndex) noexcept -> MeshHandle
+    {
+        gp::Vector<rendercore::VertexPosition> positions{};
+        gp::Vector<rendercore::VertexTangentFrame> tangentFrames{};
+        gp::Vector<rendercore::VertexUV> uvs{};
+        gp::Vector<gp::UInt32> indices{};
+
+        const math::Vector3<Float32> normal{ 0.0f, 0.0f, -1.0f };
+        const math::Vector3<Float32> tangent{ 1.0f, 0.0f, 0.0f };
+        const rendercore::VertexTangentFrame tf = rendercore::packTangentFrame(normal, tangent, 1.0f);
+        const rendercore::UVScaleBias uvSb{ 1.0f, 1.0f, 0.0f, 0.0f };
+
+        const auto appendGrid = [&positions, &tangentFrames, &uvs, &indices, &tf, &uvSb](
+                                    const gp::UInt32 cells, rendercore::MeshLod& outLod, rendercore::MeshSection& outSec
+                                )
+        {
+            outLod.firstVertex = static_cast<gp::UInt32>(positions.size());
+            outLod.firstIndex = static_cast<gp::UInt32>(indices.size());
+
+            const gp::UInt32 vertsPerEdge = cells + 1u;
+            for (gp::UInt32 y = 0u; y < vertsPerEdge; ++y)
+            {
+                const Float32 v = static_cast<Float32>(y) / static_cast<Float32>(cells);
+                const Float32 py = -1.0f + 2.0f * v;
+                for (gp::UInt32 x = 0u; x < vertsPerEdge; ++x)
+                {
+                    const Float32 u = static_cast<Float32>(x) / static_cast<Float32>(cells);
+                    const Float32 px = -1.0f + 2.0f * u;
+                    positions.pushBack(rendercore::VertexPosition{ px, py, 0.0f });
+                    tangentFrames.pushBack(tf);
+                    uvs.pushBack(rendercore::packUV({ u, v }, uvSb));
+                }
+            }
+
+            // Indices are LOD-local (relative to `lod.firstVertex`), matching cooked MeshLayout.
+            for (gp::UInt32 y = 0u; y < cells; ++y)
+            {
+                for (gp::UInt32 x = 0u; x < cells; ++x)
+                {
+                    const gp::UInt32 i00 = y * vertsPerEdge + x;
+                    const gp::UInt32 i10 = i00 + 1u;
+                    const gp::UInt32 i01 = i00 + vertsPerEdge;
+                    const gp::UInt32 i11 = i01 + 1u;
+                    indices.pushBack(i00);
+                    indices.pushBack(i10);
+                    indices.pushBack(i11);
+                    indices.pushBack(i00);
+                    indices.pushBack(i11);
+                    indices.pushBack(i01);
+                }
+            }
+
+            outLod.vertexCount = static_cast<gp::UInt32>(positions.size()) - outLod.firstVertex;
+            outLod.indexCount = static_cast<gp::UInt32>(indices.size()) - outLod.firstIndex;
+            outLod.sectionCount = 1u;
+
+            outSec.firstIndex = outLod.firstIndex;
+            outSec.indexCount = outLod.indexCount;
+            outSec.materialSlot = 0u;
+            outSec.uv0ScaleBias = uvSb;
+        };
+
+        rendercore::MeshLod lods[2]{};
+        rendercore::MeshSection secs[2]{};
+        appendGrid(32u, lods[0], secs[0]);
+        lods[0].firstSection = 0u;
+        lods[0].geometricError = 0.0f;
+        appendGrid(2u, lods[1], secs[1]);
+        lods[1].firstSection = 1u;
+        lods[1].geometricError = 0.01f;
+
+        rendercore::MeshLayoutHeader layout{};
+        layout.vertexCount = static_cast<gp::UInt32>(positions.size());
+        layout.indexCount = static_cast<gp::UInt32>(indices.size());
+        layout.lodCount = 2u;
+        layout.sectionCount = 2u;
+        layout.indexFormat = rendercore::IndexFormat::UInt32;
+        layout.streams = rendercore::VertexStreamMask::Position | rendercore::VertexStreamMask::TangentFrame |
+                         rendercore::VertexStreamMask::UV0;
+        layout.rtFallbackLodIndex = rtFallbackLodIndex;
+        layout.bounds.center = { 0.0f, 0.0f, 0.0f };
+        layout.bounds.extent = { 1.0f, 1.0f, 0.01f };
+        layout.bounds.sphereRadius = 1.5f;
+
+        MeshUploadDesc upload{};
+        upload.layout = layout;
+        upload.lods = gp::ConstVectorView<rendercore::MeshLod>(lods, 2u);
+        upload.sections = gp::ConstVectorView<rendercore::MeshSection>(secs, 2u);
+        upload.vertexStreams[static_cast<gp::UInt32>(rendercore::VertexStream::Position)] =
+            gp::ConstVectorView<gp::UInt8>(
+                reinterpret_cast<const gp::UInt8*>(positions.data()),
+                positions.size() * sizeof(rendercore::VertexPosition)
+            );
+        upload.vertexStreams[static_cast<gp::UInt32>(rendercore::VertexStream::TangentFrame)] =
+            gp::ConstVectorView<gp::UInt8>(
+                reinterpret_cast<const gp::UInt8*>(tangentFrames.data()),
+                tangentFrames.size() * sizeof(rendercore::VertexTangentFrame)
+            );
+        upload.vertexStreams[static_cast<gp::UInt32>(rendercore::VertexStream::UV0)] = gp::ConstVectorView<gp::UInt8>(
+            reinterpret_cast<const gp::UInt8*>(uvs.data()), uvs.size() * sizeof(rendercore::VertexUV)
+        );
+        upload.indices = gp::ConstVectorView<gp::UInt8>(
+            reinterpret_cast<const gp::UInt8*>(indices.data()), indices.size() * sizeof(gp::UInt32)
+        );
+        return resources.createMesh(upload);
+    };
+
+    const MeshHandle meshLod0 = buildSubdividedPlane(0u);
+    const MeshHandle meshFallback = buildSubdividedPlane(1u);
+    ASSERT_TRUE(meshLod0.isValid() && meshFallback.isValid());
+
+    // 2x2 RGBA8 base-color texture with 4 distinct quadrant colors (proves per-LOD UV & index offset parity).
+    const gp::UInt8 quadPixels[16] = {
+        230u, 30u,  30u,  255u,   // Bottom-left (u < 0.5, v < 0.5): Red
+        30u,  230u, 30u,  255u,   // Bottom-right (u > 0.5, v < 0.5): Green
+        30u,  30u,  230u, 255u,   // Top-left (u < 0.5, v > 0.5): Blue
+        230u, 230u, 30u,  255u,   // Top-right (u > 0.5, v > 0.5): Yellow
+    };
+    rendercore::TextureLayoutHeader texLayout{};
+    texLayout.width = 2u;
+    texLayout.height = 2u;
+    texLayout.depthOrArraySize = 1u;
+    texLayout.mipCount = 1u;
+    texLayout.format = rhi::PixelFormat::R8G8B8A8_UNorm;
+    texLayout.dimension = rendercore::TextureDimension::Texture2D;
+    TextureUploadDesc texUpload{};
+    texUpload.layout = texLayout;
+    const gp::ConstVectorView<gp::UInt8> quadMip0(quadPixels, sizeof(quadPixels));
+    texUpload.mips = gp::ConstVectorView<gp::ConstVectorView<gp::UInt8>>(&quadMip0, 1u);
+    const TextureHandle quadTex = resources.createTexture(texUpload);
+    ASSERT_TRUE(quadTex.isValid());
+
+    MaterialDesc matDesc{};
+    matDesc.baseColorFactor[0] = 1.0f;
+    matDesc.baseColorFactor[1] = 1.0f;
+    matDesc.baseColorFactor[2] = 1.0f;
+    matDesc.baseColorFactor[3] = 1.0f;
+    matDesc.baseColorTexture = quadTex;
+    const MaterialHandle quadMat = resources.createMaterial(matDesc);
+    ASSERT_TRUE(quadMat.isValid());
+
+    rhi::pipeline::SamplerStateDesc pointSamplerDesc{};
+    pointSamplerDesc.filter = rhi::pipeline::SamplerFilter::Point;
+    pointSamplerDesc.addressU = rhi::pipeline::SamplerAddressMode::Clamp;
+    pointSamplerDesc.addressV = rhi::pipeline::SamplerAddressMode::Clamp;
+    const rhi::pipeline::SamplerStateRef pointSampler = rhi->createSamplerState(pointSamplerDesc);
+    ASSERT_TRUE(pointSampler.isValid());
+
+    // Place LOD 0 reference mesh at (-3, 0, 2) and RT fallback LOD mesh at (+3, 0, 2).
+    RenderScene renderScene{};
+    GpuScene gpuScene{};
+    ASSERT_TRUE(gpuScene.initialize());
+    RayTracingSceneManager rtScene{};
+
+    RenderInstanceDesc instLod0{};
+    instLod0.mesh = meshLod0;
+    instLod0.materials = gp::ConstVectorView<MaterialHandle>(&quadMat, 1u);
+    instLod0.worldFromLocal = makeTranslation(-3.0f, 0.0f, 2.0f);
+    ASSERT_TRUE(renderScene.addInstance(instLod0).isValid());
+
+    RenderInstanceDesc instFallback{};
+    instFallback.mesh = meshFallback;
+    instFallback.materials = gp::ConstVectorView<MaterialHandle>(&quadMat, 1u);
+    instFallback.worldFromLocal = makeTranslation(3.0f, 0.0f, 2.0f);
+    ASSERT_TRUE(renderScene.addInstance(instFallback).isValid());
+
+    gpuScene.sync(renderScene, resources);
+    ASSERT_TRUE(rtScene.syncFromScene(renderScene, gpuScene, resources, cmdList));
+
+    // 1. Verify BLAS memory drops substantially with the RT fallback LOD!
+    const CachedMeshBlas* const blasLod0 = rtScene.findCachedBlas(meshLod0);
+    const CachedMeshBlas* const blasFallback = rtScene.findCachedBlas(meshFallback);
+    ASSERT_NE(blasLod0, nullptr);
+    ASSERT_NE(blasFallback, nullptr);
+    EXPECT_EQ(blasLod0->proxyLodIndex, 0u);
+    EXPECT_EQ(blasFallback->proxyLodIndex, 1u);
+    EXPECT_EQ(blasLod0->primitiveCount, 2048u);
+    EXPECT_EQ(blasFallback->primitiveCount, 8u);
+    EXPECT_LT(blasFallback->compactedBytes, blasLod0->compactedBytes / 4u);
+    EXPECT_EQ(rtScene.getTotalBlasBytes(), blasLod0->compactedBytes + blasFallback->compactedBytes);
+
+    // 2. Trace all 4 quadrants on both LOD 0 (VisBuffer reference) and RT fallback LOD via RayHitFetch.hlsli
+    //    and verify ray-traced albedo, UV, and normal match!
+    constexpr UInt32 kMaxInst = 8u;
+    rhi::resource::BufferCreateDesc instBufDesc = rhi::resource::BufferCreateDesc::createStructured(
+        "RtFallbackInst", kMaxInst * static_cast<UInt32>(sizeof(GpuSceneInstanceData)), sizeof(GpuSceneInstanceData)
+    );
+    instBufDesc.usage |= rhi::resource::BufferUsageFlags::KeepCPUAccessible;
+    instBufDesc.initialState = rhi::sync::ResourceAccess::SRVCompute;
+    const rhi::resource::BufferRef instBuf = cmdList.createBuffer(instBufDesc);
+
+    rhi::resource::BufferCreateDesc worldBufDesc = rhi::resource::BufferCreateDesc::createStructured(
+        "RtFallbackWorld",
+        kMaxInst * static_cast<UInt32>(sizeof(rendercore::PackedTransform3x4)),
+        sizeof(rendercore::PackedTransform3x4)
+    );
+    worldBufDesc.usage |= rhi::resource::BufferUsageFlags::KeepCPUAccessible;
+    worldBufDesc.initialState = rhi::sync::ResourceAccess::SRVCompute;
+    const rhi::resource::BufferRef worldBuf = cmdList.createBuffer(worldBufDesc);
+
+    rhi::resource::BufferCreateDesc matBufDesc = rhi::resource::BufferCreateDesc::createStructured(
+        "RtFallbackMat", 16u * static_cast<UInt32>(sizeof(GpuMaterial)), sizeof(GpuMaterial)
+    );
+    matBufDesc.usage |= rhi::resource::BufferUsageFlags::KeepCPUAccessible;
+    matBufDesc.initialState = rhi::sync::ResourceAccess::SRVCompute;
+    const rhi::resource::BufferRef matBuf = cmdList.createBuffer(matBufDesc);
+
+    rhi::resource::BufferCreateDesc outBufDesc = rhi::resource::BufferCreateDesc::createStructured(
+        "RtFallbackOut", sizeof(RayHitEvalOutputGpu), sizeof(RayHitEvalOutputGpu)
+    );
+    outBufDesc.usage |=
+        rhi::resource::BufferUsageFlags::UnorderedAccess | rhi::resource::BufferUsageFlags::KeepCPUAccessible;
+    outBufDesc.initialState = rhi::sync::ResourceAccess::UAVCompute;
+    const rhi::resource::BufferRef outBuf = cmdList.createBuffer(outBufDesc);
+
+    const rhi::view::ShaderResourceViewRef instSrv = cmdList.createShaderResourceView(
+        instBuf.get(),
+        rhi::view::ViewDesc::createBufferSRV()
+            .setType(rhi::view::BufferViewType::Structured)
+            .setStride(sizeof(GpuSceneInstanceData))
+            .setNumElements(kMaxInst)
+            .asViewDesc()
+    );
+    const rhi::view::ShaderResourceViewRef worldSrv = cmdList.createShaderResourceView(
+        worldBuf.get(),
+        rhi::view::ViewDesc::createBufferSRV()
+            .setType(rhi::view::BufferViewType::Structured)
+            .setStride(sizeof(rendercore::PackedTransform3x4))
+            .setNumElements(kMaxInst)
+            .asViewDesc()
+    );
+    const rhi::view::ShaderResourceViewRef matSrv = cmdList.createShaderResourceView(
+        matBuf.get(),
+        rhi::view::ViewDesc::createBufferSRV()
+            .setType(rhi::view::BufferViewType::Structured)
+            .setStride(sizeof(GpuMaterial))
+            .setNumElements(16u)
+            .asViewDesc()
+    );
+    const rhi::view::UnorderedAccessViewRef outUav = cmdList.createUnorderedAccessView(
+        outBuf.get(),
+        rhi::view::ViewDesc::createBufferUAV()
+            .setType(rhi::view::BufferViewType::Structured)
+            .setStride(sizeof(RayHitEvalOutputGpu))
+            .setNumElements(1u)
+            .asViewDesc()
+    );
+
+    uploadGpuSceneMirrorsToGpu(gpuScene, rtScene, cmdList, instBuf.get(), worldBuf.get(), matBuf.get());
+
+    const rhi::shader::ComputeShaderRef probeCS = rhi->createComputeShader(
+        compileTestShader(
+            "/Engine/RendererTests/pathtracing/RayHitFetchProbe.hlsl",
+            "mainCS",
+            rhi::shader::ShaderFrequency::Compute,
+            shaderc::ShaderModel::SM_6_6
+        ),
+        {}
+    );
+    ASSERT_TRUE(probeCS.isValid());
+    const rhi::pipeline::ComputePipelineStateRef probePSO = rhi->createComputePipelineState(probeCS.get());
+    ASSERT_TRUE(probePSO.isValid());
+
+    const Float32 offsets[4][2] = {
+        { -0.5f, -0.5f },
+        {  0.5f, -0.5f },
+        { -0.5f,  0.5f },
+        {  0.5f,  0.5f },
+    };
+
+    for (gp::UInt32 q = 0u; q < 4u; ++q)
+    {
+        RayHitTestParamsGpu params{};
+        params.poolBda = captureGeometryPoolBda(resources.getGeometryPool());
+        params.tlasIndex = rtScene.getTlasBindlessIndex();
+        params.rayDir[2] = 1.0f;
+        params.samplerIndex = pointSampler->getBindlessHandle().getIndex();
+
+        // Reference trace against LOD 0 (VisBuffer geometry).
+        params.rayOrigin[0] = -3.0f + offsets[q][0];
+        params.rayOrigin[1] = offsets[q][1];
+        params.rayOrigin[2] = 0.0f;
+        const RayHitEvalOutputGpu refHit = traceRayProbe(
+            cmdList,
+            probeCS.get(),
+            probePSO.get(),
+            params,
+            instSrv.get(),
+            worldSrv.get(),
+            matSrv.get(),
+            outBuf.get(),
+            outUav.get()
+        );
+
+        // Fallback LOD trace against the 8-triangle RT proxy BLAS.
+        params.rayOrigin[0] = 3.0f + offsets[q][0];
+        params.rayOrigin[1] = offsets[q][1];
+        params.rayOrigin[2] = 0.0f;
+        const RayHitEvalOutputGpu fbHit = traceRayProbe(
+            cmdList,
+            probeCS.get(),
+            probePSO.get(),
+            params,
+            instSrv.get(),
+            worldSrv.get(),
+            matSrv.get(),
+            outBuf.get(),
+            outUav.get()
+        );
+
+        ASSERT_EQ(refHit.hit, 1u);
+        ASSERT_EQ(fbHit.hit, 1u);
+        EXPECT_NEAR(fbHit.tHit, refHit.tHit, 1e-3f);
+        EXPECT_NEAR(fbHit.albedoAlpha[0], refHit.albedoAlpha[0], 1e-3f) << "Quadrant " << q;
+        EXPECT_NEAR(fbHit.albedoAlpha[1], refHit.albedoAlpha[1], 1e-3f) << "Quadrant " << q;
+        EXPECT_NEAR(fbHit.albedoAlpha[2], refHit.albedoAlpha[2], 1e-3f) << "Quadrant " << q;
+        EXPECT_NEAR(fbHit.uvMetallicAo[0], refHit.uvMetallicAo[0], 1e-2f) << "Quadrant " << q;
+        EXPECT_NEAR(fbHit.uvMetallicAo[1], refHit.uvMetallicAo[1], 1e-2f) << "Quadrant " << q;
+    }
+
+    rtScene.release();
+    gpuScene.release();
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
 }   // namespace gp::renderer::tests
