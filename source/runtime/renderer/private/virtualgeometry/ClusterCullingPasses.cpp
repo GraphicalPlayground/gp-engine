@@ -268,8 +268,9 @@ void DeferredRenderer::addClusterCullPass2(
 
     if (culling.useClusterDag && hasView)
     {
-        const ClusterDagCullDesc desc = makeMainClusterDagCullDesc(
-            viewData, culling, renderer.getClusterDagTraversalShaders(settings), view, hzbPass1, true
+        ClusterDagCullDesc desc = makeMainClusterDagCullDesc(viewData, culling, view, hzbPass1, true);
+        desc.shaders = renderer.getClusterDagTraversalShaders(
+            settings, makeClusterDagTraverseDomain(desc.views, desc.viewCount, CullPass::Pass2)
         );
         addClusterDagCullPasses(builder, culling, desc, CullPass::Pass2);
         addClusterDagStatsReadback(builder, renderer.m_dagStatsReadback, culling);

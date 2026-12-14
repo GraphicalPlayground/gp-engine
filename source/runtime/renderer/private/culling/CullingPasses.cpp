@@ -182,8 +182,9 @@ void DeferredRenderer::addCullingPasses(
             // The traversal writes page requests: `PageStreamingExtension::postRender` queues the slot for readback.
             builder.getBlackboard().get<PageStreamingFrameData>().isFeedbackWritten = true;
         }
-        const ClusterDagCullDesc desc = makeMainClusterDagCullDesc(
-            viewData, culling, renderer.getClusterDagTraversalShaders(settings), pass1View, hzbHistory, hasUsableHzb
+        ClusterDagCullDesc desc = makeMainClusterDagCullDesc(viewData, culling, pass1View, hzbHistory, hasUsableHzb);
+        desc.shaders = renderer.getClusterDagTraversalShaders(
+            settings, makeClusterDagTraverseDomain(desc.views, desc.viewCount, CullPass::Pass1)
         );
         addClusterDagCullPasses(builder, culling, desc, CullPass::Pass1);
         return;

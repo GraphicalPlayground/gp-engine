@@ -57,6 +57,34 @@ static const uint kCullFlagSubpixel = 1u << 3u;
 static const uint kCullFlagSplitSwRaster = 1u << 4u;
 static const uint kCullFlagPageStreaming = 1u << 5u;
 
+// Pipeline specialization constants (`ClusterDagTraverseDomain` in `ClusterDagPermutations.hpp`).
+// Defaults keep an unspecialized compile (e.g. bare reflection) valid with all tests enabled via per-view flags.
+[[vk::constant_id(0)]] const uint kSpecCullFrustum = 1u;
+[[vk::constant_id(1)]] const uint kSpecCullNormalCone = 1u;
+[[vk::constant_id(2)]] const uint kSpecCullHzb = 1u;
+[[vk::constant_id(3)]] const uint kSpecCullSubpixel = 1u;
+[[vk::constant_id(4)]] const uint kSpecCullSplitSwRaster = 1u;
+[[vk::constant_id(5)]] const uint kSpecCullPageStreaming = 1u;
+[[vk::constant_id(6)]] const uint kSpecPerViewCullFlags = 1u;
+[[vk::constant_id(7)]] const uint kSpecIsPass2 = 0u;
+
+#define kDagIsPass2 (kSpecIsPass2 != 0u)
+
+/// Resolves a cull flag through its specialization constant so disabled tests are stripped at pipeline creation and
+/// homogeneous dispatches (`kSpecPerViewCullFlags == 0`) eliminate the runtime `cullFlags` branch completely.
+bool isDagCullEnabled(uint specFlag, uint perViewFlags, uint flagBit)
+{
+    if (specFlag == 0u)
+    {
+        return false;
+    }
+    if (kSpecPerViewCullFlags == 0u)
+    {
+        return true;
+    }
+    return (perViewFlags & flagBit) != 0u;
+}
+
 static const uint kStatNodesVisited = 0u;
 static const uint kStatNodesPrunedByError = 1u;
 static const uint kStatNodesFrustumCulled = 2u;
@@ -259,7 +287,7 @@ DagWalkContext loadDagWalkContext(ClusterDagQueueItem item)
     ctx.projScale = packedView.lodParams.x;
     ctx.pixelThreshold = packedView.lodParams.y;
     ctx.cullFlags = packedView.cullFlags;
-    ctx.canTestHzb = ((packedView.cullFlags & kCullFlagHZB) != 0u) && hasPackedViewHzb(packedView);
+    ctx.canTestHzb = isDagCullEnabled(kSpecCullHzb, packedView.cullFlags, kCullFlagHZB) && hasPackedViewHzb(packedView);
     ctx.canRouteSwRaster = (packedView.viewFlags & GP_PACKED_VIEW_FLAG_SW_RASTER) != 0u;
     ctx.instanceIndex = record.instanceIndex;
     ctx.materialIndex = record.materialIndex;
@@ -335,8 +363,9 @@ void emitVisibleCluster(
 {
     const uint visibleCapacity = uOutputLimits.x;
     const uint drawsPerView = uOutputLimits.y;
-    const bool isPass2 = uOutputLimits.z != 0u;
-    const bool splitSwOnly = ((ctx.cullFlags & kCullFlagSplitSwRaster) != 0u) && isSwRaster;
+    const bool isPass2 = kDagIsPass2;
+    const bool splitSwOnly =
+        isDagCullEnabled(kSpecCullSplitSwRaster, ctx.cullFlags, kCullFlagSplitSwRaster) && isSwRaster;
     const uint packedFlags = meshletFlags | (isSwRaster ? GP_VISIBLE_CLUSTER_FLAG_SW_RASTER : 0u) |
                              ((lodLevel & GP_VISIBLE_CLUSTER_LOD_MASK) << GP_VISIBLE_CLUSTER_LOD_SHIFT) |
                              ((ctx.viewIndex & GP_VISIBLE_CLUSTER_VIEW_MASK) << GP_VISIBLE_CLUSTER_VIEW_SHIFT);
@@ -468,11 +497,10 @@ void retestOccludedClustersCS(uint3 dispatchThreadId : SV_DispatchThreadID)
 /// list is full, the cluster falls through and emits in Pass 1 so no geometry is lost.
 void cullAndEmitCluster(DagWalkContext ctx, uint clusterIdx, uint lodLevel)
 {
-    const uint enableMask = ctx.cullFlags;
     uint ignored = 0u;
 
     bool isPagedCluster = false;
-    if ((enableMask & kCullFlagPageStreaming) != 0u)
+    if (isDagCullEnabled(kSpecCullPageStreaming, ctx.cullFlags, kCullFlagPageStreaming))
     {
         isPagedCluster = gClusterPageFixups[clusterIdx].pageIndex != GP_CLUSTER_PAGE_INVALID_INDEX;
     }
@@ -483,25 +511,28 @@ void cullAndEmitCluster(DagWalkContext ctx, uint clusterIdx, uint lodLevel)
     const float cWorldRadius = mb.radius * ctx.maxScale;
     const uint meshletFlags = getMeshletFlags(meshlet);
 
-    if ((enableMask & kCullFlagFrustum) != 0u && !isSphereInFrustum(ctx.view, cWorldCenter, cWorldRadius))
+    if (isDagCullEnabled(kSpecCullFrustum, ctx.cullFlags, kCullFlagFrustum) &&
+        !isSphereInFrustum(ctx.view, cWorldCenter, cWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
         return;
     }
-    if ((enableMask & kCullFlagNormalCone) != 0u && (meshletFlags & GP_MESHLET_FLAG_DOUBLE_SIDED) == 0u &&
+    if (isDagCullEnabled(kSpecCullNormalCone, ctx.cullFlags, kCullFlagNormalCone) &&
+        (meshletFlags & GP_MESHLET_FLAG_DOUBLE_SIDED) == 0u &&
         isConeBackfacing(ctx.view, ctx.worldFromLocal, cWorldCenter, cWorldRadius, mb.coneAxis, mb.coneCutoff))
     {
         InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
         return;
     }
-    if ((enableMask & kCullFlagSubpixel) != 0u && isSphereSubpixel(ctx.view, cWorldCenter, cWorldRadius))
+    if (isDagCullEnabled(kSpecCullSubpixel, ctx.cullFlags, kCullFlagSubpixel) &&
+        isSphereSubpixel(ctx.view, cWorldCenter, cWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
         return;
     }
     if (ctx.canTestHzb && isSphereOccludedByHZB(ctx.view, gHZB, gPointClampSampler, cWorldCenter, cWorldRadius))
     {
-        if (uOutputLimits.z != 0u)
+        if (kDagIsPass2)
         {
             InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
             return;
@@ -543,7 +574,7 @@ void cullAndEmitCluster(DagWalkContext ctx, uint clusterIdx, uint lodLevel)
 void emitGroupCut(DagWalkContext ctx, uint groupIndex)
 {
     const float pixelThreshold = ctx.pixelThreshold;
-    const bool pageStreamingEnabled = (ctx.cullFlags & kCullFlagPageStreaming) != 0u;
+    const bool pageStreamingEnabled = isDagCullEnabled(kSpecCullPageStreaming, ctx.cullFlags, kCullFlagPageStreaming);
     const ClusterGroup group = gClusterGroups[groupIndex];
     uint ignored = 0u;
     InterlockedAdd(gDagStats[kStatGroupsEvaluated], 1u, ignored);
@@ -609,7 +640,6 @@ uint visitDagNode(DagWalkContext ctx, uint nodeIndex, out uint outFirstChild)
     const ClusterHierarchyNode node = gClusterNodes[nodeIndex];
     const float3 nodeWorldCenter = transformPoint(ctx.worldFromLocal, node.boundsCenter);
     const float nodeWorldRadius = node.boundsRadius * ctx.maxScale;
-    const uint enableMask = ctx.cullFlags;
 
     // 1. Conservative LOD pruning: if even `maxParentError` projects <= threshold, a coarser ancestor won.
     const float maxProjParentErr =
@@ -621,7 +651,8 @@ uint visitDagNode(DagWalkContext ctx, uint nodeIndex, out uint outFirstChild)
     }
 
     // 2. Frustum culling.
-    if ((enableMask & kCullFlagFrustum) != 0u && !isSphereInFrustum(ctx.view, nodeWorldCenter, nodeWorldRadius))
+    if (isDagCullEnabled(kSpecCullFrustum, ctx.cullFlags, kCullFlagFrustum) &&
+        !isSphereInFrustum(ctx.view, nodeWorldCenter, nodeWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatNodesFrustumCulled], 1u, ignored);
         return 0u;
@@ -631,7 +662,7 @@ uint visitDagNode(DagWalkContext ctx, uint nodeIndex, out uint outFirstChild)
     if (ctx.canTestHzb && isSphereOccludedByHZB(ctx.view, gHZB, gPointClampSampler, nodeWorldCenter, nodeWorldRadius))
     {
         InterlockedAdd(gDagStats[kStatNodesHzbCulled], 1u, ignored);
-        if (uOutputLimits.z == 0u && !appendDagNodes(gPass1OccludedNodes, gPass1OccludedNodeArgs, ctx, nodeIndex, 1u))
+        if (!kDagIsPass2 && !appendDagNodes(gPass1OccludedNodes, gPass1OccludedNodeArgs, ctx, nodeIndex, 1u))
         {
             sNeedsRootFallback = 1u;
         }

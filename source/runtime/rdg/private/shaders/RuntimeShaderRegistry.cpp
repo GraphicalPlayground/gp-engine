@@ -95,6 +95,7 @@ bool RuntimeShaderRegistry::unregisterShader(const ShaderAssetHandle handle) noe
 
 void RuntimeShaderRegistry::reset() noexcept
 {
+    m_permutationSets.reset();
     m_shaders.reset();
 }
 
@@ -114,6 +115,95 @@ gp::UInt32 RuntimeShaderRegistry::getGeneration(const ShaderAssetHandle handle) 
 {
     const ShaderSlot* const slot = m_shaders.get(handle);
     return slot != nullptr ? slot->generation : 0u;
+}
+
+ShaderPermutationSetHandle RuntimeShaderRegistry::registerPermutationSet(
+    const gp::StringView debugName, const gp::UInt32 permutationCount
+) noexcept
+{
+    if (permutationCount == 0u || permutationCount > kMaxShaderPermutationsPerSet)
+    {
+        return ShaderPermutationSetHandle::invalid();
+    }
+    PermutationSetSlot slot{};
+    slot.debugName = gp::String(debugName);
+    slot.shaders.resize(permutationCount);
+    return m_permutationSets.emplace(std::move(slot));
+}
+
+bool RuntimeShaderRegistry::setPermutationShader(
+    const ShaderPermutationSetHandle set, const gp::UInt32 permutationId, const ShaderAssetHandle shader
+) noexcept
+{
+    PermutationSetSlot* const slot = m_permutationSets.get(set);
+    if (slot == nullptr || permutationId >= static_cast<gp::UInt32>(slot->shaders.size()))
+    {
+        return false;
+    }
+    if (shader.isValid() && m_shaders.get(shader) == nullptr)
+    {
+        return false;
+    }
+    const bool wasValid = slot->shaders[permutationId].isValid();
+    const bool isNowValid = shader.isValid();
+    slot->shaders[permutationId] = shader;
+    if (!wasValid && isNowValid)
+    {
+        ++slot->populatedCount;
+    }
+    else if (wasValid && !isNowValid)
+    {
+        --slot->populatedCount;
+    }
+    return true;
+}
+
+ShaderAssetHandle RuntimeShaderRegistry::getPermutationShader(
+    const ShaderPermutationSetHandle set, const gp::UInt32 permutationId
+) const noexcept
+{
+    const PermutationSetSlot* const slot = m_permutationSets.get(set);
+    if (slot == nullptr || permutationId >= static_cast<gp::UInt32>(slot->shaders.size()))
+    {
+        return ShaderAssetHandle::invalid();
+    }
+    return slot->shaders[permutationId];
+}
+
+bool RuntimeShaderRegistry::unregisterPermutationSet(const ShaderPermutationSetHandle set) noexcept
+{
+    return m_permutationSets.erase(set);
+}
+
+bool RuntimeShaderRegistry::getPermutationSetInfo(
+    const ShaderPermutationSetHandle set, ShaderPermutationSetInfo& outInfo
+) const noexcept
+{
+    const PermutationSetSlot* const slot = m_permutationSets.get(set);
+    if (slot == nullptr)
+    {
+        return false;
+    }
+    outInfo.handle = set;
+    outInfo.debugName = slot->debugName.view();
+    outInfo.totalPermutations = static_cast<gp::UInt32>(slot->shaders.size());
+    outInfo.populatedPermutations = slot->populatedCount;
+    return true;
+}
+
+void RuntimeShaderRegistry::listPermutationSets(gp::Vector<ShaderPermutationSetInfo>& outSets) const noexcept
+{
+    m_permutationSets.forEach(
+        [&outSets](const ShaderPermutationSetHandle handle, const PermutationSetSlot& slot) noexcept -> void
+    {
+        ShaderPermutationSetInfo info{};
+        info.handle = handle;
+        info.debugName = slot.debugName.view();
+        info.totalPermutations = static_cast<gp::UInt32>(slot.shaders.size());
+        info.populatedPermutations = slot.populatedCount;
+        outSets.pushBack(info);
+    }
+    );
 }
 
 }   // namespace gp::rdg

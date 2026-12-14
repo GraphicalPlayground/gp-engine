@@ -14,6 +14,7 @@
 #include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
 #include "commands/CommandTypes.hpp"           // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"     // IWYU pragma: keep
+#include "execution/RDGHost.hpp"
 #include "memory/Memory.hpp"
 #include "transfer/RDGCopyPasses.hpp"
 #include "virtualgeometry/ClusterCullingPasses.hpp"
@@ -107,14 +108,12 @@ void addClusterDagCullPasses(
 ClusterDagCullDesc makeMainClusterDagCullDesc(
     const DeferredViewData& viewData,
     const CullingData& culling,
-    const ClusterDagTraversalShaders& shaders,
     const CullingViewParams& view,
     const RDGTextureHandle hzb,
     const bool hasUsableHzb
 ) noexcept
 {
     ClusterDagCullDesc desc{};
-    desc.shaders = shaders;
     desc.passResources = viewData.resources;
     desc.shadedView = viewData.view;
     desc.hzb = hzb;
@@ -195,13 +194,44 @@ namespace gp::renderer
 
 using namespace deferred;   // Stage TU: the deferred renderer's internal vocabulary.
 
-ClusterDagTraversalShaders
-    DeferredRenderer::getClusterDagTraversalShaders(const DeferredRendererSettings& settings) const noexcept
+gp::rdg::PipelineHandle DeferredRenderer::findOrRegisterClusterDagPipeline(
+    const gp::rdg::ShaderAssetHandle shader,
+    const ClusterDagTraverseDomain& domain,
+    gp::Array<gp::rdg::PipelineHandle, ClusterDagTraverseDomain::kSpecializationVariantCount>& table
+) noexcept
+{
+    if (!shader.isValid() || m_host == nullptr)
+    {
+        return PipelineHandle{};
+    }
+    const gp::UInt32 specId = domain.toSpecializationId();
+    if (!table[specId].isValid())
+    {
+        gp::rhi::shader::SpecializationContainer constants{};
+        constants.reserve(ClusterDagTraverseDomain::kSpecializationCount);
+        domain.collectSpecializationConstants(constants);
+        gp::rdg::RuntimePSOCache& cache = m_host->getPSOCache();
+        table[specId] = cache.registerComputePipeline(
+            shader, gp::rhi::shader::SpecializationView(constants.data(), constants.size())
+        );
+        // Warm on the render thread (OS stack) so first-use resolution never invokes driver compilation on a 64 KiB
+        // parallel-recording worker fiber.
+        static_cast<void>(cache.resolveComputePipeline(table[specId]));
+    }
+    return table[specId];
+}
+
+ClusterDagTraversalShaders DeferredRenderer::getClusterDagTraversalShaders(
+    const DeferredRendererSettings& settings, const ClusterDagTraverseDomain& domain
+) noexcept
 {
     ClusterDagTraversalShaders shaders{};
     shaders.seedPipeline = m_clusterDagSeedPipeline;
-    shaders.traversePipeline = m_clusterDagTraversePipeline;
-    shaders.retestClustersPipeline = m_clusterDagRetestClustersPipeline;
+    shaders.traversePipeline =
+        findOrRegisterClusterDagPipeline(settings.shaders.clusterDagTraverseCS, domain, m_clusterDagTraversePipelines);
+    shaders.retestClustersPipeline = findOrRegisterClusterDagPipeline(
+        settings.shaders.clusterDagRetestClustersCS, domain, m_clusterDagRetestClustersPipelines
+    );
     shaders.seedShader = settings.shaders.clusterDagSeedCS;
     shaders.traverseShader = settings.shaders.clusterDagTraverseCS;
     shaders.retestClustersShader = settings.shaders.clusterDagRetestClustersCS;

@@ -510,15 +510,6 @@ bool DeferredRenderer::ensurePipelines() noexcept
     {
         m_clusterDagSeedPipeline = cache.registerComputePipeline(m_settings.shaders.clusterDagSeedCS);
     }
-    if (m_settings.shaders.clusterDagTraverseCS.isValid())
-    {
-        m_clusterDagTraversePipeline = cache.registerComputePipeline(m_settings.shaders.clusterDagTraverseCS);
-    }
-    if (m_settings.shaders.clusterDagRetestClustersCS.isValid())
-    {
-        m_clusterDagRetestClustersPipeline =
-            cache.registerComputePipeline(m_settings.shaders.clusterDagRetestClustersCS);
-    }
     m_buildHzbPipeline = cache.registerComputePipeline(m_settings.shaders.buildHzbCS);
     m_skyIBLPipeline = cache.registerComputePipeline(m_settings.shaders.skyIBLCS);
     m_lightGridCountPipeline = cache.registerComputePipeline(m_settings.shaders.lightGridCountCS);
@@ -603,8 +594,6 @@ bool DeferredRenderer::ensurePipelines() noexcept
                                              m_instanceCullPipeline,
                                              m_clusterCullPipeline,
                                              m_clusterDagSeedPipeline,
-                                             m_clusterDagTraversePipeline,
-                                             m_clusterDagRetestClustersPipeline,
                                              m_buildHzbPipeline,
                                              m_skyIBLPipeline,
                                              m_lightGridCountPipeline,
@@ -704,8 +693,20 @@ void DeferredRenderer::releasePipelines() noexcept
         static_cast<void>(cache.unregisterPipeline(m_instanceCullPipeline));
         static_cast<void>(cache.unregisterPipeline(m_clusterCullPipeline));
         static_cast<void>(cache.unregisterPipeline(m_clusterDagSeedPipeline));
-        static_cast<void>(cache.unregisterPipeline(m_clusterDagTraversePipeline));
-        static_cast<void>(cache.unregisterPipeline(m_clusterDagRetestClustersPipeline));
+        for (const PipelineHandle pipe: m_clusterDagTraversePipelines)
+        {
+            if (pipe.isValid())
+            {
+                static_cast<void>(cache.unregisterPipeline(pipe));
+            }
+        }
+        for (const PipelineHandle pipe: m_clusterDagRetestClustersPipelines)
+        {
+            if (pipe.isValid())
+            {
+                static_cast<void>(cache.unregisterPipeline(pipe));
+            }
+        }
         static_cast<void>(cache.unregisterPipeline(m_buildHzbPipeline));
         static_cast<void>(cache.unregisterPipeline(m_skyIBLPipeline));
         static_cast<void>(cache.unregisterPipeline(m_lightGridCountPipeline));
@@ -761,8 +762,14 @@ void DeferredRenderer::releasePipelines() noexcept
     m_instanceCullPipeline = PipelineHandle{};
     m_clusterCullPipeline = PipelineHandle{};
     m_clusterDagSeedPipeline = PipelineHandle{};
-    m_clusterDagTraversePipeline = PipelineHandle{};
-    m_clusterDagRetestClustersPipeline = PipelineHandle{};
+    for (PipelineHandle& pipe: m_clusterDagTraversePipelines)
+    {
+        pipe = PipelineHandle{};
+    }
+    for (PipelineHandle& pipe: m_clusterDagRetestClustersPipelines)
+    {
+        pipe = PipelineHandle{};
+    }
     m_buildHzbPipeline = PipelineHandle{};
     m_skyIBLPipeline = PipelineHandle{};
     m_lightGridCountPipeline = PipelineHandle{};

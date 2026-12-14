@@ -4,17 +4,38 @@
 
 #pragma once
 
+#include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
 #include "containers/handles/SlotMap.hpp"
+#include "containers/strings/String.hpp"     // IWYU pragma: keep
+#include "containers/views/StringView.hpp"   // IWYU pragma: keep
 #include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "RDGBase.hpp"
 #include "shaders/RDGShaderBindingTable.hpp"
+#include "shaders/RDGShaderPermutation.hpp"
 #include "shaders/Shader.hpp"
 #include "shaders/ShaderForward.hpp"
 
 namespace gp::rdg
 {
+
+/// @brief Read-only summary of one registered shader permutation set for telemetry and bounds auditing.
+struct ShaderPermutationSetInfo
+{
+public:
+    /// @brief Handle of the permutation set in the registry.
+    ShaderPermutationSetHandle handle{};
+
+    /// @brief Debug name assigned when the set was registered.
+    gp::StringView debugName{};
+
+    /// @brief Total bounded permutation slots in `[1, kMaxShaderPermutationsPerSet]`.
+    gp::UInt32 totalPermutations{ 0u };
+
+    /// @brief Number of slots currently bound to a valid `ShaderAssetHandle`.
+    gp::UInt32 populatedPermutations{ 0u };
+};
 
 /// @brief Persistent table of live RHI shaders addressed by `ShaderAssetHandle`.
 /// @details Reloadable feature modules never hold an RHI shader pointer: they keep the handle and resolve it when
@@ -111,6 +132,96 @@ public:
         return m_shaders.size();
     }
 
+    /// @brief Registers a bounded permutation set holding `permutationCount` shader handle slots.
+    /// @details Rejects `permutationCount == 0` or `permutationCount > kMaxShaderPermutationsPerSet` so shader
+    ///          permutation tables stay explicitly bounded.
+    /// @param[in] debugName Human-readable name for telemetry and listing.
+    /// @param[in] permutationCount Compile-time permutation count in `[1, kMaxShaderPermutationsPerSet]`.
+    /// @return Handle of the new set, or an invalid handle when `permutationCount` is out of bounds.
+    [[nodiscard]] ShaderPermutationSetHandle
+        registerPermutationSet(gp::StringView debugName, gp::UInt32 permutationCount) noexcept;
+
+    /// @brief Registers a bounded permutation set sized to `InDomain::kCompilePermutationCount`.
+    /// @tparam InDomain `ShaderPermutationDomain<...>` specialization.
+    /// @param[in] debugName Human-readable name for telemetry and listing.
+    /// @return Handle of the new set, or an invalid handle if the domain exceeds `kMaxShaderPermutationsPerSet`.
+    template <typename InDomain>
+    [[nodiscard]] ShaderPermutationSetHandle registerPermutationDomain(const gp::StringView debugName) noexcept
+    {
+        static_assert(
+            InDomain::kCompilePermutationCount > 0u &&
+                InDomain::kCompilePermutationCount <= kMaxShaderPermutationsPerSet,
+            "Shader permutation domain exceeds kMaxShaderPermutationsPerSet."
+        );
+        return registerPermutationSet(debugName, InDomain::kCompilePermutationCount);
+    }
+
+    /// @brief Binds an existing `ShaderAssetHandle` to slot `permutationId` of `set`.
+    /// @param[in] set Live permutation set handle.
+    /// @param[in] permutationId Dense permutation ID in `[0, totalPermutations)`.
+    /// @param[in] shader Live shader handle (or invalid to clear the slot).
+    /// @return True if `set` and `permutationId` are valid; false otherwise.
+    bool setPermutationShader(
+        ShaderPermutationSetHandle set, gp::UInt32 permutationId, ShaderAssetHandle shader
+    ) noexcept;
+
+    /// @brief Binds `shader` to the compile-time slot of `domain` inside `set`.
+    /// @tparam InDomain `ShaderPermutationDomain<...>` specialization.
+    /// @param[in] set Live permutation set handle.
+    /// @param[in] domain Permutation vector whose `toCompilePermutationId()` selects the slot.
+    /// @param[in] shader Live shader handle (or invalid to clear the slot).
+    /// @return True if `set` and the slot are valid; false otherwise.
+    template <typename InDomain>
+    bool setPermutationShader(
+        const ShaderPermutationSetHandle set, const InDomain& domain, const ShaderAssetHandle shader
+    ) noexcept
+    {
+        return setPermutationShader(set, domain.toCompilePermutationId(), shader);
+    }
+
+    /// @brief Returns the shader handle stored at `permutationId` inside `set`.
+    /// @param[in] set Live permutation set handle.
+    /// @param[in] permutationId Dense permutation ID.
+    /// @return Stored shader handle, or invalid when `set` is stale, `permutationId` is out of range, or the slot is
+    ///         unpopulated.
+    [[nodiscard]] ShaderAssetHandle
+        getPermutationShader(ShaderPermutationSetHandle set, gp::UInt32 permutationId) const noexcept;
+
+    /// @brief Returns the shader handle stored for `domain` inside `set`.
+    /// @tparam InDomain `ShaderPermutationDomain<...>` specialization.
+    /// @param[in] set Live permutation set handle.
+    /// @param[in] domain Permutation vector whose `toCompilePermutationId()` selects the slot.
+    /// @return Stored shader handle, or invalid when missing.
+    template <typename InDomain>
+    [[nodiscard]] ShaderAssetHandle
+        getPermutationShader(const ShaderPermutationSetHandle set, const InDomain& domain) const noexcept
+    {
+        return getPermutationShader(set, domain.toCompilePermutationId());
+    }
+
+    /// @brief Releases `set`; does not unregister the individual shaders it referenced.
+    /// @param[in] set Permutation set handle.
+    /// @return True if the set was live.
+    bool unregisterPermutationSet(ShaderPermutationSetHandle set) noexcept;
+
+    /// @brief Returns the number of live permutation sets.
+    /// @return Permutation set count.
+    [[nodiscard]] gp::USize getPermutationSetCount() const noexcept
+    {
+        return m_permutationSets.size();
+    }
+
+    /// @brief Returns summary metadata for `set`.
+    /// @param[in] set Permutation set handle.
+    /// @param[out] outInfo Receives the set summary when `set` is live.
+    /// @return True when `set` is live; false otherwise.
+    [[nodiscard]] bool
+        getPermutationSetInfo(ShaderPermutationSetHandle set, ShaderPermutationSetInfo& outInfo) const noexcept;
+
+    /// @brief Appends summary metadata for every live permutation set to `outSets`.
+    /// @param[in,out] outSets Destination vector (not cleared before appending).
+    void listPermutationSets(gp::Vector<ShaderPermutationSetInfo>& outSets) const noexcept;
+
 private:
     /// @brief One registered shader.
     struct ShaderSlot
@@ -125,7 +236,21 @@ private:
         gp::UInt32 generation{ 1u };
     };
 
+    /// @brief One registered bounded shader permutation table.
+    struct PermutationSetSlot
+    {
+        /// @brief Human-readable name for diagnostics and listing.
+        gp::String debugName{};
+
+        /// @brief Dense table of `ShaderAssetHandle`s indexed by compile-time permutation ID.
+        gp::Vector<ShaderAssetHandle> shaders{};
+
+        /// @brief Number of valid shader handles currently stored in `shaders`.
+        gp::UInt32 populatedCount{ 0u };
+    };
+
     gp::SlotMap<ShaderSlot, ShaderAssetTag> m_shaders{};
+    gp::SlotMap<PermutationSetSlot, ShaderPermutationSetTag> m_permutationSets{};
 };
 
 }   // namespace gp::rdg

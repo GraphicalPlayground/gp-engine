@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "containers/arrays/Array.hpp"         // IWYU pragma: keep
 #include "containers/arrays/Vector.hpp"        // IWYU pragma: keep
 #include "CoreMinimal.hpp"                     // IWYU pragma: keep
 #include "debug/GpuMessageProtocol.hpp"        // IWYU pragma: keep
@@ -18,6 +19,7 @@
 #include "views/UnorderedAccessView.hpp"   // IWYU pragma: keep
 #include "virtualgeometry/ClusterCulling.hpp"
 #include "virtualgeometry/ClusterDagDispatchSchedule.hpp"
+#include "virtualgeometry/ClusterDagPermutations.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
 #include "virtualgeometry/ClusterDagViews.hpp"
 
@@ -165,14 +167,23 @@ private:
     /// @brief Locks `buf` and copies its first `byteSize` bytes into `outData`.
     void readBack(rhi::resource::Buffer* buf, void* outData, gp::UInt32 byteSize);
 
+    /// @brief Returns the specialized compute pipeline for `domain`, creating and caching it on first use.
+    [[nodiscard]] rhi::pipeline::ComputePipelineState* getOrCreateSpecializedPipeline(
+        rhi::shader::ComputeShader* shader,
+        const ClusterDagTraverseDomain& domain,
+        gp::Array<rhi::pipeline::ComputePipelineStateRef, ClusterDagTraverseDomain::kSpecializationVariantCount>& cache
+    );
+
     ClusterDagGpuRunnerConfig m_config{};
 
     rhi::shader::ComputeShaderRef m_seedCS{};
     rhi::shader::ComputeShaderRef m_traverseCS{};
     rhi::shader::ComputeShaderRef m_retestClustersCS{};
     rhi::pipeline::ComputePipelineStateRef m_seedPipe{};
-    rhi::pipeline::ComputePipelineStateRef m_traversePipe{};
-    rhi::pipeline::ComputePipelineStateRef m_retestClustersPipe{};
+    gp::Array<rhi::pipeline::ComputePipelineStateRef, ClusterDagTraverseDomain::kSpecializationVariantCount>
+        m_traversePipes{};
+    gp::Array<rhi::pipeline::ComputePipelineStateRef, ClusterDagTraverseDomain::kSpecializationVariantCount>
+        m_retestClustersPipes{};
     rhi::pipeline::SamplerStateRef m_pointSampler{};
 
     rhi::resource::BufferRef m_instBuf{};

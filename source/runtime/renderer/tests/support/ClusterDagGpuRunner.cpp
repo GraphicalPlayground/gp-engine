@@ -13,6 +13,7 @@
 #include "geometry/ClusterPage.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "memory/Memory.hpp"
+#include "pipeline/GraphicsPipelineStateDesc.hpp"
 #include "pipeline/SamplerStateDesc.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
@@ -206,8 +207,6 @@ ClusterDagGpuRunner::ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag, con
         return;
     }
     m_seedPipe = rhi->createComputePipelineState(m_seedCS.get());
-    m_traversePipe = rhi->createComputePipelineState(m_traverseCS.get());
-    m_retestClustersPipe = rhi->createComputePipelineState(m_retestClustersCS.get());
     m_pointSampler = rhi->createSamplerState(
         rhi::pipeline::SamplerStateDesc(
             rhi::pipeline::SamplerFilter::Point,
@@ -335,8 +334,28 @@ ClusterDagGpuRunner::ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag, con
 
 bool ClusterDagGpuRunner::isValid() const noexcept
 {
-    return m_seedPipe.isValid() && m_traversePipe.isValid() && m_retestClustersPipe.isValid() &&
-           m_pointSampler.isValid() && m_srcGrpBuf.isValid() && m_swArgs.buffer.isValid() && m_swArgs.uav.isValid();
+    return m_seedPipe.isValid() && m_traverseCS.isValid() && m_retestClustersCS.isValid() && m_pointSampler.isValid() &&
+           m_srcGrpBuf.isValid() && m_swArgs.buffer.isValid() && m_swArgs.uav.isValid();
+}
+
+rhi::pipeline::ComputePipelineState* ClusterDagGpuRunner::getOrCreateSpecializedPipeline(
+    rhi::shader::ComputeShader* const shader,
+    const ClusterDagTraverseDomain& domain,
+    gp::Array<rhi::pipeline::ComputePipelineStateRef, ClusterDagTraverseDomain::kSpecializationVariantCount>& cache
+)
+{
+    const gp::UInt32 specId = domain.toSpecializationId();
+    if (!cache[specId].isValid() && shader != nullptr)
+    {
+        rhi::shader::SpecializationContainer constants{};
+        constants.reserve(ClusterDagTraverseDomain::kSpecializationCount);
+        domain.collectSpecializationConstants(constants);
+        const rhi::pipeline::ComputePipelineStateInitializer init(
+            shader, rhi::shader::SpecializationView(constants.data(), constants.size())
+        );
+        cache[specId] = rhi::getDynamicRHI()->createComputePipelineState(init);
+    }
+    return cache[specId].get();
 }
 
 void ClusterDagGpuRunner::createRwBuffer(
@@ -476,6 +495,12 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
     transition(m_messages, kUav);
     cmdList.clearUAVUint(m_messages.uav.get(), rhi::resource::UIntVector4{ 0u, 0u, 0u, 0u });
 
+    const CullPass cullPass = desc.isPass2FromOccluded ? CullPass::Pass2 : CullPass::Pass1;
+    const ClusterDagTraverseDomain domain = makeClusterDagTraverseDomain(views, viewCount, cullPass);
+    rhi::pipeline::ComputePipelineState* const traversePipe =
+        getOrCreateSpecializedPipeline(m_traverseCS.get(), domain, m_traversePipes);
+    ASSERT_NE(traversePipe, nullptr);
+
     // Same binding plan as `ClusterDagTraversalPasses.cpp:resolveDispatchBuffers`.
     const ClusterDagNodeList source =
         desc.isPass2FromOccluded ? ClusterDagNodeList::OccludedNodes : ClusterDagNodeList::Instances;
@@ -519,7 +544,7 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
         transition(m_disoccSwIdx, kUav);
 
         params.queueLimits[2] = static_cast<gp::UInt32>(step.flags);
-        cmdList.setComputePipelineState(m_traversePipe.get());
+        cmdList.setComputePipelineState(traversePipe);
         rhi::shader::BatchedShaderParameters& tp = cmdList.getScratchShaderParameters();
         tp.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(params)), &params);
         tp.setShaderTexture(1u, desc.hzb);
@@ -561,6 +586,10 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
 
     if (desc.isPass2FromOccluded)
     {
+        rhi::pipeline::ComputePipelineState* const retestPipe =
+            getOrCreateSpecializedPipeline(m_retestClustersCS.get(), domain, m_retestClustersPipes);
+        ASSERT_NE(retestPipe, nullptr);
+
         transition(m_occClusters, kSrv);
         transition(m_occClusterArgs, kIndirectSrv);
         transition(m_visClusters, kUav);
@@ -573,7 +602,7 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
         transition(m_swArgs, kUav);
         transition(m_messages, kUav);
 
-        cmdList.setComputePipelineState(m_retestClustersPipe.get());
+        cmdList.setComputePipelineState(retestPipe);
         rhi::shader::BatchedShaderParameters& rp = cmdList.getScratchShaderParameters();
         rp.setShaderParameter(0u, 0u, static_cast<gp::UInt32>(sizeof(params)), &params);
         rp.setShaderTexture(1u, desc.hzb);
