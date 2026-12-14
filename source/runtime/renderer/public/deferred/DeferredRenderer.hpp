@@ -30,6 +30,9 @@
 #include "RHIPixelFormat.hpp"
 #include "scene/extensions/SceneExtensionRegistry.hpp"
 #include "scene/GpuLight.hpp"
+#include "shadows/vsm/VsmClipmap.hpp"
+#include "shadows/vsm/VsmPageMarking.hpp"
+#include "shadows/vsm/VsmTypes.hpp"
 #include "transfer/RDGReadbackRing.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"   // IWYU pragma: keep
 #include "virtualgeometry/ClusterDagPermutations.hpp"
@@ -44,6 +47,7 @@ namespace gp::renderer
 class GpuScene;
 struct GpuSceneLodStats;
 class LightTreeManager;
+class VsmPhysicalPagePool;
 
 namespace deferred
 {
@@ -256,6 +260,33 @@ struct DeferredRendererShaders
     ///        (`VirtualGeometryInspect.hlsl:mainCS`, optional).
     gp::rdg::ShaderAssetHandle vgInspectCS{};
 
+    /// @brief Virtual Shadow Map per-frame requested-flag clear compute shader (`VsmMarkPages.hlsl:clearRequestedCS`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle vsmClearRequestedCS{};
+
+    /// @brief Virtual Shadow Map screen-space page marking compute shader (`VsmMarkPages.hlsl:mainCS`, optional).
+    gp::rdg::ShaderAssetHandle vsmMarkPagesCS{};
+
+    /// @brief Virtual Shadow Map hardware page raster vertex shader (`VsmPageRasterHw.hlsl:mainVS`, optional).
+    gp::rdg::ShaderAssetHandle vsmRasterHwVS{};
+
+    /// @brief Virtual Shadow Map hardware page raster pixel shader (`VsmPageRasterHw.hlsl:mainPS`, optional).
+    gp::rdg::ShaderAssetHandle vsmRasterHwPS{};
+
+    /// @brief Virtual Shadow Map software micropolygon shadow raster compute shader (`VsmRasterShadow.hlsl:mainCS`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle vsmRasterSwCS{};
+
+    /// @brief Virtual Shadow Map per-page 7-mip HZB builder compute shader (`VsmPageHzb.hlsl:mainCS`, optional).
+    gp::rdg::ShaderAssetHandle vsmPageHzbCS{};
+
+    /// @brief Virtual Shadow Map GPU cache invalidation compute shader (`VsmCacheInvalidation.hlsl:mainCS`, optional).
+    gp::rdg::ShaderAssetHandle vsmCacheInvalidateCS{};
+
+    /// @brief Virtual Shadow Map SMRT contact-hardening projection compute shader (`VsmProjection.hlsl:mainCS`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle vsmProjectCS{};
+
     /// @brief Shader print line rasterizer (`ShaderPrintDraw.hlsl:rasterLinesCS`, optional, with the two below).
     gp::rdg::ShaderAssetHandle shaderPrintLinesCS{};
 
@@ -342,6 +373,10 @@ struct DeferredRendererSettings
 
     /// @brief True to evaluate directional cascaded shadow maps in lighting.
     bool enableShadows{ true };
+
+    /// @brief True to enable the Virtual Shadow Maps page pool and page tables (also toggled by
+    ///        `r.Shadow.Virtual.Enable`; CSM remains the default when false).
+    bool enableVirtualShadowMaps{ false };
 
     /// @brief True to enable Halton camera jitter and temporal accumulation in TAA.
     bool enableTAA{ true };
@@ -534,7 +569,7 @@ class GP_RENDERER_API DeferredRenderer final : public gp::rdg::IRenderFeatureMod
 {
 public:
     /// @brief Layout version of `DeferredRendererSettings`; bump it whenever the struct changes.
-    static constexpr gp::UInt32 kSettingsVersion = 17u;
+    static constexpr gp::UInt32 kSettingsVersion = 18u;
 
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
@@ -562,6 +597,10 @@ public:
     /// @brief Returns the latest non-blocking GPU readback telemetry from continuous Cluster DAG traversal.
     /// @return Const reference to the latest Cluster DAG live stats.
     [[nodiscard]] const ClusterDagLiveStats& getClusterDagStats() const noexcept;
+
+    /// @brief Returns the latest Virtual Shadow Map physical page pool telemetry snapshot.
+    /// @return Const reference to the latest VSM pool stats (`isEnabled == false` while CSM is active).
+    [[nodiscard]] const VsmPoolStats& getVsmPoolStats() const noexcept;
 
     /// @brief Configures the P3.9 Virtual Geometry pixel picker and hierarchy-depth histogram pass.
     /// @param[in] enabled True while the Virtual Geometry inspector panel is visible.
@@ -987,6 +1026,12 @@ private:
     /// @brief Virtual Geometry pixel-pick and hierarchy-depth histogram compute pipeline.
     gp::rdg::PipelineHandle m_vgInspectPipeline{};
 
+    /// @brief Virtual Shadow Map per-frame requested-flag clear compute pipeline.
+    gp::rdg::PipelineHandle m_vsmClearRequestedPipeline{};
+
+    /// @brief Virtual Shadow Map screen-space page marking compute pipeline.
+    gp::rdg::PipelineHandle m_vsmMarkPagesPipeline{};
+
     /// @brief Temporal anti-aliasing compute pipeline.
     gp::rdg::PipelineHandle m_taaPipeline{};
 
@@ -1127,6 +1172,21 @@ private:
 
     /// @brief Copy of the inspected texture's requested version (armed by frame setup, read by the output stage).
     VisualizeTextureCapture m_visualizeCapture{};
+
+    /// @brief Persistent Virtual Shadow Map physical page pool (`Texture2DArray`, lazily allocated when enabled).
+    gp::UniquePtr<VsmPhysicalPagePool> m_vsmPagePool{};
+
+    /// @brief Persistent per-level directional clipmap scroll states (P4.3).
+    VsmClipmapLevelState m_vsmClipmapStates[kShadowCascadeCount]{};
+
+    /// @brief Non-blocking ring buffer reading back `VsmMarkStats` (unique marked pages per frame).
+    gp::rdg::RDGReadbackRing<VsmMarkStats> m_vsmMarkStatsReadback{};
+
+    /// @brief Latest GPU readback of `VsmMarkStats`.
+    VsmMarkStats m_lastVsmMarkStats{};
+
+    /// @brief Latest per-frame Virtual Shadow Map page pool telemetry snapshot for the editor and diagnostics.
+    VsmPoolStats m_vsmPoolStats{};
 };
 
 }   // namespace gp::renderer

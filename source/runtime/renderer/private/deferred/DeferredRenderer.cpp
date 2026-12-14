@@ -32,6 +32,7 @@
 #include "pipeline/SamplerStateDesc.hpp"
 #include "resources/RDGResourcePool.hpp"
 #include "scene/RenderScene.hpp"
+#include "shadows/vsm/VsmPagePool.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
 #include <cmath>   // IWYU pragma: keep
 
@@ -60,6 +61,20 @@ gp::console::AutoConsoleVariable<bool> g_cvarUseSwRaster(
     "r.Cluster.UseSwRaster",
     true,
     "Route sub-pixel / 1-4 px clusters to the compute software rasterizer and merge into the unified Visibility Buffer."
+);
+
+/// @brief Toggle Virtual Shadow Maps physical page pool and page tables (0 = CSM default, 1 = VSM).
+gp::console::AutoConsoleVariable<bool> g_cvarShadowVirtualEnable(
+    "r.Shadow.Virtual.Enable",
+    false,
+    "Enable Virtual Shadow Maps physical page pool and page tables (0 = CSM default, 1 = VSM)."
+);
+
+/// @brief Maximum physical 128x128 pages allocated in the Virtual Shadow Map `Texture2DArray` pool.
+gp::console::AutoConsoleVariable<gp::Int32> g_cvarShadowVirtualMaxPhysicalPages(
+    "r.Shadow.Virtual.MaxPhysicalPages",
+    static_cast<gp::Int32>(kVsmDefaultMaxPhysicalPages),
+    "Maximum physical 128x128 pages in the Virtual Shadow Map Texture2DArray pool (clamped to [16, 4096])."
 );
 
 /// @brief Evaluates the 1-based Halton radical-inverse sequence for `base` (`2` or `3`).
@@ -200,6 +215,11 @@ const GpuSceneLodStats& DeferredRenderer::getLodStats() const noexcept
 const ClusterDagLiveStats& DeferredRenderer::getClusterDagStats() const noexcept
 {
     return m_clusterDagStats;
+}
+
+const VsmPoolStats& DeferredRenderer::getVsmPoolStats() const noexcept
+{
+    return m_vsmPoolStats;
 }
 
 bool DeferredRenderer::supportsDynamicReloading() const noexcept
@@ -607,6 +627,14 @@ bool DeferredRenderer::ensurePipelines() noexcept
     {
         m_vgInspectPipeline = cache.registerComputePipeline(m_settings.shaders.vgInspectCS);
     }
+    if (m_settings.shaders.vsmClearRequestedCS.isValid())
+    {
+        m_vsmClearRequestedPipeline = cache.registerComputePipeline(m_settings.shaders.vsmClearRequestedCS);
+    }
+    if (m_settings.shaders.vsmMarkPagesCS.isValid())
+    {
+        m_vsmMarkPagesPipeline = cache.registerComputePipeline(m_settings.shaders.vsmMarkPagesCS);
+    }
     if (m_settings.shaders.pathTraceLiveCS.isValid())
     {
         m_pathTraceLivePipeline = cache.registerComputePipeline(m_settings.shaders.pathTraceLiveCS);
@@ -675,6 +703,8 @@ bool DeferredRenderer::ensurePipelines() noexcept
                                              m_rasterBinSwPipeline,
                                              m_visBufferDepthExportPipeline,
                                              m_vgInspectPipeline,
+                                             m_vsmClearRequestedPipeline,
+                                             m_vsmMarkPagesPipeline,
                                              m_pathTraceLivePipeline,
                                              m_shaderPrintLinesPipeline,
                                              m_shaderPrintGlyphsPipeline,
@@ -801,6 +831,8 @@ void DeferredRenderer::releasePipelines() noexcept
         static_cast<void>(cache.unregisterPipeline(m_rasterBinSwPipeline));
         static_cast<void>(cache.unregisterPipeline(m_visBufferDepthExportPipeline));
         static_cast<void>(cache.unregisterPipeline(m_vgInspectPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_vsmClearRequestedPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_vsmMarkPagesPipeline));
         static_cast<void>(cache.unregisterPipeline(m_pathTraceLivePipeline));
         static_cast<void>(cache.unregisterPipeline(m_shaderPrintLinesPipeline));
         static_cast<void>(cache.unregisterPipeline(m_shaderPrintGlyphsPipeline));
@@ -877,6 +909,8 @@ void DeferredRenderer::releasePipelines() noexcept
     m_rasterBinSwPipeline = PipelineHandle{};
     m_visBufferDepthExportPipeline = PipelineHandle{};
     m_vgInspectPipeline = PipelineHandle{};
+    m_vsmClearRequestedPipeline = PipelineHandle{};
+    m_vsmMarkPagesPipeline = PipelineHandle{};
     m_pathTraceLivePipeline = PipelineHandle{};
     m_shaderPrintLinesPipeline = PipelineHandle{};
     m_shaderPrintGlyphsPipeline = PipelineHandle{};
@@ -906,6 +940,18 @@ void DeferredRenderer::releasePipelines() noexcept
     m_vgInspectReadback.release();
     m_clusterDagStats = ClusterDagLiveStats{};
     m_gpuMessaging.release();
+    if (m_vsmPagePool)
+    {
+        m_vsmPagePool->releaseGpuResources();
+        m_vsmPagePool.reset();
+    }
+    for (VsmClipmapLevelState& state: m_vsmClipmapStates)
+    {
+        state = VsmClipmapLevelState{};
+    }
+    m_vsmMarkStatsReadback.release();
+    m_lastVsmMarkStats = VsmMarkStats{};
+    m_vsmPoolStats = VsmPoolStats{};
 }
 
 void DeferredRenderer::addFrameSetup(
@@ -1003,6 +1049,13 @@ void DeferredRenderer::addFrameSetup(
     viewData.usePathTracing = canShade && settings.enablePathTracing && gp::rhi::getRHIGlobals().rayTracing.supported &&
                               gp::rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing &&
                               settings.shaders.pathTraceLiveCS.isValid() && renderer.m_pathTraceLivePipeline.isValid();
+    const bool vsmDebugRequested = canShade && (view->visualization == BufferVisualization::VsmMarkedPages);
+    viewData.useVirtualShadowMaps =
+        canShade &&
+        (vsmDebugRequested || (settings.enableShadows && (settings.enableVirtualShadowMaps ||
+                                                          g_cvarShadowVirtualEnable.getValueOnRenderThread())));
+    const gp::Int32 requestedVsmPages = g_cvarShadowVirtualMaxPhysicalPages.getValueOnRenderThread();
+    viewData.vsmMaxPhysicalPages = static_cast<gp::UInt32>(gp::math::clamp(requestedVsmPages, 16, 4096));
     const bool ptReferenceMode = settings.pathTracingReferenceMode || isPathTracingReferenceModeEnabled();
     // Disable Halton jitter + TAA blending while inspecting buffers or when Path Tracing accumulates
     // (Reference/Denoiser).
