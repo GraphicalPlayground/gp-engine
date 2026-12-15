@@ -129,6 +129,12 @@ GiMethod getConfiguredGiMethod() noexcept
     return GiMethod::None;
 }
 
+void setConfiguredGiMethod(const GiMethod method) noexcept
+{
+    static_cast<void>(g_cvarGiMethod.set(toString(method), gp::console::ConsoleVarSetBy::Console));
+    gp::console::ConsoleManager::get().syncRenderThreadValues();
+}
+
 GiSceneExtension::GiSceneExtension() noexcept = default;
 
 GiSceneExtension::~GiSceneExtension() noexcept
