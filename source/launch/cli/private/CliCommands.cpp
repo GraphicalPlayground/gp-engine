@@ -79,6 +79,8 @@ constexpr SettingField<bool> kBoolSettings[] = {
     {     "pathTracingDebugBounce",     &DRS::pathTracingDebugBounce, false, true },
     {   "pathTracingDebugIndirect",   &DRS::pathTracingDebugIndirect, false, true },
     {          "enableShaderPrint",          &DRS::enableShaderPrint, false, true },
+    { "enableGiHardwareRayTracing", &DRS::enableGiHardwareRayTracing, false, true },
+    { "enableStochasticManyLights", &DRS::enableStochasticManyLights, false, true },
 };
 
 constexpr gp::Float32 kFloatMax = gp::NumericLimits<gp::Float32>::max();
@@ -95,6 +97,10 @@ constexpr SettingField<gp::Float32> kFloatSettings[] = {
     {          "autoExposureSpeed",          &DRS::autoExposureSpeed,  0.0f, kFloatMax },
     { "clusterDagMaxPixelsPerEdge", &DRS::clusterDagMaxPixelsPerEdge, 0.25f,     16.0f },
     {        "lodErrorThresholdPx",        &DRS::lodErrorThresholdPx,  0.5f,     32.0f },
+    {         "giDiffuseIntensity",         &DRS::giDiffuseIntensity,  0.0f,      4.0f },
+    {      "giReflectionIntensity",      &DRS::giReflectionIntensity,  0.0f,      4.0f },
+    {   "giReflectionMaxRoughness",   &DRS::giReflectionMaxRoughness, 0.05f,      1.0f },
+    {  "stochasticManyLightsBlend",  &DRS::stochasticManyLightsBlend,  0.0f,      1.0f },
 };
 
 constexpr SettingField<gp::UInt32> kUIntSettings[] = {
