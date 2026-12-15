@@ -128,6 +128,61 @@ bool SurfaceCacheAtlas::initialize() noexcept
            m_directLightingAtlas.isValid() && m_indirectLightingAtlas.isValid() && m_finalLightingAtlas.isValid();
 }
 
+UInt32 SurfaceCacheAtlas::addInstanceBoxCards(
+    const UInt32 instanceKey, const math::Vector3F& worldCenter, const Float32 halfExtent
+) noexcept
+{
+    const Float32 clampedExtent = gp::math::max(halfExtent, 0.25f);
+
+    struct alignas(16) BoxCardsPayload
+    {
+        rendercore::MeshCardsHeader header{};
+        rendercore::MeshCardDesc cards[rendercore::kMeshCardsMaxPerMesh]{};
+    };
+
+    BoxCardsPayload payload{};
+    payload.header.localBoundsMin[0] = -1.0f;
+    payload.header.localBoundsMin[1] = -1.0f;
+    payload.header.localBoundsMin[2] = -1.0f;
+    payload.header.localBoundsMax[0] = 1.0f;
+    payload.header.localBoundsMax[1] = 1.0f;
+    payload.header.localBoundsMax[2] = 1.0f;
+    payload.header.cardCount = rendercore::kMeshCardsMaxPerMesh;
+    payload.header.version = rendercore::kMeshCardsFormatVersion;
+    payload.header.cardAxisMask = 0x3Fu;
+
+    for (UInt32 axis = 0u; axis < rendercore::kMeshCardsMaxPerMesh; ++axis)
+    {
+        rendercore::MeshCardDesc& card = payload.cards[axis];
+        card.localCenter[0] = 0.0f;
+        card.localCenter[1] = 0.0f;
+        card.localCenter[2] = 0.0f;
+        card.axisDirection = axis;
+        card.localExtent[0] = 1.0f;
+        card.localExtent[1] = 1.0f;
+        card.localExtent[2] = 1.0f;
+        card.surfaceAreaWeight = 4.0f * clampedExtent * clampedExtent;
+    }
+
+    math::Matrix3x4F worldFromLocal{};
+    worldFromLocal.m00 = clampedExtent;
+    worldFromLocal.m11 = clampedExtent;
+    worldFromLocal.m22 = clampedExtent;
+    worldFromLocal.m03 = worldCenter.x;
+    worldFromLocal.m13 = worldCenter.y;
+    worldFromLocal.m23 = worldCenter.z;
+
+    const gp::ConstVectorView<UInt8> chunkBytes(
+        reinterpret_cast<const UInt8*>(&payload), sizeof(rendercore::MeshCardsHeader) + sizeof(payload.cards)
+    );
+    return addInstanceCards(instanceKey, worldFromLocal, chunkBytes);
+}
+
+bool SurfaceCacheAtlas::hasInstanceCards(const UInt32 instanceKey) const noexcept
+{
+    return m_instanceToCards.contains(instanceKey);
+}
+
 UInt32 SurfaceCacheAtlas::addInstanceCards(
     const UInt32 instanceKey, const math::Matrix3x4F& worldFromLocal, const gp::ConstVectorView<UInt8> cardsChunk
 ) noexcept

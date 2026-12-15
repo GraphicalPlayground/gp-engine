@@ -64,6 +64,20 @@ public:
         UInt32 instanceKey, const math::Matrix3x4F& worldFromLocal, gp::ConstVectorView<UInt8> cardsChunk
     ) noexcept;
 
+    /// @brief Registers 6 axis-aligned world-space box cards for `instanceKey` around `(worldCenter, halfExtent)`.
+    /// @details Fallback card generator for runtime instances whose cooked mesh has no `ChunkType::SurfaceCards` chunk.
+    /// @param[in] instanceKey Unique instance identifier.
+    /// @param[in] worldCenter World-space bounding center.
+    /// @param[in] halfExtent World-space bounding half-extent (clamped to `>= 0.25` m).
+    /// @return Number of cards added (`6` on success).
+    [[nodiscard]] UInt32
+        addInstanceBoxCards(UInt32 instanceKey, const math::Vector3F& worldCenter, Float32 halfExtent) noexcept;
+
+    /// @brief Returns true when `instanceKey` already has registered cards in this atlas.
+    /// @param[in] instanceKey Unique instance identifier.
+    /// @return True if registered.
+    [[nodiscard]] bool hasInstanceCards(UInt32 instanceKey) const noexcept;
+
     /// @brief Removes all cards belonging to `instanceKey` and returns their physical atlas pages to the free list.
     /// @param[in] instanceKey Instance identifier previously passed to `addInstanceCards()`.
     void removeInstanceCards(UInt32 instanceKey) noexcept;
