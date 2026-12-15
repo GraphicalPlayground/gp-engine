@@ -33,6 +33,7 @@ namespace gp::renderer
 class GpuResourceManager;
 struct ClusterDagLiveStats;
 struct DeferredRendererSettings;
+struct GiSceneStats;
 struct GpuSceneLodStats;
 struct VirtualGeometryInspectData;
 struct VsmPoolStats;
@@ -109,6 +110,9 @@ struct EditorUIFrame
 
     /// @brief Live Virtual Shadow Map physical page pool telemetry (may be `nullptr`).
     const gp::renderer::VsmPoolStats* vsmStats{ nullptr };
+
+    /// @brief Live Global Illumination scene extension telemetry (may be `nullptr`).
+    const gp::renderer::GiSceneStats* giStats{ nullptr };
 };
 
 /// @brief Editor shell UI: Dear ImGui layer, drop-down console, menu bar, status bar, Scene and Statistics panels.
@@ -281,7 +285,8 @@ private:
         const gp::renderer::GpuSceneLodStats* lodStats,
         const gp::renderer::ClusterDagLiveStats* dagStats,
         const gp::renderer::GpuResourceManager* resources,
-        const gp::renderer::VsmPoolStats* vsmStats
+        const gp::renderer::VsmPoolStats* vsmStats,
+        const gp::renderer::GiSceneStats* giStats
     ) noexcept;
 
     /// @brief Draws the Details panel for the entity currently selected in the Outliner.

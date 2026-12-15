@@ -10,6 +10,7 @@
 #include "console/ImGuiConsoleDesc.hpp"
 #include "deferred/DeferredRenderer.hpp"
 #include "EditorLog.hpp"
+#include "GiPanel.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"   // BeginViewportSideBar(), DockBuilder*(), ImStristr().
 #include "ImGuiLayerDesc.hpp"
@@ -188,7 +189,13 @@ void EditorUI::update(const EditorUIFrame& frame) noexcept
     if (m_showScenePanel)
     {
         drawScenePanel(
-            *frame.scene, frame.rendererSettings, frame.lodStats, frame.dagStats, frame.resources, frame.vsmStats
+            *frame.scene,
+            frame.rendererSettings,
+            frame.lodStats,
+            frame.dagStats,
+            frame.resources,
+            frame.vsmStats,
+            frame.giStats
         );
     }
     if (m_showStatsPanel)
@@ -841,7 +848,8 @@ void EditorUI::drawScenePanel(
     const gp::renderer::GpuSceneLodStats* const lodStats,
     const gp::renderer::ClusterDagLiveStats* const dagStats,
     const gp::renderer::GpuResourceManager* const resources,
-    const gp::renderer::VsmPoolStats* const vsmStats
+    const gp::renderer::VsmPoolStats* const vsmStats,
+    const gp::renderer::GiSceneStats* const giStats
 ) noexcept
 {
     // Initial layout sizes are authored at 100 % and multiplied by the DPI-driven UI scale.
@@ -1102,6 +1110,8 @@ void EditorUI::drawScenePanel(
             ImGui::EndPropertyGrid();
         }
 
+        drawGiSection(rendererSettings, giStats);
+
         if (ImGui::SectionHeader("Shadows & AO"))
         {
             if (ImGui::BeginPropertyGrid("##shadowsao"))
@@ -1113,7 +1123,7 @@ void EditorUI::drawScenePanel(
                 ImGui::PropertyRow("Virtual Shadow Maps");
                 ImGui::ToggleSwitch("##vsm", &rendererSettings->enableVirtualShadowMaps);
 
-                ImGui::PropertyRow("SSAO");
+                ImGui::PropertyRow("Bent-Normal AO");
                 ImGui::ToggleSwitch("##ssao", &rendererSettings->enableSSAO);
                 ImGui::PropertyRow("AO Radius");
                 ImGui::SliderFloat("##ssaoradius", &rendererSettings->ssaoRadius, 0.1f, 2.0f, "%.2f m");
