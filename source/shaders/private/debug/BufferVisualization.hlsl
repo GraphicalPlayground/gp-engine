@@ -49,7 +49,7 @@ LightGridParams uLightGrid;
 [[vk::binding(4)]] Texture2D<float4> gGBufferC;
 [[vk::binding(5)]] Texture2D<float> gSceneDepth;
 [[vk::binding(6)]] StructuredBuffer<uint2> gLightGridCells;
-[[vk::binding(7)]] Texture2D<float> gSSAO;
+[[vk::binding(7)]] Texture2D<float4> gSSAO;
 [[vk::binding(8)]] Texture2D<float2> gVelocity;
 [[vk::binding(9)]] Texture2D<float4> gBloom;
 [[vk::binding(10)]] Texture2D<float> gShadowCascade0;
@@ -120,7 +120,7 @@ float3 shadeTile(uint tile, uint2 pixel, float2 uv)
     }
     case 6u:
     {
-        const float ao = gSSAO.Load(location);
+        const float ao = gSSAO.Load(location).w;
         return ao.xxx;
     }
     case 7u:
