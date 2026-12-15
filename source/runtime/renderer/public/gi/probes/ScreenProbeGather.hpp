@@ -111,7 +111,7 @@ struct ScreenProbeGatherInputs
     rdg::RDGBufferHandle materialTable{};    ///< Optional GpuScene material table buffer (for HWRT fallback).
     rhi::pipeline::SamplerState* linearClampSampler{
         nullptr
-    };                                               ///< Bilinear clamp sampler for bindless HWRT textures.
+    };   ///< Bilinear clamp sampler for bindless HWRT textures.
     GeometryPoolAddresses geometryPool{};            ///< 64-bit BDA vertex/index streams for HWRT hit fetch.
     UInt32 instanceCapacity{ 1u };                   ///< Capacity of `instanceData`.
     UInt32 materialCapacity{ 1u };                   ///< Capacity of `materialTable`.
