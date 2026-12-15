@@ -41,6 +41,8 @@ public:
     gp::Float32 cascadeSplits[DeferredRenderer::kShadowCascadeCount]{};
     RDGTextureHandle visibilityBuffer{};
     RDGTextureHandle shadowCascades[DeferredRenderer::kShadowCascadeCount]{};
+    RDGTextureHandle vsmShadowMask{};
+    bool useVsmShadowMask{ false };
     RDGTextureHandle ssaoBlurred{};
     RDGTextureHandle skyIBL{};
     RDGTextureHandle sceneColorHDR{};

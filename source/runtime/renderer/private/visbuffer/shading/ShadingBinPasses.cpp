@@ -107,6 +107,7 @@ GP_SRV_BUFFER(gPageResidencyTable)
 GP_SRV_BUFFER(gLightGridIndices)
 GP_SRV_BUFFER(gLights)
 GP_UAV_TEXTURE(gAovEmissive)
+GP_TEXTURE(gVsmShadowMask)
 GP_END_SHADER_PARAMS()
 
 /// @brief Pass payload of `VisBufferShade` per-material indirect dispatch loop.
@@ -260,6 +261,7 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
     globals.shadowParams[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
     globals.targetSize[0] = inputs.width;
     globals.targetSize[1] = inputs.height;
+    globals.targetSize[2] = inputs.useVsmShadowMask ? 1u : 0u;
     globals.lightGrid = inputs.lightGrid->params;
     if (inputs.hasView && inputs.shadedView != nullptr)
     {
@@ -313,6 +315,7 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
     shade.gShadowCascade1 = inputs.shadowCascades[1];
     shade.gShadowCascade2 = inputs.shadowCascades[2];
     shade.gShadowCascade3 = inputs.shadowCascades[3];
+    shade.gVsmShadowMask = inputs.vsmShadowMask.isValid() ? inputs.vsmShadowMask : inputs.shadowCascades[0];
     shade.gSSAO = inputs.ssaoBlurred;
     shade.gSkyIBL = inputs.skyIBL;
     shade.gMaterialSampler = inputs.materialSampler;
