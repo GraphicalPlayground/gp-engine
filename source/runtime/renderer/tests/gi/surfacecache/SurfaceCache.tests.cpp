@@ -435,4 +435,33 @@ TEST(SurfaceCacheGpuTest, CardAtlasCaptureAndDebugViewOnVulkan)
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
 }
 
+TEST(SurfaceCacheAtlasTest, BoxCardsRegistrationAllocatesSixCardsAndTracksInstance)
+{
+    ValidationRHIScope rhi{};
+    ASSERT_TRUE(rhi.initialize(rhi::kNullRHIModuleName));
+
+    SurfaceCacheAtlasDesc desc{};
+    desc.atlasWidth = 256u;
+    desc.atlasHeight = 256u;
+    desc.pageSize = 64u;
+    desc.maxCapturedTilesPerFrame = 6u;
+    desc.maxCapturedTexelsPerFrame = 6u * 64u * 64u;
+
+    SurfaceCacheAtlas atlas(desc);
+    ASSERT_TRUE(atlas.initialize());
+
+    EXPECT_FALSE(atlas.hasInstanceCards(42u));
+    const gp::UInt32 added = atlas.addInstanceBoxCards(42u, math::Vector3F{ 1.0f, 2.0f, 3.0f }, 1.5f);
+    EXPECT_EQ(added, 6u);
+    EXPECT_TRUE(atlas.hasInstanceCards(42u));
+
+    gp::Vector<SurfaceCacheCaptureJob> jobs{};
+    atlas.selectCaptureJobs(math::Vector3F{ 1.0f, 2.0f, 3.0f }, 1ULL, jobs);
+    EXPECT_EQ(jobs.size(), 6u);
+
+    atlas.release();
+    EXPECT_FALSE(atlas.hasInstanceCards(42u));
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
 }   // namespace gp::renderer::tests
