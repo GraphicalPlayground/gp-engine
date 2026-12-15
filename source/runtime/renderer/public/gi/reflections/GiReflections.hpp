@@ -93,7 +93,7 @@ struct GiReflectionsInputs
     rdg::RDGBufferHandle materialTable{};        ///< Optional GpuScene material table buffer (for HWRT fallback).
     rhi::pipeline::SamplerState* linearClampSampler{
         nullptr
-    };                                                           ///< Bilinear clamp sampler for bindless/card textures.
+    };   ///< Bilinear clamp sampler for bindless/card textures.
     rhi::pipeline::SamplerState* linearWrapSampler{ nullptr };   ///< Bilinear wrap sampler for toroidal Global SDF.
     rdg::RDGBufferHandle stochasticTileBitmask{};   ///< Optional P5.8 per-8x8-tile bitmask (`StructuredBuffer<uint>`).
     UInt32 stochasticTileCountX{ 0u };              ///< 8x8 stochastic tile grid width (`0` disables tile culling).
