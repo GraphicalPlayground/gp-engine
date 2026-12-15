@@ -36,6 +36,20 @@ public:
 static_assert(sizeof(VsmMarkStats) == 32u);
 static_assert(std::is_trivially_copyable_v<VsmMarkStats>);
 
+/// @brief Maximum unique GPU-marked virtual pages recorded per frame in `VsmMarkFeedback`.
+inline constexpr UInt32 kVsmMaxFeedbackPages = 1024u;
+
+/// @brief GPU-to-CPU readback payload combining `VsmMarkStats` with the packed unique requested virtual pages.
+struct VsmMarkFeedback
+{
+public:
+    VsmMarkStats stats{};                         ///< Atomic unique-page and per-clipmap counters.
+    UInt32 packedPages[kVsmMaxFeedbackPages]{};   ///< Packed `packVsmMarkedPageVis(vsmId, level, pageCoord)` entries.
+};
+
+static_assert(sizeof(VsmMarkFeedback) == sizeof(VsmMarkStats) + kVsmMaxFeedbackPages * sizeof(UInt32));
+static_assert(std::is_trivially_copyable_v<VsmMarkFeedback>);
+
 /// @brief `$Globals` uniform block for `VsmMarkPages.hlsl:clearRequestedCS` (16 bytes).
 struct VsmClearRequestedParams
 {

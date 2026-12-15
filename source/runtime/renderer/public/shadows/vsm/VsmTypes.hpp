@@ -257,6 +257,12 @@ struct VsmFrameData
     /// @brief `VsmMarkStats` structured buffer written by `VsmMarkPages` (invalid when inactive).
     gp::rdg::RDGBufferHandle markStats{};
 
+    /// @brief Uploaded `VSM.Projections` structured buffer (`VsmProjectionData[activeVirtualMapCount]`).
+    gp::rdg::RDGBufferHandle projections{};
+
+    /// @brief Screen-space SMRT VSM shadow mask (`R16_Float`) written by `VsmProjection` (invalid when inactive).
+    gp::rdg::RDGTextureHandle shadowMask{};
+
     /// @brief Number of physical pages per row in `physicalPagePool`.
     UInt32 atlasPagesX{ 0u };
 

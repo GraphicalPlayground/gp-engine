@@ -85,7 +85,7 @@ void addVsmPageMarkingPasses(
     const VsmPhysicalPagePool& pool,
     const RDGTextureHandle sceneDepth,
     VsmFrameData& vsmFrame,
-    gp::rdg::RDGReadbackRing<VsmMarkStats>& statsReadback
+    gp::rdg::RDGReadbackRing<VsmMarkFeedback>& statsReadback
 ) noexcept
 {
     if (!vsmFrame.isEnabled || !vsmFrame.pageTable.isValid() || !sceneDepth.isValid() || !clearPipeline.isValid() ||
@@ -183,7 +183,9 @@ void addVsmPageMarkingPasses(
     const RDGBufferHandle markStatsBuf = builder.createBuffer(
         "VSM.MarkStats",
         gp::rhi::resource::BufferCreateDesc::createStructured(
-            "VSM.MarkStats", static_cast<gp::UInt32>(sizeof(VsmMarkStats)), static_cast<gp::UInt32>(sizeof(gp::UInt32))
+            "VSM.MarkStats",
+            static_cast<gp::UInt32>(sizeof(VsmMarkFeedback)),
+            static_cast<gp::UInt32>(sizeof(gp::UInt32))
         )
             .setUsage(kStructuredRW)
     );
@@ -215,7 +217,7 @@ void addVsmPageMarkingPasses(
         builder.createUAV(vsmFrame.pageTable, makeStructuredBufferUAVDesc(sizeof(gp::UInt32), maxPageEntries));
     markParams.gOutMarkedPageVis = builder.createUAV(markedPagesVis, makeTexture2DUAVDesc());
     markParams.gOutMarkStats = builder.createUAV(
-        markStatsBuf, makeStructuredBufferUAVDesc(sizeof(gp::UInt32), sizeof(VsmMarkStats) / sizeof(gp::UInt32))
+        markStatsBuf, makeStructuredBufferUAVDesc(sizeof(gp::UInt32), sizeof(VsmMarkFeedback) / sizeof(gp::UInt32))
     );
 
     static_cast<void>(gp::rdg::addComputePass(
@@ -242,6 +244,7 @@ void addVsmPageMarkingPasses(
 
     vsmFrame.markedPagesVis = markedPagesVis;
     vsmFrame.markStats = markStatsBuf;
+    vsmFrame.projections = projectionsBuf;
 }
 
 }   // namespace deferred
