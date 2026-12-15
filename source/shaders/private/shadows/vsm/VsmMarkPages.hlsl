@@ -133,10 +133,18 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
                 InterlockedOr(gVsmPageTable[flatIdx], GP_VSM_PAGE_FLAG_REQUESTED, prev);
                 if ((prev & GP_VSM_PAGE_FLAG_REQUESTED) == 0u)
                 {
-                    uint ignored = 0u;
-                    InterlockedAdd(gOutMarkStats[0], 1u, ignored);
+                    uint uniqueSlot = 0u;
+                    InterlockedAdd(gOutMarkStats[0], 1u, uniqueSlot);
+                    uint statsLen = 0u;
+                    uint statsStride = 0u;
+                    gOutMarkStats.GetDimensions(statsLen, statsStride);
+                    if (8u + uniqueSlot < statsLen)
+                    {
+                        gOutMarkStats[8u + uniqueSlot] = packVsmMarkedPageVis(attempt, attempt, pageCoord);
+                    }
                     if (attempt < 4u)
                     {
+                        uint ignored = 0u;
                         InterlockedAdd(gOutMarkStats[4u + attempt], 1u, ignored);
                     }
                 }

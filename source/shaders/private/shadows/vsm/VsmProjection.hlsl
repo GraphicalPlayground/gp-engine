@@ -14,7 +14,7 @@ float4x4 uInvViewProj;
 float4 uLightDirAndPenumbra;   // xyz: unit light direction, w: maxPenumbraUv.
 float4 uSmrtParams;            // x: rayMaxDepthDelta, y: depthBias, z: rayCount, w: stepsPerRay.
 uint4 uTargetParams;           // x: width, y: height, z: vsmId, w: atlasPagesX.
-uint4 uPoolParams;             // x: sliceCount, y: useNoise (0 or 1), z: frameIndex, w: reserved.
+uint4 uPoolParams;             // x: sliceCount, y: useNoise (0 or 1), z: frameIndex, w: clipmapCount (0 = single vsmId).
 
 [[vk::binding(1)]] Texture2D<float> gSceneDepth;
 [[vk::binding(2)]] StructuredBuffer<VsmProjectionData> gVsmProjections;
@@ -65,12 +65,53 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
     }
 
     const float3 worldPos = reconstructWorldPosition(dtid.xy, depth, uint2(width, height));
-    const VsmProjectionData proj = gVsmProjections[uTargetParams.z];
-    const float3 uvd = vsmProjectWorldToVirtualUvDepth(proj, worldPos);
-    if (uvd.x < 0.0f || uvd.x >= 1.0f || uvd.y < 0.0f || uvd.y >= 1.0f || uvd.z <= 0.0f || uvd.z >= 1.0f)
+    const uint clipmapCount = uPoolParams.w;
+    VsmProjectionData proj;
+    float3 uvd = float3(-1.0f, -1.0f, -1.0f);
+    bool foundPage = false;
+
+    if (clipmapCount == 0u)
     {
-        gOutShadowMask[dtid.xy] = 1.0f;
-        return;
+        // Single-VSM mode (unit tests and local-light projection).
+        proj = gVsmProjections[uTargetParams.z];
+        uvd = vsmProjectWorldToVirtualUvDepth(proj, worldPos);
+        if (uvd.x < 0.0f || uvd.x >= 1.0f || uvd.y < 0.0f || uvd.y >= 1.0f || uvd.z <= 0.0f || uvd.z >= 1.0f)
+        {
+            gOutShadowMask[dtid.xy] = 1.0f;
+            return;
+        }
+        foundPage = true;
+    }
+    else
+    {
+        // Multi-clipmap directional sun mode: pick the finest clipmap level with an allocated page covering worldPos.
+        const uint maxPage = GP_VSM_PAGE_TABLE_DIM - 1u;
+        for (uint level = 0u; level < clipmapCount; ++level)
+        {
+            const VsmProjectionData candidate = gVsmProjections[level];
+            const float3 candUvd = vsmProjectWorldToVirtualUvDepth(candidate, worldPos);
+            if (candUvd.x >= 0.0f && candUvd.x < 1.0f && candUvd.y >= 0.0f && candUvd.y < 1.0f &&
+                candUvd.z > 0.0f && candUvd.z < 1.0f)
+            {
+                const uint2 pageCoord =
+                    min(uint2(candUvd.xy * float(GP_VSM_PAGE_TABLE_DIM)), uint2(maxPage, maxPage));
+                const uint entry =
+                    gVsmPageTable[candidate.pageTableOffset + pageCoord.y * GP_VSM_PAGE_TABLE_DIM + pageCoord.x];
+                if (isVsmPageAllocated(entry))
+                {
+                    proj = candidate;
+                    uvd = candUvd;
+                    foundPage = true;
+                    break;
+                }
+            }
+        }
+        if (!foundPage)
+        {
+            // Sentinel (< 0): pixel falls outside allocated VSM clipmaps; shading falls back seamlessly to CSM.
+            gOutShadowMask[dtid.xy] = -1.0f;
+            return;
+        }
     }
 
     const float maxPenumbraUv = max(uLightDirAndPenumbra.w, 0.0f);
