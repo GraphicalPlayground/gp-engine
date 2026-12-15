@@ -17,6 +17,8 @@
 #include "deferred/RenderFrameInputs.hpp"
 #include "dispatch/RDGComputePass.hpp"
 #include "execution/RDGHost.hpp"
+#include "gi/DynamicGiStage.hpp"
+#include "gi/probes/ScreenProbeGather.hpp"
 #include "lighting/lightgrid/LightGridPasses.hpp"
 #include "lighting/LightTree.hpp"
 #include "maths/vector/Vector4.hpp"
@@ -35,6 +37,9 @@
 #include "shaders/RuntimePSOCache.hpp"
 #include "shaders/RuntimeShaderRegistry.hpp"
 #include "shaders/ShaderParameters.hpp"   // IWYU pragma: keep
+#include "shadows/vsm/VsmPageMarkingInternal.hpp"
+#include "shadows/vsm/VsmPagePool.hpp"
+#include "shadows/vsm/VsmProjection.hpp"
 #include "visbuffer/shading/ShadingBinPasses.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
 
@@ -52,20 +57,6 @@ struct SkyIBLGlobals
 {
     gp::Float32 sunDirection[4];
     gp::Float32 skyParams[4];
-};
-
-/// @brief `$Globals` of `SSAO.hlsl`.
-struct SSAOGlobals
-{
-    gp::Float32 viewProjection[16];
-    gp::Float32 inverseViewProjection[16];
-    gp::Float32 params[4];
-};
-
-/// @brief `$Globals` of `SSAOBlur.hlsl`.
-struct SSAOBlurGlobals
-{
-    gp::Float32 params[4];
 };
 
 /// @brief `$Globals` of `DeferredLighting.hlsl`.
@@ -124,21 +115,6 @@ GP_CONSTANTS(SkyIBLGlobals, globals)
 GP_UAV_TEXTURE(gSkyIBL)
 GP_END_SHADER_PARAMS()
 
-/// @brief Shader parameters of `SSAO.hlsl`.
-GP_BEGIN_SHADER_PARAMS(SSAOParams)
-GP_CONSTANTS(SSAOGlobals, globals)
-GP_TEXTURE(gSceneDepth)
-GP_UAV_TEXTURE(gSSAOOut)
-GP_END_SHADER_PARAMS()
-
-/// @brief Shader parameters of `SSAOBlur.hlsl`.
-GP_BEGIN_SHADER_PARAMS(SSAOBlurParams)
-GP_CONSTANTS(SSAOBlurGlobals, globals)
-GP_TEXTURE(gSSAORaw)
-GP_TEXTURE(gSceneDepth)
-GP_UAV_TEXTURE(gSSAOBlurred)
-GP_END_SHADER_PARAMS()
-
 /// @brief Shader parameters of `VisBufferTileClassify.hlsl` `clearCS`.
 GP_BEGIN_SHADER_PARAMS(VisTileClearParams)
 GP_UAV_BUFFER(gTileIndirectArgs)
@@ -185,6 +161,7 @@ GP_SRV_BUFFER(gClusterPageFixups)
 GP_SRV_BUFFER(gPageResidencyTable)
 GP_SRV_BUFFER(gLightGridIndices)
 GP_SRV_BUFFER(gLights)
+GP_TEXTURE(gVsmShadowMask)
 GP_END_SHADER_PARAMS()
 
 /// @brief Shader parameters of `DeferredLighting.hlsl`.
@@ -206,6 +183,17 @@ GP_SAMPLER(gLinearClampSampler)
 GP_UAV_TEXTURE(gSceneColor)
 GP_SRV_BUFFER(gLightGridIndices)
 GP_SRV_BUFFER(gLights)
+GP_TEXTURE(gVsmShadowMask)
+GP_END_SHADER_PARAMS()
+
+/// @brief Shader parameters of `VsmProjection.hlsl`.
+GP_BEGIN_SHADER_PARAMS(VsmProjectionShaderParams)
+GP_CONSTANTS(VsmProjectionParams, globals)
+GP_SRV_TEXTURE(gSceneDepth)
+GP_SRV_BUFFER(gVsmProjections)
+GP_SRV_BUFFER(gVsmPageTable)
+GP_SRV_TEXTURE(gPhysicalPagePool)
+GP_UAV_TEXTURE(gOutShadowMask)
 GP_END_SHADER_PARAMS()
 
 /// @brief Shader parameters of `DeferredPathTrace.hlsl`.
@@ -366,6 +354,98 @@ void DeferredRenderer::addLightingPasses(
     const gp::UInt32 shadowMapSize = shadows.mapSize;
     const RDGTextureHandle(&shadowCascades)[kShadowCascadeCount] = shadows.cascades;
 
+    // P4.2 + P4.6: Screen-space Virtual Shadow Map page marking and SMRT contact-hardening projection.
+    RDGTextureHandle vsmShadowMask{};
+    bool useVsmShadowMask = false;
+    if (VsmFrameData* const vsmFrame = builder.getBlackboard().tryGet<VsmFrameData>();
+        vsmFrame != nullptr && vsmFrame->isEnabled && renderer.m_vsmPagePool && renderer.m_vsmPagePool->isValid())
+    {
+        VsmMarkFeedback completedFeedback{};
+        while (renderer.m_vsmMarkStatsReadback.tryRead(builder.getFrameIndex(), completedFeedback))
+        {
+            renderer.m_lastVsmMarkFeedback = completedFeedback;
+        }
+        renderer.m_vsmPoolStats.markedPagesThisFrame = renderer.m_lastVsmMarkFeedback.stats.uniquePagesMarked;
+        addVsmPageMarkingPasses(
+            builder,
+            renderer.m_vsmClearRequestedPipeline,
+            renderer.m_vsmMarkPagesPipeline,
+            viewData,
+            *renderer.m_vsmPagePool,
+            sceneDepth,
+            *vsmFrame,
+            renderer.m_vsmMarkStatsReadback
+        );
+
+        if (vsmFrame->projections.isValid() && vsmFrame->pageTable.isValid() && vsmFrame->physicalPagePool.isValid() &&
+            shadedView != nullptr && renderer.m_vsmProjectPipeline.isValid() && settings.shaders.vsmProjectCS.isValid())
+        {
+            vsmShadowMask = builder.createTexture(
+                "VsmShadowMask",
+                makeTargetDesc("VsmShadowMask", width, height, gp::rhi::PixelFormat::R16_Float, kStorage)
+            );
+            const gp::UInt32 clipmapCount =
+                gp::math::min(vsmFrame->activeVirtualMapCount, DeferredRenderer::kShadowCascadeCount);
+            const gp::UInt32 maxPageEntries = renderer.m_vsmPagePool->getStats().maxVirtualMaps * kVsmPagesPerMap;
+            const math::Vector3F sunDir{ shadedView->sunDirection[0],
+                                         shadedView->sunDirection[1],
+                                         shadedView->sunDirection[2] };
+            VsmSmrtSettings smrt{};
+            // Scale SMRT march delta and bias to the directional clipmap Z span (`8 * baseHalfExtent`) so low
+            // ground-contact occluders (wheels, bollards, kickstands) are never skipped by step 0.
+            smrt.rayMaxDepthDelta = 0.004f;
+            smrt.depthBias = 0.00025f;
+            VsmProjectionShaderParams projParams{};
+            projParams.globals = makeVsmProjectionParams(
+                invJitteredVP,
+                sunDir,
+                0.0008f,
+                smrt,
+                width,
+                height,
+                0u,
+                vsmFrame->atlasPagesX,
+                vsmFrame->arraySliceCount,
+                static_cast<gp::UInt32>(builder.getFrameIndex())
+            );
+            projParams.globals.poolParams[3] = clipmapCount;
+            projParams.gSceneDepth = builder.createSRV(
+                sceneDepth,
+                gp::rhi::view::ViewDesc::createTextureSRV()
+                    .setDimension(gp::rhi::resource::TextureDimension::Texture2D)
+                    .asViewDesc()
+            );
+            projParams.gVsmProjections = builder.createSRV(
+                vsmFrame->projections,
+                makeStructuredBufferSRVDesc(sizeof(VsmProjectionData), vsmFrame->activeVirtualMapCount)
+            );
+            projParams.gVsmPageTable =
+                builder.createSRV(vsmFrame->pageTable, makeStructuredBufferSRVDesc(sizeof(gp::UInt32), maxPageEntries));
+            projParams.gPhysicalPagePool = builder.createSRV(
+                vsmFrame->physicalPagePool,
+                gp::rhi::view::ViewDesc::createTextureSRV()
+                    .setDimension(gp::rhi::resource::TextureDimension::Texture2DArray)
+                    .setArrayRange(0u, static_cast<gp::UInt16>(vsmFrame->arraySliceCount))
+                    .asViewDesc()
+            );
+            projParams.gOutShadowMask = builder.createUAV(vsmShadowMask, makeTexture2DUAVDesc());
+
+            static_cast<void>(gp::rdg::addComputePass(
+                builder,
+                "VsmProjection",
+                projParams,
+                gp::rdg::RDGComputeShader{ passResources.shaders,
+                                           passResources.pipelines,
+                                           settings.shaders.vsmProjectCS,
+                                           renderer.m_vsmProjectPipeline },
+                gp::rdg::RDGGroupCount{ getGroupCount(width, 8u), getGroupCount(height, 8u), 1u }
+            ));
+
+            vsmFrame->shadowMask = vsmShadowMask;
+            useVsmShadowMask = settings.enableShadows;
+        }
+    }
+
     const gp::UInt32 iblAtlasSize = kIBLQuadrantSize * 2u;
     const RDGTextureHandle skyIBL = builder.createTexture(
         "SkyIBL",
@@ -389,13 +469,6 @@ void DeferredRenderer::addLightingPasses(
     const LightGridData lightGrid =
         addLightGridPasses(builder, gridShaders, passResources, gridInputs, renderer.m_rasterLightStaging);
 
-    const RDGTextureHandle ssaoRaw = builder.createTexture(
-        "SSAORaw", makeTargetDesc("SSAORaw", width, height, gp::rhi::PixelFormat::R8_UNorm, kStorage)
-    );
-    const RDGTextureHandle ssaoBlurred = builder.createTexture(
-        "SSAOBlurred", makeTargetDesc("SSAOBlurred", width, height, gp::rhi::PixelFormat::R8_UNorm, kStorage)
-    );
-
     const RDGTextureHandle sceneColorHDR = builder.createTexture(
         "SceneColorHDR",
         makeTargetDesc("SceneColorHDR", width, height, gp::rhi::PixelFormat::R16G16B16A16_Float, kStorage)
@@ -403,7 +476,6 @@ void DeferredRenderer::addLightingPasses(
 
     // Every pass below dispatches nothing without a view, but still declares its edges for the passes that read it.
     const bool hasView = shadedView != nullptr;
-    const gp::rdg::RDGGroupCount screenGroups{ hasView ? getGroupCount(width, 8u) : 0u, getGroupCount(height, 8u), 1u };
 
     // Wave 0: SkyIBL (Async).
     SkyIBLParams skyParams{};
@@ -428,42 +500,20 @@ void DeferredRenderer::addLightingPasses(
         RDGPassFlags::AsyncCompute
     ));
 
-    // 4. Wave 2-3: SSAO -> SSAOBlur (Async Compute, depth-only normal reconstruction)
-    SSAOParams ssaoParams{};
-    rendercore::toGpuColumnMajor(jitteredVP, ssaoParams.globals.viewProjection);
-    rendercore::toGpuColumnMajor(invJitteredVP, ssaoParams.globals.inverseViewProjection);
-    ssaoParams.globals.params[0] = static_cast<gp::Float32>(width);
-    ssaoParams.globals.params[1] = static_cast<gp::Float32>(height);
-    ssaoParams.globals.params[2] = settings.ssaoRadius;
-    ssaoParams.globals.params[3] = settings.enableSSAO ? settings.ssaoIntensity : 0.0f;
-    ssaoParams.gSceneDepth = sceneDepth;
-    ssaoParams.gSSAOOut = builder.createUAV(ssaoRaw, makeTexture2DUAVDesc());
-    static_cast<void>(gp::rdg::addComputePass(
-        builder,
-        "SSAO",
-        ssaoParams,
-        gp::rdg::RDGComputeShader{
-          passResources.shaders, passResources.pipelines, settings.shaders.ssaoCS, renderer.m_ssaoPipeline },
-        screenGroups,
-        RDGPassFlags::AsyncCompute
-    ));
-
-    SSAOBlurParams blurParams{};
-    blurParams.globals.params[0] = static_cast<gp::Float32>(width);
-    blurParams.globals.params[1] = static_cast<gp::Float32>(height);
-    blurParams.globals.params[2] = 250.0f;
-    blurParams.gSSAORaw = ssaoRaw;
-    blurParams.gSceneDepth = sceneDepth;
-    blurParams.gSSAOBlurred = builder.createUAV(ssaoBlurred, makeTexture2DUAVDesc());
-    static_cast<void>(gp::rdg::addComputePass(
-        builder,
-        "SSAOBlur",
-        blurParams,
-        gp::rdg::RDGComputeShader{
-          passResources.shaders, passResources.pipelines, settings.shaders.ssaoBlurCS, renderer.m_ssaoBlurPipeline },
-        screenGroups,
-        RDGPassFlags::AsyncCompute
-    ));
+    // 4. Wave 2: Short-range screen-space bent-normal AO (P6.1, replaces SSAO + SSAOBlur).
+    BentNormalAoInputs aoInputs{};
+    aoInputs.sceneDepth = sceneDepth;
+    aoInputs.viewProj = jitteredVP;
+    aoInputs.invViewProj = invJitteredVP;
+    aoInputs.width = width;
+    aoInputs.height = height;
+    aoInputs.radius = settings.ssaoRadius;
+    aoInputs.intensity = settings.enableSSAO ? settings.ssaoIntensity : 0.0f;
+    aoInputs.dispatchWork = hasView;
+    aoInputs.shader = gp::rdg::RDGComputeShader{
+        passResources.shaders, passResources.pipelines, settings.shaders.bentNormalAoCS, renderer.m_bentNormalAoPipeline
+    };
+    const RDGTextureHandle ssaoBlurred = addBentNormalAoPass(builder, aoInputs);
 
     // Emission of the first visible surface, for the path tracer: GBufferD, or an AOV the Visibility Buffer shading
     // writes (its lit color already holds the emission, so nothing else could recover it).
@@ -521,6 +571,8 @@ void DeferredRenderer::addLightingPasses(
             binInputs.shadowCascades[c] = shadowCascades[c];
         }
         binInputs.visibilityBuffer = visibilityBuffer;
+        binInputs.vsmShadowMask = vsmShadowMask;
+        binInputs.useVsmShadowMask = useVsmShadowMask;
         binInputs.ssaoBlurred = ssaoBlurred;
         binInputs.skyIBL = skyIBL;
         binInputs.sceneColorHDR = sceneColorHDR;
@@ -630,8 +682,20 @@ void DeferredRenderer::addLightingPasses(
         shadeGlobals.shadowParams[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
         shadeGlobals.targetSize[0] = width;
         shadeGlobals.targetSize[1] = height;
+        shadeGlobals.targetSize[2] = useVsmShadowMask ? 1u : 0u;
         shadeGlobals.shadeParams[1] = maxTilesPerBin;
         shadeGlobals.lightGrid = lightGrid.params;
+        // When P6.5 stochastic shadowed many-lights owns direct local lighting, suppress unshadowed LightGrid locals
+        // so point/spot lights are not double-counted (directional sun remains evaluated here).
+        const bool stochasticOwnsLocalLights =
+            requiresGiSceneState(viewData.giMethod) && settings.enableStochasticManyLights &&
+            (settings.stochasticManyLightsBlend >= 0.5f) && settings.shaders.stochasticLightsSampleCS.isValid() &&
+            settings.shaders.stochasticLightsTraceCS.isValid() && settings.shaders.stochasticLightsDenoiseCS.isValid();
+        if (stochasticOwnsLocalLights)
+        {
+            shadeGlobals.lightGrid.lights[0] = 0u;
+            shadeGlobals.lightGrid.lights[1] = 0u;
+        }
         if (hasView)
         {
             rendercore::toGpuColumnMajor(shadedView->viewProjection, shadeGlobals.currUnjitteredViewProj);
@@ -683,6 +747,7 @@ void DeferredRenderer::addLightingPasses(
         shade.gShadowCascade1 = shadowCascades[1];
         shade.gShadowCascade2 = shadowCascades[2];
         shade.gShadowCascade3 = shadowCascades[3];
+        shade.gVsmShadowMask = vsmShadowMask.isValid() ? vsmShadowMask : shadowCascades[0];
         shade.gSSAO = ssaoBlurred;
         shade.gSkyIBL = skyIBL;
         shade.gMaterialSampler = renderer.m_materialSampler.get();
@@ -747,7 +812,17 @@ void DeferredRenderer::addLightingPasses(
         }
         globals.targetSize[0] = width;
         globals.targetSize[1] = height;
+        globals.targetSize[2] = useVsmShadowMask ? 1u : 0u;
         globals.lightGrid = lightGrid.params;
+        const bool stochasticOwnsLocalLights =
+            requiresGiSceneState(viewData.giMethod) && settings.enableStochasticManyLights &&
+            (settings.stochasticManyLightsBlend >= 0.5f) && settings.shaders.stochasticLightsSampleCS.isValid() &&
+            settings.shaders.stochasticLightsTraceCS.isValid() && settings.shaders.stochasticLightsDenoiseCS.isValid();
+        if (stochasticOwnsLocalLights)
+        {
+            globals.lightGrid.lights[0] = 0u;
+            globals.lightGrid.lights[1] = 0u;
+        }
         lighting.gGBufferA = gbufferA;
         lighting.gGBufferB = gbufferB;
         lighting.gGBufferC = gbufferC;
@@ -761,6 +836,7 @@ void DeferredRenderer::addLightingPasses(
         lighting.gShadowCascade1 = shadowCascades[1];
         lighting.gShadowCascade2 = shadowCascades[2];
         lighting.gShadowCascade3 = shadowCascades[3];
+        lighting.gVsmShadowMask = vsmShadowMask.isValid() ? vsmShadowMask : shadowCascades[0];
         lighting.gSSAO = ssaoBlurred;
         lighting.gSkyIBL = skyIBL;
         lighting.gLinearClampSampler = renderer.m_clampLinearSampler.get();
@@ -777,6 +853,22 @@ void DeferredRenderer::addLightingPasses(
             &DeferredLightingParams::gSceneColor
         ));
     }
+
+    // 5b. Live Dynamic GI + Stochastic Many-Lights stage (P5.8 + P6.1–P6.5, active under `r.Gi.Method Dynamic|SSGI`).
+    addDynamicGiAndStochasticLightingStage(
+        builder,
+        renderer,
+        sceneDepth,
+        gbufferA,
+        gbufferB,
+        gbufferC,
+        velocityBuffer,
+        ssaoBlurred,
+        skyIBL,
+        lightGrid.lights,
+        gp::math::min(lightGrid.params.lights[0] + lightGrid.params.lights[1], lightGrid.lightCapacity),
+        sceneColorHDR
+    );
 
     // 6. Optional Live Hybrid Path Tracing + ReSTIR + Spatiotemporal Denoiser / Reference Mode
     // (`DeferredPathTrace.hlsl`).

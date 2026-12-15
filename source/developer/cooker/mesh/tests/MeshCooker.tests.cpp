@@ -511,4 +511,32 @@ TEST(MeshCookerTest, CookMeshConvergesOnUnweldedMultiMaterialDisconnectedQuads)
     EXPECT_TRUE(validateClusterPages(pages, dag));
 }
 
+TEST(MeshCookerTest, RtFallbackPercentTrianglesSelectsCoarserFallbackLod)
+{
+    const MeshDescription sphere = makeIcosphere(3u);
+
+    MeshCookSettings fallbackSettings{};
+    fallbackSettings.maxLodCount = 4u;
+    fallbackSettings.lodIndexRatio = 0.5f;
+    fallbackSettings.rtFallbackPercentTriangles = 0.25f;
+
+    CookedMesh cookedFallback{};
+    cookAndValidate(sphere, fallbackSettings, cookedFallback);
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_GT(cookedFallback.lods.size(), 1u);
+    EXPECT_GT(cookedFallback.header.rtFallbackLodIndex, 0u);
+    ASSERT_LT(cookedFallback.header.rtFallbackLodIndex, cookedFallback.lods.size());
+    EXPECT_LT(
+        cookedFallback.lods[cookedFallback.header.rtFallbackLodIndex].indexCount, cookedFallback.lods[0].indexCount
+    );
+
+    MeshCookSettings fullSettings = fallbackSettings;
+    fullSettings.rtFallbackPercentTriangles = 1.0f;
+
+    CookedMesh cookedFull{};
+    cookAndValidate(sphere, fullSettings, cookedFull);
+    ASSERT_FALSE(HasFatalFailure());
+    EXPECT_EQ(cookedFull.header.rtFallbackLodIndex, 0u);
+}
+
 }   // namespace gp::cooker::tests

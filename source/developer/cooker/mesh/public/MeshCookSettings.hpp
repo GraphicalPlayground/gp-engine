@@ -19,6 +19,9 @@ public:
     Float32 lodMaxRelativeError{ 0.1f };   //<! Simplifier error cap, relative to the mesh extents.
     Float32 lodMinReduction{ 0.85f };      //<! The chain stops when a LOD keeps more than this share of the previous.
     Float32 meshletConeWeight{ 0.25f };    //<! Trade-off between spatial and normal-cone compactness of meshlets.
+    Float32 rtFallbackPercentTriangles{
+        0.25f
+    };   //<! Target triangle fraction `[0.01, 1.0]` for the cooked RT BLAS fallback LOD (`1.0` = LOD 0).
 };
 
 static_assert(std::is_trivially_copyable_v<MeshCookSettings>, "Settings are hashed as raw bytes.");

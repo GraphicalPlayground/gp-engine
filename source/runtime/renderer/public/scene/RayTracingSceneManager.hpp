@@ -126,6 +126,15 @@ public:
         return static_cast<UInt32>(m_blasCache.size());
     }
 
+    /// @brief Returns the total GPU memory (bytes) occupied by all currently cached mesh BLASes.
+    /// @return Sum of `CachedMeshBlas::compactedBytes` across all cached entries.
+    [[nodiscard]] UInt64 getTotalBlasBytes() const noexcept;
+
+    /// @brief Looks up the cached BLAS entry for `meshHandle` without building it.
+    /// @param[in] meshHandle Target mesh handle.
+    /// @return Pointer to the cached entry, or `nullptr` if not cached.
+    [[nodiscard]] const CachedMeshBlas* findCachedBlas(MeshHandle meshHandle) const noexcept;
+
     /// @brief Returns the CPU mirror of the packed 64-byte `RayTracingInstanceDesc` array uploaded to the TLAS.
     /// @return Read-only view of packed TLAS instance descriptors.
     [[nodiscard]] gp::ConstVectorView<rhi::resource::RayTracingInstanceDesc> getCpuInstances() const noexcept

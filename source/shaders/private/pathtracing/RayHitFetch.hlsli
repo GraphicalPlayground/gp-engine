@@ -53,15 +53,15 @@ uint loadIndex16Bda(uint64_t index16Address, uint elementIndex)
     return ((byteOffset & 2u) != 0u) ? ((word >> 16u) & 0xFFFFu) : (word & 0xFFFFu);
 }
 
-/// Fetches the 3 mesh-local vertex indices of triangle `primitiveIndex` for `instance` via BDA.
-uint3 fetchRayHitTriangleVertexIdsBda(
+/// Fetches the 3 LOD-local vertex indices of triangle `primitiveIndex` starting at `lodFirstIndex` via BDA.
+uint3 fetchRayHitTriangleVertexIdsForLodBda(
     GeometryPoolBda pool,
-    SceneInstanceData instance,
+    uint lodFirstIndex,
     uint primitiveIndex,
     bool useIndex16
 )
 {
-    const uint baseIdx = instance.firstIndex + primitiveIndex * 3u;
+    const uint baseIdx = lodFirstIndex + primitiveIndex * 3u;
     if (useIndex16)
     {
         return uint3(
@@ -77,18 +77,31 @@ uint3 fetchRayHitTriangleVertexIdsBda(
     );
 }
 
-/// Reconstructs interpolated world-space surface attributes from `(instance, worldFromLocal, primitiveIndex, bary)`.
+/// Fetches the 3 mesh-local vertex indices of triangle `primitiveIndex` for `instance` via BDA.
+uint3 fetchRayHitTriangleVertexIdsBda(
+    GeometryPoolBda pool,
+    SceneInstanceData instance,
+    uint primitiveIndex,
+    bool useIndex16
+)
+{
+    return fetchRayHitTriangleVertexIdsForLodBda(pool, instance.firstIndex, primitiveIndex, useIndex16);
+}
+
+/// Reconstructs interpolated world-space surface attributes at an explicit per-LOD index and vertex offset.
 /// `hitBarycentrics` is the hardware 2D `(b1, b2)` where `w = (1 - b1 - b2, b1, b2)`.
-RayHitSurface reconstructRayHitSurfaceBda(
+RayHitSurface reconstructRayHitSurfaceForLodBda(
     GeometryPoolBda pool,
     SceneInstanceData instance,
     PackedTransform3x4 worldFromLocal,
+    uint lodFirstIndex,
+    uint lodVertexOffset,
     uint primitiveIndex,
     float2 hitBarycentrics,
     bool useIndex16
 )
 {
-    const uint3 vIds = fetchRayHitTriangleVertexIdsBda(pool, instance, primitiveIndex, useIndex16);
+    const uint3 vIds = fetchRayHitTriangleVertexIdsForLodBda(pool, lodFirstIndex, primitiveIndex, useIndex16);
     const uint4 streams = instance.vertexOffsets;
 
     float3 localPos[3];
@@ -100,7 +113,7 @@ RayHitSurface reconstructRayHitSurfaceBda(
     [unroll]
     for (uint corner = 0u; corner < 3u; ++corner)
     {
-        const uint vid = (corner == 0u) ? vIds.x : ((corner == 1u) ? vIds.y : vIds.z);
+        const uint vid = lodVertexOffset + ((corner == 0u) ? vIds.x : ((corner == 1u) ? vIds.y : vIds.z));
         localPos[corner] = loadVertexPositionBda(pool.positions, streams.x + vid);
         const TangentFrame frame = loadVertexTangentFrameBda(pool.tangentFrames, streams.y + vid);
 
@@ -132,6 +145,29 @@ RayHitSurface reconstructRayHitSurfaceBda(
     surf.uv = w.x * uv0[0] + w.y * uv0[1] + w.z * uv0[2];
     surf.materialIndex = instance.materialIndex;
     return surf;
+}
+
+/// Reconstructs interpolated world-space surface attributes from `(instance, worldFromLocal, primitiveIndex, bary)`.
+/// `hitBarycentrics` is the hardware 2D `(b1, b2)` where `w = (1 - b1 - b2, b1, b2)`.
+RayHitSurface reconstructRayHitSurfaceBda(
+    GeometryPoolBda pool,
+    SceneInstanceData instance,
+    PackedTransform3x4 worldFromLocal,
+    uint primitiveIndex,
+    float2 hitBarycentrics,
+    bool useIndex16
+)
+{
+    return reconstructRayHitSurfaceForLodBda(
+        pool,
+        instance,
+        worldFromLocal,
+        instance.firstIndex,
+        0u,
+        primitiveIndex,
+        hitBarycentrics,
+        useIndex16
+    );
 }
 
 /// Applies tangent-space normal map perturbation identically to Phase 9 Visibility Buffer shading.

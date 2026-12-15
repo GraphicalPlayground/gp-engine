@@ -32,6 +32,7 @@
 #include "pipeline/SamplerStateDesc.hpp"
 #include "resources/RDGResourcePool.hpp"
 #include "scene/RenderScene.hpp"
+#include "shadows/vsm/VsmPagePool.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
 #include <cmath>   // IWYU pragma: keep
 
@@ -60,6 +61,20 @@ gp::console::AutoConsoleVariable<bool> g_cvarUseSwRaster(
     "r.Cluster.UseSwRaster",
     true,
     "Route sub-pixel / 1-4 px clusters to the compute software rasterizer and merge into the unified Visibility Buffer."
+);
+
+/// @brief Toggle Virtual Shadow Maps physical page pool and page tables (0 = CSM default, 1 = VSM).
+gp::console::AutoConsoleVariable<bool> g_cvarShadowVirtualEnable(
+    "r.Shadow.Virtual.Enable",
+    false,
+    "Enable Virtual Shadow Maps physical page pool and page tables (0 = CSM default, 1 = VSM)."
+);
+
+/// @brief Maximum physical 128x128 pages allocated in the Virtual Shadow Map `Texture2DArray` pool.
+gp::console::AutoConsoleVariable<gp::Int32> g_cvarShadowVirtualMaxPhysicalPages(
+    "r.Shadow.Virtual.MaxPhysicalPages",
+    1024,
+    "Maximum physical 128x128 pages in the Virtual Shadow Map Texture2DArray pool (clamped to [16, 4096])."
 );
 
 /// @brief Evaluates the 1-based Halton radical-inverse sequence for `base` (`2` or `3`).
@@ -187,6 +202,7 @@ DeferredRenderer::DeferredRenderer() noexcept
     static_cast<void>(m_overflowReporter.registerHandlers(m_gpuMessaging.getDispatcher()));
     static_cast<void>(m_sceneExtensions.registerExtension(m_pageStreamingExtension));
     static_cast<void>(m_sceneExtensions.registerExtension(m_rayTracingSceneExtension));
+    static_cast<void>(m_sceneExtensions.registerExtension(m_giSceneExtension));
 }
 
 DeferredRenderer::~DeferredRenderer() noexcept = default;
@@ -200,6 +216,16 @@ const GpuSceneLodStats& DeferredRenderer::getLodStats() const noexcept
 const ClusterDagLiveStats& DeferredRenderer::getClusterDagStats() const noexcept
 {
     return m_clusterDagStats;
+}
+
+const VsmPoolStats& DeferredRenderer::getVsmPoolStats() const noexcept
+{
+    return m_vsmPoolStats;
+}
+
+const GiSceneStats& DeferredRenderer::getGiStats() const noexcept
+{
+    return m_giSceneExtension.getStats();
 }
 
 bool DeferredRenderer::supportsDynamicReloading() const noexcept
@@ -534,8 +560,94 @@ bool DeferredRenderer::ensurePipelines() noexcept
     m_lightGridCountPipeline = cache.registerComputePipeline(m_settings.shaders.lightGridCountCS);
     m_lightGridPrefixSumPipeline = cache.registerComputePipeline(m_settings.shaders.lightGridPrefixSumCS);
     m_lightGridScatterPipeline = cache.registerComputePipeline(m_settings.shaders.lightGridScatterCS);
-    m_ssaoPipeline = cache.registerComputePipeline(m_settings.shaders.ssaoCS);
-    m_ssaoBlurPipeline = cache.registerComputePipeline(m_settings.shaders.ssaoBlurCS);
+    m_bentNormalAoPipeline = cache.registerComputePipeline(m_settings.shaders.bentNormalAoCS);
+    if (m_settings.shaders.globalSdfComposeCS.isValid())
+    {
+        m_globalSdfComposePipeline = cache.registerComputePipeline(m_settings.shaders.globalSdfComposeCS);
+    }
+    if (m_settings.shaders.surfaceCacheCaptureCS.isValid())
+    {
+        m_surfaceCacheCapturePipeline = cache.registerComputePipeline(m_settings.shaders.surfaceCacheCaptureCS);
+    }
+    if (m_settings.shaders.surfaceCacheDirectLightingCS.isValid())
+    {
+        m_surfaceCacheDirectLightingPipeline =
+            cache.registerComputePipeline(m_settings.shaders.surfaceCacheDirectLightingCS);
+    }
+    if (m_settings.shaders.surfaceCacheRadiosityCS.isValid())
+    {
+        m_surfaceCacheRadiosityPipeline = cache.registerComputePipeline(m_settings.shaders.surfaceCacheRadiosityCS);
+    }
+    if (m_settings.shaders.surfaceCacheCombineCS.isValid())
+    {
+        m_surfaceCacheCombinePipeline = cache.registerComputePipeline(m_settings.shaders.surfaceCacheCombineCS);
+    }
+    if (m_settings.shaders.stochasticTileClassifyCS.isValid())
+    {
+        m_stochasticTileClassifyPipeline = cache.registerComputePipeline(m_settings.shaders.stochasticTileClassifyCS);
+    }
+    if (m_settings.shaders.screenProbePlaceCS.isValid())
+    {
+        m_screenProbePlacePipeline = cache.registerComputePipeline(m_settings.shaders.screenProbePlaceCS);
+    }
+    if (m_settings.shaders.screenProbeTraceCS.isValid())
+    {
+        m_screenProbeTracePipeline = cache.registerComputePipeline(m_settings.shaders.screenProbeTraceCS);
+    }
+    if (m_settings.shaders.screenProbeTraceHwrtCS.isValid())
+    {
+        m_screenProbeTraceHwrtPipeline = cache.registerComputePipeline(m_settings.shaders.screenProbeTraceHwrtCS);
+    }
+    if (m_settings.shaders.screenProbeFilterCS.isValid())
+    {
+        m_screenProbeFilterPipeline = cache.registerComputePipeline(m_settings.shaders.screenProbeFilterCS);
+    }
+    if (m_settings.shaders.screenProbeInterpolateCS.isValid())
+    {
+        m_screenProbeInterpolatePipeline = cache.registerComputePipeline(m_settings.shaders.screenProbeInterpolateCS);
+    }
+    if (m_settings.shaders.radianceCacheTraceCS.isValid())
+    {
+        m_radianceCacheTracePipeline = cache.registerComputePipeline(m_settings.shaders.radianceCacheTraceCS);
+    }
+    if (m_settings.shaders.giReflectionTraceCS.isValid())
+    {
+        m_giReflectionTracePipeline = cache.registerComputePipeline(m_settings.shaders.giReflectionTraceCS);
+    }
+    if (m_settings.shaders.giReflectionTraceHwrtCS.isValid())
+    {
+        m_giReflectionTraceHwrtPipeline = cache.registerComputePipeline(m_settings.shaders.giReflectionTraceHwrtCS);
+    }
+    if (m_settings.shaders.giReflectionDenoiseCS.isValid())
+    {
+        m_giReflectionDenoisePipeline = cache.registerComputePipeline(m_settings.shaders.giReflectionDenoiseCS);
+    }
+    if (m_settings.shaders.translucencyVolumeInjectCS.isValid())
+    {
+        m_translucencyVolumeInjectPipeline =
+            cache.registerComputePipeline(m_settings.shaders.translucencyVolumeInjectCS);
+    }
+    if (m_settings.shaders.stochasticLightsSampleCS.isValid())
+    {
+        m_stochasticLightsSamplePipeline = cache.registerComputePipeline(m_settings.shaders.stochasticLightsSampleCS);
+    }
+    if (m_settings.shaders.stochasticLightsTraceCS.isValid())
+    {
+        m_stochasticLightsTracePipeline = cache.registerComputePipeline(m_settings.shaders.stochasticLightsTraceCS);
+    }
+    if (m_settings.shaders.stochasticLightsTraceHwrtCS.isValid())
+    {
+        m_stochasticLightsTraceHwrtPipeline =
+            cache.registerComputePipeline(m_settings.shaders.stochasticLightsTraceHwrtCS);
+    }
+    if (m_settings.shaders.stochasticLightsDenoiseCS.isValid())
+    {
+        m_stochasticLightsDenoisePipeline = cache.registerComputePipeline(m_settings.shaders.stochasticLightsDenoiseCS);
+    }
+    if (m_settings.shaders.dynamicGiCompositeCS.isValid())
+    {
+        m_dynamicGiCompositePipeline = cache.registerComputePipeline(m_settings.shaders.dynamicGiCompositeCS);
+    }
     m_lightingPipeline = cache.registerComputePipeline(m_settings.shaders.lightingCS);
     if (m_settings.shaders.visTileClearCS.isValid())
     {
@@ -607,6 +719,45 @@ bool DeferredRenderer::ensurePipelines() noexcept
     {
         m_vgInspectPipeline = cache.registerComputePipeline(m_settings.shaders.vgInspectCS);
     }
+    if (m_settings.shaders.vsmClearRequestedCS.isValid())
+    {
+        m_vsmClearRequestedPipeline = cache.registerComputePipeline(m_settings.shaders.vsmClearRequestedCS);
+    }
+    if (m_settings.shaders.vsmMarkPagesCS.isValid())
+    {
+        m_vsmMarkPagesPipeline = cache.registerComputePipeline(m_settings.shaders.vsmMarkPagesCS);
+    }
+    if (m_settings.shaders.vsmRasterHwVS.isValid() && m_settings.shaders.vsmRasterHwPS.isValid())
+    {
+        GraphicsPipelineStateInitializer vsmHwInit = geometry;
+        vsmHwInit.rasterizerState = m_rasterizerStates[0].get();
+        vsmHwInit.depthStencilState = m_depthDisabledState.get();
+        vsmHwInit.depthTargetLoadAction = RenderTargetLoadAction::Clear;
+        vsmHwInit.depthStencilAccess = gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop;
+        m_vsmRasterHwPipeline = cache.registerGraphicsPipeline(
+            vsmHwInit, m_settings.shaders.vsmRasterHwVS, m_settings.shaders.vsmRasterHwPS
+        );
+    }
+    if (m_settings.shaders.vsmRasterSwCS.isValid())
+    {
+        m_vsmRasterSwPipeline = cache.registerComputePipeline(m_settings.shaders.vsmRasterSwCS);
+    }
+    if (m_settings.shaders.vsmPageHzbCS.isValid())
+    {
+        m_vsmPageHzbPipeline = cache.registerComputePipeline(m_settings.shaders.vsmPageHzbCS);
+    }
+    if (m_settings.shaders.vsmCacheInvalidateCS.isValid())
+    {
+        m_vsmCacheInvalidatePipeline = cache.registerComputePipeline(m_settings.shaders.vsmCacheInvalidateCS);
+    }
+    if (m_settings.shaders.vsmPageCommitCS.isValid())
+    {
+        m_vsmPageCommitPipeline = cache.registerComputePipeline(m_settings.shaders.vsmPageCommitCS);
+    }
+    if (m_settings.shaders.vsmProjectCS.isValid())
+    {
+        m_vsmProjectPipeline = cache.registerComputePipeline(m_settings.shaders.vsmProjectCS);
+    }
     if (m_settings.shaders.pathTraceLiveCS.isValid())
     {
         m_pathTraceLivePipeline = cache.registerComputePipeline(m_settings.shaders.pathTraceLiveCS);
@@ -626,6 +777,7 @@ bool DeferredRenderer::ensurePipelines() noexcept
     // parallel-recording worker fiber.
     static_cast<void>(cache.resolveGraphicsPipeline(m_shadowPipeline));
     static_cast<void>(cache.resolveGraphicsPipeline(m_clusterShadowPipeline));
+    static_cast<void>(cache.resolveGraphicsPipeline(m_vsmRasterHwPipeline));
     for (gp::UInt32 fill = 0u; fill < 2u; ++fill)
     {
         static_cast<void>(cache.resolveGraphicsPipeline(m_depthPrePassPipelines[fill]));
@@ -658,8 +810,28 @@ bool DeferredRenderer::ensurePipelines() noexcept
                                              m_lightGridCountPipeline,
                                              m_lightGridPrefixSumPipeline,
                                              m_lightGridScatterPipeline,
-                                             m_ssaoPipeline,
-                                             m_ssaoBlurPipeline,
+                                             m_bentNormalAoPipeline,
+                                             m_globalSdfComposePipeline,
+                                             m_surfaceCacheCapturePipeline,
+                                             m_surfaceCacheDirectLightingPipeline,
+                                             m_surfaceCacheRadiosityPipeline,
+                                             m_surfaceCacheCombinePipeline,
+                                             m_stochasticTileClassifyPipeline,
+                                             m_screenProbePlacePipeline,
+                                             m_screenProbeTracePipeline,
+                                             m_screenProbeTraceHwrtPipeline,
+                                             m_screenProbeFilterPipeline,
+                                             m_screenProbeInterpolatePipeline,
+                                             m_radianceCacheTracePipeline,
+                                             m_giReflectionTracePipeline,
+                                             m_giReflectionTraceHwrtPipeline,
+                                             m_giReflectionDenoisePipeline,
+                                             m_translucencyVolumeInjectPipeline,
+                                             m_stochasticLightsSamplePipeline,
+                                             m_stochasticLightsTracePipeline,
+                                             m_stochasticLightsTraceHwrtPipeline,
+                                             m_stochasticLightsDenoisePipeline,
+                                             m_dynamicGiCompositePipeline,
                                              m_lightingPipeline,
                                              m_visTileClearPipeline,
                                              m_visTileClassifyPipeline,
@@ -675,6 +847,13 @@ bool DeferredRenderer::ensurePipelines() noexcept
                                              m_rasterBinSwPipeline,
                                              m_visBufferDepthExportPipeline,
                                              m_vgInspectPipeline,
+                                             m_vsmClearRequestedPipeline,
+                                             m_vsmMarkPagesPipeline,
+                                             m_vsmRasterSwPipeline,
+                                             m_vsmPageHzbPipeline,
+                                             m_vsmCacheInvalidatePipeline,
+                                             m_vsmPageCommitPipeline,
+                                             m_vsmProjectPipeline,
                                              m_pathTraceLivePipeline,
                                              m_shaderPrintLinesPipeline,
                                              m_shaderPrintGlyphsPipeline,
@@ -738,6 +917,7 @@ void DeferredRenderer::releasePipelines() noexcept
         RuntimePSOCache& cache = m_host->getPSOCache();
         static_cast<void>(cache.unregisterPipeline(m_shadowPipeline));
         static_cast<void>(cache.unregisterPipeline(m_clusterShadowPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_vsmRasterHwPipeline));
         for (gp::UInt32 fill = 0u; fill < 2u; ++fill)
         {
             static_cast<void>(cache.unregisterPipeline(m_depthPrePassPipelines[fill]));
@@ -784,8 +964,28 @@ void DeferredRenderer::releasePipelines() noexcept
         static_cast<void>(cache.unregisterPipeline(m_lightGridCountPipeline));
         static_cast<void>(cache.unregisterPipeline(m_lightGridPrefixSumPipeline));
         static_cast<void>(cache.unregisterPipeline(m_lightGridScatterPipeline));
-        static_cast<void>(cache.unregisterPipeline(m_ssaoPipeline));
-        static_cast<void>(cache.unregisterPipeline(m_ssaoBlurPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_bentNormalAoPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_globalSdfComposePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_surfaceCacheCapturePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_surfaceCacheDirectLightingPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_surfaceCacheRadiosityPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_surfaceCacheCombinePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_stochasticTileClassifyPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_screenProbePlacePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_screenProbeTracePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_screenProbeTraceHwrtPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_screenProbeFilterPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_screenProbeInterpolatePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_radianceCacheTracePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_giReflectionTracePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_giReflectionTraceHwrtPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_giReflectionDenoisePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_translucencyVolumeInjectPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_stochasticLightsSamplePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_stochasticLightsTracePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_stochasticLightsTraceHwrtPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_stochasticLightsDenoisePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_dynamicGiCompositePipeline));
         static_cast<void>(cache.unregisterPipeline(m_lightingPipeline));
         static_cast<void>(cache.unregisterPipeline(m_visTileClearPipeline));
         static_cast<void>(cache.unregisterPipeline(m_visTileClassifyPipeline));
@@ -801,6 +1001,13 @@ void DeferredRenderer::releasePipelines() noexcept
         static_cast<void>(cache.unregisterPipeline(m_rasterBinSwPipeline));
         static_cast<void>(cache.unregisterPipeline(m_visBufferDepthExportPipeline));
         static_cast<void>(cache.unregisterPipeline(m_vgInspectPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_vsmClearRequestedPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_vsmMarkPagesPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_vsmRasterSwPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_vsmPageHzbPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_vsmCacheInvalidatePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_vsmPageCommitPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_vsmProjectPipeline));
         static_cast<void>(cache.unregisterPipeline(m_pathTraceLivePipeline));
         static_cast<void>(cache.unregisterPipeline(m_shaderPrintLinesPipeline));
         static_cast<void>(cache.unregisterPipeline(m_shaderPrintGlyphsPipeline));
@@ -817,6 +1024,7 @@ void DeferredRenderer::releasePipelines() noexcept
 
     m_shadowPipeline = PipelineHandle{};
     m_clusterShadowPipeline = PipelineHandle{};
+    m_vsmRasterHwPipeline = PipelineHandle{};
     for (gp::UInt32 fill = 0u; fill < 2u; ++fill)
     {
         m_depthPrePassPipelines[fill] = PipelineHandle{};
@@ -859,8 +1067,28 @@ void DeferredRenderer::releasePipelines() noexcept
     m_lightGridCountPipeline = PipelineHandle{};
     m_lightGridPrefixSumPipeline = PipelineHandle{};
     m_lightGridScatterPipeline = PipelineHandle{};
-    m_ssaoPipeline = PipelineHandle{};
-    m_ssaoBlurPipeline = PipelineHandle{};
+    m_bentNormalAoPipeline = PipelineHandle{};
+    m_globalSdfComposePipeline = PipelineHandle{};
+    m_surfaceCacheCapturePipeline = PipelineHandle{};
+    m_surfaceCacheDirectLightingPipeline = PipelineHandle{};
+    m_surfaceCacheRadiosityPipeline = PipelineHandle{};
+    m_surfaceCacheCombinePipeline = PipelineHandle{};
+    m_stochasticTileClassifyPipeline = PipelineHandle{};
+    m_screenProbePlacePipeline = PipelineHandle{};
+    m_screenProbeTracePipeline = PipelineHandle{};
+    m_screenProbeTraceHwrtPipeline = PipelineHandle{};
+    m_screenProbeFilterPipeline = PipelineHandle{};
+    m_screenProbeInterpolatePipeline = PipelineHandle{};
+    m_radianceCacheTracePipeline = PipelineHandle{};
+    m_giReflectionTracePipeline = PipelineHandle{};
+    m_giReflectionTraceHwrtPipeline = PipelineHandle{};
+    m_giReflectionDenoisePipeline = PipelineHandle{};
+    m_translucencyVolumeInjectPipeline = PipelineHandle{};
+    m_stochasticLightsSamplePipeline = PipelineHandle{};
+    m_stochasticLightsTracePipeline = PipelineHandle{};
+    m_stochasticLightsTraceHwrtPipeline = PipelineHandle{};
+    m_stochasticLightsDenoisePipeline = PipelineHandle{};
+    m_dynamicGiCompositePipeline = PipelineHandle{};
     m_lightingPipeline = PipelineHandle{};
     m_visTileClearPipeline = PipelineHandle{};
     m_visTileClassifyPipeline = PipelineHandle{};
@@ -877,6 +1105,13 @@ void DeferredRenderer::releasePipelines() noexcept
     m_rasterBinSwPipeline = PipelineHandle{};
     m_visBufferDepthExportPipeline = PipelineHandle{};
     m_vgInspectPipeline = PipelineHandle{};
+    m_vsmClearRequestedPipeline = PipelineHandle{};
+    m_vsmMarkPagesPipeline = PipelineHandle{};
+    m_vsmRasterSwPipeline = PipelineHandle{};
+    m_vsmPageHzbPipeline = PipelineHandle{};
+    m_vsmCacheInvalidatePipeline = PipelineHandle{};
+    m_vsmPageCommitPipeline = PipelineHandle{};
+    m_vsmProjectPipeline = PipelineHandle{};
     m_pathTraceLivePipeline = PipelineHandle{};
     m_shaderPrintLinesPipeline = PipelineHandle{};
     m_shaderPrintGlyphsPipeline = PipelineHandle{};
@@ -906,6 +1141,41 @@ void DeferredRenderer::releasePipelines() noexcept
     m_vgInspectReadback.release();
     m_clusterDagStats = ClusterDagLiveStats{};
     m_gpuMessaging.release();
+    if (m_vsmPagePool)
+    {
+        m_vsmPagePool->releaseGpuResources();
+        m_vsmPagePool.reset();
+    }
+    for (VsmClipmapLevelState& state: m_vsmClipmapStates)
+    {
+        state = VsmClipmapLevelState{};
+    }
+    m_vsmMarkStatsReadback.release();
+    m_lastVsmMarkFeedback = VsmMarkFeedback{};
+    m_vsmPoolStats = VsmPoolStats{};
+    m_stochasticFrontEndHistory.release();
+    m_meshSdfAtlas.release();
+    m_globalSdfClipmap.release();
+    m_surfaceCacheAtlas.release();
+    m_screenProbeHistory.release();
+    m_radianceCache.release();
+    m_giReflectionsHistory.release();
+    m_stochasticManyLightsHistory.release();
+    if (m_host != nullptr)
+    {
+        if (m_giPrevSceneColor.isValid())
+        {
+            m_host->getResourcePool().releaseExtractedTexture(m_giPrevSceneColor);
+        }
+        if (m_pendingGiPrevSceneColor.isValid())
+        {
+            m_host->getResourcePool().releaseExtractedTexture(m_pendingGiPrevSceneColor);
+        }
+    }
+    m_giPrevSceneColor = {};
+    m_pendingGiPrevSceneColor = {};
+    m_giPrevSceneColorWidth = 0u;
+    m_giPrevSceneColorHeight = 0u;
 }
 
 void DeferredRenderer::addFrameSetup(
@@ -1000,14 +1270,23 @@ void DeferredRenderer::addFrameSetup(
                            gp::rhi::getRHIGlobals().supportsBufferAtomicInt64 &&
                            settings.shaders.swRasterClearCS.isValid() && settings.shaders.swRasterCS.isValid() &&
                            settings.shaders.visBufferDepthExportCS.isValid();
-    viewData.usePathTracing = canShade && settings.enablePathTracing && gp::rhi::getRHIGlobals().rayTracing.supported &&
+    viewData.giMethod = getConfiguredGiMethod();
+    const bool wantsPathTracing = settings.enablePathTracing || (viewData.giMethod == GiMethod::PathTraced);
+    viewData.usePathTracing = canShade && wantsPathTracing && gp::rhi::getRHIGlobals().rayTracing.supported &&
                               gp::rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing &&
                               settings.shaders.pathTraceLiveCS.isValid() && renderer.m_pathTraceLivePipeline.isValid();
+    const bool vsmDebugRequested = canShade && (view->visualization == BufferVisualization::VsmMarkedPages);
+    viewData.useVirtualShadowMaps =
+        canShade &&
+        (vsmDebugRequested || (settings.enableShadows && (settings.enableVirtualShadowMaps ||
+                                                          g_cvarShadowVirtualEnable.getValueOnRenderThread())));
+    const gp::Int32 requestedVsmPages = g_cvarShadowVirtualMaxPhysicalPages.getValueOnRenderThread();
+    viewData.vsmMaxPhysicalPages = static_cast<gp::UInt32>(gp::math::clamp(requestedVsmPages, 16, 4096));
     const bool ptReferenceMode = settings.pathTracingReferenceMode || isPathTracingReferenceModeEnabled();
     // Disable Halton jitter + TAA blending while inspecting buffers or when Path Tracing accumulates
     // (Reference/Denoiser).
     viewData.useCameraJitter = settings.enableTAA && !viewData.isVisualizing && !viewData.hasDebugInspectRequest &&
-                               !(settings.enablePathTracing && (ptReferenceMode || settings.enableDenoiser));
+                               !(wantsPathTracing && (ptReferenceMode || settings.enableDenoiser));
     const bool useCameraJitter = viewData.useCameraJitter;
 
     // Camera jitter for TAA (Halton 2,3 over 16 frames) and cascade matrices.

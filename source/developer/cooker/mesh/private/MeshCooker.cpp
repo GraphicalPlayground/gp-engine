@@ -490,6 +490,26 @@ void emitLod(
     header.streams |= hasUV1 ? VertexStreamMask::UV1 : VertexStreamMask::None;
     header.streams |= hasColor ? VertexStreamMask::Color : VertexStreamMask::None;
 
+    // Select the cooked ray-tracing fallback LOD closest to `settings.rtFallbackPercentTriangles` of LOD 0 triangles.
+    const Float32 rtPercent = gp::math::clamp(settings.rtFallbackPercentTriangles, 0.01f, 1.0f);
+    UInt8 selectedRtFallbackLod = 0u;
+    if ((rtPercent < 0.999f) && (streams.lods.size() > 1u) && (lod0.indexCount >= 3u))
+    {
+        const Float32 targetTris = gp::math::max(1.0f, static_cast<Float32>(lod0.indexCount / 3u) * rtPercent);
+        Float32 bestDelta = std::fabs(static_cast<Float32>(lod0.indexCount / 3u) - targetTris);
+        for (USize lodIdx = 1u; lodIdx < streams.lods.size(); ++lodIdx)
+        {
+            const UInt32 lodTris = streams.lods[lodIdx].indexCount / 3u;
+            const Float32 delta = std::fabs(static_cast<Float32>(lodTris) - targetTris);
+            if (delta < bestDelta)
+            {
+                bestDelta = delta;
+                selectedRtFallbackLod = static_cast<UInt8>(lodIdx);
+            }
+        }
+    }
+    header.rtFallbackLodIndex = selectedRtFallbackLod;
+
     gp::Vector<UInt8> layout{};
     layout.append(reinterpret_cast<const UInt8*>(&header), sizeof(header));
     layout.append(reinterpret_cast<const UInt8*>(streams.lods.data()), streams.lods.size() * sizeof(MeshLod));

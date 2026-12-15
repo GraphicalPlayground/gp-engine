@@ -10,6 +10,7 @@
 #include "console/ImGuiConsoleDesc.hpp"
 #include "deferred/DeferredRenderer.hpp"
 #include "EditorLog.hpp"
+#include "GiPanel.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"   // BeginViewportSideBar(), DockBuilder*(), ImStristr().
 #include "ImGuiLayerDesc.hpp"
@@ -72,7 +73,8 @@ constexpr const char* kBufferVisualizationNames[] = { "Off",
                                                       "DAG Group ID",
                                                       "Page Residency",
                                                       "Raster Bin",
-                                                      "Shading Bin" };
+                                                      "Shading Bin",
+                                                      "VSM Marked Pages" };
 
 /// @brief Returns the display name of a buffer visualization mode.
 /// @param[in] mode Visualization mode.
@@ -186,7 +188,15 @@ void EditorUI::update(const EditorUIFrame& frame) noexcept
     }
     if (m_showScenePanel)
     {
-        drawScenePanel(*frame.scene, frame.rendererSettings, frame.lodStats, frame.dagStats, frame.resources);
+        drawScenePanel(
+            *frame.scene,
+            frame.rendererSettings,
+            frame.lodStats,
+            frame.dagStats,
+            frame.resources,
+            frame.vsmStats,
+            frame.giStats
+        );
     }
     if (m_showStatsPanel)
     {
@@ -837,7 +847,9 @@ void EditorUI::drawScenePanel(
     gp::renderer::DeferredRendererSettings* const rendererSettings,
     const gp::renderer::GpuSceneLodStats* const lodStats,
     const gp::renderer::ClusterDagLiveStats* const dagStats,
-    const gp::renderer::GpuResourceManager* const resources
+    const gp::renderer::GpuResourceManager* const resources,
+    const gp::renderer::VsmPoolStats* const vsmStats,
+    const gp::renderer::GiSceneStats* const giStats
 ) noexcept
 {
     // Initial layout sizes are authored at 100 % and multiplied by the DPI-driven UI scale.
@@ -1098,20 +1110,64 @@ void EditorUI::drawScenePanel(
             ImGui::EndPropertyGrid();
         }
 
-        if (ImGui::SectionHeader("Shadows & AO") && ImGui::BeginPropertyGrid("##shadowsao"))
-        {
-            ImGui::PropertyRow("Shadows (CSM)");
-            ImGui::ToggleSwitch("##shadows", &rendererSettings->enableShadows);
-            ImGui::PropertyRow("Shadow Dist.");
-            ImGui::SliderFloat("##shadowdist", &rendererSettings->shadowMaxDistance, 5.0f, 100.0f, "%.1f m");
+        drawGiSection(rendererSettings, giStats);
 
-            ImGui::PropertyRow("SSAO");
-            ImGui::ToggleSwitch("##ssao", &rendererSettings->enableSSAO);
-            ImGui::PropertyRow("AO Radius");
-            ImGui::SliderFloat("##ssaoradius", &rendererSettings->ssaoRadius, 0.1f, 2.0f, "%.2f m");
-            ImGui::PropertyRow("AO Intensity");
-            ImGui::SliderFloat("##ssaointensity", &rendererSettings->ssaoIntensity, 0.0f, 3.0f, "%.2f");
-            ImGui::EndPropertyGrid();
+        if (ImGui::SectionHeader("Shadows & AO"))
+        {
+            if (ImGui::BeginPropertyGrid("##shadowsao"))
+            {
+                ImGui::PropertyRow("Shadows (CSM)");
+                ImGui::ToggleSwitch("##shadows", &rendererSettings->enableShadows);
+                ImGui::PropertyRow("Shadow Dist.");
+                ImGui::SliderFloat("##shadowdist", &rendererSettings->shadowMaxDistance, 5.0f, 100.0f, "%.1f m");
+                ImGui::PropertyRow("Virtual Shadow Maps");
+                ImGui::ToggleSwitch("##vsm", &rendererSettings->enableVirtualShadowMaps);
+
+                ImGui::PropertyRow("Bent-Normal AO");
+                ImGui::ToggleSwitch("##ssao", &rendererSettings->enableSSAO);
+                ImGui::PropertyRow("AO Radius");
+                ImGui::SliderFloat("##ssaoradius", &rendererSettings->ssaoRadius, 0.1f, 2.0f, "%.2f m");
+                ImGui::PropertyRow("AO Intensity");
+                ImGui::SliderFloat("##ssaointensity", &rendererSettings->ssaoIntensity, 0.0f, 3.0f, "%.2f");
+                ImGui::EndPropertyGrid();
+            }
+
+            if (vsmStats != nullptr)
+            {
+                gp::imgui::pushThemeFont(gp::imgui::FontRole::Mono);
+                if (vsmStats->isEnabled)
+                {
+                    const gp::Float64 vramMib = static_cast<gp::Float64>(vsmStats->vramBytes) / (1024.0 * 1024.0);
+                    ImGui::TextDisabled(
+                        "VSM Pool: %u / %u pages (free %u, maps %u/%u)",
+                        vsmStats->allocatedPhysicalPages,
+                        vsmStats->maxPhysicalPages,
+                        vsmStats->freePhysicalPages,
+                        vsmStats->virtualMapCount,
+                        vsmStats->maxVirtualMaps
+                    );
+                    ImGui::TextDisabled(
+                        "VSM Atlas: %ux%ux%u (%.1f MiB)",
+                        vsmStats->atlasWidth,
+                        vsmStats->atlasHeight,
+                        vsmStats->arraySliceCount,
+                        vramMib
+                    );
+                    ImGui::TextDisabled(
+                        "VSM Frame: marked %u  hits %u  dirty %u  evict %u  skipped %llu",
+                        vsmStats->markedPagesThisFrame,
+                        vsmStats->cachedHitsThisFrame,
+                        vsmStats->dirtyPagesThisFrame,
+                        vsmStats->evictionsThisFrame,
+                        static_cast<unsigned long long>(vsmStats->totalCachedRedrawsSkipped)
+                    );
+                }
+                else
+                {
+                    ImGui::TextDisabled("VSM Pool: disabled (CSM default)");
+                }
+                gp::imgui::popThemeFont();
+            }
         }
 
         if (ImGui::SectionHeader("Bloom & Exposure") && ImGui::BeginPropertyGrid("##postfx"))

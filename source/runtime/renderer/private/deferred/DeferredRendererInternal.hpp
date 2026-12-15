@@ -11,6 +11,7 @@
 #include "deferred/DeferredRenderer.hpp"
 #include "deferred/RenderFrameInputs.hpp"
 #include "deferred/SceneTextures.hpp"   // IWYU pragma: keep
+#include "gi/GiTypes.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
 #include "pipeline/SamplerState.hpp"
 #include "resources/BufferCreateDesc.hpp"   // IWYU pragma: keep
@@ -263,6 +264,16 @@ struct DeferredViewData
     /// @brief True when the live path tracer runs this frame: requested, inline ray tracing supported, and its pipeline
     ///        built. Enables `RayTracingSceneExtension` before the scene extensions update.
     bool usePathTracing{ false };
+
+    /// @brief Active global illumination method resolved from `r.Gi.Method` for this frame.
+    GiMethod giMethod{ GiMethod::None };
+
+    /// @brief True when `r.Shadow.Virtual.Enable` (or `settings.enableVirtualShadowMaps`) activates the Virtual Shadow
+    ///        Maps physical page pool this frame.
+    bool useVirtualShadowMaps{ false };
+
+    /// @brief Desired maximum physical 128x128 pages for the Virtual Shadow Map `Texture2DArray` pool.
+    gp::UInt32 vsmMaxPhysicalPages{ kVsmDefaultMaxPhysicalPages };
 
     /// @brief Jittered view-projection of the raster passes.
     math::Matrix4x4F jitteredViewProj{};

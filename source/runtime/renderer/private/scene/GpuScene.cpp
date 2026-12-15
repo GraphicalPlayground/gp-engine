@@ -438,6 +438,7 @@ void GpuScene::release() noexcept
     m_dagInstances.clear();
     m_dagInstancesScratch.clear();
     m_dirtyRangesScratch.clear();
+    m_dirtyBoundsRecords.clear();
     m_dirtyInstances.clearAll();
     m_dirtyInstances.resize(0u);
     m_dirtyCount = 0u;
@@ -496,6 +497,34 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
     const UInt64 meshRevision = resources.getMeshRevision();
     const UInt32 previousDrawCount = getInstanceCount();
     m_lastSyncEvaluatedCount = 0u;
+    m_dirtyBoundsRecords.clear();
+
+    const auto recordDirtyBounds = [&](const UInt32 drawSlot,
+                                       const bool hadPrevious,
+                                       const GpuSceneInstance& oldInst,
+                                       const GpuSceneInstance& newInst) -> void
+    {
+        const bool transformOrBoundsChanged =
+            !hadPrevious || (gp::memory::compareMemory(oldInst.bounds, newInst.bounds, sizeof(newInst.bounds)) != 0) ||
+            (gp::memory::compareMemory(
+                 &oldInst.worldFromLocal, &newInst.worldFromLocal, sizeof(newInst.worldFromLocal)
+             ) != 0) ||
+            (oldInst.instanceData.flags != newInst.instanceData.flags);
+        if (!transformOrBoundsChanged)
+        {
+            return;
+        }
+        GpuSceneDirtyBoundsRecord rec{};
+        rec.drawSlot = drawSlot;
+        rec.flags =
+            hadPrevious ? (oldInst.instanceData.flags | newInst.instanceData.flags) : newInst.instanceData.flags;
+        if (hadPrevious)
+        {
+            gp::memory::copyMemory(rec.prevBounds, oldInst.bounds, sizeof(rec.prevBounds));
+        }
+        gp::memory::copyMemory(rec.currBounds, newInst.bounds, sizeof(rec.currBounds));
+        m_dirtyBoundsRecords.pushBack(rec);
+    };
 
     bool needsFullRebuild = (m_lastSyncedScene != &scene) || (m_lastMeshRevision != meshRevision) ||
                             (m_hasMultiSection && sceneInstanceCount != m_lastRenderInstanceCount);
@@ -509,6 +538,17 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
         // Single-section scenes map 1:1 to draw slots, so append/shrink stays O(dirty).
         if (!m_hasMultiSection && sceneInstanceCount != m_lastRenderInstanceCount)
         {
+            if (sceneInstanceCount < previousDrawCount)
+            {
+                for (UInt32 slot = sceneInstanceCount; slot < previousDrawCount; ++slot)
+                {
+                    GpuSceneDirtyBoundsRecord rec{};
+                    rec.drawSlot = slot;
+                    rec.flags = m_instances[slot].instanceData.flags;
+                    gp::memory::copyMemory(rec.prevBounds, m_instances[slot].bounds, sizeof(rec.prevBounds));
+                    m_dirtyBoundsRecords.pushBack(rec);
+                }
+            }
             grewCapacity = ensureInstanceCapacity(sceneInstanceCount);
             m_instances.resize(sceneInstanceCount);
             m_dirtyInstances.resize(sceneInstanceCount);
@@ -543,6 +583,7 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
                     if (drawSlot >= previousDrawCount ||
                         gp::memory::compareMemory(&packed, &m_instances[drawSlot], sizeof(GpuSceneInstance)) != 0)
                     {
+                        recordDirtyBounds(drawSlot, drawSlot < previousDrawCount, m_instances[drawSlot], packed);
                         m_instances[drawSlot] = packed;
                         m_dirtyInstances.set(drawSlot);
                     }
@@ -557,6 +598,7 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
 
     if (needsFullRebuild)
     {
+        m_dirtyBoundsRecords.clear();
         m_instanceDrawRanges.resize(sceneInstanceCount);
         UInt32 totalDraws = 0u;
         bool hasMultiSection = false;
@@ -571,6 +613,17 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
             }
         }
         m_hasMultiSection = hasMultiSection;
+        if (totalDraws < previousDrawCount)
+        {
+            for (UInt32 slot = totalDraws; slot < previousDrawCount; ++slot)
+            {
+                GpuSceneDirtyBoundsRecord rec{};
+                rec.drawSlot = slot;
+                rec.flags = m_instances[slot].instanceData.flags;
+                gp::memory::copyMemory(rec.prevBounds, m_instances[slot].bounds, sizeof(rec.prevBounds));
+                m_dirtyBoundsRecords.pushBack(rec);
+            }
+        }
         grewCapacity = ensureInstanceCapacity(totalDraws) || grewCapacity;
 
         m_instances.resize(totalDraws);
@@ -590,6 +643,7 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
                 if (drawSlot >= previousDrawCount ||
                     gp::memory::compareMemory(&packed, &m_instances[drawSlot], sizeof(GpuSceneInstance)) != 0)
                 {
+                    recordDirtyBounds(drawSlot, drawSlot < previousDrawCount, m_instances[drawSlot], packed);
                     m_instances[drawSlot] = packed;
                     m_dirtyInstances.set(drawSlot);
                 }
@@ -773,14 +827,31 @@ void GpuScene::packLod0InstanceData(
     GpuSceneInstanceData& outInstanceData
 ) const noexcept
 {
+    packLodInstanceData(scene, sceneInstanceIndex, localSectionIndex, 0u, resources, outInstanceData);
+}
+
+void GpuScene::packLodInstanceData(
+    const RenderScene& scene,
+    const UInt32 sceneInstanceIndex,
+    const UInt32 localSectionIndex,
+    const UInt32 lodIndex,
+    const GpuResourceManager& resources,
+    GpuSceneInstanceData& outInstanceData
+) const noexcept
+{
     GpuSceneInstance packed{};
-    packInstanceSection(scene, sceneInstanceIndex, localSectionIndex, resources, m_materialCapacity, packed, 0u);
+    packInstanceSection(scene, sceneInstanceIndex, localSectionIndex, resources, m_materialCapacity, packed, lodIndex);
     outInstanceData = packed.instanceData;
 }
 
 UInt32 GpuScene::getDirtyCount() const noexcept
 {
     return m_dirtyCount;
+}
+
+gp::ConstVectorView<GpuSceneDirtyBoundsRecord> GpuScene::getDirtyBoundsRecords() const noexcept
+{
+    return gp::ConstVectorView<GpuSceneDirtyBoundsRecord>(m_dirtyBoundsRecords.data(), m_dirtyBoundsRecords.size());
 }
 
 UInt32 GpuScene::getLastSyncEvaluatedCount() const noexcept

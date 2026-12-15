@@ -124,7 +124,8 @@ public:
     UInt8 lodCount{ 0u };                    //<! `MeshLod` count; LOD 0 is the most detailed.
     IndexFormat indexFormat{ IndexFormat::UInt16 };           //<! Element type of the index stream.
     VertexStreamMask streams{ VertexStreamMask::Required };   //<! Vertex streams present.
-    UInt8 reserved[7]{};                                      //<! Padding to 64 bytes; always 0.
+    UInt8 rtFallbackLodIndex{ 0u };                           //<! Cooked ray-tracing fallback LOD index (`< lodCount`).
+    UInt8 reserved[6]{};                                      //<! Padding to 64 bytes; always 0.
 };
 
 static_assert(sizeof(MeshBounds) == 32, "MeshBounds must be two float4.");
@@ -137,6 +138,7 @@ static_assert(offsetof(MeshSection, firstIndex) == 32, "Section ranges must foll
 static_assert(offsetof(MeshStreamTable, indexFormat) == 40, "indexFormat must follow the ten offsets.");
 static_assert(offsetof(MeshLayoutHeader, vertexCount) == 32, "Counts must follow the bounds.");
 static_assert(offsetof(MeshLayoutHeader, sectionCount) == 52, "Small fields must follow the five counts.");
+static_assert(offsetof(MeshLayoutHeader, rtFallbackLodIndex) == 57, "rtFallbackLodIndex sits in former reserved[0].");
 static_assert(std::is_trivially_copyable_v<MeshBounds>);
 static_assert(std::is_trivially_copyable_v<MeshLod>);
 static_assert(std::is_trivially_copyable_v<MeshSection>);

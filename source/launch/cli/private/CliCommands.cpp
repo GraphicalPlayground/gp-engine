@@ -54,6 +54,7 @@ using DRS = renderer::DeferredRendererSettings;
 
 constexpr SettingField<bool> kBoolSettings[] = {
     {              "enableShadows",              &DRS::enableShadows, false, true },
+    {    "enableVirtualShadowMaps",    &DRS::enableVirtualShadowMaps, false, true },
     {                  "enableTAA",                  &DRS::enableTAA, false, true },
     {                 "enableSSAO",                 &DRS::enableSSAO, false, true },
     {                "enableBloom",                &DRS::enableBloom, false, true },
@@ -78,6 +79,8 @@ constexpr SettingField<bool> kBoolSettings[] = {
     {     "pathTracingDebugBounce",     &DRS::pathTracingDebugBounce, false, true },
     {   "pathTracingDebugIndirect",   &DRS::pathTracingDebugIndirect, false, true },
     {          "enableShaderPrint",          &DRS::enableShaderPrint, false, true },
+    { "enableGiHardwareRayTracing", &DRS::enableGiHardwareRayTracing, false, true },
+    { "enableStochasticManyLights", &DRS::enableStochasticManyLights, false, true },
 };
 
 constexpr gp::Float32 kFloatMax = gp::NumericLimits<gp::Float32>::max();
@@ -94,6 +97,10 @@ constexpr SettingField<gp::Float32> kFloatSettings[] = {
     {          "autoExposureSpeed",          &DRS::autoExposureSpeed,  0.0f, kFloatMax },
     { "clusterDagMaxPixelsPerEdge", &DRS::clusterDagMaxPixelsPerEdge, 0.25f,     16.0f },
     {        "lodErrorThresholdPx",        &DRS::lodErrorThresholdPx,  0.5f,     32.0f },
+    {         "giDiffuseIntensity",         &DRS::giDiffuseIntensity,  0.0f,      4.0f },
+    {      "giReflectionIntensity",      &DRS::giReflectionIntensity,  0.0f,      4.0f },
+    {   "giReflectionMaxRoughness",   &DRS::giReflectionMaxRoughness, 0.05f,      1.0f },
+    {  "stochasticManyLightsBlend",  &DRS::stochasticManyLightsBlend,  0.0f,      1.0f },
 };
 
 constexpr SettingField<gp::UInt32> kUIntSettings[] = {
@@ -135,6 +142,7 @@ constexpr ViewMode kViewModes[] = {
     {     "pageresidency",     renderer::BufferVisualization::PageResidency },
     {         "rasterbin",         renderer::BufferVisualization::RasterBin },
     {        "shadingbin",        renderer::BufferVisualization::ShadingBin },
+    {    "vsmmarkedpages",    renderer::BufferVisualization::VsmMarkedPages },
 };
 
 /// @brief Parses a whole token as a number.
@@ -851,7 +859,7 @@ CommandResult CliApplication::cmdStats(const gp::StringView* const args, const g
         return only.isEmpty() || only.equalsIgnoreCase(group);
     };
     if (!only.isEmpty() && !wants("rdg") && !wants("ecs") && !wants("vfs") && !wants("streaming") && !wants("dag") &&
-        !wants("app"))
+        !wants("vsm") && !wants("app"))
     {
         return CommandResult::Usage;
     }
@@ -979,6 +987,30 @@ CommandResult CliApplication::cmdStats(const gp::StringView* const args, const g
                 dag.hwClusters,
                 dag.swClusters,
                 dag.traverse.visibleTriangles
+            )
+        );
+    }
+    if (wants("vsm"))
+    {
+        const renderer::VsmPoolStats& vsm = m_engine.getDeferredRenderer().getVsmPoolStats();
+        writeOutput(
+            gp::log::formatTo(
+                line,
+                "[vsm] enabled={} maps={}/{} pages={}/{} free={} atlas={}x{}x{} marked={} hits={} dirty={} " "evictions={} vramBytes={}",
+                vsm.isEnabled ? 1u : 0u,
+                vsm.virtualMapCount,
+                vsm.maxVirtualMaps,
+                vsm.allocatedPhysicalPages,
+                vsm.maxPhysicalPages,
+                vsm.freePhysicalPages,
+                vsm.atlasWidth,
+                vsm.atlasHeight,
+                vsm.arraySliceCount,
+                vsm.markedPagesThisFrame,
+                vsm.cachedHitsThisFrame,
+                vsm.dirtyPagesThisFrame,
+                vsm.evictionsThisFrame,
+                vsm.vramBytes
             )
         );
     }

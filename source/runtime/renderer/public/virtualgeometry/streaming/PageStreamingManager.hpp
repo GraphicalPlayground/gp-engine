@@ -59,9 +59,9 @@ public:
     GeometryPagePool* pagePool{ nullptr };   ///< Target fixed-slot GPU page pool + residency table (non-null).
     GpuUploader* uploader{ nullptr };        ///< Budgeted async GPU uploader (non-null).
     /// @brief Capacity of each GPU feedback ring slot in `PageFeedbackEntry` items. Resident cut pages are requested
-    ///        every frame too, so keep it above the pool's `maxPhysicalPages` plus the expected misses.
-    UInt32 maxRequestsPerFrame{ 1024u };
-    UInt32 maxConcurrentFetches{ 32u };     ///< Maximum simultaneous in-flight async page fetches.
+    ///        every frame too, so keep it well above the pool's `maxPhysicalPages` plus burst misses on camera cuts.
+    UInt32 maxRequestsPerFrame{ 4096u };
+    UInt32 maxConcurrentFetches{ 64u };     ///< Maximum simultaneous in-flight async page fetches.
     PageFetchFn fetchCallback{ nullptr };   ///< Per-page async fetch callback (fallback when batch is null).
     PageFetchBatchFn fetchBatchCallback{
         nullptr
