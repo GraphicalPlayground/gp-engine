@@ -55,6 +55,10 @@ enum class GiMethod : UInt8
 /// @return Resolved `GiMethod`.
 [[nodiscard]] GP_RENDERER_API GiMethod getConfiguredGiMethod() noexcept;
 
+/// @brief Updates the active `r.Gi.Method` console variable and synchronizes the render-thread snapshot.
+/// @param[in] method New global illumination method to activate.
+GP_RENDERER_API void setConfiguredGiMethod(GiMethod method) noexcept;
+
 /// @brief Per-frame telemetry snapshot for `GiSceneExtension` (editor diagnostics and unit tests).
 struct GiSceneStats
 {
