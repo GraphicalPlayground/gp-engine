@@ -15,6 +15,8 @@ namespace gp::math
 namespace sh
 {
 
+// TODO: Consider moving these constants to a shared header with the HLSL or Constants.hpp versions.
+
 inline constexpr Float32 kPi = 3.14159265358979323846f;
 inline constexpr Float32 kY00 = 0.28209479177387814347f;    ///< 1 / (2 * sqrt(pi))
 inline constexpr Float32 kY1 = 0.48860251190291992159f;     ///< sqrt(3 / (4 * pi))
