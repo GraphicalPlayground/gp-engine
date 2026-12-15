@@ -16,7 +16,15 @@
 #include "debug/VisualizeTexture.hpp"
 #include "deferred/SceneTextures.hpp"
 #include "gi/GiSceneExtension.hpp"
+#include "gi/probes/ScreenProbeGather.hpp"
+#include "gi/radiancecache/RadianceCache.hpp"
+#include "gi/reflections/GiReflections.hpp"
+#include "gi/sdf/GlobalSdfClipmap.hpp"
+#include "gi/sdf/MeshSdfAtlas.hpp"
+#include "gi/surfacecache/SurfaceCacheAtlas.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
+#include "lighting/stochastic/StochasticLightingFrontEnd.hpp"
+#include "lighting/stochastic/StochasticManyLights.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "memory/pointers/UniquePtr.hpp"
@@ -45,6 +53,7 @@
 namespace gp::renderer
 {
 
+class DeferredRenderer;
 class GpuScene;
 struct GpuSceneLodStats;
 class LightTreeManager;
@@ -55,6 +64,20 @@ namespace deferred
 struct ClusterDagTraversalShaders;
 struct CullingData;
 struct DeferredViewData;
+void addDynamicGiAndStochasticLightingStage(
+    gp::rdg::RDGBuilder&,
+    DeferredRenderer&,
+    gp::rdg::RDGTextureHandle,
+    gp::rdg::RDGTextureHandle,
+    gp::rdg::RDGTextureHandle,
+    gp::rdg::RDGTextureHandle,
+    gp::rdg::RDGTextureHandle,
+    gp::rdg::RDGTextureHandle,
+    gp::rdg::RDGTextureHandle,
+    gp::rdg::RDGBufferHandle,
+    gp::UInt32,
+    gp::rdg::RDGTextureHandle
+) noexcept;
 }   // namespace deferred
 
 /// @brief Live GPU readback telemetry from `ClusterDagTraverse.hlsl` (non-blocking ring-buffered readback).
@@ -82,8 +105,7 @@ public:
 ///          | `lightGridCountCS`             | `LightGridBuild.hlsl`     | `countCS`                 |
 ///          | `lightGridPrefixSumCS`         | `LightGridBuild.hlsl`     | `prefixSumCS`             |
 ///          | `lightGridScatterCS`           | `LightGridBuild.hlsl`     | `scatterCS`               |
-///          | `ssaoCS`                       | `SSAO.hlsl`               | `mainCS`                  |
-///          | `ssaoBlurCS`                   | `SSAOBlur.hlsl`           | `mainCS`                  |
+///          | `bentNormalAoCS`               | `ScreenSpaceBentNormalAO.hlsl` | `mainCS`             |
 ///          | `lightingCS`                   | `DeferredLighting.hlsl`   | `mainCS`                  |
 ///          | `taaCS`                        | `TAA.hlsl`                | `mainCS`                  |
 ///          | `histogramCS`                  | `LuminanceHistogram.hlsl` | `mainCS`                  |
@@ -122,11 +144,8 @@ struct DeferredRendererShaders
     /// @brief Froxel light grid build, step 3: per-cell light index lists.
     gp::rdg::ShaderAssetHandle lightGridScatterCS{};
 
-    /// @brief Screen-space ambient occlusion compute shader.
-    gp::rdg::ShaderAssetHandle ssaoCS{};
-
-    /// @brief Depth-aware bilateral SSAO blur compute shader.
-    gp::rdg::ShaderAssetHandle ssaoBlurCS{};
+    /// @brief Short-range screen-space bent-normal AO compute shader (replaces SSAO + SSAOBlur).
+    gp::rdg::ShaderAssetHandle bentNormalAoCS{};
 
     /// @brief Deferred PBR lighting compute shader (sun CSM, tiled point lights, IBL, SSAO).
     gp::rdg::ShaderAssetHandle lightingCS{};
@@ -288,6 +307,9 @@ struct DeferredRendererShaders
     ///        optional).
     gp::rdg::ShaderAssetHandle vsmProjectCS{};
 
+    /// @brief Virtual Shadow Map dirty-page depth commit compute shader (`VsmPageCommit.hlsl:commitPageCS`, optional).
+    gp::rdg::ShaderAssetHandle vsmPageCommitCS{};
+
     /// @brief Shader print line rasterizer (`ShaderPrintDraw.hlsl:rasterLinesCS`, optional, with the two below).
     gp::rdg::ShaderAssetHandle shaderPrintLinesCS{};
 
@@ -317,17 +339,90 @@ struct DeferredRendererShaders
     ///        optional).
     gp::rdg::ShaderAssetHandle pathTraceLiveCS{};
 
+    /// @brief P5.3 Global SDF clipmap partial-slab composition compute shader (`GlobalSdfCompose.hlsl:composeSlabCS`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle globalSdfComposeCS{};
+
+    /// @brief P5.4 Surface Cache card capture compute shader (`SurfaceCacheCapture.hlsl:captureCardCS`, optional).
+    gp::rdg::ShaderAssetHandle surfaceCacheCaptureCS{};
+
+    /// @brief P5.5 Surface Cache SDF-shadowed direct lighting compute shader
+    ///        (`SurfaceCacheDirectLighting.hlsl:directLightingCS`, optional).
+    gp::rdg::ShaderAssetHandle surfaceCacheDirectLightingCS{};
+
+    /// @brief P5.5 Surface Cache multi-bounce radiosity compute shader
+    ///        (`SurfaceCacheRadiosity.hlsl:traceRadiosityCS`, optional).
+    gp::rdg::ShaderAssetHandle surfaceCacheRadiosityCS{};
+
+    /// @brief P5.5 Surface Cache direct + indirect + emissive combine compute shader
+    ///        (`SurfaceCacheCombine.hlsl:combineLightingCS`, optional).
+    gp::rdg::ShaderAssetHandle surfaceCacheCombineCS{};
+
+    /// @brief P5.8 shared stochastic lighting 8x8 tile classification compute shader (`StochasticTileClassify.hlsl`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle stochasticTileClassifyCS{};
+
+    /// @brief P6.1 adaptive screen-probe placement compute shader (`ScreenProbePlace.hlsl`, optional).
+    gp::rdg::ShaderAssetHandle screenProbePlaceCS{};
+
+    /// @brief P6.1 BRDF x lighting importance-sampled screen-probe trace compute shader (`ScreenProbeTrace.hlsl`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle screenProbeTraceCS{};
+
+    /// @brief P6.1 screen-probe trace compute shader with inline HWRT off-screen fallback (SM 6.6, optional).
+    gp::rdg::ShaderAssetHandle screenProbeTraceHwrtCS{};
+
+    /// @brief P6.1 screen-probe spatial filter compute shader (`ScreenProbeFilter.hlsl:spatialFilterCS`, optional).
+    gp::rdg::ShaderAssetHandle screenProbeFilterCS{};
+
+    /// @brief P6.1 screen-probe temporal interpolation compute shader (`ScreenProbeFilter.hlsl:interpolateGiCS`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle screenProbeInterpolateCS{};
+
+    /// @brief P6.2 world radiance-cache probe trace compute shader (`RadianceCacheTrace.hlsl`, optional).
+    gp::rdg::ShaderAssetHandle radianceCacheTraceCS{};
+
+    /// @brief P6.3 mirror & GGX glossy reflection trace compute shader (`GiReflectionTrace.hlsl`, optional).
+    gp::rdg::ShaderAssetHandle giReflectionTraceCS{};
+
+    /// @brief P6.3 reflection trace compute shader with inline HWRT off-screen fallback (SM 6.6, optional).
+    gp::rdg::ShaderAssetHandle giReflectionTraceHwrtCS{};
+
+    /// @brief P6.3 spatiotemporal reflection denoiser compute shader (`GiReflectionDenoise.hlsl`, optional).
+    gp::rdg::ShaderAssetHandle giReflectionDenoiseCS{};
+
+    /// @brief P6.4 froxel SH2 translucency volume injection compute shader (`TranslucencyVolumeInject.hlsl`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle translucencyVolumeInjectCS{};
+
+    /// @brief P6.5 stochastic many-lights RIS sample compute shader (`StochasticManyLightsSample.hlsl`, optional).
+    gp::rdg::ShaderAssetHandle stochasticLightsSampleCS{};
+
+    /// @brief P6.5 stochastic many-lights visibility trace compute shader (`StochasticManyLightsTrace.hlsl`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle stochasticLightsTraceCS{};
+
+    /// @brief P6.5 stochastic many-lights visibility trace with inline HWRT shadows (SM 6.6, optional).
+    gp::rdg::ShaderAssetHandle stochasticLightsTraceHwrtCS{};
+
+    /// @brief P6.5 stochastic many-lights shade & denoise compute shader (`StochasticManyLightsDenoise.hlsl`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle stochasticLightsDenoiseCS{};
+
+    /// @brief Dynamic GI + reflections + stochastic lights composite compute shader (`DynamicGiComposite.hlsl`,
+    ///        optional).
+    gp::rdg::ShaderAssetHandle dynamicGiCompositeCS{};
+
     /// @brief Checks whether every required stage has a handle (`bufferVisualizationPS` and `debugInspectPS` optional).
     /// @return True when the renderer can build all its pipelines.
     [[nodiscard]] bool isComplete() const noexcept
     {
         return depthPrePassVS.isValid() && depthPrePassPS.isValid() && gbufferVS.isValid() && gbufferPS.isValid() &&
                velocityVS.isValid() && velocityPS.isValid() && skyIBLCS.isValid() && lightGridCountCS.isValid() &&
-               lightGridPrefixSumCS.isValid() && lightGridScatterCS.isValid() && ssaoCS.isValid() &&
-               ssaoBlurCS.isValid() && lightingCS.isValid() && taaCS.isValid() && histogramCS.isValid() &&
-               autoExposureCS.isValid() && bloomDownsampleCS.isValid() && bloomUpsampleCS.isValid() &&
-               buildHzbCS.isValid() && instanceCullCS.isValid() && sceneScatterUploadCS.isValid() &&
-               tonemapVS.isValid() && tonemapPS.isValid();
+               lightGridPrefixSumCS.isValid() && lightGridScatterCS.isValid() && bentNormalAoCS.isValid() &&
+               lightingCS.isValid() && taaCS.isValid() && histogramCS.isValid() && autoExposureCS.isValid() &&
+               bloomDownsampleCS.isValid() && bloomUpsampleCS.isValid() && buildHzbCS.isValid() &&
+               instanceCullCS.isValid() && sceneScatterUploadCS.isValid() && tonemapVS.isValid() && tonemapPS.isValid();
     }
 };
 
@@ -476,6 +571,24 @@ struct DeferredRendererSettings
     /// @brief True to draw what shaders sent through shader print (`ShaderPrint.hlsli`) over the final image.
     bool enableShaderPrint{ false };
 
+    /// @brief Multiplier applied to P6.1 dynamic indirect diffuse GI (`0.0 .. 4.0`).
+    gp::Float32 giDiffuseIntensity{ 1.0f };
+
+    /// @brief Multiplier applied to P6.3 dynamic mirror/glossy GI reflections (`0.0 .. 4.0`).
+    gp::Float32 giReflectionIntensity{ 1.0f };
+
+    /// @brief Maximum surface roughness evaluated by P6.3 glossy reflections (`0.05 .. 1.0`).
+    gp::Float32 giReflectionMaxRoughness{ 0.45f };
+
+    /// @brief True to use inline hardware ray tracing (`VK_KHR_ray_query`) as off-screen GI & shadow fallback.
+    bool enableGiHardwareRayTracing{ true };
+
+    /// @brief True to evaluate P6.5 stochastic shadowed many-lights inside the Dynamic GI stage.
+    bool enableStochasticManyLights{ true };
+
+    /// @brief Blend factor for P6.5 stochastic shadowed direct lighting in `DynamicGiComposite` (`0.0 .. 1.0`).
+    gp::Float32 stochasticManyLightsBlend{ 0.0f };
+
     /// @brief Shaders to draw with (all invalid: the passes record clears instead of shading).
     DeferredRendererShaders shaders{};
 
@@ -570,7 +683,7 @@ class GP_RENDERER_API DeferredRenderer final : public gp::rdg::IRenderFeatureMod
 {
 public:
     /// @brief Layout version of `DeferredRendererSettings`; bump it whenever the struct changes.
-    static constexpr gp::UInt32 kSettingsVersion = 18u;
+    static constexpr gp::UInt32 kSettingsVersion = 21u;
 
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
@@ -580,9 +693,9 @@ public:
 
     /// @brief Number of passes added per frame (`SceneUpload + SceneScatterUpload + InstanceCull + ClusterCull +
     ///        SkyIBL + 4 CSM + DepthPrePass + BuildHZBPass1 + InstanceCullPass2 + ClusterCullPass2 +
-    ///        DepthPrePassPass2 + BuildHZB + GBuffer + Velocity + RasterLights + 3 LightGrid + 2 SSAO + Lighting +
-    ///        TAA + 3 AutoExposure + 2 Bloom + Tonemap`).
-    static constexpr gp::UInt32 kPassCount = 31u;
+    ///        DepthPrePassPass2 + BuildHZB + GBuffer + Velocity + RasterLights + 3 LightGrid + BentNormalAO +
+    ///        Lighting + TAA + 3 AutoExposure + 2 Bloom + Tonemap`).
+    static constexpr gp::UInt32 kPassCount = 30u;
 
     /// @brief Number of graph-building callbacks registered in `RDGPassRegistry` (one per stage, see the class docs).
     static constexpr gp::UInt32 kFeatureStageCount = 8u;
@@ -977,11 +1090,8 @@ private:
     /// @brief Froxel light grid scatter compute pipeline (`LightGridBuild.hlsl:scatterCS`).
     gp::rdg::PipelineHandle m_lightGridScatterPipeline{};
 
-    /// @brief SSAO compute pipeline.
-    gp::rdg::PipelineHandle m_ssaoPipeline{};
-
-    /// @brief Bilateral SSAO blur compute pipeline.
-    gp::rdg::PipelineHandle m_ssaoBlurPipeline{};
+    /// @brief Short-range screen-space bent-normal AO compute pipeline.
+    gp::rdg::PipelineHandle m_bentNormalAoPipeline{};
 
     /// @brief Lighting compute pipeline.
     gp::rdg::PipelineHandle m_lightingPipeline{};
@@ -1036,6 +1146,24 @@ private:
 
     /// @brief Virtual Shadow Map screen-space page marking compute pipeline.
     gp::rdg::PipelineHandle m_vsmMarkPagesPipeline{};
+
+    /// @brief Virtual Shadow Map hardware page raster graphics pipeline (`VsmPageRasterHw.hlsl`).
+    gp::rdg::PipelineHandle m_vsmRasterHwPipeline{};
+
+    /// @brief Virtual Shadow Map software micropolygon shadow raster compute pipeline (`VsmRasterShadow.hlsl`).
+    gp::rdg::PipelineHandle m_vsmRasterSwPipeline{};
+
+    /// @brief Virtual Shadow Map per-page 7-mip HZB builder compute pipeline (`VsmPageHzb.hlsl`).
+    gp::rdg::PipelineHandle m_vsmPageHzbPipeline{};
+
+    /// @brief Virtual Shadow Map GPU cache invalidation compute pipeline (`VsmCacheInvalidation.hlsl`).
+    gp::rdg::PipelineHandle m_vsmCacheInvalidatePipeline{};
+
+    /// @brief Virtual Shadow Map dirty-page depth commit compute pipeline (`VsmPageCommit.hlsl`).
+    gp::rdg::PipelineHandle m_vsmPageCommitPipeline{};
+
+    /// @brief Virtual Shadow Map SMRT contact-hardening projection compute pipeline (`VsmProjection.hlsl`).
+    gp::rdg::PipelineHandle m_vsmProjectPipeline{};
 
     /// @brief Temporal anti-aliasing compute pipeline.
     gp::rdg::PipelineHandle m_taaPipeline{};
@@ -1187,14 +1315,70 @@ private:
     /// @brief Persistent per-level directional clipmap scroll states (P4.3).
     VsmClipmapLevelState m_vsmClipmapStates[kShadowCascadeCount]{};
 
-    /// @brief Non-blocking ring buffer reading back `VsmMarkStats` (unique marked pages per frame).
-    gp::rdg::RDGReadbackRing<VsmMarkStats> m_vsmMarkStatsReadback{};
+    /// @brief Non-blocking ring buffer reading back `VsmMarkFeedback` (stats + unique GPU-marked virtual pages).
+    gp::rdg::RDGReadbackRing<VsmMarkFeedback> m_vsmMarkStatsReadback{};
 
-    /// @brief Latest GPU readback of `VsmMarkStats`.
-    VsmMarkStats m_lastVsmMarkStats{};
+    /// @brief Latest GPU readback of `VsmMarkFeedback`.
+    VsmMarkFeedback m_lastVsmMarkFeedback{};
 
     /// @brief Latest per-frame Virtual Shadow Map page pool telemetry snapshot for the editor and diagnostics.
     VsmPoolStats m_vsmPoolStats{};
+
+    /// @brief P5.3–P5.8 + P6.1–P6.5 Dynamic GI & Stochastic Many-Lights compute pipelines (optional, active under
+    ///        `r.Gi.Method Dynamic|SSGI`).
+    gp::rdg::PipelineHandle m_globalSdfComposePipeline{};
+    gp::rdg::PipelineHandle m_surfaceCacheCapturePipeline{};
+    gp::rdg::PipelineHandle m_surfaceCacheDirectLightingPipeline{};
+    gp::rdg::PipelineHandle m_surfaceCacheRadiosityPipeline{};
+    gp::rdg::PipelineHandle m_surfaceCacheCombinePipeline{};
+    gp::rdg::PipelineHandle m_stochasticTileClassifyPipeline{};
+    gp::rdg::PipelineHandle m_screenProbePlacePipeline{};
+    gp::rdg::PipelineHandle m_screenProbeTracePipeline{};
+    gp::rdg::PipelineHandle m_screenProbeTraceHwrtPipeline{};
+    gp::rdg::PipelineHandle m_screenProbeFilterPipeline{};
+    gp::rdg::PipelineHandle m_screenProbeInterpolatePipeline{};
+    gp::rdg::PipelineHandle m_radianceCacheTracePipeline{};
+    gp::rdg::PipelineHandle m_giReflectionTracePipeline{};
+    gp::rdg::PipelineHandle m_giReflectionTraceHwrtPipeline{};
+    gp::rdg::PipelineHandle m_giReflectionDenoisePipeline{};
+    gp::rdg::PipelineHandle m_translucencyVolumeInjectPipeline{};
+    gp::rdg::PipelineHandle m_stochasticLightsSamplePipeline{};
+    gp::rdg::PipelineHandle m_stochasticLightsTracePipeline{};
+    gp::rdg::PipelineHandle m_stochasticLightsTraceHwrtPipeline{};
+    gp::rdg::PipelineHandle m_stochasticLightsDenoisePipeline{};
+    gp::rdg::PipelineHandle m_dynamicGiCompositePipeline{};
+
+    /// @brief Persistent P5.3–P5.8 + P6.1–P6.5 temporal histories, SDF atlas/clipmap, surface cache, and world radiance
+    ///        cache.
+    MeshSdfAtlas m_meshSdfAtlas{};
+    GlobalSdfClipmap m_globalSdfClipmap{};
+    SurfaceCacheAtlas m_surfaceCacheAtlas{};
+    StochasticLightingHistory m_stochasticFrontEndHistory{};
+    ScreenProbeHistory m_screenProbeHistory{};
+    RadianceCache m_radianceCache{};
+    GiReflectionsHistory m_giReflectionsHistory{};
+    StochasticManyLightsHistory m_stochasticManyLightsHistory{};
+
+    /// @brief Previous frame's extracted HDR scene color for multi-bounce screen-space GI & reflection traces.
+    gp::rdg::RDGPooledTextureHandle m_giPrevSceneColor{};
+    gp::rdg::RDGPooledTextureHandle m_pendingGiPrevSceneColor{};
+    gp::UInt32 m_giPrevSceneColorWidth{ 0u };
+    gp::UInt32 m_giPrevSceneColorHeight{ 0u };
+
+    friend void deferred::addDynamicGiAndStochasticLightingStage(
+        gp::rdg::RDGBuilder&,
+        DeferredRenderer&,
+        gp::rdg::RDGTextureHandle,
+        gp::rdg::RDGTextureHandle,
+        gp::rdg::RDGTextureHandle,
+        gp::rdg::RDGTextureHandle,
+        gp::rdg::RDGTextureHandle,
+        gp::rdg::RDGTextureHandle,
+        gp::rdg::RDGTextureHandle,
+        gp::rdg::RDGBufferHandle,
+        gp::UInt32,
+        gp::rdg::RDGTextureHandle
+    ) noexcept;
 };
 
 }   // namespace gp::renderer
