@@ -32,12 +32,13 @@ LightGridParams uLightGrid;
 [[vk::binding(8)]] Texture2D<float> gShadowCascade1;
 [[vk::binding(9)]] Texture2D<float> gShadowCascade2;
 [[vk::binding(10)]] Texture2D<float> gShadowCascade3;
-[[vk::binding(11)]] Texture2D<float> gSSAO;
+[[vk::binding(11)]] Texture2D<float4> gSSAO;
 [[vk::binding(12)]] Texture2D<float4> gSkyIBL;
 [[vk::binding(13)]] SamplerState gLinearClampSampler;
 [[vk::binding(14)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gSceneColor;
 [[vk::binding(15)]] StructuredBuffer<uint> gLightGridIndices;
 [[vk::binding(16)]] StructuredBuffer<GpuLight> gLights;
+[[vk::binding(17)]] Texture2D<float> gVsmShadowMask;
 
 [numthreads(GP_SCREEN_TILE_SIZE, GP_SCREEN_TILE_SIZE, 1)]
 void mainCS(uint3 dispatchId : SV_DispatchThreadID)
@@ -69,7 +70,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
     const float roughness = gbufferC.y;
     const float bakedAO = gbufferC.z;
     const float3 emissive = gGBufferD.Load(int3(pixel, 0)).rgb;
-    const float ssao = gSSAO.Load(int3(pixel, 0));
+    const float ssao = gSSAO.Load(int3(pixel, 0)).w;
     const float ao = ssao * bakedAO;
 
     const float3 worldPos = reconstructWorldPosition(pixel, targetSize, depth, uInvViewProj);
@@ -85,9 +86,35 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
         float shadow = 1.0f;
         if (lightIndex == 0u)
         {
-            shadow = evaluateCascadedShadow(
-                gShadowCascade0, gShadowCascade1, gShadowCascade2, gShadowCascade3, uCascadeShadow, worldPos, N, cameraDist
-            );
+            if (uTargetSize.z != 0u)
+            {
+                const float vsmShadow = gVsmShadowMask.Load(int3(pixel, 0));
+                shadow = (vsmShadow >= 0.0f)
+                             ? vsmShadow
+                             : evaluateCascadedShadow(
+                                   gShadowCascade0,
+                                   gShadowCascade1,
+                                   gShadowCascade2,
+                                   gShadowCascade3,
+                                   uCascadeShadow,
+                                   worldPos,
+                                   N,
+                                   cameraDist
+                               );
+            }
+            else
+            {
+                shadow = evaluateCascadedShadow(
+                    gShadowCascade0,
+                    gShadowCascade1,
+                    gShadowCascade2,
+                    gShadowCascade3,
+                    uCascadeShadow,
+                    worldPos,
+                    N,
+                    cameraDist
+                );
+            }
         }
         color += evaluateBRDF(N, V, lightSample.L, albedo, metallic, roughness, lightSample.irradiance * shadow);
     }
