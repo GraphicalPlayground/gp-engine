@@ -83,9 +83,21 @@ void addClusterDagCullPasses(
     );
     if (pass == CullPass::Pass1)
     {
+        const bool isSeedCulled = culling.dagSeedMask.isValid();
+        ClusterDagTraverseParams seedParams = params;
+        if (isSeedCulled)
+        {
+            seedParams.queueLimits[1] = 0u;   // Seed no roots: `addClusterDagSeedCullPass` appends the survivors.
+        }
         addClusterDagSeedPass(
-            builder, "ClusterDagSeed", desc.shaders, desc.passResources, desc.shadedView, culling, params
+            builder, "ClusterDagSeed", desc.shaders, desc.passResources, desc.shadedView, culling, seedParams
         );
+        if (isSeedCulled)
+        {
+            addClusterDagSeedCullPass(
+                builder, desc.shaders, desc.passResources, desc.shadedView, culling, desc.viewCount
+            );
+        }
     }
     addClusterDagTraversalPasses(
         builder,
@@ -227,12 +239,14 @@ ClusterDagTraversalShaders DeferredRenderer::getClusterDagTraversalShaders(
 {
     ClusterDagTraversalShaders shaders{};
     shaders.seedPipeline = m_clusterDagSeedPipeline;
+    shaders.seedCullPipeline = m_clusterDagSeedCullPipeline;
     shaders.traversePipeline =
         findOrRegisterClusterDagPipeline(settings.shaders.clusterDagTraverseCS, domain, m_clusterDagTraversePipelines);
     shaders.retestClustersPipeline = findOrRegisterClusterDagPipeline(
         settings.shaders.clusterDagRetestClustersCS, domain, m_clusterDagRetestClustersPipelines
     );
     shaders.seedShader = settings.shaders.clusterDagSeedCS;
+    shaders.seedCullShader = settings.shaders.clusterDagSeedCullCS;
     shaders.traverseShader = settings.shaders.clusterDagTraverseCS;
     shaders.retestClustersShader = settings.shaders.clusterDagRetestClustersCS;
     shaders.pointClampSampler = m_clampPointSampler.get();

@@ -18,9 +18,11 @@ struct ClusterDagTraversalShaders
 {
 public:
     PipelineHandle seedPipeline{};                                   ///< `seedCS`.
+    PipelineHandle seedCullPipeline{};                               ///< `ClusterDagSeedCull.hlsl:mainCS`.
     PipelineHandle traversePipeline{};                               ///< `traverseNodeCS`.
     PipelineHandle retestClustersPipeline{};                         ///< `retestOccludedClustersCS`.
     ShaderAssetHandle seedShader{};                                  ///< `seedCS`.
+    ShaderAssetHandle seedCullShader{};                              ///< `ClusterDagSeedCull.hlsl:mainCS`.
     ShaderAssetHandle traverseShader{};                              ///< `traverseNodeCS`.
     ShaderAssetHandle retestClustersShader{};                        ///< `retestOccludedClustersCS`.
     gp::rhi::pipeline::SamplerState* pointClampSampler{ nullptr };   ///< Hi-Z sampler.
@@ -73,6 +75,25 @@ void addClusterDagSeedPass(
     const ShadedView* shadedView,
     const CullingData& culling,
     const ClusterDagTraverseParams& params
+) noexcept;
+
+/// @brief Adds `ClusterDagSeedCull.hlsl`: appends the DAG instances with a draw slot set in `culling.dagSeedMask`
+///        to `culling.dagInstances` and reserves their roots in `culling.dagInstanceArgs`.
+/// @details Runs after a seed whose `queueLimits.y` is 0, so the args count only the survivors; the traversal then
+///          walks the compacted list. The source list is `culling.dagSourceInstances`.
+/// @param[in,out] builder Graph the pass is added to.
+/// @param[in] shaders Traversal shaders.
+/// @param[in] passResources Shader and pipeline registries.
+/// @param[in] shadedView View being rendered (the pass is skipped when null).
+/// @param[in] culling Buffers of this traversal (read while the pass is added).
+/// @param[in] viewCount Views of the traversal: each survivor reserves one root per view.
+void addClusterDagSeedCullPass(
+    gp::rdg::RDGBuilder& builder,
+    const ClusterDagTraversalShaders& shaders,
+    const PassResources& passResources,
+    const ShadedView* shadedView,
+    const CullingData& culling,
+    gp::UInt32 viewCount
 ) noexcept;
 
 /// @brief Adds one traversal: a level-args clear, then `kClusterDagTraverseDispatchCount` indirect `traverseNodeCS`
