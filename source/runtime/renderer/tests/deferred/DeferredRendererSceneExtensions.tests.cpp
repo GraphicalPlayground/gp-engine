@@ -26,13 +26,13 @@ TEST(DeferredRendererSceneExtensionsTest, RegistersBuiltInExtensionsAndAcceptsHo
     {
         DeferredRenderer renderer{};
         SceneExtensionRegistry& extensions = renderer.getSceneExtensions();
-        EXPECT_EQ(extensions.getCount(), 3u);
+        EXPECT_EQ(extensions.getCount(), 4u);   // Scene culling, page streaming, ray tracing, GI.
 
         HostExtension host{};
         EXPECT_TRUE(extensions.registerExtension(host));
-        EXPECT_EQ(extensions.getCount(), 4u);
+        EXPECT_EQ(extensions.getCount(), 5u);
         EXPECT_TRUE(extensions.unregisterExtension(host));
-        EXPECT_EQ(extensions.getCount(), 3u);
+        EXPECT_EQ(extensions.getCount(), 4u);
     }
 }
 

@@ -39,6 +39,8 @@ float4 uHzbSize;                                // xy: HZB mip-0 width/height, z
 [[vk::binding(7)]] RWStructuredBuffer<uint> gPass1OccludedIndices;
 [[vk::binding(8)]] RWStructuredBuffer<uint> gPass1OccludedCount;
 [[vk::binding(9)]] RWStructuredBuffer<DrawIndexedIndirectArgs> gDisoccludedIndirectArgs;
+[[vk::binding(10)]] StructuredBuffer<uint> gSpatialHashCandidates;
+[[vk::binding(11)]] StructuredBuffer<uint> gSpatialHashCandidateCount;
 
 /// Culling inputs of this dispatch, read from `$Globals` (`CullingCommon.hlsli`).
 CullingViewParams getCullingView()
@@ -88,7 +90,8 @@ DrawIndexedIndirectArgs makeIndirectArgs(SceneInstanceData instance, uint drawIn
 [numthreads(64, 1, 1)]
 void mainCS(uint3 dtid : SV_DispatchThreadID)
 {
-    const bool isPass2 = (uHzbSize.w >= 0.5f);
+    const bool isPass2 = (uHzbSize.w >= 0.5f && uHzbSize.w < 1.5f);
+    const bool useSpatialHashCandidates = (uHzbSize.w >= 1.5f);
     if (isPass2)
     {
         const uint occludedCount = gPass1OccludedCount[0u];
@@ -123,9 +126,22 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
     }
 
     // Pass 1: frustum cull + previous-frame Hi-Z occlusion + shadow cascade frustum cull.
-    const uint drawIndex = dtid.x;
     const uint drawCount = uint(uCullParams.x);
-    if (drawIndex >= drawCount)
+    uint drawIndex = dtid.x;
+    if (useSpatialHashCandidates)
+    {
+        const uint candidateCount = gSpatialHashCandidateCount[0u];
+        if (dtid.x >= candidateCount)
+        {
+            return;
+        }
+        drawIndex = gSpatialHashCandidates[dtid.x];
+        if (drawIndex >= drawCount)
+        {
+            return;
+        }
+    }
+    else if (drawIndex >= drawCount)
     {
         return;
     }

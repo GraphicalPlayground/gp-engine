@@ -169,6 +169,7 @@ void EditorApplication::onUpdate(const gp::time::FrameTimeStats& timeStats) noex
     uiFrame.vgInspect = &m_engine.getDeferredRenderer().getLastVirtualGeometryInspectData();
     uiFrame.vsmStats = &m_engine.getDeferredRenderer().getVsmPoolStats();
     uiFrame.giStats = &m_engine.getDeferredRenderer().getGiStats();
+    uiFrame.spatialHashStats = &m_engine.getDeferredRenderer().getSpatialHashStats();
     m_ui.update(uiFrame);
     // Copy the compiled graph only while the Render Graph panel can show it.
     getRDGHost().setGraphSnapshotEnabled(m_ui.isRenderGraphPanelVisible());

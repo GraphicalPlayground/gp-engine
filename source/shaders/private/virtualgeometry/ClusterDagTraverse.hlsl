@@ -121,7 +121,8 @@ uint4 uOutputLimits;   // x: visible-list capacity (all views), y: draws per vie
 [[vk::binding(6)]] RWStructuredBuffer<uint> gPass1OccludedClusterArgs;
 
 // The instance list is the first traversal input: its args are published here, like any queue's args are published
-// by the dispatch that fills it.
+// by the dispatch that fills it. With `uQueueLimits.y == 0` they start empty and `ClusterDagSeedCull.hlsl` appends the
+// spatial-hash survivors.
 [numthreads(1, 1, 1)]
 void seedCS()
 {
@@ -691,9 +692,10 @@ void traverseNodeCS(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupTh
     const uint lane = groupThreadId.x;
     const bool isInstanceInput = (uQueueLimits.z & kDagDispatchFlagInstanceInput) != 0u;
     const bool isLastDispatch = (uQueueLimits.z & kDagDispatchFlagLastDispatch) != 0u;
-    const uint instanceCount = max(uQueueLimits.y, 1u);
     const uint inputCapacity = isInstanceInput ? (uQueueLimits.y * uQueueLimits.w) : uQueueLimits.x;
     const uint inputCount = getDagQueueStoredCount(gInQueueArgs[kDagQueueArgsWriteTotal], inputCapacity);
+    // Roots come from the args, not `uQueueLimits.y`: `ClusterDagSeedCull.hlsl` may have compacted the list.
+    const uint instanceCount = max(inputCount / max(uQueueLimits.w, 1u), 1u);
 
     if (lane == 0u)
     {

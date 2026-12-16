@@ -61,6 +61,21 @@ GP_UAV_BUFFER(gSwIndirectArgs)
 GP_UAV_BUFFER(gPass1OccludedClusterArgs)
 GP_END_SHADER_PARAMS()
 
+/// @brief `$Globals` of `ClusterDagSeedCull.hlsl` (16 bytes).
+struct alignas(16) ClusterDagSeedCullGlobals
+{
+    gp::UInt32 seedParams[4]{};   ///< x: dagInstanceCount, y: viewCount, z: candidate mask word count.
+};
+
+/// @brief Shader parameters of `ClusterDagSeedCull.hlsl:mainCS`.
+GP_BEGIN_SHADER_PARAMS(ClusterDagSeedCullShaderParams)
+GP_CONSTANTS(ClusterDagSeedCullGlobals, globals)
+GP_SRV_BUFFER(gDagInstances)
+GP_SRV_BUFFER(gCandidateMask)
+GP_UAV_BUFFER(gOutDagInstances)
+GP_UAV_BUFFER(gDagInstanceArgs)
+GP_END_SHADER_PARAMS()
+
 /// @brief Pass data of the level-args reset that opens every traversal.
 struct ClusterDagClearLevelArgsPassData
 {
@@ -461,6 +476,41 @@ void addClusterDagSeedPass(
         gp::rdg::RDGComputeShader{
           passResources.shaders, passResources.pipelines, shaders.seedShader, shaders.seedPipeline },
         gp::rdg::RDGGroupCount{ (shadedView != nullptr) ? 1u : 0u, 1u, 1u }
+    ));
+}
+
+void addClusterDagSeedCullPass(
+    gp::rdg::RDGBuilder& builder,
+    const ClusterDagTraversalShaders& shaders,
+    const PassResources& passResources,
+    const ShadedView* const shadedView,
+    const CullingData& culling,
+    const gp::UInt32 viewCount
+) noexcept
+{
+    constexpr gp::UInt32 kRecordStride = static_cast<gp::UInt32>(sizeof(rendercore::ClusterDagInstanceRecord));
+    const gp::UInt32 recordCapacity = gp::math::max(culling.dagInstanceCount, 1u);
+    ClusterDagSeedCullShaderParams shaderParams{};
+    shaderParams.globals.seedParams[0] = culling.dagInstanceCount;
+    shaderParams.globals.seedParams[1] = viewCount;
+    shaderParams.globals.seedParams[2] = culling.dagSeedMaskWordCount;
+    shaderParams.gDagInstances =
+        builder.createSRV(culling.dagSourceInstances, makeStructuredBufferSRVDesc(kRecordStride, recordCapacity));
+    shaderParams.gCandidateMask = builder.createSRV(
+        culling.dagSeedMask, makeStructuredBufferSRVDesc(kUintStride, gp::math::max(culling.dagSeedMaskWordCount, 1u))
+    );
+    shaderParams.gOutDagInstances =
+        builder.createUAV(culling.dagInstances, makeStructuredBufferUAVDesc(kRecordStride, recordCapacity));
+    shaderParams.gDagInstanceArgs = builder.createUAV(
+        culling.dagInstanceArgs, makeStructuredBufferUAVDesc(kUintStride, kClusterDagQueueArgsUintCount)
+    );
+    static_cast<void>(gp::rdg::addComputePass(
+        builder,
+        "ClusterDagSeedCull",
+        shaderParams,
+        gp::rdg::RDGComputeShader{
+          passResources.shaders, passResources.pipelines, shaders.seedCullShader, shaders.seedCullPipeline },
+        gp::rdg::RDGGroupCount{ (shadedView != nullptr) ? (culling.dagInstanceCount + 63u) / 64u : 0u, 1u, 1u }
     ));
 }
 

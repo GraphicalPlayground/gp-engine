@@ -35,6 +35,7 @@ struct ClusterDagLiveStats;
 struct DeferredRendererSettings;
 struct GiSceneStats;
 struct GpuSceneLodStats;
+struct SpatialHashStats;
 struct VirtualGeometryInspectData;
 struct VsmPoolStats;
 
@@ -113,6 +114,9 @@ struct EditorUIFrame
 
     /// @brief Live Global Illumination scene extension telemetry (may be `nullptr`).
     const gp::renderer::GiSceneStats* giStats{ nullptr };
+
+    /// @brief Live Hierarchical Spatial Hash culling telemetry (may be `nullptr`).
+    const gp::renderer::SpatialHashStats* spatialHashStats{ nullptr };
 };
 
 /// @brief Editor shell UI: Dear ImGui layer, drop-down console, menu bar, status bar, Scene and Statistics panels.
@@ -279,6 +283,8 @@ private:
     /// @param[in] dagStats Live continuous Cluster DAG GPU traversal telemetry (may be `nullptr`).
     /// @param[in] resources GPU resource manager whose geometry page pool usage is shown (may be `nullptr`).
     /// @param[in] vsmStats Live Virtual Shadow Map physical page pool telemetry (may be `nullptr`).
+    /// @param[in] giStats Live Global Illumination scene extension telemetry (may be `nullptr`).
+    /// @param[in] spatialHashStats Live Hierarchical Spatial Hash culling telemetry (may be `nullptr`).
     void drawScenePanel(
         SandboxScene& scene,
         gp::renderer::DeferredRendererSettings* rendererSettings,
@@ -286,7 +292,8 @@ private:
         const gp::renderer::ClusterDagLiveStats* dagStats,
         const gp::renderer::GpuResourceManager* resources,
         const gp::renderer::VsmPoolStats* vsmStats,
-        const gp::renderer::GiSceneStats* giStats
+        const gp::renderer::GiSceneStats* giStats,
+        const gp::renderer::SpatialHashStats* spatialHashStats
     ) noexcept;
 
     /// @brief Draws the Details panel for the entity currently selected in the Outliner.

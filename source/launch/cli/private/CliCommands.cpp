@@ -859,7 +859,7 @@ CommandResult CliApplication::cmdStats(const gp::StringView* const args, const g
         return only.isEmpty() || only.equalsIgnoreCase(group);
     };
     if (!only.isEmpty() && !wants("rdg") && !wants("ecs") && !wants("vfs") && !wants("streaming") && !wants("dag") &&
-        !wants("vsm") && !wants("app"))
+        !wants("vsm") && !wants("culling") && !wants("app"))
     {
         return CommandResult::Usage;
     }
@@ -1011,6 +1011,27 @@ CommandResult CliApplication::cmdStats(const gp::StringView* const args, const g
                 vsm.dirtyPagesThisFrame,
                 vsm.evictionsThisFrame,
                 vsm.vramBytes
+            )
+        );
+    }
+    if (wants("culling"))
+    {
+        const renderer::SpatialHashStats& sh = m_engine.getDeferredRenderer().getSpatialHashStats();
+        writeOutput(
+            gp::log::formatTo(
+                line,
+                "[culling.spatialhash] enabled={} instances={} hashed={} unhashed={} blocks={} cells={} " "staticChunks={} dynamicChunks={} lastUpdates={} fullRebuilds={} vsmPagesSkipped={}",
+                sh.isEnabled ? 1u : 0u,
+                sh.totalInstances,
+                sh.hashedInstances,
+                sh.unhashedInstances,
+                sh.activeBlockCount,
+                sh.activeCellCount,
+                sh.staticChunkCount,
+                sh.dynamicChunkCount,
+                sh.lastIncrementalUpdates,
+                sh.lastFullRebuilds,
+                sh.lastQueryVsmPagesSkipped
             )
         );
     }

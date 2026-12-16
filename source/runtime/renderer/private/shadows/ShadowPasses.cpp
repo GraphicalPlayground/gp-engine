@@ -298,11 +298,25 @@ void DeferredRenderer::addShadowPasses(
                 const gp::UInt32 targetSlice =
                     (vsmFrame.arraySliceCount > 1u) ? kVsmPhysicalSliceStatic : kVsmPhysicalSliceDynamic;
 
+                gp::UInt32 vsmPagesSkippedBySpatialHash = 0u;
                 for (const VsmDirtyPageRecord& dirty: dirtyPages)
                 {
                     if (dirty.vsmId >= static_cast<gp::UInt32>(projections.size()))
                     {
                         continue;
+                    }
+                    const math::Matrix4x4F pageViewProj =
+                        makeVsmPageViewProjection(projections[dirty.vsmId], dirty.pageX, dirty.pageY);
+                    if (renderer.m_sceneCullingExtension.isEnabled())
+                    {
+                        const SpatialHashCullingVolume pageVolume = SpatialHashCullingVolume::fromViewProjection(
+                            pageViewProj, dirty.vsmId, dirty.physicalPageIndex
+                        );
+                        if (!renderer.m_sceneCullingExtension.getGrid().hasAnyIntersection(pageVolume))
+                        {
+                            ++vsmPagesSkippedBySpatialHash;
+                            continue;
+                        }
                     }
                     // Use the widest shadow cascade's culled draw list so VSM clipmap pages never miss casters culled
                     // out of narrower CSM cascades.
@@ -310,8 +324,7 @@ void DeferredRenderer::addShadowPasses(
                     GeometryPassData pagePassData{};
                     pagePassData.resources = passResources;
                     pagePassData.view = shadedView;
-                    pagePassData.viewProjection =
-                        makeVsmPageViewProjection(projections[dirty.vsmId], dirty.pageX, dirty.pageY);
+                    pagePassData.viewProjection = pageViewProj;
                     pagePassData.pipeline =
                         useClusterDagShadowsVsm ? renderer.m_clusterShadowPipeline : renderer.m_shadowPipeline;
                     pagePassData.vertexShader =
@@ -378,6 +391,10 @@ void DeferredRenderer::addShadowPasses(
                                                    renderer.m_vsmPageCommitPipeline },
                         gp::rdg::RDGGroupCount{ getGroupCount(kVsmPageSize, 8u), getGroupCount(kVsmPageSize, 8u), 1u }
                     ));
+                }
+                if (vsmPagesSkippedBySpatialHash > 0u)
+                {
+                    renderer.m_sceneCullingExtension.recordQueryStats(0u, 0u, vsmPagesSkippedBySpatialHash);
                 }
             }
         }

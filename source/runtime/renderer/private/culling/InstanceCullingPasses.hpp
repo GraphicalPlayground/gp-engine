@@ -4,8 +4,11 @@
 
 #pragma once
 
+#include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "culling/CullingViewParams.hpp"
+#include "culling/spatialhash/SpatialHashTypes.hpp"
+#include "culling/SpatialHashLayouts.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
 #include "dispatch/RDGComputePass.hpp"
 
@@ -24,6 +27,8 @@ public:
     bool hasView{ false };                                ///< False: the pass culls nothing (no shaded view).
     bool enableFrustum{ false };                          ///< Frustum test switch.
     bool enableHzb{ false };                              ///< Hi-Z occlusion test switch.
+    bool useSpatialHashCandidates{ false };               ///< Pass 1: read surviving draw slots from spatial hash.
+    const SpatialHashFrameData* spatialHash{ nullptr };   ///< Optional spatial-hash candidate buffers for Pass 1.
     CullPass pass{ CullPass::Pass1 };                     ///< Pass 1 (`InstanceCull`) or Pass 2 (`InstanceCullPass2`).
 };
 
@@ -46,6 +51,19 @@ void createInstanceCullingBuffers(
 /// @param[in] desc Shader, view and switches of the pass.
 void addInstanceCullPass(
     gp::rdg::RDGBuilder& builder, const CullingData& culling, const InstanceCullPassDesc& desc
+) noexcept;
+
+/// @brief Adds the `SpatialHashCull.hlsl` compute pass that culls active `8^3` blocks against batched culling volumes
+///        and emits surviving candidate draw slots into `spatialHash.candidateInstances`.
+/// @param[in,out] builder Graph the passes are added to.
+/// @param[in] spatialHash Blackboard contract published by `SceneCullingExtension::preRender()`.
+/// @param[in] shader Compiled `SpatialHashCull.hlsl:mainCS` compute shader + pipeline.
+/// @param[in] volumes Batched culling volumes (main view + shadow cascades / VSM view groups).
+void addSpatialHashCullPass(
+    gp::rdg::RDGBuilder& builder,
+    const SpatialHashFrameData& spatialHash,
+    const gp::rdg::RDGComputeShader& shader,
+    gp::ConstVectorView<rendercore::SpatialHashCullingVolumeGpu> volumes
 ) noexcept;
 
 }   // namespace gp::renderer::deferred

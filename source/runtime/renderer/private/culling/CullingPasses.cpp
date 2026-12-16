@@ -102,6 +102,7 @@ void DeferredRenderer::addCullingPasses(
         const bool wantsGiHwrt = settings.enableGiHardwareRayTracing && requiresGiSceneState(viewData.giMethod) &&
                                  gp::rhi::getRHIGlobals().rayTracing.supported &&
                                  gp::rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing;
+        renderer.m_sceneCullingExtension.setEnabled(isSpatialHashCullingEnabled());
         renderer.m_rayTracingSceneExtension.setEnabled(viewData.usePathTracing || wantsGiHwrt);
         renderer.m_giSceneExtension.setMethod(viewData.giMethod);
         renderer.m_sceneExtensions.onSceneUpdate(*shadedView->scene, *shadedView->resources, gpuScene);
@@ -146,6 +147,40 @@ void DeferredRenderer::addCullingPasses(
         addSceneScatterUploadPass(builder, scatterShader, upload, uploadCounts.recordCount, culling);
     }
 
+    // Wave 2a: SpatialHashCull (async) when `r.Culling.SpatialHash` is active, walking occupied 8^3 blocks against
+    // batched main + cascade culling volumes to emit candidate draw slots.
+    const SpatialHashFrameData* activeSpatialHash = nullptr;
+    if (hasSceneView && renderer.m_spatialHashCullPipeline.isValid() && settings.shaders.spatialHashCullCS.isValid())
+    {
+        const SpatialHashFrameData* const spatialHash = builder.getBlackboard().tryGet<SpatialHashFrameData>();
+        if (spatialHash != nullptr && spatialHash->isEnabled)
+        {
+            rendercore::SpatialHashCullingVolumeGpu gpuVolumes[1u + DeferredRenderer::kShadowCascadeCount]{};
+            const SpatialHashCullingVolume mainVol =
+                SpatialHashCullingVolume::fromViewProjection(viewData.cullViewProj, 0u, 0u);
+            gpuVolumes[0] = mainVol.toGpu();
+            for (gp::UInt32 c = 0u; c < DeferredRenderer::kShadowCascadeCount; ++c)
+            {
+                const SpatialHashCullingVolume cascadeVol =
+                    SpatialHashCullingVolume::fromViewProjection(viewData.cascadeViewProj[c], 1u, 1u + c);
+                gpuVolumes[1u + c] = cascadeVol.toGpu();
+            }
+            const gp::rdg::RDGComputeShader spatialHashShader{ viewData.resources.shaders,
+                                                               viewData.resources.pipelines,
+                                                               settings.shaders.spatialHashCullCS,
+                                                               renderer.m_spatialHashCullPipeline };
+            addSpatialHashCullPass(
+                builder,
+                *spatialHash,
+                spatialHashShader,
+                gp::ConstVectorView<rendercore::SpatialHashCullingVolumeGpu>(
+                    gpuVolumes, 1u + DeferredRenderer::kShadowCascadeCount
+                )
+            );
+            activeSpatialHash = spatialHash;
+        }
+    }
+
     // Wave 2: InstanceCull (Pass 1, async), feeding the shadow cascades and the Pass 1 depth pre-pass, and recording
     // the Pass-1-occluded draws for InstanceCullPass2.
     InstanceCullPassDesc instanceCull{};
@@ -160,6 +195,8 @@ void DeferredRenderer::addCullingPasses(
     instanceCull.hasView = hasView;
     instanceCull.enableFrustum = settings.enableGPUCulling;
     instanceCull.enableHzb = settings.canCullWithHzb() && hasUsableHzb;
+    instanceCull.useSpatialHashCandidates = (activeSpatialHash != nullptr) && settings.enableGPUCulling;
+    instanceCull.spatialHash = activeSpatialHash;
     instanceCull.pass = CullPass::Pass1;
     addInstanceCullPass(builder, culling, instanceCull);
 
@@ -186,6 +223,28 @@ void DeferredRenderer::addCullingPasses(
         {
             // The traversal writes page requests: `PageStreamingExtension::postRender` queues the slot for readback.
             builder.getBlackboard().get<PageStreamingFrameData>().isFeedbackWritten = true;
+        }
+        // The spatial hash seeds the roots too: only instances with a surviving draw slot are traversed. Off without
+        // the DAG frustum test, where every root is kept and the hash would drop visible ones.
+        if (activeSpatialHash != nullptr && activeSpatialHash->candidateMask.isValid() &&
+            renderer.m_clusterDagSeedCullPipeline.isValid() && settings.enableGPUCulling &&
+            settings.enableClusterFrustumCull)
+        {
+            constexpr gp::UInt32 kRecordStride = static_cast<gp::UInt32>(sizeof(rendercore::ClusterDagInstanceRecord));
+            culling.dagSourceInstances = culling.dagInstances;
+            culling.dagSeedMask = activeSpatialHash->candidateMask;
+            culling.dagSeedMaskWordCount = activeSpatialHash->candidateMaskWordCount;
+            culling.dagInstances = builder.createBuffer(
+                "ClusterDag.SeedInstances",
+                gp::rhi::resource::BufferCreateDesc::create(
+                    "ClusterDag.SeedInstances",
+                    culling.dagInstanceCount * kRecordStride,
+                    kRecordStride,
+                    gp::rhi::resource::BufferUsageFlags::ShaderResource |
+                        gp::rhi::resource::BufferUsageFlags::UnorderedAccess |
+                        gp::rhi::resource::BufferUsageFlags::StructuredBuffer
+                )
+            );
         }
         ClusterDagCullDesc desc = makeMainClusterDagCullDesc(viewData, culling, pass1View, hzbHistory, hasUsableHzb);
         desc.shaders = renderer.getClusterDagTraversalShaders(

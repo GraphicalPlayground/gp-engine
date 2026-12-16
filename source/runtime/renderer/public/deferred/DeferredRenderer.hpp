@@ -10,6 +10,7 @@
 #include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"
 #include "culling/HzbPyramid.hpp"
+#include "culling/spatialhash/SceneCullingExtension.hpp"
 #include "debug/GpuMessaging.hpp"
 #include "debug/GpuOverflowReporter.hpp"
 #include "debug/virtualgeometry/VirtualGeometryInspect.hpp"
@@ -180,6 +181,9 @@ struct DeferredRendererShaders
     /// @brief GPU Scene scatter-upload compute shader: writes each dirty instance into its slot.
     gp::rdg::ShaderAssetHandle sceneScatterUploadCS{};
 
+    /// @brief GPU hierarchical spatial-hash block/cell culling compute shader (`SpatialHashCull.hlsl:mainCS`).
+    gp::rdg::ShaderAssetHandle spatialHashCullCS{};
+
     /// @brief GPU frustum + Hi-Z instance culling compute shader producing indirect draw arguments.
     gp::rdg::ShaderAssetHandle instanceCullCS{};
 
@@ -190,6 +194,10 @@ struct DeferredRendererShaders
     /// @brief Cluster DAG seed compute shader: instance-list args and per-pass counter reset
     ///        (`ClusterDagTraverse.hlsl:seedCS`, optional).
     gp::rdg::ShaderAssetHandle clusterDagSeedCS{};
+
+    /// @brief Cluster DAG seed culling compute shader: compacts the DAG instance list to the spatial-hash survivors
+    ///        (`ClusterDagSeedCull.hlsl:mainCS`, optional).
+    gp::rdg::ShaderAssetHandle clusterDagSeedCullCS{};
 
     /// @brief Cluster DAG level-batched BVH traversal and continuous LOD cut compute shader
     ///        (`ClusterDagTraverse.hlsl:traverseNodeCS`, optional).
@@ -720,6 +728,10 @@ public:
     /// @return Const reference to the latest `GiSceneStats`.
     [[nodiscard]] const GiSceneStats& getGiStats() const noexcept;
 
+    /// @brief Returns the latest hierarchical spatial-hash culling telemetry snapshot.
+    /// @return Const reference to the latest `SpatialHashStats`.
+    [[nodiscard]] const SpatialHashStats& getSpatialHashStats() const noexcept;
+
     /// @brief Configures the P3.9 Virtual Geometry pixel picker and hierarchy-depth histogram pass.
     /// @param[in] enabled True while the Virtual Geometry inspector panel is visible.
     /// @param[in] pickX Picked viewport X coordinate in render-target pixels.
@@ -1057,6 +1069,9 @@ private:
     /// @brief GPU Scene scatter-upload compute pipeline.
     gp::rdg::PipelineHandle m_sceneScatterUploadPipeline{};
 
+    /// @brief GPU hierarchical spatial-hash block/cell culling compute pipeline.
+    gp::rdg::PipelineHandle m_spatialHashCullPipeline{};
+
     /// @brief GPU instance frustum + Hi-Z culling compute pipeline.
     gp::rdg::PipelineHandle m_instanceCullPipeline{};
 
@@ -1065,6 +1080,9 @@ private:
 
     /// @brief Cluster DAG seed compute pipeline.
     gp::rdg::PipelineHandle m_clusterDagSeedPipeline{};
+
+    /// @brief Cluster DAG seed culling compute pipeline.
+    gp::rdg::PipelineHandle m_clusterDagSeedCullPipeline{};
 
     /// @brief Bounded table of specialized Cluster DAG BVH traversal compute pipelines indexed by
     ///        `ClusterDagTraverseDomain::toSpecializationId()`.
@@ -1230,6 +1248,9 @@ private:
 
     /// @brief Live hybrid path tracing compute pipeline (`DeferredPathTrace.hlsl`).
     gp::rdg::PipelineHandle m_pathTraceLivePipeline{};
+
+    /// @brief Hierarchical spatial-hash scene culling extension (registered first in `m_sceneExtensions`).
+    SceneCullingExtension m_sceneCullingExtension{};
 
     /// @brief Virtual geometry page streaming bindings (registered in `m_sceneExtensions`).
     PageStreamingExtension m_pageStreamingExtension{};
