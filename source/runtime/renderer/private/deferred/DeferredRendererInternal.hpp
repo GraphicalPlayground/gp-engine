@@ -436,6 +436,13 @@ struct CullingData
     RDGBufferHandle dagInstances{};
     gp::UInt32 dagInstanceCount{ 0u };
 
+    /// @brief Spatial-hash seed culling of the DAG roots (`ClusterDagSeedCull.hlsl`); invalid when off.
+    /// @details When set, `dagInstances` is a transient list Pass 1 compacts from `dagSourceInstances` (the full GPU
+    ///          Scene list), keeping the instances with a draw slot set in `dagSeedMask`.
+    RDGBufferHandle dagSourceInstances{};
+    RDGBufferHandle dagSeedMask{};
+    gp::UInt32 dagSeedMaskWordCount{ 0u };
+
     /// @brief GPU message ring the traversal reports overflows to (`DeferredViewData::gpuMessages`).
     RDGBufferHandle gpuMessages{};
 

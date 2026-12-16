@@ -200,6 +200,7 @@ DeferredRenderer::DeferredRenderer() noexcept
     : m_gpuScene(gp::makeUnique<GpuScene>())
 {
     static_cast<void>(m_overflowReporter.registerHandlers(m_gpuMessaging.getDispatcher()));
+    static_cast<void>(m_sceneExtensions.registerExtension(m_sceneCullingExtension));
     static_cast<void>(m_sceneExtensions.registerExtension(m_pageStreamingExtension));
     static_cast<void>(m_sceneExtensions.registerExtension(m_rayTracingSceneExtension));
     static_cast<void>(m_sceneExtensions.registerExtension(m_giSceneExtension));
@@ -226,6 +227,11 @@ const VsmPoolStats& DeferredRenderer::getVsmPoolStats() const noexcept
 const GiSceneStats& DeferredRenderer::getGiStats() const noexcept
 {
     return m_giSceneExtension.getStats();
+}
+
+const SpatialHashStats& DeferredRenderer::getSpatialHashStats() const noexcept
+{
+    return m_sceneCullingExtension.getStats();
 }
 
 bool DeferredRenderer::supportsDynamicReloading() const noexcept
@@ -546,6 +552,10 @@ bool DeferredRenderer::ensurePipelines() noexcept
     }
 
     m_sceneScatterUploadPipeline = cache.registerComputePipeline(m_settings.shaders.sceneScatterUploadCS);
+    if (m_settings.shaders.spatialHashCullCS.isValid())
+    {
+        m_spatialHashCullPipeline = cache.registerComputePipeline(m_settings.shaders.spatialHashCullCS);
+    }
     m_instanceCullPipeline = cache.registerComputePipeline(m_settings.shaders.instanceCullCS);
     if (m_settings.shaders.clusterCullCS.isValid())
     {
@@ -554,6 +564,10 @@ bool DeferredRenderer::ensurePipelines() noexcept
     if (m_settings.shaders.clusterDagSeedCS.isValid())
     {
         m_clusterDagSeedPipeline = cache.registerComputePipeline(m_settings.shaders.clusterDagSeedCS);
+    }
+    if (m_settings.shaders.clusterDagSeedCullCS.isValid())
+    {
+        m_clusterDagSeedCullPipeline = cache.registerComputePipeline(m_settings.shaders.clusterDagSeedCullCS);
     }
     m_buildHzbPipeline = cache.registerComputePipeline(m_settings.shaders.buildHzbCS);
     m_skyIBLPipeline = cache.registerComputePipeline(m_settings.shaders.skyIBLCS);
@@ -802,9 +816,11 @@ bool DeferredRenderer::ensurePipelines() noexcept
         static_cast<void>(cache.resolveGraphicsPipeline(m_meshVisBufferOpaqueLoadPipelines[fill]));
     }
     for (const PipelineHandle computePipe: { m_sceneScatterUploadPipeline,
+                                             m_spatialHashCullPipeline,
                                              m_instanceCullPipeline,
                                              m_clusterCullPipeline,
                                              m_clusterDagSeedPipeline,
+                                             m_clusterDagSeedCullPipeline,
                                              m_buildHzbPipeline,
                                              m_skyIBLPipeline,
                                              m_lightGridCountPipeline,
@@ -942,9 +958,11 @@ void DeferredRenderer::releasePipelines() noexcept
             static_cast<void>(cache.unregisterPipeline(m_meshVisBufferOpaqueLoadPipelines[fill]));
         }
         static_cast<void>(cache.unregisterPipeline(m_sceneScatterUploadPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_spatialHashCullPipeline));
         static_cast<void>(cache.unregisterPipeline(m_instanceCullPipeline));
         static_cast<void>(cache.unregisterPipeline(m_clusterCullPipeline));
         static_cast<void>(cache.unregisterPipeline(m_clusterDagSeedPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_clusterDagSeedCullPipeline));
         for (const PipelineHandle pipe: m_clusterDagTraversePipelines)
         {
             if (pipe.isValid())
@@ -1051,9 +1069,11 @@ void DeferredRenderer::releasePipelines() noexcept
     }
     m_shadowRasterizerState.reset();
     m_sceneScatterUploadPipeline = PipelineHandle{};
+    m_spatialHashCullPipeline = PipelineHandle{};
     m_instanceCullPipeline = PipelineHandle{};
     m_clusterCullPipeline = PipelineHandle{};
     m_clusterDagSeedPipeline = PipelineHandle{};
+    m_clusterDagSeedCullPipeline = PipelineHandle{};
     for (PipelineHandle& pipe: m_clusterDagTraversePipelines)
     {
         pipe = PipelineHandle{};
