@@ -195,7 +195,8 @@ void EditorUI::update(const EditorUIFrame& frame) noexcept
             frame.dagStats,
             frame.resources,
             frame.vsmStats,
-            frame.giStats
+            frame.giStats,
+            frame.spatialHashStats
         );
     }
     if (m_showStatsPanel)
@@ -849,7 +850,8 @@ void EditorUI::drawScenePanel(
     const gp::renderer::ClusterDagLiveStats* const dagStats,
     const gp::renderer::GpuResourceManager* const resources,
     const gp::renderer::VsmPoolStats* const vsmStats,
-    const gp::renderer::GiSceneStats* const giStats
+    const gp::renderer::GiSceneStats* const giStats,
+    const gp::renderer::SpatialHashStats* const spatialHashStats
 ) noexcept
 {
     // Initial layout sizes are authored at 100 % and multiplied by the DPI-driven UI scale.
@@ -1111,6 +1113,51 @@ void EditorUI::drawScenePanel(
         }
 
         drawGiSection(rendererSettings, giStats);
+
+        if (ImGui::SectionHeader("Spatial Hash Culling"))
+        {
+            bool spatialHashEnabled = gp::renderer::isSpatialHashCullingEnabled();
+            if (ImGui::BeginPropertyGrid("##spatialhash"))
+            {
+                ImGui::PropertyRow("Enable Spatial Hash");
+                if (ImGui::ToggleSwitch("##spatialhashenable", &spatialHashEnabled))
+                {
+                    gp::renderer::setSpatialHashCullingEnabled(spatialHashEnabled);
+                }
+                ImGui::EndPropertyGrid();
+            }
+            if (spatialHashStats != nullptr)
+            {
+                gp::imgui::pushThemeFont(gp::imgui::FontRole::Mono);
+                if (spatialHashStats->isEnabled)
+                {
+                    ImGui::TextDisabled(
+                        "Blocks: %u  Cells: %u  Chunks: %uS / %uD",
+                        spatialHashStats->activeBlockCount,
+                        spatialHashStats->activeCellCount,
+                        spatialHashStats->staticChunkCount,
+                        spatialHashStats->dynamicChunkCount
+                    );
+                    ImGui::TextDisabled(
+                        "Instances: %u (hashed %u, unhashed %u)",
+                        spatialHashStats->totalInstances,
+                        spatialHashStats->hashedInstances,
+                        spatialHashStats->unhashedInstances
+                    );
+                    ImGui::TextDisabled(
+                        "Updates: %u  Rebuilds: %u  VSM Skipped: %u",
+                        spatialHashStats->lastIncrementalUpdates,
+                        spatialHashStats->lastFullRebuilds,
+                        spatialHashStats->lastQueryVsmPagesSkipped
+                    );
+                }
+                else
+                {
+                    ImGui::TextDisabled("Spatial Hash: disabled (flat culling)");
+                }
+                gp::imgui::popThemeFont();
+            }
+        }
 
         if (ImGui::SectionHeader("Shadows & AO"))
         {
