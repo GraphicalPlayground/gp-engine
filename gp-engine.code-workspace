@@ -316,6 +316,7 @@
       "translucency": "interceptor",
       "radiancecache": "temp",
       "probes": "directive",
+      "spatialhash": "secure",
       "sh": "atom",
       "postprocess": "aws",
       "forward": "input",
