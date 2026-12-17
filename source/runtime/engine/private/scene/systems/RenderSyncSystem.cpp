@@ -54,47 +54,76 @@ RenderSyncSystem::RenderSyncSystem(ecs::World& world, renderer::RenderScene& ren
     , m_newMeshes(
           world.query<ecs::With<const StaticMeshComponent, const WorldTransform>, ecs::Without<RenderInstanceLink>>()
       )
-    , m_movedMeshes(world.query<ecs::With<const RenderInstanceLink>, ecs::Changed<WorldTransform>>())
+    , m_movedMeshes(
+          world.query<ecs::With<const RenderInstanceLink, const StaticMeshComponent>, ecs::Changed<WorldTransform>>()
+      )
     , m_newLights(world.query<ecs::With<const LightComponent, const WorldTransform>, ecs::Without<RenderLightLink>>())
     , m_changedLights(world.query<
                       ecs::With<const RenderLightLink, const LightComponent, const WorldTransform>,
                       ecs::Changed<LightComponent, WorldTransform>>())
-{}
+    , m_skinnedMeshes(
+          world.query<ecs::With<const RenderInstanceLink, const SkinnedMeshComponent, const WorldTransform>>()
+      )
+{
+    world.trackRemovals<StaticMeshComponent>();
+    world.trackRemovals<LightComponent>();
+}
+
+void RenderSyncSystem::setJobSystem(gp::thread::JobSystem* const jobSystem) noexcept
+{
+    m_jobSystem = jobSystem;
+}
 
 void RenderSyncSystem::update() noexcept
 {
     removeDeadEntities();
 
-    m_movedMeshes.forEachChunk(
+    // Extraction: workers read chunks and fill their own staging; the render scene is only touched in the merge.
+    m_staging.resize(ecs::Query::getWorkerSlotCount(m_jobSystem));
+    m_movedMeshes.forEachChunkParallel(
+        m_jobSystem,
         m_lastSeenVersion,
-        [this](ecs::ChunkView& chunk) -> void
+        [this](ecs::ChunkView& chunk, const UInt32 workerIndex) -> void
     {
         const gp::ConstVectorView<RenderInstanceLink> links = chunk.read<RenderInstanceLink>();
         const gp::ConstVectorView<WorldTransform> worlds = chunk.read<WorldTransform>();
-        m_handleScratch.clear();
-        m_transformScratch.clear();
+        WorkerStaging& staging = m_staging[workerIndex];
         for (UInt32 row = 0u; row < chunk.getCount(); ++row)
         {
-            m_handleScratch.pushBack(links[row].handle);
-            m_transformScratch.pushBack(worlds[row].worldFromLocal);
+            staging.handles.pushBack(links[row].handle);
+            staging.transforms.pushBack(worlds[row].worldFromLocal);
         }
-        m_renderScene->updateInstanceTransforms(m_handleScratch.constView(), m_transformScratch.constView());
     }
     );
-
-    m_changedLights.forEachChunk(
+    m_changedLights.forEachChunkParallel(
+        m_jobSystem,
         m_lastSeenVersion,
-        [this](ecs::ChunkView& chunk) -> void
+        [this](ecs::ChunkView& chunk, const UInt32 workerIndex) -> void
     {
         const gp::ConstVectorView<RenderLightLink> links = chunk.read<RenderLightLink>();
         const gp::ConstVectorView<LightComponent> lights = chunk.read<LightComponent>();
         const gp::ConstVectorView<WorldTransform> worlds = chunk.read<WorldTransform>();
+        WorkerStaging& staging = m_staging[workerIndex];
         for (UInt32 row = 0u; row < chunk.getCount(); ++row)
         {
-            m_renderScene->updateLight(links[row].handle, makeGpuLight(lights[row], worlds[row]));
+            staging.lights.pushBack(LightUpdate{ links[row].handle, makeGpuLight(lights[row], worlds[row]) });
         }
     }
     );
+    for (WorkerStaging& staging: m_staging)
+    {
+        if (!staging.handles.isEmpty())
+        {
+            m_renderScene->updateInstanceTransforms(staging.handles.constView(), staging.transforms.constView());
+        }
+        for (const LightUpdate& update: staging.lights)
+        {
+            m_renderScene->updateLight(update.handle, update.light);
+        }
+        staging.handles.clear();
+        staging.transforms.clear();
+        staging.lights.clear();
+    }
 
     m_newMeshes.forEachChunk(
         [this](ecs::ChunkView& chunk) -> void
@@ -102,6 +131,11 @@ void RenderSyncSystem::update() noexcept
         const gp::ConstVectorView<StaticMeshComponent> meshes = chunk.read<StaticMeshComponent>();
         const gp::ConstVectorView<WorldTransform> worlds = chunk.read<WorldTransform>();
         const gp::ConstVectorView<ecs::Entity> entities = chunk.getEntities();
+        // A deforming mesh invalidates the dynamic shadow slice every frame it moves.
+        const renderer::RenderInstanceFlags skinnedFlags =
+            chunk.has<SkinnedMeshComponent>()
+                ? (renderer::RenderInstanceFlags::Skinned | renderer::RenderInstanceFlags::Dynamic)
+                : renderer::RenderInstanceFlags::None;
         for (UInt32 row = 0u; row < chunk.getCount(); ++row)
         {
             renderer::RenderInstanceDesc desc{};
@@ -115,13 +149,13 @@ void RenderSyncSystem::update() noexcept
                 desc.materials = gp::ConstVectorView<renderer::MaterialHandle>(&meshes[row].material, 1u);
             }
             desc.worldFromLocal = worlds[row].worldFromLocal;
-            desc.flags = meshes[row].flags;
+            desc.flags = meshes[row].flags | skinnedFlags;
             const renderer::RenderInstanceHandle handle = m_renderScene->addInstance(desc);
             // Linked even when invalid (material slots exhausted): retrying every frame would not free slots.
             m_commands.add(0u, entities[row], RenderInstanceLink{ handle });
             if (handle.isValid())
             {
-                m_instances.pushBack(Tracked<renderer::RenderInstanceHandle>{ entities[row], handle });
+                m_instances.insertOrAssign(entities[row].pack(), handle);
             }
         }
     }
@@ -139,40 +173,78 @@ void RenderSyncSystem::update() noexcept
             m_commands.add(0u, entities[row], RenderLightLink{ handle });
             if (handle.isValid())
             {
-                m_lights.pushBack(Tracked<renderer::LightHandle>{ entities[row], handle });
+                m_lights.insertOrAssign(entities[row].pack(), handle);
             }
         }
     }
     );
 
     m_world->playback(m_commands);
+    updateBonePalettes();
     // The rows the playback moved are stamped with the current version: they were synced above, skip them next time.
     m_lastSeenVersion = m_world->getVersion();
 }
 
+void RenderSyncSystem::updateBonePalettes() noexcept
+{
+    // shortcut: every skinned mesh re-poses each frame; track joint `Changed<WorldTransform>` when crowds cost too
+    // much.
+    m_skinnedMeshes.forEachChunk(
+        [this](ecs::ChunkView& chunk) -> void
+    {
+        const gp::ConstVectorView<RenderInstanceLink> links = chunk.read<RenderInstanceLink>();
+        const gp::ConstVectorView<SkinnedMeshComponent> skins = chunk.read<SkinnedMeshComponent>();
+        const gp::ConstVectorView<WorldTransform> worlds = chunk.read<WorldTransform>();
+        for (UInt32 row = 0u; row < chunk.getCount(); ++row)
+        {
+            const gp::ConstVectorView<SkinJoint> joints =
+                getSkinJoints(skins[row].jointRunOffset, skins[row].jointCount);
+            const math::Matrix3x4F localFromWorld = worlds[row].worldFromLocal.inversed();
+            m_bones.clear();
+            for (const SkinJoint& joint: joints)
+            {
+                // A dead joint holds its bind pose.
+                const WorldTransform* const jointWorld = m_world->get<WorldTransform>(joint.entity);
+                m_bones.pushBack(
+                    (jointWorld != nullptr) ? localFromWorld * jointWorld->worldFromLocal * joint.inverseBindMatrix
+                                            : math::Matrix3x4F::identity()
+                );
+            }
+            m_renderScene->setInstanceBones(links[row].handle, m_bones.constView());
+        }
+    }
+    );
+}
+
 void RenderSyncSystem::removeDeadEntities() noexcept
 {
-    // shortcut: a scan of every mirrored entity per update (O(n) liveness checks); switch to destruction events
-    //           from the world when scenes reach ~100k render entities.
-    for (UInt32 i = 0u; i < m_instances.size();)
+    // O(removals): only entities the world logged are visited, never the whole mirror.
+    m_world->consumeRemovals<StaticMeshComponent>(m_removed);
+    for (const ecs::Entity entity: m_removed)
     {
-        if (m_world->isAlive(m_instances[i].entity))
+        // Keyed by the packed handle: a recycled slot (new generation) never matches the mirrored entity.
+        const renderer::RenderInstanceHandle* const handle = m_instances.findPtr(entity.pack());
+        if (handle == nullptr)
         {
-            ++i;
-            continue;
+            continue;   // Never mirrored (spawned and removed between updates), or already handled.
         }
-        m_renderScene->removeInstance(m_instances[i].handle);
-        m_instances.removeAtSwap(i);
+        m_renderScene->removeInstance(*handle);
+        m_instances.erase(entity.pack());
+        // A live entity keeps its link: drop it so a re-added mesh is mirrored again. Stale handles are ignored.
+        m_commands.remove<RenderInstanceLink>(0u, entity);
     }
-    for (UInt32 i = 0u; i < m_lights.size();)
+
+    m_world->consumeRemovals<LightComponent>(m_removed);
+    for (const ecs::Entity entity: m_removed)
     {
-        if (m_world->isAlive(m_lights[i].entity))
+        const renderer::LightHandle* const handle = m_lights.findPtr(entity.pack());
+        if (handle == nullptr)
         {
-            ++i;
             continue;
         }
-        m_renderScene->removeLight(m_lights[i].handle);
-        m_lights.removeAtSwap(i);
+        m_renderScene->removeLight(*handle);
+        m_lights.erase(entity.pack());
+        m_commands.remove<RenderLightLink>(0u, entity);
     }
 }
 
