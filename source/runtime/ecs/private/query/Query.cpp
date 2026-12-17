@@ -3,6 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "query/Query.hpp"
+#include "diagnostics/AssertionMacros.hpp"
+#include "threading/jobs/JobSystem.hpp"
 #include "world/World.hpp"
 
 namespace gp::ecs
@@ -59,6 +61,52 @@ void Query::refreshMatches() noexcept
 ChangeVersion Query::getWriteVersion() const noexcept
 {
     return m_world->getVersion();
+}
+
+UInt32 Query::getWorkerSlotCount(const gp::thread::JobSystem* const jobSystem) noexcept
+{
+    return (jobSystem != nullptr && jobSystem->isInitialized()) ? jobSystem->getTotalWorkerSlotCount() : 1u;
+}
+
+void Query::collectChunks(const ChangeVersion lastSeenVersion) noexcept
+{
+    refreshMatches();
+    m_parallelChunks.clear();
+    for (const Match& match: m_matches)
+    {
+        for (Chunk* const chunk: match.archetype->getChunks())
+        {
+            if (hasChanged(match, *chunk, lastSeenVersion))
+            {
+                m_parallelChunks.pushBack(ChunkRef{ match.archetype, chunk });
+            }
+        }
+    }
+}
+
+void Query::dispatchChunks(
+    gp::thread::JobSystem* const jobSystem, const gp::thread::ParallelForFunction runBatch, void* const userData
+) noexcept
+{
+    const UInt32 chunkCount = static_cast<UInt32>(m_parallelChunks.size());
+    if (chunkCount == 0u)
+    {
+        return;
+    }
+
+    // One chunk is not worth a job hop; neither is a job system that is not running.
+    if (chunkCount > 1u && getWorkerSlotCount(jobSystem) > 1u)
+    {
+        // No serial retry on failure: some batches may already have run, and running them twice is worse.
+        const gp::thread::JobSystemResult result = jobSystem->parallelFor(chunkCount, 1u, runBatch, userData);
+        GP_ASSERT(result == gp::thread::JobSystemResult::Success, "Query::forEachChunkParallel: parallelFor failed.");
+        static_cast<void>(result);
+        return;
+    }
+
+    gp::thread::JobContext serial{};
+    serial.jobSystem = jobSystem;
+    runBatch(0u, chunkCount, userData, serial);
 }
 
 }   // namespace gp::ecs
