@@ -78,6 +78,7 @@ void Engine::update(const Float32 deltaSeconds) noexcept
                                 static_cast<Float32>((settings.renderHeight > 0u) ? settings.renderHeight : 1u);
     m_scene.update(aspectRatio, m_view);
     m_view.deltaTime = deltaSeconds;
+    m_view.timeSeconds += deltaSeconds;
     m_view.frameIndex = m_frameIndex++;
 }
 
