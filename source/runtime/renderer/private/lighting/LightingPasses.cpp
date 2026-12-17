@@ -136,7 +136,7 @@ GP_CONSTANTS(VisShadeGlobals, globals)
 GP_TEXTURE(gVisibilityBuffer)
 GP_SRV_BUFFER(gVisibleClusters)
 GP_SRV_BUFFER(gWorldFromLocal)
-GP_SRV_BUFFER(gPrevWorldFromLocal)
+GP_SRV_BUFFER(gInstancePayload)
 GP_SRV_BUFFER(gInstanceData)
 GP_SRV_BUFFER(gMaterialTable)
 GP_SRV_BUFFER(gTileWorklists)
@@ -684,6 +684,7 @@ void DeferredRenderer::addLightingPasses(
         shadeGlobals.targetSize[1] = height;
         shadeGlobals.targetSize[2] = useVsmShadowMask ? 1u : 0u;
         shadeGlobals.shadeParams[1] = maxTilesPerBin;
+        shadeGlobals.shadeParams[2] = culling.gpuSceneFrame;
         shadeGlobals.lightGrid = lightGrid.params;
         // When P6.5 stochastic shadowed many-lights owns direct local lighting, suppress unshadowed LightGrid locals
         // so point/spot lights are not double-counted (directional sun remains evaluated here).
@@ -711,10 +712,10 @@ void DeferredRenderer::addLightingPasses(
         shade.gVisibilityBuffer = visibilityBuffer;
         shade.gVisibleClusters = visibleClusters;
         const RDGBufferHandle worldBuf = culling.getGpuScene(GpuSceneBuffer::WorldFromLocal);
-        const RDGBufferHandle prevWorldBuf = culling.getGpuScene(GpuSceneBuffer::PrevWorldFromLocal);
+        const RDGBufferHandle payloadBuf = culling.instancePayload;
         const RDGBufferHandle instBuf = culling.getGpuScene(GpuSceneBuffer::InstanceData);
         const bool hasSceneInputs =
-            worldBuf.isValid() && prevWorldBuf.isValid() && instBuf.isValid() && materialTable.isValid();
+            worldBuf.isValid() && payloadBuf.isValid() && instBuf.isValid() && materialTable.isValid();
         if (hasSceneInputs)
         {
             shade.gWorldFromLocal = builder.createSRV(
@@ -723,10 +724,10 @@ void DeferredRenderer::addLightingPasses(
                     GpuScene::getStride(GpuSceneBuffer::WorldFromLocal), culling.gpuSceneCapacity
                 )
             );
-            shade.gPrevWorldFromLocal = builder.createSRV(
-                prevWorldBuf,
+            shade.gInstancePayload = builder.createSRV(
+                payloadBuf,
                 makeStructuredBufferSRVDesc(
-                    GpuScene::getStride(GpuSceneBuffer::PrevWorldFromLocal), culling.gpuSceneCapacity
+                    static_cast<gp::UInt32>(sizeof(GpuSceneInstancePayloadElement)), culling.instancePayloadCapacity
                 )
             );
             shade.gInstanceData = builder.createSRV(
