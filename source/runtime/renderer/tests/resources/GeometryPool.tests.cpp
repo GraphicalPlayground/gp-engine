@@ -3,7 +3,12 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "resources/GeometryPool.hpp"
+#include "../support/ComputeTestBuffers.hpp"
 #include "../support/RendererTestRHI.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
+#include "device/RHIGlobals.hpp"
+#include "resources/RDGReservedBuffer.hpp"
+#include "sync/TransitionDesc.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests
@@ -64,6 +69,87 @@ protected:
 };
 
 }   // namespace
+
+TEST_F(GeometryPoolTest, OrdinaryArenasReportTheirWholeBufferAsCommitted)
+{
+    GeometryPool pool(makeTestDesc());
+    for (UInt32 i = 0u; i < kGeometryArenaCount; ++i)
+    {
+        const GeometryArena arena = static_cast<GeometryArena>(i);
+        const rhi::resource::Buffer* const buffer = pool.getBuffer(arena);
+        EXPECT_EQ(pool.getCommittedBytes(arena), buffer != nullptr ? buffer->getSize() : 0u) << i;
+    }
+    EXPECT_EQ(pool.getCommittedBytes(GeometryArena::Count), 0u);
+}
+
+TEST(GeometryPoolReservedTest, AllocationsCommitTilesAndWritesLandOnVulkan)
+{
+    ValidationRHIScope rhiScope{};
+    if (!rhiScope.initialize(kVulkanRHIModuleName))
+    {
+        GTEST_SKIP() << "Vulkan RHI unavailable on this host.";
+    }
+    if (!rdg::isReservedBufferSupported())
+    {
+        GTEST_SKIP() << "Reserved buffers are not supported on this RHI.";
+    }
+    const UInt64 tile = rhi::getRHIGlobals().reservedResources.tileSizeInBytes;
+    const UInt32 stride = GeometryPool::getArenaStride(GeometryArena::Position);
+    GeometryPoolDesc desc = makeTestDesc();
+    for (UInt32 i = 0u; i <= static_cast<UInt32>(GeometryArena::UV1); ++i)
+    {
+        desc.capacities[i] = 16384u;   // Several tiles per vertex stream.
+    }
+    GeometryPool pool(desc);
+    rhi::resource::Buffer* const positions = pool.getBuffer(GeometryArena::Position);
+    ASSERT_NE(positions, nullptr);
+    EXPECT_EQ(pool.getCommittedBytes(GeometryArena::Position), 0u);
+
+    GeometryAllocation small{};
+    ASSERT_TRUE(pool.allocate(makeLayout(100u, 3u, rendercore::IndexFormat::UInt32), small));
+    EXPECT_EQ(pool.getCommittedBytes(GeometryArena::Position), tile);
+    // Index arenas rest as index buffers; this one is smaller than a tile, so the commit stops at its end.
+    ASSERT_NE(pool.getBuffer(GeometryArena::Index32), nullptr);
+    EXPECT_EQ(pool.getCommittedBytes(GeometryArena::Index32), pool.getBuffer(GeometryArena::Index32)->getSize());
+
+    constexpr UInt32 kLargeVertexCount = 8000u;
+    GeometryAllocation large{};
+    ASSERT_TRUE(pool.allocate(makeLayout(kLargeVertexCount, 3u, rendercore::IndexFormat::UInt32), large));
+    const UInt32 largeOffset = large.streamTable.vertexOffsets[static_cast<UInt32>(GeometryArena::Position)];
+    const UInt32 endBytes = (largeOffset + kLargeVertexCount) * stride;
+    const UInt64 expectedCommit = ((endBytes + tile - 1u) / tile) * tile;
+    EXPECT_GT(expectedCommit, tile);
+    EXPECT_EQ(pool.getCommittedBytes(GeometryArena::Position), expectedCommit);
+
+    gp::Vector<UInt8> bytes(kLargeVertexCount * stride);
+    for (UInt32 i = 0u; i < bytes.size(); ++i)
+    {
+        bytes[i] = static_cast<UInt8>(i * 7u + 3u);
+    }
+    ASSERT_TRUE(
+        pool.write(GeometryArena::Position, largeOffset, gp::ConstVectorView<UInt8>(bytes.data(), bytes.size()))
+    );
+
+    rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+    cmdList.transition(
+        rhi::sync::TransitionInfo(
+            positions, rhi::sync::ResourceAccess::SRVGraphicsNonPixel, rhi::sync::ResourceAccess::CopySrc
+        )
+    );
+    cmdList.blockUntilGPUIdle(true);
+    gp::Vector<UInt8> readback(endBytes);
+    ASSERT_TRUE(readComputeTestBuffer(positions, readback.data(), endBytes));
+    UInt32 mismatches = 0u;
+    for (UInt32 i = 0u; i < bytes.size(); ++i)
+    {
+        mismatches += (readback[largeOffset * stride + i] != bytes[i]) ? 1u : 0u;
+    }
+    EXPECT_EQ(mismatches, 0u);
+
+    pool.free(large);
+    pool.free(small);
+    EXPECT_EQ(pool.getCommittedBytes(GeometryArena::Position), expectedCommit);   // Grow-only.
+}
 
 TEST_F(GeometryPoolTest, CreatesOneBufferPerPooledArena)
 {
@@ -257,6 +343,69 @@ TEST_F(GeometryPoolTest, AllocatesAndFreesClusterDagArenasAlongsideDiscreteMeshl
     EXPECT_EQ(getFreeSpace(pool, GeometryArena::ClusterNode), 32u);
     EXPECT_EQ(getFreeSpace(pool, GeometryArena::ClusterGroup), 16u);
     EXPECT_EQ(getFreeSpace(pool, GeometryArena::Meshlet), 8u);
+}
+
+TEST_F(GeometryPoolTest, AllocateRangeReservesElementsOutsideAnyMesh)
+{
+    GeometryPool pool(makeTestDesc());
+    GeometryAllocation mesh{};
+    ASSERT_TRUE(pool.allocate(makeLayout(4u, 12u, rendercore::IndexFormat::UInt32), mesh));
+
+    memory::OffsetAllocation range = pool.allocateRange(GeometryArena::Index32, 30u);
+    ASSERT_TRUE(range.isValid());
+    EXPECT_GE(range.offset, 12u);   // Never overlaps the mesh's indices.
+    EXPECT_EQ(getFreeSpace(pool, GeometryArena::Index32), 256u - 12u - 30u);
+
+    pool.freeRange(GeometryArena::Index32, range);
+    EXPECT_FALSE(range.isValid());
+    EXPECT_EQ(getFreeSpace(pool, GeometryArena::Index32), 256u - 12u);
+    pool.freeRange(GeometryArena::Index32, range);   // A freed range is a no-op.
+    EXPECT_EQ(getFreeSpace(pool, GeometryArena::Index32), 256u - 12u);
+    pool.free(mesh);
+}
+
+TEST_F(GeometryPoolTest, AllocateRangeRejectsEmptyFollowerAndOversizedRequests)
+{
+    GeometryPool pool(makeTestDesc());
+    EXPECT_FALSE(pool.allocateRange(GeometryArena::Index32, 0u).isValid());
+    EXPECT_FALSE(pool.allocateRange(GeometryArena::MeshletBounds, 1u).isValid());   // Follows `Meshlet`.
+    EXPECT_FALSE(pool.allocateRange(GeometryArena::Color, 1u).isValid());           // Not pooled.
+    EXPECT_FALSE(pool.allocateRange(GeometryArena::Index32, 257u).isValid());
+    EXPECT_EQ(getFreeSpace(pool, GeometryArena::Index32), 256u);
+}
+
+TEST_F(GeometryPoolTest, Index32ArenaAcceptsComputeWrites)
+{
+    GeometryPool pool(makeTestDesc());
+    const rhi::resource::Buffer* const indices = pool.getBuffer(GeometryArena::Index32);
+    ASSERT_NE(indices, nullptr);
+    const rhi::resource::BufferUsageFlags usage = indices->getUsage();
+    EXPECT_NE(usage & rhi::resource::BufferUsageFlags::UnorderedAccess, rhi::resource::BufferUsageFlags::None);
+    EXPECT_NE(usage & rhi::resource::BufferUsageFlags::ByteAddressBuffer, rhi::resource::BufferUsageFlags::None);
+}
+
+TEST(GeometryPoolDescTest, DefaultCapacitiesPoolTheSkinStream)
+{
+    // A cooked skinned mesh carries a `Skin` stream: without a capacity its whole allocation would fail.
+    EXPECT_GT(GeometryPoolDesc{}.capacities[static_cast<UInt32>(GeometryArena::Skin)], 0u);
+}
+
+TEST_F(GeometryPoolTest, SkinnedStreamArenasAcceptComputeWrites)
+{
+    GeometryPool pool(makeTestDesc());
+    for (const GeometryArena arena: { GeometryArena::Position, GeometryArena::TangentFrame })
+    {
+        const rhi::resource::Buffer* const buffer = pool.getBuffer(arena);
+        ASSERT_NE(buffer, nullptr);
+        EXPECT_NE(
+            buffer->getUsage() & rhi::resource::BufferUsageFlags::UnorderedAccess, rhi::resource::BufferUsageFlags::None
+        );
+    }
+    const rhi::resource::Buffer* const uv0 = pool.getBuffer(GeometryArena::UV0);
+    ASSERT_NE(uv0, nullptr);
+    EXPECT_EQ(
+        uv0->getUsage() & rhi::resource::BufferUsageFlags::UnorderedAccess, rhi::resource::BufferUsageFlags::None
+    );
 }
 
 }   // namespace gp::renderer::tests
