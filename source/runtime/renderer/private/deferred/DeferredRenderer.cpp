@@ -203,6 +203,7 @@ DeferredRenderer::DeferredRenderer() noexcept
     static_cast<void>(m_sceneExtensions.registerExtension(m_sceneCullingExtension));
     static_cast<void>(m_sceneExtensions.registerExtension(m_pageStreamingExtension));
     static_cast<void>(m_sceneExtensions.registerExtension(m_rayTracingSceneExtension));
+    m_rayTracingSceneExtension.setSkinning(&m_skinning);
     static_cast<void>(m_sceneExtensions.registerExtension(m_giSceneExtension));
 }
 
@@ -212,6 +213,12 @@ const GpuSceneLodStats& DeferredRenderer::getLodStats() const noexcept
 {
     static constexpr GpuSceneLodStats kEmpty{};
     return m_gpuScene ? m_gpuScene->getLodStats() : kEmpty;
+}
+
+const GpuScenePayloadStats& DeferredRenderer::getPayloadStats() const noexcept
+{
+    static constexpr GpuScenePayloadStats kEmpty{};
+    return m_gpuScene ? m_gpuScene->getPayloadStats() : kEmpty;
 }
 
 const ClusterDagLiveStats& DeferredRenderer::getClusterDagStats() const noexcept
@@ -552,6 +559,18 @@ bool DeferredRenderer::ensurePipelines() noexcept
     }
 
     m_sceneScatterUploadPipeline = cache.registerComputePipeline(m_settings.shaders.sceneScatterUploadCS);
+    if (m_settings.shaders.gpuTlsfCopyCS.isValid())
+    {
+        m_gpuTlsfCopyPipeline = cache.registerComputePipeline(m_settings.shaders.gpuTlsfCopyCS);
+    }
+    if (m_settings.shaders.clusterStreamOutCS.isValid())
+    {
+        m_clusterStreamOutPipeline = cache.registerComputePipeline(m_settings.shaders.clusterStreamOutCS);
+    }
+    if (m_settings.shaders.skinVerticesCS.isValid())
+    {
+        m_skinVerticesPipeline = cache.registerComputePipeline(m_settings.shaders.skinVerticesCS);
+    }
     if (m_settings.shaders.spatialHashCullCS.isValid())
     {
         m_spatialHashCullPipeline = cache.registerComputePipeline(m_settings.shaders.spatialHashCullCS);
@@ -816,6 +835,8 @@ bool DeferredRenderer::ensurePipelines() noexcept
         static_cast<void>(cache.resolveGraphicsPipeline(m_meshVisBufferOpaqueLoadPipelines[fill]));
     }
     for (const PipelineHandle computePipe: { m_sceneScatterUploadPipeline,
+                                             m_gpuTlsfCopyPipeline,
+                                             m_clusterStreamOutPipeline,
                                              m_spatialHashCullPipeline,
                                              m_instanceCullPipeline,
                                              m_clusterCullPipeline,
@@ -958,6 +979,9 @@ void DeferredRenderer::releasePipelines() noexcept
             static_cast<void>(cache.unregisterPipeline(m_meshVisBufferOpaqueLoadPipelines[fill]));
         }
         static_cast<void>(cache.unregisterPipeline(m_sceneScatterUploadPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_gpuTlsfCopyPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_clusterStreamOutPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_skinVerticesPipeline));
         static_cast<void>(cache.unregisterPipeline(m_spatialHashCullPipeline));
         static_cast<void>(cache.unregisterPipeline(m_instanceCullPipeline));
         static_cast<void>(cache.unregisterPipeline(m_clusterCullPipeline));
@@ -1069,6 +1093,9 @@ void DeferredRenderer::releasePipelines() noexcept
     }
     m_shadowRasterizerState.reset();
     m_sceneScatterUploadPipeline = PipelineHandle{};
+    m_gpuTlsfCopyPipeline = PipelineHandle{};
+    m_clusterStreamOutPipeline = PipelineHandle{};
+    m_skinVerticesPipeline = PipelineHandle{};
     m_spatialHashCullPipeline = PipelineHandle{};
     m_instanceCullPipeline = PipelineHandle{};
     m_clusterCullPipeline = PipelineHandle{};
@@ -1151,6 +1178,7 @@ void DeferredRenderer::releasePipelines() noexcept
     m_clampPointSampler.reset();
     m_gpuScene->release();
     m_sceneExtensions.release();
+    m_skinning.release();
     if (m_lightTree)
     {
         m_lightTree->releaseGpuBuffers();
