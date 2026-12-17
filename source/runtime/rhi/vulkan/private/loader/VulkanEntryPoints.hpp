@@ -227,6 +227,8 @@
 ///        `vkGetInstanceProcAddr` and upgraded via `vkGetDeviceProcAddr`.
 #define GP_ENUM_VK_ENTRYPOINTS_OPTIONAL_DEVICE(EnumMacro)                                                            \
     GP_ENUM_VK_ENTRYPOINTS_RAYTRACING(EnumMacro)                                                                     \
+    EnumMacro(PFN_vkGetClusterAccelerationStructureBuildSizesNV, vkGetClusterAccelerationStructureBuildSizesNV)      \
+    EnumMacro(PFN_vkCmdBuildClusterAccelerationStructureIndirectNV, vkCmdBuildClusterAccelerationStructureIndirectNV)  \
     EnumMacro(PFN_vkCreateRenderPass2KHR, vkCreateRenderPass2KHR)                                                    \
     EnumMacro(PFN_vkCmdBeginRenderPass2KHR, vkCmdBeginRenderPass2KHR)                                                \
     EnumMacro(PFN_vkCmdBeginRenderingKHR, vkCmdBeginRenderingKHR)                                                    \
