@@ -5,25 +5,34 @@
 #pragma once
 
 #include "containers/arrays/BitArray.hpp"
-#include "containers/arrays/Vector.hpp"        // IWYU pragma: keep
-#include "containers/views/VectorView.hpp"     // IWYU pragma: keep
+#include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
+#include "containers/views/VectorView.hpp"   // IWYU pragma: keep
+#include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
+#include "memory/pointers/UniquePtr.hpp"
 #include "Renderer.hpp"
-#include "resources/Buffer.hpp"                // IWYU pragma: keep
+#include "resources/Buffer.hpp"   // IWYU pragma: keep
+#include "resources/GpuTlsfAllocator.hpp"
+#include "resources/GpuTlsfCopyPass.hpp"
 #include "resources/MaterialDesc.hpp"
+#include "resources/RDGReservedBuffer.hpp"
+#include "scene/GpuSceneLayouts.hpp"
 #include "scene/PackedTransform.hpp"
 #include "scene/RenderSceneTypes.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
+#include <cstddef>
 
 namespace gp::renderer
 {
 
 class GpuResourceManager;
 class RenderScene;
+class SkinningSceneExtension;
+struct SkinnedInstance;
 
-/// @brief Draw range, material table index, vertex streams, and meshlet range of one GPU draw (`SceneInstanceData` in
-///        `GpuScene.hlsli`, 64 bytes).
+/// @brief Draw range, material table index, vertex streams, meshlet range, and payload header of one GPU draw
+///        (`SceneInstanceData` in `GpuScene.hlsli`, 80 bytes).
 /// @details Indices are mesh-local, so the draw's base vertex is 0 and the vertex stages add the per-stream offsets
 ///          themselves: each `GeometryPool` stream has its own allocator, so a mesh's streams start at different
 ///          elements (`rendercore::MeshStreamTable::vertexOffsets`). Multi-section meshes expand to one entry per
@@ -38,23 +47,33 @@ struct GpuSceneInstanceData
     Float32 uv0ScaleBias[4]{ 1.0f, 1.0f, 0.0f, 0.0f };   //<! `UV0` decode: scale U, scale V, bias U, bias V.
     UInt32 meshletRange[4]{};   //<! x: first meshlet in pool, y: meshlet count, z: meshletVertexOffset, w:
                                 // meshletTriangleOffset.
+    rendercore::InstancePayloadHeader payload{};   //<! Slice of `GpuScene::getPayloadBuffer()` (none when static).
 };
 
 /// @brief One GPU draw entry across every GPU Scene buffer: the CPU mirror entry and the body of an upload record.
 struct GpuSceneInstance
 {
-    Float32 bounds[4]{};                                   //<! World bounding sphere: xyz center, w radius.
-    rendercore::PackedTransform3x4 worldFromLocal{};       //<! This frame's transform.
-    rendercore::PackedTransform3x4 prevWorldFromLocal{};   //<! Last frame's transform (velocity).
-    GpuSceneInstanceData instanceData{};                   //<! Draw range, material index, and stream offsets.
+    Float32 bounds[4]{};                               //<! World bounding sphere: xyz center, w radius.
+    rendercore::PackedTransform3x4 worldFromLocal{};   //<! This frame's transform.
+    GpuSceneInstanceData instanceData{};               //<! Draw range, material index, stream offsets, payload header.
 };
 
-/// @brief One dirty draw in the upload buffer, scattered to its slot by `SceneScatterUpload.hlsl` (192 bytes).
+/// @brief One `float4` element of the instance payload buffer (`StructuredBuffer<float4>`, 16 bytes).
+struct GpuSceneInstancePayloadElement
+{
+    Float32 values[4]{};   //<! Raw lanes; integer blocks store their bit pattern.
+};
+
+/// @brief One dirty draw in the upload buffer, scattered to its slot by `SceneScatterUpload.hlsl` (160 bytes).
+/// @details The draw's payload slice travels separately, as `payloadSize` `float4`s starting at `payloadUploadOffset`
+///          in the payload upload buffer, so a record stays fixed-size whatever blocks the instance carries.
 struct GpuSceneUploadRecord
 {
-    UInt32 instanceIndex{ 0u };    //<! Destination slot in every GPU Scene buffer.
-    UInt32 reserved[3]{};          //<! Keeps `instance` 16-byte aligned for the structured buffer.
-    GpuSceneInstance instance{};   //<! Data to write.
+    UInt32 instanceIndex{ 0u };         //<! Destination slot in every GPU Scene buffer.
+    UInt32 payloadUploadOffset{ 0u };   //<! First `float4` of the slice in the payload upload buffer.
+    UInt32 payloadSize{ 0u };           //<! `float4`s to copy to `instance.instanceData.payload.payloadOffset`.
+    UInt32 reserved{ 0u };              //<! Keeps `instance` 16-byte aligned for the structured buffer.
+    GpuSceneInstance instance{};        //<! Data to write.
 };
 
 /// @brief Previous and current world bounding spheres for one draw slot whose transform, bounds, or flags changed
@@ -68,20 +87,23 @@ struct GpuSceneDirtyBoundsRecord
     UInt32 reserved[2]{};      ///< Explicit 16-byte alignment padding.
 };
 
-static_assert(sizeof(GpuSceneInstanceData) == 64u, "Must match SceneInstanceData in GpuScene.hlsli.");
-static_assert(sizeof(GpuSceneUploadRecord) == 192u, "Must match SceneUploadRecord in SceneScatterUpload.hlsl.");
+static_assert(sizeof(GpuSceneInstanceData) == 80u, "Must match SceneInstanceData in GpuScene.hlsli.");
+static_assert(offsetof(GpuSceneInstanceData, payload) == 64u, "Must match SceneInstanceData::payloadHeader.");
+static_assert(sizeof(GpuSceneInstancePayloadElement) == 16u, "Must match the float4 payload element.");
+static_assert(sizeof(GpuSceneUploadRecord) == 160u, "Must match SceneUploadRecord in SceneScatterUpload.hlsl.");
 static_assert(
     sizeof(GpuSceneDirtyBoundsRecord) == 48u, "Must match VsmInvalidationBounds in VsmCacheInvalidation.hlsl."
 );
 
-/// @brief GPU Scene buffers, one per draw attribute (SoA): each pass binds only what it reads.
+/// @brief Per-slot GPU Scene buffers, one per draw attribute (SoA): each pass binds only what it reads.
+/// @note Optional per-draw data (last frame's transform, ...) is not a slot buffer: it lives in the variable-size
+///       instance payload buffer (`GpuScene::getPayloadBuffer()`), so static draws pay nothing for it.
 enum class GpuSceneBuffer : UInt32
 {
-    Bounds = 0,               //<! `float4` spheres, read by `InstanceCull`.
-    WorldFromLocal = 1,       //<! `PackedTransform3x4`, read by every scene vertex stage.
-    PrevWorldFromLocal = 2,   //<! `PackedTransform3x4`, read by `Velocity`.
-    InstanceData = 3,         //<! `GpuSceneInstanceData`, read by `InstanceCull` and every scene vertex stage.
-    Count = 4
+    Bounds = 0,           //<! `float4` spheres, read by `InstanceCull`.
+    WorldFromLocal = 1,   //<! `PackedTransform3x4`, read by every scene vertex stage.
+    InstanceData = 2,     //<! `GpuSceneInstanceData`, read by `InstanceCull` and every scene vertex stage.
+    Count = 3
 };
 
 /// @brief Per-frame Virtualized Geometry LOD selection telemetry reported by `GpuScene::updateLodSelection`.
@@ -97,6 +119,18 @@ struct GpuSceneLodStats
     UInt32 lod0TriangleCount{ 0u };              ///< Baseline triangle count if all instances used LOD 0.
 };
 
+/// @brief Instance payload memory telemetry reported by `GpuScene::getPayloadStats` (`stats gpuscene`, Scene panel).
+struct GpuScenePayloadStats
+{
+    bool isSparse{ false };              ///< Backed by reserved (sparse) pages rather than grow-by-copy.
+    UInt64 reservedBytes{ 0u };          ///< Virtual size of the payload buffer.
+    UInt64 committedBytes{ 0u };         ///< Bytes with physical memory behind them.
+    UInt32 allocatedBytes{ 0u };         ///< Bytes held by live slices.
+    UInt32 usedExtentBytes{ 0u };        ///< End of the highest live slice.
+    Float32 fragmentation{ 0.0f };       ///< Share of the used extent that is holes, in `[0, 1]`.
+    UInt32 lastDefragMovedBytes{ 0u };   ///< Bytes the last `compactPayload()` moved.
+};
+
 /// @brief The persistent GPU Scene: dynamically sized instance×section SoA buffers and global AoS GPU material table,
 ///        driven incrementally by `RenderScene::collectDirtyRanges` (ADR-0064, RND-702, RND-703).
 /// @details
@@ -110,6 +144,10 @@ struct GpuSceneLodStats
 ///     section-count layout changes, or when `GpuResourceManager::getMeshRevision()` advances (async mesh streaming).
 ///   - **Instances × sections:** every LOD-0 section of every instance is flattened into a GPU draw slot with its own
 ///     index range, `uv0ScaleBias`, and `materialIndex`, enabling a single compacted `drawIndirectCount` MDI per pass.
+///   - **Instance payload:** optional per-draw blocks (`rendercore::InstancePayloadFlags`) live in one
+///     `StructuredBuffer<float4>` sub-allocated at `float4` granularity by a `GpuTlsfAllocator`. Only a draw that moved
+///     this frame holds a `HasPrevTransform` block (48 bytes), so static draws carry no previous transform at all. The
+///     payload buffer grows by doubling and re-uploads every live slice at their new offsets.
 /// @note Render thread only: `sync` runs at graph setup, `writeUploadRecords` and `writeMaterialTable` in
 /// `SceneUpload`.
 class GP_RENDERER_API GpuScene final
@@ -120,6 +158,13 @@ public:
 
     /// @brief Initial entry capacity of the global GPU material table buffer (auto-grows by doubling past this).
     static constexpr UInt32 kInitialMaterialCapacity = 4096u;
+
+    /// @brief Initial `float4` capacity of the instance payload buffer (64 KiB; auto-grows by doubling past this).
+    static constexpr UInt32 kInitialPayloadCapacity = 4096u;
+
+    /// @brief Largest `float4` capacity of the instance payload buffer (64 MiB): the sparse reservation and the
+    ///        grow-by-copy ceiling.
+    static constexpr UInt32 kMaxPayloadCapacity = 4u * 1024u * 1024u;
 
 public:
     /// @brief Creates the GPU Scene and material table buffers at initial capacity. Idempotent.
@@ -168,7 +213,14 @@ public:
     ///          `GpuResourceManager::getMaterialTableRevision()` changes.
     /// @param[in] scene Source render scene.
     /// @param[in] resources Meshes, materials, and bindless textures referenced by `scene`.
-    void sync(const RenderScene& scene, const GpuResourceManager& resources) noexcept;
+    /// @param[in] skinning This frame's posed skinned instances (`SkinningSceneExtension::update` already ran), kept
+    ///            until the next sync: their draws read the skinned copy, cull with the skinned box, and carry the
+    ///            `HasLocalBounds` / `HasSkinningOffset` payload blocks. Null: every instance draws its mesh streams.
+    void sync(
+        const RenderScene& scene,
+        const GpuResourceManager& resources,
+        const SkinningSceneExtension* const skinning = nullptr
+    ) noexcept;
 
     /// @brief Selects per-instance cluster/meshlet LODs based on projected screen-space geometric error and marks only
     ///        changed draws dirty for incremental scatter upload.
@@ -215,6 +267,82 @@ public:
     /// @return Dirty draw count.
     [[nodiscard]] UInt32 getDirtyCount() const noexcept;
 
+    /// @brief Returns the `float4` count of the payload slices the next `writeUploadRecords` writes.
+    /// @return Dirty payload size in `float4` elements.
+    [[nodiscard]] UInt32 getDirtyPayloadSize() const noexcept;
+
+    /// @brief Returns the current `float4` capacity of the instance payload buffer (`>= kInitialPayloadCapacity`).
+    /// @details Sparse backing: `kMaxPayloadCapacity` from `initialize()` on (memory follows the used extent).
+    ///          Grow-by-copy backing: doubles when the allocator is full; live slices keep their offsets.
+    /// @return Allocated payload capacity.
+    [[nodiscard]] UInt32 getPayloadCapacity() const noexcept;
+
+    /// @brief Returns the payload sub-allocator (extent, fragmentation and live slice statistics).
+    /// @return The allocator, or null before the first `sync()`.
+    [[nodiscard]] const GpuTlsfAllocator* getPayloadAllocator() const noexcept
+    {
+        return m_payloadAllocator.get();
+    }
+
+    /// @brief Returns the persistent owner of the payload buffer (sparse or grow-by-copy backing, committed bytes).
+    /// @return The reserved buffer owner.
+    [[nodiscard]] const gp::rdg::RDGReservedBuffer& getPayloadStore() const noexcept
+    {
+        return m_payloadStore;
+    }
+
+    /// @brief Slides live payload slices left (budgeted defrag) and repoints their draws.
+    /// @details Runs `GpuTlsfAllocator::compact()`, replays the moves on the CPU mirror, rewrites the moved draws'
+    ///          payload headers and marks them for a header-only upload (their slices travel by GPU copy, not over the
+    ///          bus). The GPU copy plan is kept for `getPayloadCopyPlan()` until the next call.
+    /// @note Call after `sync()` and before `getDirtyCount()` / `writeUploadRecords()` of the same frame; the copy
+    ///       pass must run before `SceneScatterUpload`.
+    /// @param[in] maxBytesToMove Copy budget of this frame.
+    /// @return Bytes moved.
+    UInt32 compactPayload(UInt32 maxBytesToMove) noexcept;
+
+    /// @brief Returns the payload memory telemetry (reserved vs. committed bytes, fragmentation, last defrag).
+    /// @return Stats refreshed by `compactPayload()` and `registerPayloadBuffer()`; all zero before them.
+    [[nodiscard]] const GpuScenePayloadStats& getPayloadStats() const noexcept
+    {
+        return m_payloadStats;
+    }
+
+    /// @brief Returns the GPU copy plan of the last `compactPayload()` (empty when nothing moved).
+    /// @return The plan; valid until the next `compactPayload()`.
+    [[nodiscard]] const GpuTlsfCopyPlan& getPayloadCopyPlan() const noexcept
+    {
+        return m_payloadCopyPlan;
+    }
+
+    /// @brief Imports the payload buffer into `builder`, committing (sparse) or growing (fallback) what this frame
+    /// uses.
+    /// @param[in,out] builder Graph of the current frame.
+    /// @return The imported payload buffer, or an invalid handle before `initialize`.
+    [[nodiscard]] gp::rdg::RDGBufferHandle registerPayloadBuffer(gp::rdg::RDGBuilder& builder) noexcept;
+
+    /// @brief Returns the `float4` capacity of the payload upload buffer (`>=` every frame's dirty payload size).
+    /// @return Upload capacity in `float4` elements.
+    [[nodiscard]] UInt32 getPayloadUploadCapacity() const noexcept
+    {
+        return m_payloadUploadCapacity;
+    }
+
+    /// @brief Returns the `float4` count held by live payload slices (VRAM used by optional per-draw data).
+    /// @return Allocated payload size in `float4` elements.
+    [[nodiscard]] UInt32 getAllocatedPayloadSize() const noexcept;
+
+    /// @brief Returns the GPU Scene frame counter: incremented by every `sync()`, starting at 1.
+    /// @details Stored in `InstancePayloadHeader::lastUpdateFrame` when a draw's previous transform is written; the
+    ///          readers compare it against this value to drop stale motion.
+    /// @return Frame of the last `sync()` (0 before the first).
+    [[nodiscard]] UInt32 getFrameIndex() const noexcept;
+
+    /// @brief Returns a draw slot's previous-frame transform, resolved like the GPU's `loadInstancePrevTransform`.
+    /// @param[in] index Draw slot index, below `getInstanceCount()`.
+    /// @return The `HasPrevTransform` block written this frame, or `worldFromLocal` for a draw that did not move.
+    [[nodiscard]] rendercore::PackedTransform3x4 getInstancePrevTransform(const UInt32 index) const noexcept;
+
     /// @brief Returns old and new world bounding spheres for draw slots whose transform, bounds, or flags changed in
     ///        the most recent `sync()` (used by VSM cache invalidation; unaffected by pure LOD switches).
     /// @return Contiguous view of dirty bounds records from the last `sync()`.
@@ -226,8 +354,11 @@ public:
     [[nodiscard]] UInt32 getLastSyncEvaluatedCount() const noexcept;
 
     /// @brief Writes one record per dirty draw, in increasing slot order, and clears the dirty set.
+    /// @details Every record's payload header passes `rendercore::applyUploadHeaderClamping` against the payload
+    ///          capacity, and its slice is appended to `outPayload` at `payloadUploadOffset`.
     /// @param[out] outRecords Receives `getDirtyCount()` records.
-    void writeUploadRecords(GpuSceneUploadRecord* outRecords) noexcept;
+    /// @param[out] outPayload Receives `getDirtyPayloadSize()` payload elements (may be null when that is 0).
+    void writeUploadRecords(GpuSceneUploadRecord* outRecords, GpuSceneInstancePayloadElement* outPayload) noexcept;
 
     /// @brief Returns the CPU mirror of one GPU draw slot.
     /// @param[in] index Draw slot index, below `getInstanceCount()`.
@@ -289,6 +420,14 @@ public:
     /// @brief Returns the upload buffer `SceneUpload` writes and `SceneScatterUpload` reads.
     /// @return The buffer, or null before `initialize`.
     [[nodiscard]] gp::rhi::resource::Buffer* getUploadBuffer() const noexcept;
+
+    /// @brief Returns the instance payload buffer (`StructuredBuffer<float4>`, `getPayloadCapacity()` elements).
+    /// @return The buffer, or null before `initialize`.
+    [[nodiscard]] gp::rhi::resource::Buffer* getPayloadBuffer() const noexcept;
+
+    /// @brief Returns the payload upload buffer `SceneUpload` writes and `SceneScatterUpload` reads.
+    /// @return The buffer, or null before `initialize`.
+    [[nodiscard]] gp::rhi::resource::Buffer* getPayloadUploadBuffer() const noexcept;
 
     /// @brief Returns the persistent GPU material table buffer (`StructuredBuffer<GpuMaterial>`).
     /// @return The buffer, or null before `initialize`.
@@ -356,7 +495,14 @@ private:
         UInt32 sectionCount{ 0u };
     };
 
-    /// @brief Allocates (or reallocates) the 4 instance SoA buffers and upload buffer for `capacity` draws.
+    /// @brief Payload allocation of one draw slot.
+    struct PayloadSlot
+    {
+        GpuTlsfHandle handle{ kInvalidGpuTlsfHandle };   ///< Range in `m_payloadAllocator` (invalid: no slice).
+        UInt32 size{ 0u };                               ///< `float4` count of the slice (0: no slice).
+    };
+
+    /// @brief Allocates (or reallocates) the 3 instance SoA buffers and upload buffer for `capacity` draws.
     /// @details On reallocation, the replaced buffers become the grow copy sources for the live slots (unless a copy
     ///          from older buffers is still pending: those keep the only GPU copy of the data).
     /// @param[in] capacity Target draw capacity.
@@ -372,6 +518,56 @@ private:
     /// @param[in] capacity Target DAG instance capacity.
     /// @return True if the DAG instance buffer was created.
     [[nodiscard]] bool allocateDagInstanceBuffer(const UInt32 capacity) noexcept;
+
+    /// @brief Creates the payload buffer owner (sparse when supported, which lifts the capacity to the maximum) and the
+    ///        payload upload buffer.
+    /// @return True if both buffers were created.
+    [[nodiscard]] bool allocatePayloadBuffers() noexcept;
+
+    /// @brief Recomputes `m_payloadStats` from the allocator and the store.
+    /// @param[in] movedBytes Bytes the last `compactPayload()` moved.
+    void refreshPayloadStats(UInt32 movedBytes) noexcept;
+
+    /// @brief Grows the payload upload buffer (doubling) until it holds `requiredSize` `float4`s.
+    /// @param[in] requiredSize Dirty payload size the next upload may carry.
+    /// @return False when the larger upload buffer could not be created.
+    [[nodiscard]] bool ensurePayloadUploadCapacity(const UInt32 requiredSize) noexcept;
+
+    /// @brief Allocates `size` payload `float4`s, doubling the payload capacity when the allocator is full.
+    /// @param[in] size Slice size in `float4` elements (> 0).
+    /// @return The allocation, invalid if the payload buffer could not grow.
+    [[nodiscard]] GpuTlsfHandle allocatePayload(const UInt32 size) noexcept;
+
+    /// @brief Raises the payload capacity to `newCapacity` (capped at `kMaxPayloadCapacity`); offsets do not change.
+    /// @details The GPU buffer follows at the next `registerPayloadBuffer()` (grow by copy, or nothing when sparse).
+    /// @param[in] newCapacity New `float4` capacity.
+    /// @return False when the capacity is already at its maximum.
+    [[nodiscard]] bool growPayload(const UInt32 newCapacity) noexcept;
+
+    /// @brief Resizes the per-slot payload table, freeing the slices of removed slots.
+    /// @param[in] drawCount New draw slot count.
+    void resizePayloadSlots(const UInt32 drawCount) noexcept;
+
+    /// @brief Gives `drawSlot` the payload slice its new state needs and fills `inOutPacked`'s payload header.
+    /// @param[in] drawSlot Draw slot being packed.
+    /// @param[in] prevWorldFromLocal Last frame's transform of the draw's instance.
+    /// @param[in] skinned Posed skinned copy of the draw's instance, or null for a rigid one.
+    /// @param[in,out] inOutPacked Freshly packed draw; receives its payload header.
+    /// @return True when the slice content changed (the draw must be uploaded even if the record is unchanged).
+    [[nodiscard]] bool assignPayload(
+        const UInt32 drawSlot,
+        const rendercore::PackedTransform3x4& prevWorldFromLocal,
+        const SkinnedInstance* const skinned,
+        GpuSceneInstance& inOutPacked
+    ) noexcept;
+
+    /// @brief Returns the posed skinned copy of an instance from the last sync's skinning.
+    /// @param[in] sceneInstanceIndex Dense `RenderScene` instance index.
+    /// @return The copy, or null.
+    [[nodiscard]] const SkinnedInstance* findSkinnedInstance(const UInt32 sceneInstanceIndex) const noexcept;
+
+    /// @brief Recounts the dirty draws and the `float4` size of their payload slices.
+    void recountDirty() noexcept;
 
     /// @brief Ensures `m_capacity >= requiredDraws`, doubling and reallocating GPU buffers if initialized.
     /// @param[in] requiredDraws Minimum draw capacity required.
@@ -405,8 +601,25 @@ private:
     gp::Vector<GpuSceneDirtyBoundsRecord> m_dirtyBoundsRecords{};
     gp::BitArray<> m_dirtyInstances{};
     UInt32 m_dirtyCount{ 0u };
+    UInt32 m_dirtyPayloadSize{ 0u };
+    UInt32 m_frameIndex{ 0u };
+
+    UInt32 m_payloadCapacity{ kInitialPayloadCapacity };
+    UInt32 m_allocatedPayloadSize{ 0u };
+    UInt32 m_payloadUploadCapacity{ kInitialPayloadCapacity };
+    gp::UniquePtr<GpuTlsfAllocator> m_payloadAllocator{};     ///< Byte ranges, 16-byte (`float4`) granularity.
+    gp::Vector<PayloadSlot> m_payloadSlots{};
+    gp::Vector<GpuSceneInstancePayloadElement> m_payload{};   ///< CPU mirror of the payload buffer.
+    gp::rdg::RDGReservedBuffer m_payloadStore{};              ///< Payload buffer (sparse or grow-by-copy).
+    gp::rhi::resource::BufferRef m_payloadUploadBuffer{};
+    gp::BitArray<> m_headerOnlyInstances{};     ///< Dirty draws whose slice moved by GPU copy: upload the header only.
+    gp::Vector<GpuTlsfMove> m_payloadMoves{};   ///< Scratch of `compactPayload()`.
+    UInt32 m_payloadExtentBeforeCompaction{ 0u };   ///< Bytes the frame's copy sources span (kept committed once).
+    GpuTlsfCopyPlan m_payloadCopyPlan{};            ///< GPU copies of the last `compactPayload()`.
+    GpuScenePayloadStats m_payloadStats{};          ///< Snapshot returned by `getPayloadStats()`.
     UInt32 m_lastSyncEvaluatedCount{ 0u };
     const RenderScene* m_lastSyncedScene{ nullptr };
+    const SkinningSceneExtension* m_skinning{ nullptr };   ///< Skinning of the last `sync` (see its `skinning`).
     UInt64 m_lastMeshRevision{ 0u };
     UInt32 m_lastRenderInstanceCount{ 0u };
     bool m_hasMultiSection{ false };

@@ -9,8 +9,10 @@
 #include "memory/Memory.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/GpuResourceManager.hpp"
+#include "resources/GpuTlsfCopyPass.hpp"
 #include "scene/GpuMatrixPacking.hpp"
 #include "scene/RenderScene.hpp"
+#include "skinning/SkinningSceneExtension.hpp"
 #include <cmath>   // IWYU pragma: keep
 
 namespace gp::renderer
@@ -20,9 +22,15 @@ namespace
 {
 
 /// @brief Debug names of the GPU Scene buffers, in `GpuSceneBuffer` order.
-constexpr const char* kBufferNames[static_cast<UInt32>(GpuSceneBuffer::Count)] = {
-    "GpuSceneBounds", "GpuSceneWorldFromLocal", "GpuScenePrevWorldFromLocal", "GpuSceneInstanceData"
-};
+constexpr const char* kBufferNames[static_cast<UInt32>(GpuSceneBuffer::Count)] = { "GpuSceneBounds",
+                                                                                   "GpuSceneWorldFromLocal",
+                                                                                   "GpuSceneInstanceData" };
+
+static_assert(
+    sizeof(rendercore::PackedTransform3x4) ==
+        rendercore::kInstancePayloadPrevTransformSize * sizeof(GpuSceneInstancePayloadElement),
+    "The HasPrevTransform payload block is one PackedTransform3x4."
+);
 
 /// @brief Returns the number of LOD-0 draw sections emitted for one `RenderScene` instance (always at least `1`).
 /// @param[in] scene Source render scene.
@@ -50,6 +58,7 @@ constexpr const char* kBufferNames[static_cast<UInt32>(GpuSceneBuffer::Count)] =
 /// @param[in] localSectionIndex Zero-based section index within LOD 0.
 /// @param[in] resources Resolves the instance's mesh and material table index.
 /// @param[in] materialCapacity Current material table capacity for bounds clamping.
+/// @param[in] skinned Posed skinned copy of the instance (`SkinningSceneExtension`), or null for its mesh streams.
 /// @param[out] outDraw Entry to fill.
 void packInstanceSection(
     const RenderScene& scene,
@@ -57,6 +66,7 @@ void packInstanceSection(
     const UInt32 localSectionIndex,
     const GpuResourceManager& resources,
     const UInt32 materialCapacity,
+    const SkinnedInstance* const skinned,
     GpuSceneInstance& outDraw,
     const UInt32 requestedLodIndex = 0u
 ) noexcept
@@ -65,16 +75,23 @@ void packInstanceSection(
     const math::Matrix3x4F& world = scene.getWorldFromLocal()[instanceIndex];
     const GpuMesh& mesh = resources.getMesh(data.mesh);
 
-    const math::Vector3<Float32> center = world.transformPoint(mesh.layout.bounds.center);
+    // A posed instance culls with the box of its mesh under every bone, not the bind pose.
+    const math::Vector3<Float32>& localCenter = (skinned != nullptr) ? skinned->localCenter : mesh.layout.bounds.center;
+    const Float32 localRadius = (skinned != nullptr) ? gp::math::sqrt(
+                                                           skinned->localExtent.x * skinned->localExtent.x +
+                                                           skinned->localExtent.y * skinned->localExtent.y +
+                                                           skinned->localExtent.z * skinned->localExtent.z
+                                                       )
+                                                     : mesh.layout.bounds.sphereRadius;
+    const math::Vector3<Float32> center = world.transformPoint(localCenter);
     const math::Vector3<Float32> scale = world.getScale();
     const Float32 maxScale =
         (scale.x > scale.y) ? ((scale.x > scale.z) ? scale.x : scale.z) : ((scale.y > scale.z) ? scale.y : scale.z);
     outDraw.bounds[0] = center.x;
     outDraw.bounds[1] = center.y;
     outDraw.bounds[2] = center.z;
-    outDraw.bounds[3] = mesh.layout.bounds.sphereRadius * maxScale;
+    outDraw.bounds[3] = localRadius * maxScale;
     outDraw.worldFromLocal = rendercore::toPackedTransform(world);
-    outDraw.prevWorldFromLocal = rendercore::toPackedTransform(scene.getPrevWorldFromLocal()[instanceIndex]);
 
     GpuSceneInstanceData& instanceData = outDraw.instanceData;
     instanceData = GpuSceneInstanceData{};
@@ -96,8 +113,14 @@ void packInstanceSection(
             const rendercore::MeshSection& section = mesh.sections[lod.firstSection + localSectionIndex];
             instanceData.indexCount = section.indexCount;
             instanceData.firstIndex = streams.indexOffset + section.firstIndex;
-            const UInt32 posBase = streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::Position)];
-            const UInt32 tanBase = streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::TangentFrame)];
+            // A skinned copy mirrors the mesh's whole vertex range, so every LOD keeps its `firstVertex`.
+            const UInt32 posBase = (skinned != nullptr)
+                                       ? skinned->positionBase
+                                       : streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::Position)];
+            const UInt32 tanBase =
+                (skinned != nullptr)
+                    ? skinned->tangentFrameBase
+                    : streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::TangentFrame)];
             const UInt32 uv0Base = streams.vertexOffsets[static_cast<UInt32>(rendercore::VertexStream::UV0)];
             instanceData.vertexOffsets[0] =
                 (posBase != rendercore::kInvalidStreamOffset) ? (posBase + lod.firstVertex) : posBase;
@@ -248,6 +271,201 @@ bool GpuScene::allocateDagInstanceBuffer(const UInt32 capacity) noexcept
     return true;
 }
 
+bool GpuScene::allocatePayloadBuffers() noexcept
+{
+    using gp::rhi::resource::BufferUsageFlags;
+    constexpr UInt32 kElementStride = static_cast<UInt32>(sizeof(GpuSceneInstancePayloadElement));
+    if (!m_payloadStore.initialize(
+            "GpuSceneInstancePayload",
+            kElementStride,
+            BufferUsageFlags::Static | BufferUsageFlags::StructuredBuffer | BufferUsageFlags::ShaderResource |
+                BufferUsageFlags::UnorderedAccess,
+            m_payloadCapacity * kElementStride,
+            kMaxPayloadCapacity * kElementStride
+        ))
+    {
+        return false;
+    }
+    // Sparse backing reserves the whole range up front: the allocator can use all of it, memory follows the extent.
+    if (m_payloadStore.isSparse())
+    {
+        static_cast<void>(growPayload(kMaxPayloadCapacity));
+    }
+    m_payloadUploadBuffer.reset();
+    return ensurePayloadUploadCapacity(m_payloadUploadCapacity);
+}
+
+bool GpuScene::ensurePayloadUploadCapacity(const UInt32 requiredSize) noexcept
+{
+    if (m_payloadUploadBuffer.isValid() && requiredSize <= m_payloadUploadCapacity)
+    {
+        return true;
+    }
+    using gp::rhi::resource::BufferUsageFlags;
+    constexpr UInt32 kElementStride = static_cast<UInt32>(sizeof(GpuSceneInstancePayloadElement));
+    const UInt32 capacity = m_payloadUploadBuffer.isValid()
+                                ? computeGrownCapacity(m_payloadUploadCapacity * 2u, requiredSize)
+                                : computeGrownCapacity(m_payloadUploadCapacity, requiredSize);
+    // Rewritten whole every frame, so growth needs no copy.
+    gp::rhi::resource::BufferRef nextUpload = gp::rhi::command::getImmediateCommandList().createBuffer(
+        gp::rhi::resource::BufferCreateDesc::create(
+            "GpuSceneInstancePayloadUpload",
+            capacity * kElementStride,
+            kElementStride,
+            BufferUsageFlags::Static | BufferUsageFlags::StructuredBuffer | BufferUsageFlags::ShaderResource
+        )
+    );
+    if (!nextUpload.isValid())
+    {
+        return false;
+    }
+    m_payloadUploadBuffer = std::move(nextUpload);
+    m_payloadUploadCapacity = capacity;
+    return true;
+}
+
+GpuTlsfHandle GpuScene::allocatePayload(const UInt32 size) noexcept
+{
+    constexpr UInt32 kElementStride = static_cast<UInt32>(sizeof(GpuSceneInstancePayloadElement));
+    const GpuTlsfHandle handle = m_payloadAllocator->allocate(size * kElementStride);
+    if (handle != kInvalidGpuTlsfHandle)
+    {
+        return handle;
+    }
+    // A fragmented allocator can fail with enough total space, hence at least one doubling; live slices stay put.
+    if (!growPayload(computeGrownCapacity(m_payloadCapacity * 2u, m_allocatedPayloadSize + size)))
+    {
+        return kInvalidGpuTlsfHandle;
+    }
+    return m_payloadAllocator->allocate(size * kElementStride);
+}
+
+bool GpuScene::growPayload(const UInt32 newCapacity) noexcept
+{
+    const UInt32 capacity = (newCapacity < kMaxPayloadCapacity) ? newCapacity : kMaxPayloadCapacity;
+    if (capacity <= m_payloadCapacity)
+    {
+        return false;
+    }
+    if (m_payloadAllocator != nullptr)
+    {
+        m_payloadAllocator->grow(capacity * static_cast<UInt32>(sizeof(GpuSceneInstancePayloadElement)));
+    }
+    m_payload.resize(capacity);
+    m_payloadCapacity = capacity;
+    return true;
+}
+
+void GpuScene::resizePayloadSlots(const UInt32 drawCount) noexcept
+{
+    for (UInt32 i = drawCount; i < static_cast<UInt32>(m_payloadSlots.size()); ++i)
+    {
+        if (m_payloadSlots[i].size > 0u)
+        {
+            m_payloadAllocator->free(m_payloadSlots[i].handle);
+            m_allocatedPayloadSize -= m_payloadSlots[i].size;
+        }
+    }
+    m_payloadSlots.resize(drawCount);
+}
+
+bool GpuScene::assignPayload(
+    const UInt32 drawSlot,
+    const rendercore::PackedTransform3x4& prevWorldFromLocal,
+    const SkinnedInstance* const skinned,
+    GpuSceneInstance& inOutPacked
+) noexcept
+{
+    // Only motion this frame needs a previous transform; a draw at rest reads `worldFromLocal` instead.
+    const bool hasMoved =
+        gp::memory::compareMemory(&prevWorldFromLocal, &inOutPacked.worldFromLocal, sizeof(prevWorldFromLocal)) != 0;
+    UInt32 flags = hasMoved ? static_cast<UInt32>(rendercore::InstancePayloadFlags::HasPrevTransform) : 0u;
+    // A posed instance carries its skinned box (replaces every cooked cluster sphere) and the distance to its
+    // previous pose in the position stream (velocity).
+    flags |= (skinned != nullptr) ? static_cast<UInt32>(rendercore::InstancePayloadFlags::HasLocalBounds) |
+                                        static_cast<UInt32>(rendercore::InstancePayloadFlags::HasSkinningOffset)
+                                  : 0u;
+    const UInt32 size = rendercore::computeInstancePayloadSize(flags);
+
+    PayloadSlot& slot = m_payloadSlots[drawSlot];
+    if (slot.size != size)
+    {
+        if (slot.size > 0u)
+        {
+            m_payloadAllocator->free(slot.handle);
+            m_allocatedPayloadSize -= slot.size;
+        }
+        slot = PayloadSlot{};
+        if (size > 0u)
+        {
+            const GpuTlsfHandle handle = allocatePayload(size);
+            if (handle != kInvalidGpuTlsfHandle)
+            {
+                slot = PayloadSlot{ handle, size };
+                m_allocatedPayloadSize += size;
+            }
+        }
+    }
+
+    rendercore::InstancePayloadHeader& header = inOutPacked.instanceData.payload;
+    header = rendercore::InstancePayloadHeader{};
+    if (slot.size == 0u)
+    {
+        // At rest, or the payload could not grow: no slice, so the readers fall back to zero object motion.
+        return false;
+    }
+    header.payloadOffset =
+        m_payloadAllocator->getOffset(slot.handle) / static_cast<UInt32>(sizeof(GpuSceneInstancePayloadElement));
+    header.payloadFlags = flags;
+    header.lastUpdateFrame = m_frameIndex;
+
+    const rendercore::InstancePayloadOffsets offsets = rendercore::getInstancePayloadOffsets(header);
+    bool hasChanged = false;
+    const auto writeBlock = [this,
+                             &hasChanged](const UInt32 offset, const void* const source, const USize bytes) -> void
+    {
+        GpuSceneInstancePayloadElement* const block = &m_payload[offset];
+        hasChanged = hasChanged || gp::memory::compareMemory(block, source, bytes) != 0;
+        gp::memory::copyMemory(block, source, bytes);
+    };
+    if (hasMoved)
+    {
+        writeBlock(offsets.prevTransform, &prevWorldFromLocal, sizeof(prevWorldFromLocal));
+    }
+    if (skinned != nullptr)
+    {
+        const Float32 bounds[8] = { skinned->localCenter.x, skinned->localCenter.y, skinned->localCenter.z, 0.0f,
+                                    skinned->localExtent.x, skinned->localExtent.y, skinned->localExtent.z, 0.0f };
+        writeBlock(offsets.localBounds, bounds, sizeof(bounds));
+        const UInt32 skinningOffset[4] = { skinned->previousPoseOffset, 0u, 0u, 0u };
+        writeBlock(offsets.skinningOffset, skinningOffset, sizeof(skinningOffset));
+    }
+    return hasChanged;
+}
+
+void GpuScene::recountDirty() noexcept
+{
+    m_dirtyCount = 0u;
+    m_dirtyPayloadSize = 0u;
+    for (gp::USize i = m_dirtyInstances.findFirstSet(); i != gp::BitArray<>::npos;
+         i = m_dirtyInstances.findFirstSet(i + 1u))
+    {
+        ++m_dirtyCount;
+        if (i < m_headerOnlyInstances.size() && m_headerOnlyInstances[i])
+        {
+            continue;
+        }
+        const rendercore::InstancePayloadHeader header =
+            rendercore::applyUploadHeaderClamping(m_instances[i].instanceData.payload, m_payloadCapacity);
+        m_dirtyPayloadSize += rendercore::computeInstancePayloadSize(header.payloadFlags);
+    }
+    // The upload buffer only has to hold this frame's dirty slices.
+    if (m_payloadUploadBuffer.isValid() && !ensurePayloadUploadCapacity(m_dirtyPayloadSize))
+    {
+        GP_LOG_ERROR(LogRenderer, "GpuScene: payload upload buffer could not grow to {} float4s.", m_dirtyPayloadSize);
+    }
+}
+
 bool GpuScene::ensureInstanceCapacity(const UInt32 requiredDraws) noexcept
 {
     if (requiredDraws <= m_capacity)
@@ -372,7 +590,7 @@ bool GpuScene::initialize() noexcept
         return true;
     }
     if (!allocateInstanceBuffers(m_capacity) || !allocateMaterialTableBuffer(m_materialCapacity) ||
-        !allocateDagInstanceBuffer(m_dagInstanceCapacity))
+        !allocateDagInstanceBuffer(m_dagInstanceCapacity) || !allocatePayloadBuffers())
     {
         release();
         return false;
@@ -430,6 +648,21 @@ void GpuScene::release() noexcept
     m_growCopySlotCount = 0u;
     m_materialTableBuffer.reset();
     m_dagInstanceBuffer.reset();
+    m_payloadStore.release();
+    m_payloadUploadBuffer.reset();
+    m_payloadUploadCapacity = kInitialPayloadCapacity;
+    m_payloadAllocator.reset();
+    m_payloadSlots.clear();
+    m_payload.clear();
+    m_headerOnlyInstances.resize(0u);
+    m_payloadMoves.clear();
+    m_payloadCopyPlan = GpuTlsfCopyPlan{};
+    m_payloadExtentBeforeCompaction = 0u;
+    m_payloadStats = GpuScenePayloadStats{};
+    m_payloadCapacity = kInitialPayloadCapacity;
+    m_allocatedPayloadSize = 0u;
+    m_dirtyPayloadSize = 0u;
+    m_frameIndex = 0u;
     m_capacity = kInitialCapacity;
     m_materialCapacity = kInitialMaterialCapacity;
     m_dagInstanceCapacity = kInitialCapacity;
@@ -466,11 +699,20 @@ bool GpuScene::isInitialized() const noexcept
             return false;
         }
     }
-    return m_uploadBuffer.isValid() && m_materialTableBuffer.isValid() && m_dagInstanceBuffer.isValid();
+    return m_uploadBuffer.isValid() && m_materialTableBuffer.isValid() && m_dagInstanceBuffer.isValid() &&
+           m_payloadStore.isInitialized() && m_payloadUploadBuffer.isValid();
 }
 
-void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resources) noexcept
+const SkinnedInstance* GpuScene::findSkinnedInstance(const UInt32 sceneInstanceIndex) const noexcept
 {
+    return (m_skinning != nullptr) ? m_skinning->findInstance(sceneInstanceIndex) : nullptr;
+}
+
+void GpuScene::sync(
+    const RenderScene& scene, const GpuResourceManager& resources, const SkinningSceneExtension* const skinning
+) noexcept
+{
+    m_skinning = skinning;
     // The last grow copy was executed by a previous frame: its sources are no longer read.
     if (m_growCopySlotCount == 0u)
     {
@@ -478,6 +720,19 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
         {
             source.reset();
         }
+    }
+
+    ++m_frameIndex;
+    // Header-only uploads are a same-frame optimization of `compactPayload()`; a full upload from the mirror is always
+    // correct, so any left over (no upload ran) fall back to it.
+    m_headerOnlyInstances.clearAll();
+    if (m_payloadAllocator == nullptr)
+    {
+        // The live slice budget starts at the initial draw capacity and doubles on demand.
+        m_payloadAllocator = gp::makeUnique<GpuTlsfAllocator>(
+            m_payloadCapacity * static_cast<UInt32>(sizeof(GpuSceneInstancePayloadElement)), kInitialCapacity, 16u
+        );
+        m_payload.resize(m_payloadCapacity);
     }
 
     // Sync the global GPU material table first so `m_materialCapacity` is up to date for instance packing.
@@ -550,6 +805,7 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
                 }
             }
             grewCapacity = ensureInstanceCapacity(sceneInstanceCount);
+            resizePayloadSlots(sceneInstanceCount);
             m_instances.resize(sceneInstanceCount);
             m_dirtyInstances.resize(sceneInstanceCount);
             m_instanceDrawRanges.resize(sceneInstanceCount);
@@ -576,11 +832,15 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
                 ++m_lastSyncEvaluatedCount;
                 const UInt32 firstDraw = m_instanceDrawRanges[inst].firstDraw;
                 const UInt32 currentLod = (inst < m_activeLods.size()) ? m_activeLods[inst] : 0u;
+                const rendercore::PackedTransform3x4 prevWorld =
+                    rendercore::toPackedTransform(scene.getPrevWorldFromLocal()[inst]);
+                const SkinnedInstance* const skinned = findSkinnedInstance(inst);
                 for (UInt32 s = 0u; s < sectionCount; ++s)
                 {
                     const UInt32 drawSlot = firstDraw + s;
-                    packInstanceSection(scene, inst, s, resources, m_materialCapacity, packed, currentLod);
-                    if (drawSlot >= previousDrawCount ||
+                    packInstanceSection(scene, inst, s, resources, m_materialCapacity, skinned, packed, currentLod);
+                    const bool payloadChanged = assignPayload(drawSlot, prevWorld, skinned, packed);
+                    if (payloadChanged || drawSlot >= previousDrawCount ||
                         gp::memory::compareMemory(&packed, &m_instances[drawSlot], sizeof(GpuSceneInstance)) != 0)
                     {
                         recordDirtyBounds(drawSlot, drawSlot < previousDrawCount, m_instances[drawSlot], packed);
@@ -626,6 +886,7 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
         }
         grewCapacity = ensureInstanceCapacity(totalDraws) || grewCapacity;
 
+        resizePayloadSlots(totalDraws);
         m_instances.resize(totalDraws);
         m_dirtyInstances.resize(totalDraws);
         m_activeLods.clear();
@@ -636,11 +897,15 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
         for (UInt32 inst = 0u; inst < sceneInstanceCount; ++inst)
         {
             const InstanceDrawRange& drawRange = m_instanceDrawRanges[inst];
+            const rendercore::PackedTransform3x4 prevWorld =
+                rendercore::toPackedTransform(scene.getPrevWorldFromLocal()[inst]);
+            const SkinnedInstance* const skinned = findSkinnedInstance(inst);
             for (UInt32 s = 0u; s < drawRange.sectionCount; ++s)
             {
                 const UInt32 drawSlot = drawRange.firstDraw + s;
-                packInstanceSection(scene, inst, s, resources, m_materialCapacity, packed);
-                if (drawSlot >= previousDrawCount ||
+                packInstanceSection(scene, inst, s, resources, m_materialCapacity, skinned, packed);
+                const bool payloadChanged = assignPayload(drawSlot, prevWorld, skinned, packed);
+                if (payloadChanged || drawSlot >= previousDrawCount ||
                     gp::memory::compareMemory(&packed, &m_instances[drawSlot], sizeof(GpuSceneInstance)) != 0)
                 {
                     recordDirtyBounds(drawSlot, drawSlot < previousDrawCount, m_instances[drawSlot], packed);
@@ -665,12 +930,7 @@ void GpuScene::sync(const RenderScene& scene, const GpuResourceManager& resource
         m_activeLods.resize(sceneInstanceCount, 0u);
     }
 
-    m_dirtyCount = 0u;
-    for (gp::USize i = m_dirtyInstances.findFirstSet(); i != gp::BitArray<>::npos;
-         i = m_dirtyInstances.findFirstSet(i + 1u))
-    {
-        ++m_dirtyCount;
-    }
+    recountDirty();
 }
 
 void GpuScene::updateLodSelection(
@@ -774,7 +1034,11 @@ void GpuScene::updateLodSelection(
             for (UInt32 s = 0u; s < drawRange.sectionCount; ++s)
             {
                 const UInt32 drawSlot = drawRange.firstDraw + s;
-                packInstanceSection(scene, inst, s, resources, m_materialCapacity, packed, bestLod);
+                packInstanceSection(
+                    scene, inst, s, resources, m_materialCapacity, findSkinnedInstance(inst), packed, bestLod
+                );
+                // A LOD switch keeps the draw's payload slice: only the draw range changes.
+                packed.instanceData.payload = m_instances[drawSlot].instanceData.payload;
                 m_instances[drawSlot] = packed;
                 m_dirtyInstances.set(drawSlot);
             }
@@ -784,12 +1048,7 @@ void GpuScene::updateLodSelection(
 
     if (anyChanged)
     {
-        m_dirtyCount = 0u;
-        for (gp::USize i = m_dirtyInstances.findFirstSet(); i != gp::BitArray<>::npos;
-             i = m_dirtyInstances.findFirstSet(i + 1u))
-        {
-            ++m_dirtyCount;
-        }
+        recountDirty();
     }
 }
 
@@ -840,7 +1099,16 @@ void GpuScene::packLodInstanceData(
 ) const noexcept
 {
     GpuSceneInstance packed{};
-    packInstanceSection(scene, sceneInstanceIndex, localSectionIndex, resources, m_materialCapacity, packed, lodIndex);
+    packInstanceSection(
+        scene,
+        sceneInstanceIndex,
+        localSectionIndex,
+        resources,
+        m_materialCapacity,
+        findSkinnedInstance(sceneInstanceIndex),
+        packed,
+        lodIndex
+    );
     outInstanceData = packed.instanceData;
 }
 
@@ -854,23 +1122,168 @@ gp::ConstVectorView<GpuSceneDirtyBoundsRecord> GpuScene::getDirtyBoundsRecords()
     return gp::ConstVectorView<GpuSceneDirtyBoundsRecord>(m_dirtyBoundsRecords.data(), m_dirtyBoundsRecords.size());
 }
 
+UInt32 GpuScene::getDirtyPayloadSize() const noexcept
+{
+    return m_dirtyPayloadSize;
+}
+
+UInt32 GpuScene::getPayloadCapacity() const noexcept
+{
+    return m_payloadCapacity;
+}
+
+UInt32 GpuScene::getAllocatedPayloadSize() const noexcept
+{
+    return m_allocatedPayloadSize;
+}
+
+UInt32 GpuScene::getFrameIndex() const noexcept
+{
+    return m_frameIndex;
+}
+
+rendercore::PackedTransform3x4 GpuScene::getInstancePrevTransform(const UInt32 index) const noexcept
+{
+    const GpuSceneInstance& instance = m_instances[index];
+    const rendercore::InstancePayloadHeader& header = instance.instanceData.payload;
+    const UInt32 offset = rendercore::getInstancePayloadOffsets(header).prevTransform;
+    if (offset == rendercore::kInvalidInstancePayloadOffset || header.lastUpdateFrame != m_frameIndex)
+    {
+        return instance.worldFromLocal;
+    }
+    rendercore::PackedTransform3x4 prev{};
+    gp::memory::copyMemory(&prev, &m_payload[offset], sizeof(prev));
+    return prev;
+}
+
 UInt32 GpuScene::getLastSyncEvaluatedCount() const noexcept
 {
     return m_lastSyncEvaluatedCount;
 }
 
-void GpuScene::writeUploadRecords(GpuSceneUploadRecord* const outRecords) noexcept
+void GpuScene::writeUploadRecords(
+    GpuSceneUploadRecord* const outRecords, GpuSceneInstancePayloadElement* const outPayload
+) noexcept
 {
     UInt32 record = 0u;
+    UInt32 payloadCursor = 0u;
     for (gp::USize i = m_dirtyInstances.findFirstSet(); i != gp::BitArray<>::npos;
          i = m_dirtyInstances.findFirstSet(i + 1u))
     {
-        outRecords[record].instanceIndex = static_cast<UInt32>(i);
-        outRecords[record].instance = m_instances[i];
+        GpuSceneUploadRecord& out = outRecords[record];
+        out = GpuSceneUploadRecord{};
+        out.instanceIndex = static_cast<UInt32>(i);
+        out.instance = m_instances[i];
+        rendercore::InstancePayloadHeader& header = out.instance.instanceData.payload;
+        header = rendercore::applyUploadHeaderClamping(header, m_payloadCapacity);
+        const bool isHeaderOnly = i < m_headerOnlyInstances.size() && m_headerOnlyInstances[i];
+        const UInt32 size = isHeaderOnly ? 0u : rendercore::computeInstancePayloadSize(header.payloadFlags);
+        if (size > 0u && outPayload != nullptr)
+        {
+            gp::memory::copyMemory(
+                outPayload + payloadCursor,
+                &m_payload[header.payloadOffset],
+                size * sizeof(GpuSceneInstancePayloadElement)
+            );
+            out.payloadUploadOffset = payloadCursor;
+            out.payloadSize = size;
+            payloadCursor += size;
+        }
         ++record;
     }
     m_dirtyInstances.clearAll();
+    m_headerOnlyInstances.clearAll();
     m_dirtyCount = 0u;
+    m_dirtyPayloadSize = 0u;
+}
+
+UInt32 GpuScene::compactPayload(const UInt32 maxBytesToMove) noexcept
+{
+    m_payloadCopyPlan.ops.clear();
+    m_payloadCopyPlan.groupCount = 0u;
+    if (m_payloadAllocator == nullptr)
+    {
+        return 0u;
+    }
+    // The copy sources lie past the packed extent: this frame's commit must still cover them.
+    m_payloadExtentBeforeCompaction = m_payloadAllocator->getUsedExtent();
+    const UInt32 movedBytes = m_payloadAllocator->compact(maxBytesToMove, m_payloadMoves);
+    if (m_payloadMoves.isEmpty())
+    {
+        refreshPayloadStats(0u);
+        return 0u;
+    }
+
+    // The CPU mirror follows the same moves, in order (each is a left overlap-safe memmove).
+    constexpr UInt32 kElementStride = static_cast<UInt32>(sizeof(GpuSceneInstancePayloadElement));
+    for (const GpuTlsfMove& move: m_payloadMoves)
+    {
+        gp::memory::moveMemory(
+            &m_payload[move.dstOffset / kElementStride], &m_payload[move.srcOffset / kElementStride], move.size
+        );
+    }
+    buildGpuTlsfCopyPlan(
+        gp::ConstVectorView<GpuTlsfMove>(m_payloadMoves.data(), m_payloadMoves.size()), m_payloadCopyPlan
+    );
+
+    // Repoint moved draws. A draw that is not dirty yet uploads its header only: its slice already moved on the GPU.
+    if (m_headerOnlyInstances.size() < m_dirtyInstances.size())
+    {
+        m_headerOnlyInstances.resize(m_dirtyInstances.size());
+    }
+    const UInt32 slotCount = static_cast<UInt32>(gp::math::min(m_payloadSlots.size(), m_instances.size()));
+    for (UInt32 i = 0u; i < slotCount; ++i)
+    {
+        const PayloadSlot& slot = m_payloadSlots[i];
+        if (slot.size == 0u)
+        {
+            continue;
+        }
+        const UInt32 offset = m_payloadAllocator->getOffset(slot.handle) / kElementStride;
+        rendercore::InstancePayloadHeader& header = m_instances[i].instanceData.payload;
+        if (header.payloadOffset == offset)
+        {
+            continue;
+        }
+        header.payloadOffset = offset;
+        if (!m_dirtyInstances[i])
+        {
+            m_dirtyInstances.set(i);
+            m_headerOnlyInstances.set(i);
+        }
+    }
+    recountDirty();
+    refreshPayloadStats(movedBytes);
+    return movedBytes;
+}
+
+void GpuScene::refreshPayloadStats(const UInt32 movedBytes) noexcept
+{
+    m_payloadStats.isSparse = m_payloadStore.isSparse();
+    m_payloadStats.reservedBytes = m_payloadStore.getCapacity();
+    m_payloadStats.committedBytes = m_payloadStore.getCommittedSize();
+    m_payloadStats.lastDefragMovedBytes = movedBytes;
+    if (m_payloadAllocator != nullptr)
+    {
+        m_payloadStats.allocatedBytes = m_payloadAllocator->getAllocatedBytes();
+        m_payloadStats.usedExtentBytes = m_payloadAllocator->getUsedExtent();
+        m_payloadStats.fragmentation = m_payloadAllocator->getFragmentation();
+    }
+}
+
+gp::rdg::RDGBufferHandle GpuScene::registerPayloadBuffer(gp::rdg::RDGBuilder& builder) noexcept
+{
+    constexpr UInt32 kElementStride = static_cast<UInt32>(sizeof(GpuSceneInstancePayloadElement));
+    // Sparse: commit what live slices span. Grow-by-copy: the buffer must cover the whole capacity the views address.
+    const UInt32 usedExtent = (m_payloadAllocator != nullptr) ? m_payloadAllocator->getUsedExtent() : 0u;
+    const UInt32 sparseBytes =
+        (usedExtent > m_payloadExtentBeforeCompaction) ? usedExtent : m_payloadExtentBeforeCompaction;
+    const UInt32 requiredBytes = m_payloadStore.isSparse() ? sparseBytes : m_payloadCapacity * kElementStride;
+    m_payloadExtentBeforeCompaction = 0u;
+    const gp::rdg::RDGBufferHandle handle =
+        m_payloadStore.registerBuffer(builder, requiredBytes, gp::rhi::sync::ResourceAccess::SRVGraphicsNonPixel);
+    refreshPayloadStats(m_payloadStats.lastDefragMovedBytes);
+    return handle;
 }
 
 const GpuSceneInstance& GpuScene::getInstance(const UInt32 index) const noexcept
@@ -964,6 +1377,16 @@ gp::rhi::resource::Buffer* GpuScene::getUploadBuffer() const noexcept
     return m_uploadBuffer.get();
 }
 
+gp::rhi::resource::Buffer* GpuScene::getPayloadBuffer() const noexcept
+{
+    return m_payloadStore.getBuffer();
+}
+
+gp::rhi::resource::Buffer* GpuScene::getPayloadUploadBuffer() const noexcept
+{
+    return m_payloadUploadBuffer.get();
+}
+
 gp::rhi::resource::Buffer* GpuScene::getMaterialTableBuffer() const noexcept
 {
     return m_materialTableBuffer.get();
@@ -981,7 +1404,6 @@ UInt32 GpuScene::getStride(const GpuSceneBuffer buffer) noexcept
     case GpuSceneBuffer::Bounds:
         return 16u;
     case GpuSceneBuffer::WorldFromLocal:
-    case GpuSceneBuffer::PrevWorldFromLocal:
         return static_cast<UInt32>(sizeof(rendercore::PackedTransform3x4));
     case GpuSceneBuffer::InstanceData:
         return static_cast<UInt32>(sizeof(GpuSceneInstanceData));
