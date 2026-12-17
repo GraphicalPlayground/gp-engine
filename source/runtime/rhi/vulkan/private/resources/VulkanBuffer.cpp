@@ -417,7 +417,7 @@ void* VulkanBuffer::lock(
     {
         GP_CHECKF(lockSize <= getSize(), "Requested lock size is larger than the total size of the buffer.");
 
-        if (isUnifiedMemory)
+        if (isUnifiedMemory && !isSparseResource)   // Sparse pages are never host-mapped.
         {
             data = m_currentBufferAlloc.hostPtr;
             dataOffset = offset;
@@ -485,7 +485,7 @@ void* VulkanBuffer::lock(
 
         // Writing the whole buffer of a unified memory static buffer renames it instead of going through staging.
         const bool isEntireBuffer = isUnifiedMemory && (lockSize == getSize()) && (offset == 0u);
-        const bool isHostVisible = isUnifiedMemory || isDynamic;
+        const bool isHostVisible = (isUnifiedMemory || isDynamic) && !isSparseResource;
 
         if (isHostVisible && (isFirstLock || (lockMode == resource::ResourceLockMode::WriteOnlyNoOverwrite)))
         {
@@ -505,7 +505,8 @@ void* VulkanBuffer::lock(
             pendingLock.offset = offset;
             pendingLock.size = lockSize;
             pendingLock.lockMode = lockMode;
-            pendingLock.isFirstLock = isFirstLock;
+            // Sparse pages are bound on the queue in command-list order; the upload context runs ahead of that bind.
+            pendingLock.isFirstLock = isFirstLock && !isSparseResource;
 
             VulkanStagingBuffer* const stagingBuffer =
                 m_services.stagingManager->acquireBuffer(lockSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
