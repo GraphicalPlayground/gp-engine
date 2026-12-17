@@ -365,7 +365,7 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
             const SceneInstanceData inst = gInstanceData[instId];
             const PackedTransform3x4 xform = gWorldFromLocal[instId];
             const RayHitSurface hitSurf = reconstructRayHitSurfaceBda(
-                uGeometryPool, inst, xform, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(), false
+                uGeometryPool, inst, xform, getCommittedRayHitPrimitiveIndex(q), q.CommittedTriangleBarycentrics(), false
             );
             const uint matIdx = (hitSurf.materialIndex < uLightParams.w) ? hitSurf.materialIndex : 0u;
             const GpuMaterial mat = gMaterialTable[matIdx];
