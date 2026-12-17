@@ -73,6 +73,20 @@ public:
         const gp::ConstVectorView<math::Matrix3x4F> worldFromLocal
     ) noexcept;
 
+    /// @brief Sets the bone palette of a skinned instance and marks it dirty (its skinned bounds move with it).
+    /// @details `bones[j]` takes a vertex from the mesh's bind space to the instance's local space (the host composes
+    ///          `inverse(meshWorld) * jointWorld * inverseBind`), so `worldFromLocal` stays the instance transform and
+    ///          a rigid instance is the one-bone identity case. Joint indices of the `Skin` stream index the palette.
+    /// @param[in] handle Instance to pose; no effect on a stale handle.
+    /// @param[in] bones New palette, copied.
+    void
+        setInstanceBones(const RenderInstanceHandle handle, const gp::ConstVectorView<math::Matrix3x4F> bones) noexcept;
+
+    /// @brief Returns the bone palette of an instance.
+    /// @param[in] index Dense instance index.
+    /// @return Its palette; empty for a rigid instance or an out-of-range index.
+    [[nodiscard]] gp::ConstVectorView<math::Matrix3x4F> getInstanceBones(const UInt32 index) const noexcept;
+
     /// @brief Removes an instance; the last instance moves into its slot (and turns dirty). No effect on a stale
     ///        handle.
     /// @param[in] handle Instance to remove.
@@ -151,6 +165,7 @@ private:
     // Cold, dense, parallel instance arrays.
     gp::Vector<RenderInstanceHandle> m_instanceHandles{};
     gp::Vector<memory::OffsetAllocation> m_materialRuns{};
+    gp::Vector<gp::Vector<math::Matrix3x4F>> m_bones{};           //<! Bone palette per instance (empty: rigid).
 
     gp::SlotMap<UInt32, RenderInstanceTag> m_instanceIndices{};   //<! Handle -> dense index.
     gp::Vector<MaterialHandle> m_materialSlots{};

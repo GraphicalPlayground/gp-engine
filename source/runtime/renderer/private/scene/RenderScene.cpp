@@ -52,6 +52,7 @@ RenderInstanceHandle RenderScene::addInstance(const RenderInstanceDesc& desc) no
     m_prevWorldFromLocal.pushBack(desc.worldFromLocal);
     m_instanceData.pushBack(data);
     m_materialRuns.pushBack(run);
+    m_bones.pushBack(gp::Vector<math::Matrix3x4F>{});
     m_dirtyInstances.pushBack(true);
     m_movedInstances.pushBack(false);
 
@@ -83,6 +84,33 @@ void RenderScene::updateInstanceTransforms(
     }
 }
 
+void RenderScene::setInstanceBones(
+    const RenderInstanceHandle handle, const gp::ConstVectorView<math::Matrix3x4F> bones
+) noexcept
+{
+    const UInt32* const index = m_instanceIndices.get(handle);
+    if (index == nullptr)
+    {
+        return;
+    }
+    gp::Vector<math::Matrix3x4F>& palette = m_bones[*index];
+    palette.resize(bones.size());
+    for (gp::USize i = 0u; i < bones.size(); ++i)
+    {
+        palette[i] = bones[i];
+    }
+    m_dirtyInstances.set(*index);
+}
+
+gp::ConstVectorView<math::Matrix3x4F> RenderScene::getInstanceBones(const UInt32 index) const noexcept
+{
+    if (index >= m_bones.size())
+    {
+        return {};
+    }
+    return gp::ConstVectorView<math::Matrix3x4F>(m_bones[index].data(), m_bones[index].size());
+}
+
 void RenderScene::removeInstance(const RenderInstanceHandle handle) noexcept
 {
     const UInt32* const found = m_instanceIndices.get(handle);
@@ -111,6 +139,7 @@ void RenderScene::removeInstance(const RenderInstanceHandle handle) noexcept
     swapRemove(m_instanceData, index);
     swapRemove(m_instanceHandles, index);
     swapRemove(m_materialRuns, index);
+    swapRemove(m_bones, index);
     m_dirtyInstances.popBack();
     m_movedInstances.popBack();
     static_cast<void>(m_instanceIndices.erase(handle));
