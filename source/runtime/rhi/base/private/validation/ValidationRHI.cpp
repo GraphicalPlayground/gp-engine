@@ -1561,6 +1561,17 @@ resource::RayTracingAccelerationStructureSizeInfo
     return m_rhi->calcRayTracingSceneSize(initializer);
 }
 
+resource::RayTracingClusterOperationSize ValidationRHI::calcRayTracingClusterOperationSize(
+    const resource::RayTracingClusterOperationInitializer& initializer
+) noexcept
+{
+    if (initializer.maxResultCount == 0u)
+    {
+        validation::reportValidationFailure("calcRayTracingClusterOperationSize requires maxResultCount > 0.");
+    }
+    return m_rhi->calcRayTracingClusterOperationSize(initializer);
+}
+
 resource::RayTracingSceneRef
     ValidationRHI::createRayTracingScene(const resource::RayTracingSceneInitializer& initializer) noexcept
 {
