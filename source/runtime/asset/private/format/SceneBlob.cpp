@@ -32,6 +32,10 @@ bool readSceneChunk(const gp::ConstVectorView<UInt8> bytes, SceneBlobView& outVi
     view.lights = gp::ConstVectorView<SceneLight>(reinterpret_cast<const SceneLight*>(cursor), header.lightCount);
     cursor += UInt64{ header.lightCount } * sizeof(SceneLight);
     view.cameras = gp::ConstVectorView<SceneCamera>(reinterpret_cast<const SceneCamera*>(cursor), header.cameraCount);
+    cursor += UInt64{ header.cameraCount } * sizeof(SceneCamera);
+    view.skins = gp::ConstVectorView<SceneSkin>(reinterpret_cast<const SceneSkin*>(cursor), header.skinCount);
+    cursor += UInt64{ header.skinCount } * sizeof(SceneSkin);
+    view.joints = gp::ConstVectorView<SceneJoint>(reinterpret_cast<const SceneJoint*>(cursor), header.jointCount);
 
     for (UInt32 i = 0u; i < header.entityCount; ++i)
     {
@@ -46,7 +50,25 @@ bool readSceneChunk(const gp::ConstVectorView<UInt8> bytes, SceneBlobView& outVi
             (entity.cameraIndex >= 0 && static_cast<UInt32>(entity.cameraIndex) < header.cameraCount);
         const bool hasValidMaterials = entity.firstMaterial <= header.materialRefCount &&
                                        entity.materialCount <= header.materialRefCount - entity.firstMaterial;
-        if (!hasValidParent || !hasValidLight || !hasValidCamera || !hasValidMaterials)
+        const bool hasValidSkin = entity.skinIndex == kSceneNoIndex ||
+                                  (entity.skinIndex >= 0 && static_cast<UInt32>(entity.skinIndex) < header.skinCount &&
+                                   entity.mesh != kInvalidAssetId);
+        if (!hasValidParent || !hasValidLight || !hasValidCamera || !hasValidMaterials || !hasValidSkin)
+        {
+            return false;
+        }
+    }
+
+    for (const SceneSkin& skin: view.skins)
+    {
+        if (skin.firstJoint > header.jointCount || skin.jointCount > header.jointCount - skin.firstJoint)
+        {
+            return false;
+        }
+    }
+    for (const SceneJoint& joint: view.joints)
+    {
+        if (joint.entityIndex < 0 || static_cast<UInt32>(joint.entityIndex) >= header.entityCount)
         {
             return false;
         }
