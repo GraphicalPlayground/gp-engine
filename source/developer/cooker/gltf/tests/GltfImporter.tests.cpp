@@ -322,6 +322,54 @@ TEST_F(GltfImporterTest, TextureUsageComesFromTheMaterialSlot)
     EXPECT_EQ(tail[2], 192u);
 }
 
+TEST_F(GltfImporterTest, MaterialsShareOneCompiledShaderAndKeepTheirValues)
+{
+    ManifestWriter manifest{};
+    ASSERT_NE(import(manifest), asset::kInvalidAssetId);
+
+    gp::Vector<UInt8> bytes0{};
+    gp::Vector<UInt8> bytes1{};
+    asset::AssetBlobView blob0{};
+    asset::AssetBlobView blob1{};
+    readBlob(subAssetId("#material0"), asset::AssetType::Material, bytes0, blob0);
+    readBlob(subAssetId("#material1"), asset::AssetType::Material, bytes1, blob1);
+    asset::MaterialShaderChunkView shader0{};
+    asset::MaterialShaderChunkView shader1{};
+    ASSERT_TRUE(asset::readMaterialShaderChunk(blob0.getRawChunkBytes(asset::ChunkType::MaterialShader), shader0));
+    ASSERT_TRUE(asset::readMaterialShaderChunk(blob1.getRawChunkBytes(asset::ChunkType::MaterialShader), shader1));
+
+    // Different textures and factors, same graph shape: one shader for both (the parent), two parameter blocks.
+    EXPECT_EQ(shader0.header.shaderHash, shader1.header.shaderHash);
+    EXPECT_EQ(shader0.hlsl, shader1.hlsl);
+
+    const auto findRecord = [](const asset::MaterialShaderChunkView& view,
+                               const gp::StringView name) -> const asset::MaterialParameterBlobRecord*
+    {
+        for (const asset::MaterialParameterBlobRecord& record: view.parameters)
+        {
+            if (asset::getMaterialParameterName(view.names, record) == name)
+            {
+                return &record;
+            }
+        }
+        return nullptr;
+    };
+    const asset::MaterialParameterBlobRecord* const roughness0 = findRecord(shader0, "RoughnessFactor");
+    const asset::MaterialParameterBlobRecord* const color1 = findRecord(shader1, "BaseColorFactor");
+    const asset::MaterialParameterBlobRecord* const normal0 = findRecord(shader0, "Normal");
+    const asset::MaterialParameterBlobRecord* const normal1 = findRecord(shader1, "Normal");
+    ASSERT_NE(roughness0, nullptr);
+    ASSERT_NE(color1, nullptr);
+    ASSERT_NE(normal0, nullptr);
+    ASSERT_NE(normal1, nullptr);
+    EXPECT_FLOAT_EQ(roughness0->value[0], 0.25f);
+    EXPECT_FLOAT_EQ(color1->value[1], 0.5f);
+    EXPECT_EQ(normal0->texture, subAssetId("#image1.normal"));
+    EXPECT_EQ(normal0->textureFallback, asset::MaterialTextureFallback::FlatNormal);
+    EXPECT_EQ(normal1->texture, asset::kInvalidAssetId);
+    EXPECT_EQ(findRecord(shader0, "Emissive"), nullptr);   // Black emissive factor: no emissive term.
+}
+
 TEST_F(GltfImporterTest, SkinBecomesJointTableAndSkinStream)
 {
     ManifestWriter manifest{};
