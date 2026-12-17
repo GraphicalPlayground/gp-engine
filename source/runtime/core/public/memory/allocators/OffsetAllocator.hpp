@@ -73,6 +73,16 @@ public:
     ///         is exhausted.
     [[nodiscard]] OffsetAllocation allocate(const UInt32 size) noexcept;
 
+    /// @brief Allocates exactly `[offset, offset + size)`, which must lie inside one free region.
+    /// @details Splits that region into up to three nodes (free head, used range, free tail). Compaction uses it to
+    ///          place a moved allocation at its packed address, which `allocate()` cannot choose.
+    /// @note O(free regions): walks the bins. Meant for rare relocation, not the per-frame allocation path.
+    /// @param[in] offset First unit of the range.
+    /// @param[in] size Number of units. Zero always fails.
+    /// @return The allocation, or one with `isValid() == false` if the range is not wholly free or the node budget is
+    ///         exhausted (the allocator is then unchanged).
+    [[nodiscard]] OffsetAllocation allocateAt(const UInt32 offset, const UInt32 size) noexcept;
+
     /// @brief Returns a range to the allocator and merges it with free neighbors.
     /// @param[in] allocation A valid allocation from this allocator that was not freed yet. An invalid allocation is
     ///            ignored.
