@@ -11,6 +11,7 @@
 float4x4 uJitteredViewProj;
 float4x4 uCurrUnjitteredViewProj;
 float4x4 uPrevUnjitteredViewProj;
+uint4 uSceneParams;   // x: GPU Scene frame (`GpuScene::getFrameIndex`), compared to each payload's lastUpdateFrame.
 
 // Binding 2: pixel stage resource index 1 (right after `gMaterialTable` at binding 1 / index 0).
 [[vk::binding(2)]] SamplerState gMaterialSampler;
@@ -32,10 +33,16 @@ VSOutput mainVS(VSInput input)
     const float3 position = loadVertexPosition(gVertexPositions, streams.x + input.vertexId);
     VSOutput output;
     // Same expression as `SceneGeometry.hlsli`, so the `Equal` depth test matches the pre-pass bit for bit.
-    precise const float4 worldPosition = float4(transformPoint(gWorldFromLocal[input.drawIndex], position), 1.0f);
+    const PackedTransform3x4 worldFromLocal = gWorldFromLocal[input.drawIndex];
+    precise const float4 worldPosition = float4(transformPoint(worldFromLocal, position), 1.0f);
     output.position = mul(uJitteredViewProj, worldPosition);
     output.currClip = mul(uCurrUnjitteredViewProj, worldPosition);
-    const float3 prevWorldPosition = transformPoint(gPrevWorldFromLocal[input.drawIndex], position);
+    const PackedTransform3x4 prevWorldFromLocal =
+        loadInstancePrevTransform(gInstancePayload, instance.payloadHeader, worldFromLocal, uSceneParams.x);
+    const float3 prevPosition = loadInstancePrevLocalPosition(
+        gInstancePayload, instance.payloadHeader, gVertexPositions, streams.x + input.vertexId, position
+    );
+    const float3 prevWorldPosition = transformPoint(prevWorldFromLocal, prevPosition);
     output.prevClip = mul(uPrevUnjitteredViewProj, float4(prevWorldPosition, 1.0f));
     output.uv = loadVertexUV(gVertexUV0, streams.z + input.vertexId, instance.uv0ScaleBias);
     output.materialIndex = instance.materialIndex;
