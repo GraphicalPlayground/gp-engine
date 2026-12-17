@@ -35,6 +35,7 @@
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
 #include "/Engine/RenderCore/scene/PackedView.hlsli"
+#include "/Engine/Shaders/private/scene/GpuScene.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/PageRequests.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/ClusterDagQueue.hlsli"
 #include "/Engine/Shaders/private/virtualgeometry/SwRasterArgs.hlsli"
@@ -174,6 +175,8 @@ void seedCS()
 [[vk::binding(16)]] RWStructuredBuffer<DrawIndirectArgs> gDisoccludedClusterArgs;
 [[vk::binding(17)]] RWStructuredBuffer<uint> gDisoccludedSwClusterIndices;
 [[vk::binding(18)]] RWStructuredBuffer<uint> gGpuMessages;
+[[vk::binding(19)]] StructuredBuffer<SceneInstanceData> gInstanceData;
+[[vk::binding(20)]] StructuredBuffer<float4> gInstancePayload;
 
 #else
 
@@ -207,6 +210,8 @@ void seedCS()
 [[vk::binding(28)]] StructuredBuffer<PackedView> gPackedViews;
 [[vk::binding(29)]] RWStructuredBuffer<ClusterDagOccludedCluster> gPass1OccludedClusters;
 [[vk::binding(30)]] RWStructuredBuffer<uint> gPass1OccludedClusterArgs;
+[[vk::binding(31)]] StructuredBuffer<SceneInstanceData> gInstanceData;
+[[vk::binding(32)]] StructuredBuffer<float4> gInstancePayload;
 
 // Per-group state of one input node's walk (one 64-lane group owns one input node at a time).
 groupshared uint sFrontier[2][kDagFrontierCapacity];   // Ping-pong node indices of the current and next level.
@@ -227,6 +232,9 @@ struct DagWalkContext
     uint rootNodeIndex;      // BVH root, start of the root-group walk.
     PackedTransform3x4 worldFromLocal;
     float maxScale;
+    bool hasLocalBounds;            // The instance deforms: its payload local bounds replace every cooked cull sphere.
+    float3 localBoundsWorldCenter;  // World sphere around the payload local bounds (valid when `hasLocalBounds`).
+    float localBoundsWorldRadius;
     uint viewIndex;          // Index into `gPackedViews`, carried by every queue item and visible cluster.
     CullingViewParams view;  // Matrices, viewport and Hi-Z of the view.
     float projScale;         // LOD projection scale of the view.
@@ -296,7 +304,26 @@ DagWalkContext loadDagWalkContext(ClusterDagQueueItem item)
     ctx.rootNodeIndex = record.rootNodeIndex;
     ctx.worldFromLocal = gWorldFromLocal[record.instanceIndex];
     ctx.maxScale = getTransformMaxScale(ctx.worldFromLocal);
+
+    float3 localCenter = float3(0.0f, 0.0f, 0.0f);
+    float3 localExtent = float3(0.0f, 0.0f, 0.0f);
+    ctx.hasLocalBounds = loadInstanceLocalBounds(
+        gInstancePayload, gInstanceData[record.instanceIndex].payloadHeader, localCenter, localExtent
+    );
+    ctx.localBoundsWorldCenter = transformPoint(ctx.worldFromLocal, localCenter);
+    ctx.localBoundsWorldRadius = length(localExtent) * ctx.maxScale;
     return ctx;
+}
+
+/// Returns the sphere the visibility tests use: the cooked node/cluster sphere, or the instance's payload local bounds
+/// when it deforms (cooked bounds no longer enclose a skinned or animated surface; the payload bounds do).
+void resolveDagCullSphere(DagWalkContext ctx, inout float3 worldCenter, inout float worldRadius)
+{
+    if (ctx.hasLocalBounds)
+    {
+        worldCenter = ctx.localBoundsWorldCenter;
+        worldRadius = ctx.localBoundsWorldRadius;
+    }
 }
 
 /// Returns the instance's root group: the cooker packs groups in BVH order and pushes the root group last, so it is
@@ -462,8 +489,11 @@ void retestOccludedClustersCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         const MeshletBounds mb = gMeshletBounds[rec.clusterIndex];
         const float3 cWorldCenter = transformPoint(ctx.worldFromLocal, mb.center);
         const float cWorldRadius = mb.radius * ctx.maxScale;
+        float3 cullCenter = cWorldCenter;
+        float cullRadius = cWorldRadius;
+        resolveDagCullSphere(ctx, cullCenter, cullRadius);
 
-        if (ctx.canTestHzb && isSphereOccludedByHZB(ctx.view, gHZB, gPointClampSampler, cWorldCenter, cWorldRadius))
+        if (ctx.canTestHzb && isSphereOccludedByHZB(ctx.view, gHZB, gPointClampSampler, cullCenter, cullRadius))
         {
             InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
             continue;
@@ -503,7 +533,9 @@ void cullAndEmitCluster(DagWalkContext ctx, uint clusterIdx, uint lodLevel)
     bool isPagedCluster = false;
     if (isDagCullEnabled(kSpecCullPageStreaming, ctx.cullFlags, kCullFlagPageStreaming))
     {
-        isPagedCluster = gClusterPageFixups[clusterIdx].pageIndex != GP_CLUSTER_PAGE_INVALID_INDEX;
+        // A deforming instance reads its skinned copy of the resident streams: a page holds the bind pose only.
+        isPagedCluster =
+            !ctx.hasLocalBounds && gClusterPageFixups[clusterIdx].pageIndex != GP_CLUSTER_PAGE_INVALID_INDEX;
     }
 
     const Meshlet meshlet = gMeshlets[clusterIdx];
@@ -511,14 +543,18 @@ void cullAndEmitCluster(DagWalkContext ctx, uint clusterIdx, uint lodLevel)
     const float3 cWorldCenter = transformPoint(ctx.worldFromLocal, mb.center);
     const float cWorldRadius = mb.radius * ctx.maxScale;
     const uint meshletFlags = getMeshletFlags(meshlet);
+    float3 cullCenter = cWorldCenter;
+    float cullRadius = cWorldRadius;
+    resolveDagCullSphere(ctx, cullCenter, cullRadius);
 
     if (isDagCullEnabled(kSpecCullFrustum, ctx.cullFlags, kCullFlagFrustum) &&
-        !isSphereInFrustum(ctx.view, cWorldCenter, cWorldRadius))
+        !isSphereInFrustum(ctx.view, cullCenter, cullRadius))
     {
         InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
         return;
     }
-    if (isDagCullEnabled(kSpecCullNormalCone, ctx.cullFlags, kCullFlagNormalCone) &&
+    // A deforming cluster's cooked normal cone is stale: never cone-cull it.
+    if (isDagCullEnabled(kSpecCullNormalCone, ctx.cullFlags, kCullFlagNormalCone) && !ctx.hasLocalBounds &&
         (meshletFlags & GP_MESHLET_FLAG_DOUBLE_SIDED) == 0u &&
         isConeBackfacing(ctx.view, ctx.worldFromLocal, cWorldCenter, cWorldRadius, mb.coneAxis, mb.coneCutoff))
     {
@@ -526,12 +562,12 @@ void cullAndEmitCluster(DagWalkContext ctx, uint clusterIdx, uint lodLevel)
         return;
     }
     if (isDagCullEnabled(kSpecCullSubpixel, ctx.cullFlags, kCullFlagSubpixel) &&
-        isSphereSubpixel(ctx.view, cWorldCenter, cWorldRadius))
+        isSphereSubpixel(ctx.view, cullCenter, cullRadius))
     {
         InterlockedAdd(gDagStats[kStatClustersCulled], 1u, ignored);
         return;
     }
-    if (ctx.canTestHzb && isSphereOccludedByHZB(ctx.view, gHZB, gPointClampSampler, cWorldCenter, cWorldRadius))
+    if (ctx.canTestHzb && isSphereOccludedByHZB(ctx.view, gHZB, gPointClampSampler, cullCenter, cullRadius))
     {
         if (kDagIsPass2)
         {
@@ -639,8 +675,9 @@ uint visitDagNode(DagWalkContext ctx, uint nodeIndex, out uint outFirstChild)
     InterlockedAdd(gDagStats[kStatNodesVisited], 1u, ignored);
 
     const ClusterHierarchyNode node = gClusterNodes[nodeIndex];
-    const float3 nodeWorldCenter = transformPoint(ctx.worldFromLocal, node.boundsCenter);
-    const float nodeWorldRadius = node.boundsRadius * ctx.maxScale;
+    float3 nodeWorldCenter = transformPoint(ctx.worldFromLocal, node.boundsCenter);
+    float nodeWorldRadius = node.boundsRadius * ctx.maxScale;
+    resolveDagCullSphere(ctx, nodeWorldCenter, nodeWorldRadius);   // LOD error below keeps the cooked sphere.
 
     // 1. Conservative LOD pruning: if even `maxParentError` projects <= threshold, a coarser ancestor won.
     const float maxProjParentErr =
