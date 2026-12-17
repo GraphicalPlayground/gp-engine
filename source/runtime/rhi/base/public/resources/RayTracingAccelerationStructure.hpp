@@ -336,6 +336,111 @@ struct RayTracingSceneBuildParams
     RayTracingBuildMode buildMode{ RayTracingBuildMode::Build };
 };
 
+/// @brief What a cluster operation builds (`RHIGlobals::rayTracing.supportsClusterOps`).
+/// @details A cluster acceleration structure (CLAS) is a tiny BLAS-like block over one cluster of at most
+///          `maxClusterTriangleCount` triangles. A clustered BLAS is then assembled from a list of CLAS addresses
+///          instead of from triangles, so rebuilding it when the cluster set changes costs a reference copy, not a
+///          triangle build. Neither has an API object: both are byte ranges of `AccelerationStructure` buffers,
+///          addressed by GPU virtual address (a clustered BLAS address goes straight into `RayTracingInstanceDesc`).
+enum class RayTracingClusterOperationType : gp::UInt8
+{
+    BuildTriangleClusters,     ///< Builds CLAS from triangle clusters (`RayTracingClusterTriangleDesc` inputs).
+    BuildClustersBottomLevel   ///< Builds clustered BLAS from CLAS addresses (`RayTracingClusterBlasDesc` inputs).
+};
+
+/// @brief Where a cluster operation places its results.
+enum class RayTracingClusterOperationMode : gp::UInt8
+{
+    /// @brief The driver packs every result into `resultData` and writes each result's address to `resultAddresses`.
+    ImplicitDestinations,
+    /// @brief `resultAddresses` holds one caller-chosen destination address per result (known on the CPU).
+    ExplicitDestinations
+};
+
+/// @brief Upper bounds of one cluster operation, used both to size it and to execute it.
+/// @details The triangle-cluster bounds apply to `BuildTriangleClusters`, the bottom-level bounds to
+///          `BuildClustersBottomLevel`. Execution must not exceed the bounds the sizes were queried with.
+struct RayTracingClusterOperationInitializer
+{
+    RayTracingClusterOperationType type{ RayTracingClusterOperationType::BuildTriangleClusters };   ///< Operation.
+    RayTracingClusterOperationMode mode{ RayTracingClusterOperationMode::ImplicitDestinations };    ///< Placement.
+    RayTracingBuildFlags buildFlags{ RayTracingBuildFlags::FastTrace };   ///< `FastTrace` / `FastBuild` only.
+    gp::UInt32 maxResultCount{ 0u };                                      ///< CLAS or BLAS the operation may build.
+    gp::UInt32 maxGeometryIndex{ 0u };         ///< Largest geometry index a CLAS triangle carries.
+    gp::UInt32 maxTrianglesPerCluster{ 0u };   ///< Largest triangle count of one CLAS.
+    gp::UInt32 maxVerticesPerCluster{ 0u };    ///< Largest vertex count of one CLAS.
+    gp::UInt32 maxTotalTriangleCount{ 0u };    ///< Triangles over every CLAS of the operation.
+    gp::UInt32 maxTotalVertexCount{ 0u };      ///< Vertices over every CLAS of the operation.
+    gp::UInt32 maxClustersPerBlas{ 0u };       ///< Largest CLAS reference count of one BLAS.
+    gp::UInt32 maxTotalClusterCount{ 0u };     ///< CLAS references over every BLAS of the operation.
+};
+
+/// @brief Backend-queried byte sizes of a cluster operation.
+struct RayTracingClusterOperationSize
+{
+    /// @brief Implicit mode: bytes of `resultData` for every result. Explicit mode: bytes of the largest result.
+    gp::UInt64 resultMaxSizeInBytes{ 0u };
+    /// @brief Scratch bytes of one execution.
+    gp::UInt64 scratchSizeInBytes{ 0u };
+};
+
+/// @brief GPU input record of one CLAS build (64 bytes, written by shaders or the CPU).
+/// @details Matches the hardware layout of a triangle cluster build input byte for byte (the Vulkan backend
+///          `static_assert`s it). `packedCounts` holds `triangleCount` (bits 0-8), `vertexCount` (9-17),
+///          `positionTruncateBitCount` (18-23), `indexType` (24-27: 1 = 8-bit, 2 = 16-bit, 4 = 32-bit) and an unused
+///          opacity-micromap index type (28-31). `geometryIndexAndFlags` holds the geometry index of every triangle
+///          (bits 0-23) and its geometry flags (29-31: 4 = opaque). A hit on the CLAS reports `clusterId` and the
+///          triangle's index inside the cluster.
+struct RayTracingClusterTriangleDesc
+{
+    gp::UInt32 clusterId{ 0u };                           ///< User id a hit reports (`ClusterID`).
+    gp::UInt32 clusterFlags{ 0u };                        ///< Reserved (0).
+    gp::UInt32 packedCounts{ 0u };                        ///< Counts and index type, see details.
+    gp::UInt32 geometryIndexAndFlags{ 0u };               ///< Geometry index and flags, see details.
+    gp::UInt16 indexBufferStride{ 0u };                   ///< Bytes between two indices (0: index size).
+    gp::UInt16 vertexBufferStride{ 0u };                  ///< Bytes between two `Float32x3` positions (0: 12).
+    gp::UInt16 geometryIndexAndFlagsBufferStride{ 0u };   ///< Unused (no per-triangle geometry indices).
+    gp::UInt16 opacityMicromapIndexBufferStride{ 0u };    ///< Unused.
+    gp::UInt64 indexBuffer{ 0u };                         ///< Address of the cluster's first index.
+    gp::UInt64 vertexBuffer{ 0u };                        ///< Address of the cluster's first `Float32x3` position.
+    gp::UInt64 geometryIndexAndFlagsBuffer{ 0u };         ///< Unused (0).
+    gp::UInt64 opacityMicromapArray{ 0u };                ///< Unused (0).
+    gp::UInt64 opacityMicromapIndexBuffer{ 0u };          ///< Unused (0).
+};
+
+/// @brief GPU input record of one clustered BLAS build (16 bytes).
+struct RayTracingClusterBlasDesc
+{
+    gp::UInt32 clusterReferencesCount{ 0u };    ///< CLAS addresses the BLAS references.
+    gp::UInt32 clusterReferencesStride{ 0u };   ///< Bytes between two addresses (8 for a packed array).
+    gp::UInt64 clusterReferences{ 0u };         ///< Address of the first CLAS address.
+};
+
+static_assert(sizeof(RayTracingClusterTriangleDesc) == 64u, "RayTracingClusterTriangleDesc must stay 64 bytes.");
+static_assert(sizeof(RayTracingClusterBlasDesc) == 16u, "RayTracingClusterBlasDesc must stay 16 bytes.");
+
+/// @brief GPU buffers of one `executeMultiIndirectClusterOperation()`; every offset is in bytes.
+/// @details The input count lives on the GPU (`inputCount`), so a shader may decide how many records to build.
+///          `resultSizes` is optional. The backend synchronizes the operation with the work before and after it
+///          (memory barriers around the build), so a compute shader may write the inputs right before it and a later
+///          operation or ray query may read its results.
+struct RayTracingClusterOperationParams
+{
+    RayTracingClusterOperationInitializer initializer{};   ///< Bounds the sizes were queried with.
+    Buffer* inputCount{ nullptr };                         ///< One `UInt32`: records to process.
+    gp::UInt64 inputCountOffset{ 0u };                     ///< Offset of the count.
+    Buffer* inputs{ nullptr };                             ///< Packed `RayTracingCluster*Desc` records.
+    gp::UInt64 inputsOffset{ 0u };                         ///< Offset of the first record.
+    Buffer* scratch{ nullptr };                            ///< `RayTracingScratch` buffer.
+    gp::UInt64 scratchOffset{ 0u };                        ///< Offset of the scratch range.
+    Buffer* resultData{ nullptr };                         ///< Implicit mode: `AccelerationStructure` storage.
+    gp::UInt64 resultDataOffset{ 0u };                     ///< Offset of the storage range.
+    Buffer* resultAddresses{ nullptr };                    ///< One `UInt64` address per record (out or in, see mode).
+    gp::UInt64 resultAddressesOffset{ 0u };                ///< Offset of the first address.
+    Buffer* resultSizes{ nullptr };                        ///< Optional: one `UInt32` result size per record.
+    gp::UInt64 resultSizesOffset{ 0u };                    ///< Offset of the first size.
+};
+
 /// @brief Intrusive ref-counted handle to a `RayTracingAccelerationStructure`.
 using RayTracingAccelerationStructureRef =
     gp::RefCountedPtr<RayTracingAccelerationStructure, gp::DefaultRefCountPolicy<RayTracingAccelerationStructure>>;
