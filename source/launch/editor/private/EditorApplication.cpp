@@ -285,6 +285,10 @@ void EditorApplication::onRender(const gp::time::FrameTimeStats& timeStats) noex
     GP_PROFILE_SCOPE_NC_ACTIVE(
         "EditorApplication::OnRender", GP_U32_COLOR_BLUE, profiling::ProfilingControl::isZonesEnabled()
     );
+    if (m_shaders.isReady() && m_engine.getResources() != nullptr)
+    {
+        m_shaders.compilePendingMaterialShader(m_engine.getResources()->getMaterialShaders());
+    }
 
     // The deferred targets (and the scene depth the gizmo pass loads) must match the color target they end in.
     gp::UInt32 targetWidth = 0u;
