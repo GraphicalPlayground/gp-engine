@@ -9,6 +9,7 @@
 #include "culling/SceneUploadPasses.hpp"
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandList.hpp"
+#include "console/AutoConsoleVariable.hpp"
 #include "memory/Memory.hpp"
 #include "resources/RDGResourceResolver.hpp"
 #include "shaders/RDGShaderParameterMacros.hpp"
@@ -20,30 +21,38 @@ namespace gp::renderer::deferred
 namespace
 {
 
+/// @brief Per-frame copy budget of the GPU Scene instance payload defrag, in KiB (`r.GpuScene.PayloadDefragBudgetKB`).
+gp::console::AutoConsoleVariable<gp::Int32> g_cvarPayloadDefragBudgetKB(
+    "r.GpuScene.PayloadDefragBudgetKB",
+    256,
+    "KiB of instance payload the GPU TLSF defrag may slide left per frame before SceneUpload (0 = off)."
+);
+
 /// @brief Threads per `SceneScatterUpload.hlsl` workgroup: one upload record each.
 constexpr gp::UInt32 kSceneScatterGroupSize = 64u;
 
 /// @brief `$Globals` of `SceneScatterUpload.hlsl`.
 struct SceneScatterUploadGlobals
 {
-    gp::UInt32 scatterParams[4];   ///< x: record count.
+    gp::UInt32 scatterParams[4];   ///< x: record count, y: instance payload capacity in `float4`s.
 };
 
-/// @brief Shader parameters of `SceneScatterUpload.hlsl`; the four targets follow `GpuSceneBuffer` order.
+/// @brief Shader parameters of `SceneScatterUpload.hlsl`; the slot targets follow `GpuSceneBuffer` order.
 GP_BEGIN_SHADER_PARAMS(SceneScatterUploadParams)
 GP_CONSTANTS(SceneScatterUploadGlobals, globals)
 GP_SRV_BUFFER(gUploadRecords)
+GP_SRV_BUFFER(gPayloadUpload)
 GP_UAV_BUFFER(gInstanceBounds)
 GP_UAV_BUFFER(gWorldFromLocal)
-GP_UAV_BUFFER(gPrevWorldFromLocal)
 GP_UAV_BUFFER(gInstanceData)
+GP_UAV_BUFFER(gInstancePayload)
 GP_END_SHADER_PARAMS()
 
 /// @brief Pass data of the GPU Scene + material table upload and per-frame counter reset.
 struct SceneUploadPassData
 {
     GpuScene* scene{ nullptr };
-    RDGBufferHandle upload{};
+    GpuSceneUploadBuffers upload{};
     RDGBufferHandle materialTable{};
     RDGBufferHandle dagInstances{};
     RDGBufferHandle indirectCounts{};
@@ -129,14 +138,30 @@ void executeSceneUpload(const RDGPassExecutionContext& ctx, const SceneUploadPas
     {
         void* const records = lockForWrite(
             ctx,
-            passData.upload,
+            passData.upload.records,
             passData.counts.recordCount * static_cast<gp::UInt32>(sizeof(GpuSceneUploadRecord)),
             buffer
         );
+        gp::rhi::resource::Buffer* payloadBuffer = nullptr;
+        void* const payload =
+            (passData.counts.payloadSize > 0u)
+                ? lockForWrite(
+                      ctx,
+                      passData.upload.payload,
+                      passData.counts.payloadSize * static_cast<gp::UInt32>(sizeof(GpuSceneInstancePayloadElement)),
+                      payloadBuffer
+                  )
+                : nullptr;
         if (records != nullptr)
         {
-            passData.scene->writeUploadRecords(static_cast<GpuSceneUploadRecord*>(records));
+            passData.scene->writeUploadRecords(
+                static_cast<GpuSceneUploadRecord*>(records), static_cast<GpuSceneInstancePayloadElement*>(payload)
+            );
             ctx.cmdList.unlockBuffer(buffer);
+        }
+        if (payload != nullptr)
+        {
+            ctx.cmdList.unlockBuffer(payloadBuffer);
         }
     }
     if (passData.counts.materialCount > 0u)
@@ -175,7 +200,7 @@ void executeSceneUpload(const RDGPassExecutionContext& ctx, const SceneUploadPas
 
 }   // namespace
 
-RDGBufferHandle importGpuScene(gp::rdg::RDGBuilder& builder, GpuScene& gpuScene, CullingData& outCulling) noexcept
+GpuSceneUploadBuffers importGpuScene(gp::rdg::RDGBuilder& builder, GpuScene& gpuScene, CullingData& outCulling) noexcept
 {
     const bool isNew = gpuScene.consumeIsNew();
     const bool isMaterialTableNew = gpuScene.consumeIsMaterialTableNew();
@@ -198,7 +223,6 @@ RDGBufferHandle importGpuScene(gp::rdg::RDGBuilder& builder, GpuScene& gpuScene,
     constexpr const char* kGrowSourceNames[static_cast<gp::UInt32>(GpuSceneBuffer::Count)] = {
         "GpuSceneGrowSource.Bounds",
         "GpuSceneGrowSource.WorldFromLocal",
-        "GpuSceneGrowSource.PrevWorldFromLocal",
         "GpuSceneGrowSource.InstanceData",
     };
     const gp::UInt32 growCopySlotCount = gpuScene.getPendingGrowCopySlotCount();
@@ -226,18 +250,34 @@ RDGBufferHandle importGpuScene(gp::rdg::RDGBuilder& builder, GpuScene& gpuScene,
         isDagInstancesNew ? ResourceAccess::Discard : ResourceAccess::SRVCompute,
         ResourceAccess::SRVCompute
     );
-    return builder.importExternalBuffer(
+    // Read by the scene vertex stages (velocity) and the VisBuffer shading compute passes. Sparse backing commits the
+    // used extent here; grow-by-copy backing adds its copy here, ahead of every reader and writer of this frame.
+    outCulling.instancePayload = gpuScene.registerPayloadBuffer(builder);
+    outCulling.instancePayloadCapacity = gpuScene.getPayloadCapacity();
+    outCulling.gpuSceneFrame = gpuScene.getFrameIndex();
+
+    GpuSceneUploadBuffers upload{};
+    upload.records = builder.importExternalBuffer(
         "GpuSceneUpload",
         gpuScene.getUploadBuffer(),
         isNew ? ResourceAccess::Discard : ResourceAccess::SRVCompute,
         ResourceAccess::SRVCompute
     );
+    // Rewritten whole by `SceneUpload` every frame, so the previous contents never matter.
+    upload.payload = builder.importExternalBuffer(
+        "GpuSceneInstancePayloadUpload",
+        gpuScene.getPayloadUploadBuffer(),
+        ResourceAccess::Discard,
+        ResourceAccess::SRVCompute
+    );
+    upload.payloadCapacity = gpuScene.getPayloadUploadCapacity();
+    return upload;
 }
 
 void addSceneUploadPass(
     gp::rdg::RDGBuilder& builder,
     GpuScene& gpuScene,
-    const RDGBufferHandle upload,
+    const GpuSceneUploadBuffers& upload,
     const CullingData& culling,
     const SceneUploadCounts& counts
 ) noexcept
@@ -262,7 +302,8 @@ void addSceneUploadPass(
         RDGPassFlags::Copy,
         [uploadData](RDGPassBuilder& passBuilder, SceneUploadPassData& passData) -> void
     {
-        static_cast<void>(passBuilder.writeBuffer(uploadData.upload, ResourceAccess::CopyDest));
+        static_cast<void>(passBuilder.writeBuffer(uploadData.upload.records, ResourceAccess::CopyDest));
+        static_cast<void>(passBuilder.writeBuffer(uploadData.upload.payload, ResourceAccess::CopyDest));
         static_cast<void>(passBuilder.writeBuffer(uploadData.materialTable, ResourceAccess::CopyDest));
         if (uploadData.dagInstances.isValid() && uploadData.counts.dagInstanceCount > 0u)
         {
@@ -287,20 +328,27 @@ void addSceneUploadPass(
 void addSceneScatterUploadPass(
     gp::rdg::RDGBuilder& builder,
     const gp::rdg::RDGComputeShader& shader,
-    const RDGBufferHandle upload,
+    const GpuSceneUploadBuffers& upload,
     const gp::UInt32 recordCount,
     const CullingData& culling
 ) noexcept
 {
+    constexpr gp::UInt32 kPayloadStride = static_cast<gp::UInt32>(sizeof(GpuSceneInstancePayloadElement));
     SceneScatterUploadParams scatter{};
     scatter.globals.scatterParams[0] = recordCount;
+    scatter.globals.scatterParams[1] = culling.instancePayloadCapacity;
     scatter.gUploadRecords = builder.createSRV(
-        upload,
+        upload.records,
         makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(GpuSceneUploadRecord)), culling.gpuSceneCapacity)
     );
-    gp::rdg::RDGUAVHandle* const targets[] = {
-        &scatter.gInstanceBounds, &scatter.gWorldFromLocal, &scatter.gPrevWorldFromLocal, &scatter.gInstanceData
-    };
+    scatter.gPayloadUpload =
+        builder.createSRV(upload.payload, makeStructuredBufferSRVDesc(kPayloadStride, upload.payloadCapacity));
+    scatter.gInstancePayload = builder.createUAV(
+        culling.instancePayload, makeStructuredBufferUAVDesc(kPayloadStride, culling.instancePayloadCapacity)
+    );
+    gp::rdg::RDGUAVHandle* const targets[] = { &scatter.gInstanceBounds,
+                                               &scatter.gWorldFromLocal,
+                                               &scatter.gInstanceData };
     static_assert(sizeof(targets) / sizeof(targets[0]) == static_cast<gp::UInt32>(GpuSceneBuffer::Count));
     for (gp::UInt32 i = 0u; i < static_cast<gp::UInt32>(GpuSceneBuffer::Count); ++i)
     {
@@ -313,6 +361,12 @@ void addSceneScatterUploadPass(
                                          1u,
                                          1u };
     static_cast<void>(gp::rdg::addComputePass(builder, "SceneScatterUpload", scatter, shader, groups));
+}
+
+gp::UInt32 getPayloadDefragBudget() noexcept
+{
+    const gp::Int32 budgetKB = g_cvarPayloadDefragBudgetKB.getValueOnAnyThread();
+    return (budgetKB > 0) ? static_cast<gp::UInt32>(budgetKB) * 1024u : 0u;
 }
 
 void importGeometryPool(gp::rdg::RDGBuilder& builder, const GeometryPool& pool, CullingData& outCulling) noexcept
