@@ -109,6 +109,8 @@ void resolveShadedView(const RenderFrameInputs& inputs, const GpuScene& gpuScene
     const gp::Float32 projY = gp::math::abs(view.clipFromView.m11);
     outView.tanHalfFov = (projY > 1e-4f) ? (1.0f / projY) : 0.57735f;
     outView.deltaTime = view.deltaTime;
+    outView.timeSeconds = view.timeSeconds;
+    outView.materialTextureMipBias = view.materialTextureMipBias;
     outView.frameIndex = view.frameIndex;
     gp::memory::copyMemory(outView.cameraPosition, view.cameraPosition, sizeof(outView.cameraPosition));
     outView.ambientIntensity = view.ambientIntensity;
@@ -517,6 +519,7 @@ bool DeferredRenderer::ensurePipelines() noexcept
         visBuffer.renderTargetFormats[0] = kVisBufferFormat;
         GraphicsPipelineStateInitializer visBufferLoad = visBuffer;
         visBufferLoad.depthTargetLoadAction = RenderTargetLoadAction::Load;
+        m_visBufferLoadInitializers[fill] = visBufferLoad;
 
         if (m_settings.shaders.visBufferVS.isValid() && m_settings.shaders.visBufferPS.isValid())
         {
@@ -947,11 +950,46 @@ PipelineHandle DeferredRenderer::findOrRegisterOutputPipeline(
     return entry.pipeline;
 }
 
+gp::rdg::PipelineHandle DeferredRenderer::getCompiledRasterPipeline(
+    const gp::UInt32 shaderId,
+    const gp::rdg::ShaderAssetHandle vertexStage,
+    const gp::rdg::ShaderAssetHandle pixelStage,
+    const gp::UInt32 fill,
+    const bool isMesh
+) noexcept
+{
+    for (const CompiledRasterPipeline& entry: m_compiledRasterPipelines)
+    {
+        if (entry.shaderId == shaderId && entry.fill == fill && entry.isMesh == isMesh)
+        {
+            return entry.pipeline;
+        }
+    }
+    if (m_host == nullptr || !vertexStage.isValid() || !pixelStage.isValid() || fill > 1u)
+    {
+        return gp::rdg::PipelineHandle{};
+    }
+    RuntimePSOCache& cache = m_host->getPSOCache();
+    CompiledRasterPipeline entry{};
+    entry.shaderId = shaderId;
+    entry.fill = fill;
+    entry.isMesh = isMesh;
+    entry.pipeline =
+        isMesh ? cache.registerMeshGraphicsPipeline(m_visBufferLoadInitializers[fill], vertexStage, pixelStage)
+               : cache.registerGraphicsPipeline(m_visBufferLoadInitializers[fill], vertexStage, pixelStage);
+    m_compiledRasterPipelines.pushBack(entry);
+    return entry.pipeline;
+}
+
 void DeferredRenderer::releasePipelines() noexcept
 {
     if (m_host != nullptr)
     {
         RuntimePSOCache& cache = m_host->getPSOCache();
+        for (const CompiledRasterPipeline& entry: m_compiledRasterPipelines)
+        {
+            static_cast<void>(cache.unregisterPipeline(entry.pipeline));
+        }
         static_cast<void>(cache.unregisterPipeline(m_shadowPipeline));
         static_cast<void>(cache.unregisterPipeline(m_clusterShadowPipeline));
         static_cast<void>(cache.unregisterPipeline(m_vsmRasterHwPipeline));
@@ -1067,6 +1105,7 @@ void DeferredRenderer::releasePipelines() noexcept
     m_shadowPipeline = PipelineHandle{};
     m_clusterShadowPipeline = PipelineHandle{};
     m_vsmRasterHwPipeline = PipelineHandle{};
+    m_compiledRasterPipelines.clear();
     for (gp::UInt32 fill = 0u; fill < 2u; ++fill)
     {
         m_depthPrePassPipelines[fill] = PipelineHandle{};

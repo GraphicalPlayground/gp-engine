@@ -30,12 +30,13 @@
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "memory/pointers/UniquePtr.hpp"
 #include "pathtracing/RayTracingSceneExtension.hpp"
-#include "pipeline/BlendState.hpp"          // IWYU pragma: keep
-#include "pipeline/DepthStencilState.hpp"   // IWYU pragma: keep
-#include "pipeline/RasterizerState.hpp"     // IWYU pragma: keep
-#include "pipeline/SamplerState.hpp"        // IWYU pragma: keep
+#include "pipeline/BlendState.hpp"                  // IWYU pragma: keep
+#include "pipeline/DepthStencilState.hpp"           // IWYU pragma: keep
+#include "pipeline/GraphicsPipelineStateDesc.hpp"   // IWYU pragma: keep
+#include "pipeline/RasterizerState.hpp"             // IWYU pragma: keep
+#include "pipeline/SamplerState.hpp"                // IWYU pragma: keep
 #include "RDGForward.hpp"
-#include "resources/Buffer.hpp"             // IWYU pragma: keep
+#include "resources/Buffer.hpp"                     // IWYU pragma: keep
 #include "resources/TextureEnums.hpp"
 #include "RHIPixelFormat.hpp"
 #include "scene/extensions/SceneExtensionRegistry.hpp"
@@ -971,6 +972,23 @@ private:
     /// @brief Unregisters every pipeline and releases the fixed-function states.
     void releasePipelines() noexcept;
 
+    /// @brief Returns the graphics pipeline drawing a compiled material's `Compiled` raster bin (P8.1).
+    /// @details Registered on first use with the `VisBufferPass*Masked` state (depth load, visibility target).
+    /// @note Render thread, while building the graph.
+    /// @param[in] shaderId `MaterialShaderId` of a `Ready` shader that `needsCompiledRaster`.
+    /// @param[in] vertexStage Its `rasterVS` or `rasterMS`.
+    /// @param[in] pixelStage Its `rasterPS` or `rasterMeshPS`.
+    /// @param[in] fill `0` solid, `1` wireframe.
+    /// @param[in] isMesh True for the mesh-shader programs.
+    /// @return The pipeline, or an invalid handle when either stage is invalid.
+    [[nodiscard]] gp::rdg::PipelineHandle getCompiledRasterPipeline(
+        gp::UInt32 shaderId,
+        gp::rdg::ShaderAssetHandle vertexStage,
+        gp::rdg::ShaderAssetHandle pixelStage,
+        gp::UInt32 fill,
+        bool isMesh
+    ) noexcept;
+
     /// @brief Releases any extracted cross-frame history resources back to the host pool.
     void releaseHistoryResources() noexcept;
 
@@ -1201,6 +1219,21 @@ private:
 
     /// @brief Raster-binning SW cluster partition compute pipeline (`RasterBinBuild.hlsl:binSwCS`).
     gp::rdg::PipelineHandle m_rasterBinSwPipeline{};
+
+    /// @brief One compiled material's raster pipeline (`getCompiledRasterPipeline`).
+    struct CompiledRasterPipeline
+    {
+        gp::UInt32 shaderId{ 0u };            ///< `MaterialShaderId`.
+        gp::UInt32 fill{ 0u };                ///< `0` solid, `1` wireframe.
+        bool isMesh{ false };                 ///< Mesh-shader programs.
+        gp::rdg::PipelineHandle pipeline{};   ///< Registered pipeline.
+    };
+
+    /// @brief Pipeline state of `m_visBufferLoadPipelines`, reused by the compiled raster pipelines.
+    gp::rhi::pipeline::GraphicsPipelineStateInitializer m_visBufferLoadInitializers[2]{};
+
+    /// @brief Compiled material raster pipelines; a handful of masked / WPO shapes, so lookups are linear.
+    gp::Vector<CompiledRasterPipeline> m_compiledRasterPipelines{};
 
     /// @brief Compute HW + SW Visibility Buffer depth export pipeline (`VisBufferDepthExport.hlsl:mainCS`).
     gp::rdg::PipelineHandle m_visBufferDepthExportPipeline{};
