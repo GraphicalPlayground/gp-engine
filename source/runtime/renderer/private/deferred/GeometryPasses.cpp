@@ -49,6 +49,7 @@ struct VelocityViewGlobals
     gp::Float32 jitteredViewProj[16];
     gp::Float32 currUnjitteredViewProj[16];
     gp::Float32 prevUnjitteredViewProj[16];
+    gp::UInt32 sceneParams[4];   ///< x: GPU Scene frame (stale payload transforms read as no motion).
 };
 
 /// @brief Vertex-stage constants of the scene geometry passes.
@@ -449,19 +450,21 @@ SceneGeometryViews createSceneGeometryViews(
         makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(GpuMaterial)), culling.materialTableCapacity)
     );
 
-    const GpuSceneBuffer sceneBuffers[3] = { GpuSceneBuffer::WorldFromLocal,
-                                             GpuSceneBuffer::PrevWorldFromLocal,
-                                             GpuSceneBuffer::InstanceData };
-    RDGSRVHandle* const sceneViews[3] = { &views.vertex.gWorldFromLocal,
-                                          &views.vertex.gPrevWorldFromLocal,
-                                          &views.vertex.gInstanceData };
-    for (gp::UInt32 i = 0u; i < 3u; ++i)
+    const GpuSceneBuffer sceneBuffers[2] = { GpuSceneBuffer::WorldFromLocal, GpuSceneBuffer::InstanceData };
+    RDGSRVHandle* const sceneViews[2] = { &views.vertex.gWorldFromLocal, &views.vertex.gInstanceData };
+    for (gp::UInt32 i = 0u; i < 2u; ++i)
     {
         *sceneViews[i] = builder.createSRV(
             culling.getGpuScene(sceneBuffers[i]),
             makeStructuredBufferSRVDesc(GpuScene::getStride(sceneBuffers[i]), culling.gpuSceneCapacity)
         );
     }
+    views.vertex.gInstancePayload = builder.createSRV(
+        culling.instancePayload,
+        makeStructuredBufferSRVDesc(
+            static_cast<gp::UInt32>(sizeof(GpuSceneInstancePayloadElement)), culling.instancePayloadCapacity
+        )
+    );
 
     const gp::rhi::view::ViewDesc rawDesc =
         gp::rhi::view::ViewDesc::createBufferSRV().setType(gp::rhi::view::BufferViewType::Raw).asViewDesc();
@@ -1218,6 +1221,7 @@ void DeferredRenderer::addGeometryPasses(
             rendercore::toGpuColumnMajor(shadedView->viewProjection, velocityGlobals.currUnjitteredViewProj);
         }
         rendercore::toGpuColumnMajor(prevUnjitteredVP, velocityGlobals.prevUnjitteredViewProj);
+        velocityGlobals.sceneParams[0] = culling.gpuSceneFrame;
         GeometryPassData& velocityDraw = velocityData.draw;
         velocityDraw.resources = passResources;
         velocityDraw.view = shadedView;
