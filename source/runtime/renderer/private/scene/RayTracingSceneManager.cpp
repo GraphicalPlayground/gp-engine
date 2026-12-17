@@ -13,7 +13,9 @@
 #include "resources/GpuResourceManager.hpp"
 #include "scene/GpuScene.hpp"
 #include "scene/RenderScene.hpp"
+#include "skinning/SkinningSceneExtension.hpp"
 #include "sync/TransitionDesc.hpp"
+#include "virtualgeometry/ClusterRayTracing.hpp"
 
 namespace gp::renderer
 {
@@ -187,13 +189,7 @@ const CachedMeshBlas* RayTracingSceneManager::ensureMeshBlas(
     // Build the BLAS from the cooked RT fallback LOD (`MeshLayoutHeader::rtFallbackLodIndex`, defaulting to LOD 0),
     // one geometry per section: `CommittedGeometryIndex()` picks the section's hit entry and
     // `CommittedPrimitiveIndex()` counts from that section's first index, as `RayHitFetch.hlsli` expects.
-    UInt32 proxyLodIndex = 0u;
-    if ((mesh.layout.rtFallbackLodIndex < mesh.lods.size()) &&
-        (mesh.lods[mesh.layout.rtFallbackLodIndex].indexCount >= 3u) &&
-        (mesh.lods[mesh.layout.rtFallbackLodIndex].vertexCount > 0u))
-    {
-        proxyLodIndex = static_cast<UInt32>(mesh.layout.rtFallbackLodIndex);
-    }
+    const UInt32 proxyLodIndex = selectRayTracingProxyLod(mesh);
     const rendercore::MeshLod& proxyLod = mesh.lods[proxyLodIndex];
     if ((proxyLod.indexCount < 3u) || (proxyLod.vertexCount == 0u))
     {
@@ -331,10 +327,13 @@ bool RayTracingSceneManager::syncFromScene(
     const RenderScene& scene,
     const GpuScene& gpuScene,
     const GpuResourceManager& resources,
-    rhi::command::CommandListImmediate& cmdList
+    rhi::command::CommandListImmediate& cmdList,
+    const ClusterRayTracing* const clusterRayTracing,
+    const SkinningSceneExtension* const skinning
 ) noexcept
 {
     m_cpuInstances.clear();
+    bool hasDeformingBlas = false;
 
     const UInt32 sceneInstCount = scene.getInstanceCount();
     const gp::ConstVectorView<RenderInstanceData> sceneData = scene.getInstanceData();
@@ -369,6 +368,18 @@ bool RayTracingSceneManager::syncFromScene(
             continue;
         }
 
+        // A ready virtual geometry cut replaces the fallback LOD when its segments line up with the draw slots.
+        const GpuMesh& mesh = resources.getMesh(meshHandle);
+        const ClusterRayTracingMeshBlas* const cut =
+            (clusterRayTracing != nullptr) ? clusterRayTracing->findMeshBlas(meshHandle, mesh.dagClusterOffset)
+                                           : nullptr;
+        // A posed skinned BLAS wins over both: it is the only one that follows the animation.
+        const SkinnedInstance* const skinned = (skinning != nullptr) ? skinning->findInstance(i) : nullptr;
+        const bool isSkinned = skinned != nullptr && skinned->blasAddress != 0u;
+        const bool isCut = !isSkinned && cut != nullptr && cut->sectionTriangleCount.size() == drawCount;
+        const UInt32 proxyLodIndex = isSkinned ? skinned->blasLodIndex : cachedBlas->proxyLodIndex;
+        hasDeformingBlas = hasDeformingBlas || isSkinned;
+
         rhi::resource::RayTracingInstanceDesc desc{};
         static_assert(
             sizeof(desc.transform) == sizeof(gpuInst.worldFromLocal.rows),
@@ -377,15 +388,23 @@ bool RayTracingSceneManager::syncFromScene(
         gp::memory::copyMemory(desc.transform, gpuInst.worldFromLocal.rows, sizeof(desc.transform));
         desc.setCustomIndexAndMask(firstDrawSlot, 0xFFu);
         desc.setSbtOffsetAndFlags(0u, rhi::resource::RayTracingInstanceFlags::TriangleCullDisable);
-        desc.accelerationStructureReference = cachedBlas->deviceAddress;
+        desc.accelerationStructureReference =
+            isSkinned ? skinned->blasAddress : (isCut ? cut->deviceAddress : cachedBlas->deviceAddress);
         m_cpuInstances.pushBack(desc);
 
         const UInt32 slotEnd = gp::math::min(firstDrawSlot + drawCount, gpuDrawCount);
         for (UInt32 slot = firstDrawSlot; slot < slotEnd; ++slot)
         {
+            const UInt32 section = slot - firstDrawSlot;
             gpuScene.packLodInstanceData(
-                scene, i, slot - firstDrawSlot, cachedBlas->proxyLodIndex, resources, m_hitInstances[slot]
+                scene, i, section, isCut ? 0u : proxyLodIndex, resources, m_hitInstances[slot]
             );
+            if (isCut)
+            {
+                // The cut indices are LOD 0 vertex ids, so only the index window moves.
+                m_hitInstances[slot].firstIndex = cut->indexRange.offset + cut->sectionFirstTriangle[section] * 3u;
+                m_hitInstances[slot].indexCount = cut->sectionTriangleCount[section] * 3u;
+            }
         }
     }
 
@@ -399,8 +418,12 @@ bool RayTracingSceneManager::syncFromScene(
     }
 
     const UInt32 activeCount = static_cast<UInt32>(m_cpuInstances.size());
-    // Skip TLAS lock + rebuild completely on static frames (zero CPU-GPU sync and 0.00 ms BVH overhead!).
-    if (m_tlasInBvhRead && m_tlas.isValid() && (activeCount == static_cast<UInt32>(m_prevCpuInstances.size())) &&
+    // Skip TLAS lock + rebuild completely on static frames (zero CPU-GPU sync and 0.00 ms BVH overhead!). A skinned
+    // BLAS is refitted in place, same address: its instance bounds only move with a TLAS refit. shortcut: the TLAS
+    // refit runs before this frame's BLAS refit, so it sees last frame's skinned bounds; move it
+    //           into the graph after `Skinning.BLAS` if fast limbs lose ray hits at their tips.
+    if (!hasDeformingBlas && m_tlasInBvhRead && m_tlas.isValid() &&
+        (activeCount == static_cast<UInt32>(m_prevCpuInstances.size())) &&
         (gp::memory::compareMemory(
              m_cpuInstances.data(),
              m_prevCpuInstances.data(),
@@ -429,7 +452,13 @@ bool RayTracingSceneManager::syncFromScene(
     gp::memory::copyMemory(dst, m_cpuInstances.data(), uploadBytes);
     cmdList.unlockBuffer(m_instanceBuffer.get());
 
-    const bool canRefit = m_tlasInBvhRead && (activeCount == static_cast<UInt32>(m_prevCpuInstances.size()));
+    // A refit keeps the BVH topology, so an instance switching BLAS (a new cut) needs a full build.
+    bool canRefit = m_tlasInBvhRead && (activeCount == static_cast<UInt32>(m_prevCpuInstances.size()));
+    for (UInt32 i = 0u; canRefit && i < activeCount; ++i)
+    {
+        canRefit =
+            m_cpuInstances[i].accelerationStructureReference == m_prevCpuInstances[i].accelerationStructureReference;
+    }
     if (m_tlasInBvhRead)
     {
         cmdList.transition(

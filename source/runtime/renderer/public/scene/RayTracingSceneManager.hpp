@@ -23,6 +23,8 @@ class CommandListImmediate;
 namespace gp::renderer
 {
 
+class ClusterRayTracing;
+class SkinningSceneExtension;
 class GpuResourceManager;
 class RenderScene;
 
@@ -86,12 +88,18 @@ public:
     /// @param[in] gpuScene Synchronized GPU Scene providing dense `PackedTransform3x4` and draw IDs.
     /// @param[in] resources Mesh and `GeometryPool` owner.
     /// @param[in,out] cmdList Immediate command list recording BLAS/TLAS builds and barriers.
+    /// @param[in] clusterRayTracing Live virtual geometry cuts: a mesh with a ready cut traces it instead of its
+    ///            fallback-LOD BLAS, and its hit records point at the cut's `Index32` range. Null: fallback only.
+    /// @param[in] skinning Posed skinned instances: one with a built skinned BLAS traces it before any cut, and keeps
+    ///            the TLAS refitting every frame. Null: skinned instances trace their bind-pose BLAS.
     /// @return True when the TLAS was built or updated cleanly (or 0 live instances).
     [[nodiscard]] bool syncFromScene(
         const RenderScene& scene,
         const GpuScene& gpuScene,
         const GpuResourceManager& resources,
-        rhi::command::CommandListImmediate& cmdList
+        rhi::command::CommandListImmediate& cmdList,
+        const ClusterRayTracing* const clusterRayTracing = nullptr,
+        const SkinningSceneExtension* const skinning = nullptr
     ) noexcept;
 
     /// @brief Releases all GPU acceleration structures, scratch buffers, and cached BLAS entries.
