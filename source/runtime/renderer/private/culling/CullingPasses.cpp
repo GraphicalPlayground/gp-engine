@@ -29,6 +29,7 @@
 #include "device/RHIGlobals.hpp"
 #include "execution/RDGHost.hpp"
 #include "resources/GpuResourceManager.hpp"
+#include "resources/GpuTlsfCopyPass.hpp"
 #include "resources/RDGResourcePool.hpp"
 #include "scene/RenderScene.hpp"   // IWYU pragma: keep
 #include "virtualgeometry/ClusterCullingPasses.hpp"
@@ -77,9 +78,25 @@ void DeferredRenderer::addCullingPasses(
     const bool hasGpuScene = gpuScene.initialize();
     const bool hasSceneView = hasGpuScene && hasView;
     bool wantsClusterDag = false;
+    // Hardware ray tracing consumers this frame: they need the TLAS and, for skinned instances, a posed BLAS.
+    const bool wantsGiHwrt = settings.enableGiHardwareRayTracing && requiresGiSceneState(viewData.giMethod) &&
+                             gp::rhi::getRHIGlobals().rayTracing.supported &&
+                             gp::rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing;
+    const bool wantsRayTracing = viewData.usePathTracing || wantsGiHwrt;
     if (hasSceneView)
     {
-        gpuScene.sync(*shadedView->scene, *shadedView->resources);
+        // Skinning poses first: the GPU Scene packs skinned draws against the copies it allocates.
+        SkinningView skinningView{};
+        skinningView.cameraPosition[0] = viewData.cullCameraPosition[0];
+        skinningView.cameraPosition[1] = viewData.cullCameraPosition[1];
+        skinningView.cameraPosition[2] = viewData.cullCameraPosition[2];
+        skinningView.tanHalfFov = viewData.cullTanHalfFov;
+        SkinningSettings skinningSettings = readSkinningSettings();
+        skinningSettings.isEnabled = skinningSettings.isEnabled && renderer.m_skinVerticesPipeline.isValid() &&
+                                     settings.shaders.skinVerticesCS.isValid();
+        skinningSettings.wantsRayTracing = wantsRayTracing;
+        renderer.m_skinning.update(*shadedView->scene, *shadedView->resources, skinningView, skinningSettings);
+        gpuScene.sync(*shadedView->scene, *shadedView->resources, &renderer.m_skinning);
         wantsClusterDag = settings.enableClusterRasterization && settings.useClusterDag &&
                           gpuScene.hasAllClusterDags() && settings.shaders.clusterDagSeedCS.isValid() &&
                           settings.shaders.clusterDagTraverseCS.isValid() &&
@@ -99,19 +116,37 @@ void DeferredRenderer::addCullingPasses(
 
         // Scene extensions see the synchronized GPU Scene, and publish their bindings before any culling pass reads
         // them.
-        const bool wantsGiHwrt = settings.enableGiHardwareRayTracing && requiresGiSceneState(viewData.giMethod) &&
-                                 gp::rhi::getRHIGlobals().rayTracing.supported &&
-                                 gp::rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing;
         renderer.m_sceneCullingExtension.setEnabled(isSpatialHashCullingEnabled());
-        renderer.m_rayTracingSceneExtension.setEnabled(viewData.usePathTracing || wantsGiHwrt);
+        renderer.m_rayTracingSceneExtension.setEnabled(wantsRayTracing);
+        ClusterRayTracingView rtView{};
+        rtView.cameraPosition[0] = viewData.cullCameraPosition[0];
+        rtView.cameraPosition[1] = viewData.cullCameraPosition[1];
+        rtView.cameraPosition[2] = viewData.cullCameraPosition[2];
+        rtView.projScale = (viewData.cullTanHalfFov > 0.0f)
+                               ? static_cast<gp::Float32>(viewData.height) / (2.0f * viewData.cullTanHalfFov)
+                               : 0.0f;
+        rtView.pixelThreshold = gp::math::max(settings.lodErrorThresholdPx, 0.05f);
+        const gp::rdg::RDGComputeShader streamOutShader{ viewData.resources.shaders,
+                                                         viewData.resources.pipelines,
+                                                         settings.shaders.clusterStreamOutCS,
+                                                         renderer.m_clusterStreamOutPipeline };
+        renderer.m_rayTracingSceneExtension.setClusterRayTracingFrame(rtView, streamOutShader);
         renderer.m_giSceneExtension.setMethod(viewData.giMethod);
         renderer.m_sceneExtensions.onSceneUpdate(*shadedView->scene, *shadedView->resources, gpuScene);
         const RenderFrameInputs& frameInputs = builder.getBlackboard().get<RenderFrameInputs>();
         renderer.m_sceneExtensions.preRender(builder, gp::ConstVectorView<RenderView>(&frameInputs.view, 1u));
     }
     const gp::UInt32 instanceCount = hasSceneView ? gpuScene.getInstanceCount() : 0u;
+    // Budgeted GPU TLSF defrag of the instance payload: repacks before the counts, so moved draws upload headers only.
+    const bool defragsPayload = hasGpuScene && renderer.m_gpuTlsfCopyPipeline.isValid() &&
+                                settings.shaders.gpuTlsfCopyCS.isValid() && getPayloadDefragBudget() > 0u;
+    if (defragsPayload)
+    {
+        static_cast<void>(gpuScene.compactPayload(getPayloadDefragBudget()));
+    }
     SceneUploadCounts uploadCounts{};
     uploadCounts.recordCount = hasGpuScene ? gpuScene.getDirtyCount() : 0u;
+    uploadCounts.payloadSize = hasGpuScene ? gpuScene.getDirtyPayloadSize() : 0u;
     uploadCounts.materialCount = (hasGpuScene && gpuScene.hasDirtyMaterials()) ? gpuScene.getMaterialCount() : 0u;
     uploadCounts.dagInstanceCount =
         (hasGpuScene && gpuScene.hasDirtyDagInstances()) ? gpuScene.getDagInstanceCount() : 0u;
@@ -137,8 +172,23 @@ void DeferredRenderer::addCullingPasses(
     // Wave 0 + 1: dirty data and counter resets (`SceneUpload`), then records into every GPU Scene buffer.
     if (hasGpuScene)
     {
-        const RDGBufferHandle upload = importGpuScene(builder, gpuScene, culling);
+        const GpuSceneUploadBuffers upload = importGpuScene(builder, gpuScene, culling);
         culling.dagInstanceCount = hasView ? gpuScene.getDagInstanceCount() : 0u;
+        if (defragsPayload)
+        {
+            // Declared before the scatter, so this frame's dirty slices land after the moves.
+            const gp::rdg::RDGComputeShader copyShader{ viewData.resources.shaders,
+                                                        viewData.resources.pipelines,
+                                                        settings.shaders.gpuTlsfCopyCS,
+                                                        renderer.m_gpuTlsfCopyPipeline };
+            addGpuTlsfCopyPass(
+                builder,
+                copyShader,
+                culling.instancePayload,
+                gpuScene.getPayloadStore().getCapacity(),
+                gpuScene.getPayloadCopyPlan()
+            );
+        }
         addSceneUploadPass(builder, gpuScene, upload, culling, uploadCounts);
         const gp::rdg::RDGComputeShader scatterShader{ viewData.resources.shaders,
                                                        viewData.resources.pipelines,
@@ -203,6 +253,14 @@ void DeferredRenderer::addCullingPasses(
     if (hasSceneView)
     {
         importGeometryPool(builder, shadedView->resources->getGeometryPool(), culling);
+        // Poses the skinned copies (and refits their BLAS) before any pass reads the pool.
+        const gp::rdg::RDGComputeShader skinVerticesShader{ viewData.resources.shaders,
+                                                            viewData.resources.pipelines,
+                                                            settings.shaders.skinVerticesCS,
+                                                            renderer.m_skinVerticesPipeline };
+        static_cast<void>(
+            renderer.m_skinning.addPasses(builder, skinVerticesShader, culling.positions, culling.tangentFrames)
+        );
         bindPageStreaming(builder, builder.getBlackboard().tryGet<PageStreamingFrameData>(), culling);
         culling.allInstancesHaveMeshlets = gpuScene.hasAllMeshlets();
         culling.useClusterDag = wantsClusterDag && culling.clusterNodes.isValid() && culling.clusterGroups.isValid() &&
