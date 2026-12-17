@@ -142,4 +142,30 @@ TEST(VertexPackingTest, ColorQuantizesAndClampsToUNorm8)
     // clang-format on
 }
 
+TEST(VertexPackingTest, SkinWeightsNormalizeToExactlyOne)
+{
+    const VertexSkin skin = packVertexSkin(
+        math::Vector4<Float32>{ 3.0f, 7.4f, 70000.0f, -2.0f }, math::Vector4<Float32>{ 1.0f, 1.0f, 1.0f, -5.0f }
+    );
+
+    EXPECT_EQ(skin.joints[0], 3u);
+    EXPECT_EQ(skin.joints[1], 7u);
+    EXPECT_EQ(skin.joints[2], 65535u);
+    EXPECT_EQ(skin.joints[3], 0u);
+    EXPECT_EQ(static_cast<UInt32>(skin.weights[0]) + skin.weights[1] + skin.weights[2] + skin.weights[3], 65535u);
+    EXPECT_EQ(skin.weights[3], 0u);
+    EXPECT_NEAR(static_cast<Float32>(skin.weights[1]), 65535.0f / 3.0f, 1.0f);
+}
+
+TEST(VertexPackingTest, SkinWithoutPositiveWeightBindsToFirstJoint)
+{
+    const VertexSkin skin = packVertexSkin(
+        math::Vector4<Float32>{ 2.0f, 1.0f, 0.0f, 0.0f }, math::Vector4<Float32>{ 0.0f, -1.0f, 0.0f, 0.0f }
+    );
+
+    EXPECT_EQ(skin.joints[0], 2u);
+    EXPECT_EQ(skin.weights[0], 65535u);
+    EXPECT_EQ(skin.weights[1], 0u);
+}
+
 }   // namespace gp::rendercore::tests
