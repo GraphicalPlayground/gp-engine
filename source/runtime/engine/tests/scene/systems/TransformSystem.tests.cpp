@@ -3,10 +3,12 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "scene/systems/TransformSystem.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "query/ChunkView.hpp"
 #include "query/QueryDesc.hpp"
 #include "scene/components/NameComponent.hpp"
 #include "scene/components/TransformComponents.hpp"
+#include "threading/jobs/JobSystem.hpp"
 #include "world/World.hpp"
 #include <gtest/gtest.h>
 
@@ -133,6 +135,53 @@ TEST(TransformSystemTest, VersionBumpsOnlyInTouchedChunks)
     EXPECT_EQ(stillAfter, stillBefore);
     EXPECT_FLOAT_EQ(getWorldPosition(world, moved).x, 3.0f);
     EXPECT_FLOAT_EQ(getWorldPosition(world, still).x, 5.0f);
+}
+
+TEST(TransformSystemTest, ParallelRootPassMatchesSerialAndPropagatesToChildren)
+{
+    gp::thread::JobSystem jobSystem{};
+    gp::thread::JobSystemDesc desc{};
+    desc.workerThreadCount = 4u;
+    desc.standardFiberCount = 32u;
+    desc.largeFiberCount = 4u;
+    ASSERT_EQ(jobSystem.initialize(desc), gp::thread::JobSystemResult::Success);
+    {
+        ecs::World world;
+        TransformSystem system(world);
+        system.setJobSystem(&jobSystem);
+
+        // Enough roots for many chunks, each with one child: the children read roots the workers recomputed.
+        constexpr UInt32 kRootCount = 4000u;
+        gp::Vector<ecs::Entity> roots;
+        gp::Vector<ecs::Entity> children;
+        for (UInt32 i = 0u; i < kRootCount; ++i)
+        {
+            roots.pushBack(spawn(world, makeLocal(static_cast<Float32>(i), 0.0f, 0.0f)));
+            children.pushBack(spawn(world, makeLocal(0.0f, 1.0f, 0.0f), roots.back()));
+        }
+        system.update();
+        for (UInt32 i = 0u; i < kRootCount; ++i)
+        {
+            ASSERT_FLOAT_EQ(getWorldPosition(world, roots[i]).x, static_cast<Float32>(i));
+            ASSERT_FLOAT_EQ(getWorldPosition(world, children[i]).x, static_cast<Float32>(i));
+            ASSERT_FLOAT_EQ(getWorldPosition(world, children[i]).y, 1.0f);
+        }
+
+        // Move every root: the staged dirty lists must reach every child.
+        world.incrementVersion();
+        for (UInt32 i = 0u; i < kRootCount; ++i)
+        {
+            world.getMutable<LocalTransform>(roots[i])->transform.translation =
+                simd::vectorSet(static_cast<Float32>(i), 0.0f, 7.0f, 0.0f);
+        }
+        system.update();
+        for (UInt32 i = 0u; i < kRootCount; ++i)
+        {
+            ASSERT_FLOAT_EQ(getWorldPosition(world, children[i]).z, 7.0f);
+        }
+        system.setJobSystem(nullptr);
+    }
+    jobSystem.shutdown();
 }
 
 }   // namespace gp::engine::tests
