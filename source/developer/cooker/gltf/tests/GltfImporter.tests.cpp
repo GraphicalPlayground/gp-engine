@@ -61,6 +61,32 @@ constexpr gp::StringView kGltf = R"({
   ]
 })";
 
+constexpr gp::StringView kSkinnedUri = "game://models/tiny/Skinned.gltf";
+
+// Node 0 draws mesh 0 with skin 0; node 1 is the root joint and node 2, its child, the second joint. Joints are
+// UNSIGNED_BYTE, weights FLOAT; joint 1's inverse bind matrix translates by -1 on x.
+constexpr gp::StringView kSkinnedGltf = R"({
+  "asset": { "version": "2.0" },
+  "scene": 0,
+  "scenes": [ { "nodes": [ 0, 1 ] } ],
+  "nodes": [
+    { "mesh": 0, "skin": 0 },
+    { "children": [ 2 ] },
+    { "translation": [ 1.0, 0.0, 0.0 ] }
+  ],
+  "skins": [ { "joints": [ 1, 2 ], "inverseBindMatrices": 3 } ],
+  "meshes": [ { "primitives": [ { "attributes": { "POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2 } } ] } ],
+  "buffers": [ { "uri": "Skinned.bin", "byteLength": 224 } ],
+  "bufferViews": [ { "buffer": 0, "byteLength": 224 } ],
+  "accessors": [
+    { "bufferView": 0, "byteOffset": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+      "min": [ 0.0, 0.0, 0.0 ], "max": [ 1.0, 1.0, 0.0 ] },
+    { "bufferView": 0, "byteOffset": 36, "componentType": 5121, "count": 3, "type": "VEC4" },
+    { "bufferView": 0, "byteOffset": 48, "componentType": 5126, "count": 3, "type": "VEC4" },
+    { "bufferView": 0, "byteOffset": 96, "componentType": 5126, "count": 2, "type": "MAT4" }
+  ]
+})";
+
 /// @brief Mounts in-memory `game://` and `cache://` and writes the tiny glTF and its files into them.
 class GltfImporterTest : public ::testing::Test
 {
@@ -91,6 +117,19 @@ protected:
         writeTga("game://models/tiny/color.tga", 200u, 100u, 50u);
         writeTga("game://models/tiny/normal.tga", 128u, 128u, 255u);
         writeTga("game://models/tiny/mr.tga", 0u, 64u, 192u);   // R unused by glTF: must not become occlusion.
+
+        writeFile("game://models/tiny/Skinned.gltf", kSkinnedGltf.data(), kSkinnedGltf.size());
+        UInt8 skinned[224]{};
+        const Float32 skinnedPositions[9]{ 0, 0, 0, 1, 0, 0, 0, 1, 0 };
+        const UInt8 joints[12]{ 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0 };
+        const Float32 weights[12]{ 1, 0, 0, 0, 0.25f, 0.75f, 0, 0, 0, 1, 0, 0 };
+        Float32 inverseBinds[32]{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0,  0, 0, 1,
+                                  1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 1 };
+        gp::memory::copyMemory(skinned, skinnedPositions, sizeof(skinnedPositions));
+        gp::memory::copyMemory(skinned + 36, joints, sizeof(joints));
+        gp::memory::copyMemory(skinned + 48, weights, sizeof(weights));
+        gp::memory::copyMemory(skinned + 96, inverseBinds, sizeof(inverseBinds));
+        writeFile("game://models/tiny/Skinned.bin", skinned, sizeof(skinned));
     }
 
     void TearDown() override
@@ -281,6 +320,57 @@ TEST_F(GltfImporterTest, TextureUsageComesFromTheMaterialSlot)
     EXPECT_EQ(tail[0], 255u);
     EXPECT_EQ(tail[1], 64u);
     EXPECT_EQ(tail[2], 192u);
+}
+
+TEST_F(GltfImporterTest, SkinBecomesJointTableAndSkinStream)
+{
+    ManifestWriter manifest{};
+    DerivedDataCache cache{};
+    CookContext context(CookPlatform::Uncompressed, &cache);
+    const asset::AssetId sceneId = importGltf(kSkinnedUri, context, manifest);
+    ASSERT_EQ(sceneId, asset::makeAssetId(kSkinnedUri));
+
+    gp::Vector<UInt8> bytes{};
+    asset::AssetBlobView blob{};
+    readBlob(sceneId, asset::AssetType::Scene, bytes, blob);
+    asset::SceneBlobView scene{};
+    ASSERT_TRUE(asset::readSceneChunk(blob.getRawChunkBytes(asset::ChunkType::Scene), scene));
+    ASSERT_EQ(scene.entities.size(), 3u);
+    EXPECT_EQ(scene.entities[0].skinIndex, 0);
+    EXPECT_EQ(scene.entities[1].skinIndex, asset::kSceneNoIndex);
+    ASSERT_EQ(scene.skins.size(), 1u);
+    EXPECT_EQ(scene.skins[0].firstJoint, 0u);
+    ASSERT_EQ(scene.skins[0].jointCount, 2u);
+    EXPECT_EQ(scene.joints[0].entityIndex, 1);
+    EXPECT_EQ(scene.joints[1].entityIndex, 2);
+    EXPECT_FLOAT_EQ(scene.joints[0].inverseBindMatrix[3], 0.0f);
+    EXPECT_FLOAT_EQ(scene.joints[1].inverseBindMatrix[3], -1.0f);
+    EXPECT_FLOAT_EQ(scene.joints[1].inverseBindMatrix[10], 1.0f);
+
+    gp::String meshUri(kSkinnedUri);
+    meshUri.append("#mesh0");
+    gp::Vector<UInt8> meshBytes{};
+    asset::AssetBlobView meshBlob{};
+    readBlob(asset::makeAssetId(meshUri.view()), asset::AssetType::Mesh, meshBytes, meshBlob);
+    rendercore::MeshLayoutHeader layout{};
+    const gp::ConstVectorView<UInt8> layoutBytes = meshBlob.getRawChunkBytes(asset::ChunkType::MeshLayout);
+    ASSERT_GE(layoutBytes.size(), sizeof(layout));
+    gp::memory::copyMemory(&layout, layoutBytes.data(), sizeof(layout));
+    EXPECT_NE(layout.streams & rendercore::VertexStreamMask::Skin, rendercore::VertexStreamMask::None);
+
+    const gp::ConstVectorView<UInt8> skinBytes =
+        meshBlob.getRawChunkBytes(asset::makeVertexStreamChunk(static_cast<UInt32>(rendercore::VertexStream::Skin)));
+    ASSERT_EQ(skinBytes.size(), 3u * sizeof(rendercore::VertexSkin));
+    bool hasBlendedVertex = false;
+    for (UInt32 v = 0u; v < 3u; ++v)
+    {
+        rendercore::VertexSkin skin{};
+        gp::memory::copyMemory(&skin, skinBytes.data() + v * sizeof(skin), sizeof(skin));
+        EXPECT_EQ(static_cast<UInt32>(skin.weights[0]) + skin.weights[1] + skin.weights[2] + skin.weights[3], 65535u);
+        hasBlendedVertex =
+            hasBlendedVertex || (skin.joints[1] == 1u && skin.weights[0] == 16384u && skin.weights[1] == 49151u);
+    }
+    EXPECT_TRUE(hasBlendedVertex);
 }
 
 TEST_F(GltfImporterTest, MissingFileReturnsInvalidId)
