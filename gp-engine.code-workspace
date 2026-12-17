@@ -304,6 +304,7 @@
       "culling": "review",
       "lightgrid": "app",
       "deferred": "batch",
+      "skinning": "animation",
       "lighting": "skills",
       "pathtracing": "claude",
       "sdf": "molecule",
