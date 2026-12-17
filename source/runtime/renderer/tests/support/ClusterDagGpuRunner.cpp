@@ -17,6 +17,7 @@
 #include "pipeline/SamplerStateDesc.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
+#include "scene/GpuScene.hpp"
 #include "scene/PackedTransform.hpp"
 #include "shaders/ShaderParameters.hpp"
 #include "sync/Transition.hpp"   // IWYU pragma: keep
@@ -296,7 +297,41 @@ ClusterDagGpuRunner::ClusterDagGpuRunner(const ProceduralCubeSphereDag& dag, con
         kSrv
     );
 
+    // GPU Scene instance data + payload: one shared local-bounds slice when the instances deform, else no slice.
+    gp::Vector<GpuSceneInstanceData> instanceData{};
+    instanceData.resize(instanceCount);
+    GpuSceneInstancePayloadElement payload[rendercore::kInstancePayloadLocalBoundsSize]{};
+    if (config.hasLocalBounds)
+    {
+        payload[0].values[0] = config.localBoundsCenter.x;
+        payload[0].values[1] = config.localBoundsCenter.y;
+        payload[0].values[2] = config.localBoundsCenter.z;
+        payload[1].values[0] = config.localBoundsExtent.x;
+        payload[1].values[1] = config.localBoundsExtent.y;
+        payload[1].values[2] = config.localBoundsExtent.z;
+        for (GpuSceneInstanceData& data: instanceData)
+        {
+            data.payload.payloadOffset = 0u;
+            data.payload.payloadFlags = static_cast<gp::UInt32>(rendercore::InstancePayloadFlags::HasLocalBounds);
+        }
+    }
+    m_instDataBuf = createDagBuffer(
+        "DagInstData",
+        instanceCount * static_cast<gp::UInt32>(sizeof(GpuSceneInstanceData)),
+        sizeof(GpuSceneInstanceData),
+        instanceData.data(),
+        kSrvUsage,
+        kSrv
+    );
+    m_payloadBuf = createDagBuffer(
+        "DagPayload", sizeof(payload), sizeof(GpuSceneInstancePayloadElement), payload, kSrvUsage, kSrv
+    );
+
     m_instSrv = makeStructuredSrv(m_instBuf.get(), sizeof(rendercore::ClusterDagInstanceRecord), instanceCount);
+    m_instDataSrv = makeStructuredSrv(m_instDataBuf.get(), sizeof(GpuSceneInstanceData), instanceCount);
+    m_payloadSrv = makeStructuredSrv(
+        m_payloadBuf.get(), sizeof(GpuSceneInstancePayloadElement), rendercore::kInstancePayloadLocalBoundsSize
+    );
     m_xformSrv = makeStructuredSrv(m_xformBuf.get(), sizeof(rendercore::PackedTransform3x4), instanceCount);
     m_nodeSrv = makeStructuredSrv(m_nodeBuf.get(), sizeof(rendercore::ClusterHierarchyNode), nodeCount);
     m_groupSrv = makeStructuredSrv(m_groupBuf.get(), sizeof(rendercore::ClusterGroup), groupCount);
@@ -580,6 +615,8 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
         tp.setShaderResourceViewParameter(28u, viewSrv.get());
         tp.setUAVParameter(29u, m_occClusters.uav.get());
         tp.setUAVParameter(30u, m_occClusterArgs.uav.get());
+        tp.setShaderResourceViewParameter(31u, m_instDataSrv.get());
+        tp.setShaderResourceViewParameter(32u, m_payloadSrv.get());
         cmdList.setBatchedShaderParameters(m_traverseCS.get(), tp);
         cmdList.dispatchIndirectComputeShader(inArgs->buffer.get(), 0u);
     }
@@ -623,6 +660,8 @@ void ClusterDagGpuRunner::run(const ClusterDagGpuRunDesc& desc, ClusterDagGpuRun
         rp.setUAVParameter(16u, m_disoccDrawArgs.uav.get());
         rp.setUAVParameter(17u, m_disoccSwIdx.uav.get());
         rp.setUAVParameter(18u, m_messages.uav.get());
+        rp.setShaderResourceViewParameter(19u, m_instDataSrv.get());
+        rp.setShaderResourceViewParameter(20u, m_payloadSrv.get());
         cmdList.setBatchedShaderParameters(m_retestClustersCS.get(), rp);
         cmdList.dispatchIndirectComputeShader(m_occClusterArgs.buffer.get(), 0u);
     }
