@@ -253,6 +253,10 @@ public:
         resource::RayTracingGeometry* dstCompacted, resource::RayTracingGeometry* srcGeometry
     ) noexcept;
 
+    /// @brief Builds cluster acceleration structures or clustered BLAS from GPU-resident input records.
+    /// @param[in] params Operation bounds, input records and destinations.
+    void executeMultiIndirectClusterOperation(const resource::RayTracingClusterOperationParams& params) noexcept;
+
     /// @brief Binds a hardware ray-tracing pipeline state object for subsequent `traceRays()` calls.
     /// @param[in] pipelineState Target ray-tracing PSO.
     void setRayTracingPipelineState(pipeline::RayTracingPipelineState* pipelineState) noexcept;
