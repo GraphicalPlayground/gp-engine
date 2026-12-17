@@ -11,6 +11,27 @@
 namespace gp::container
 {
 
+namespace detail
+{
+
+/// @brief Rounds an inline queue element count up to the smallest power of two (`>= 1`).
+/// @param[in] elementCount Requested minimum inline element count.
+/// @return Power-of-two element count used to size `InlineQueue` and `FixedQueue` backing slabs.
+[[nodiscard]] consteval gp::USize roundUpQueueInlineCount(const gp::USize elementCount) noexcept
+{
+    gp::USize value = (elementCount > 0u) ? elementCount : 1u;
+    --value;
+    value |= value >> 1u;
+    value |= value >> 2u;
+    value |= value >> 4u;
+    value |= value >> 8u;
+    value |= value >> 16u;
+    value |= value >> 32u;
+    return value + 1u;
+}
+
+}   // namespace detail
+
 /// @section Details forward declarations
 
 template <typename InT, bool InAllowDuplicateKeys = false>
@@ -866,6 +887,33 @@ class BitSet;
 
 template <typename InT>
 class SPSCRingBuffer;
+
+template <typename InT, typename InAllocator = gp::memory::DefaultAllocator>
+class Queue;
+
+template <typename InT>
+using ScratchQueue = Queue<InT, gp::memory::ThreadScratchAllocator>;
+
+template <typename InT>
+using PolymorphicQueue = Queue<InT, gp::memory::PolymorphicAllocator>;
+
+template <typename InT, gp::UInt32 InAlignment = static_cast<gp::UInt32>(alignof(InT))>
+using AlignedQueue = Queue<InT, gp::memory::AlignedHeapAllocator<(InAlignment > 8u ? InAlignment : 8u)>>;
+
+template <typename InT, gp::USize InElementCount, typename InFallbackAllocator = gp::memory::DefaultAllocator>
+using InlineQueue = Queue<
+    InT,
+    gp::memory::InlineAllocator<
+        container::detail::roundUpQueueInlineCount(InElementCount) * sizeof(InT),
+        static_cast<gp::UInt32>(alignof(InT) > 8u ? alignof(InT) : 8u),
+        InFallbackAllocator>>;
+
+template <typename InT, gp::USize InElementCount>
+using FixedQueue = Queue<
+    InT,
+    gp::memory::FixedBufferAllocator<
+        container::detail::roundUpQueueInlineCount(InElementCount) * sizeof(InT),
+        static_cast<gp::UInt32>(alignof(InT) > 8u ? alignof(InT) : 8u)>>;
 
 template <typename InT, typename InAllocator = gp::memory::DefaultAllocator>
 class Deque;
