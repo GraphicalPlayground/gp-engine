@@ -29,6 +29,7 @@
 #include "resources/Buffer.hpp"
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/BufferInitializer.hpp"
+#include "resources/RayTracingAccelerationStructure.hpp"
 #include "resources/Texture.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "resources/TextureInitializer.hpp"
@@ -589,6 +590,57 @@ protected:
 };
 
 }   // namespace
+
+TEST_F(RHIValidationFixture, ValidatesClusterOperationSizeQueryAndBufferSet)
+{
+    // Without cluster support the base RHI reports zero sizes; an empty operation is still a caller error.
+    resource::RayTracingClusterOperationInitializer init{};
+    const resource::RayTracingClusterOperationSize emptySize =
+        getDynamicRHI()->calcRayTracingClusterOperationSize(init);
+    EXPECT_EQ(emptySize.resultMaxSizeInBytes, 0u);
+    EXPECT_EQ(emptySize.scratchSizeInBytes, 0u);
+    EXPECT_EQ(getValidationFailureCount(), 1u);
+    EXPECT_NE(getLastValidationFailureMessage().view().find("maxResultCount"), gp::StringView::npos);
+    clearValidationFailures();
+
+    init.maxResultCount = 1u;
+    static_cast<void>(getDynamicRHI()->calcRayTracingClusterOperationSize(init));
+    EXPECT_EQ(getValidationFailureCount(), 0u);
+
+    command::CommandListImmediate& cmdList = command::getImmediateCommandList();
+    const resource::BufferRef buf =
+        cmdList.createBuffer(resource::BufferCreateDesc::createByteAddress("ClusterOpBuf", 256u, 4u));
+    ASSERT_TRUE(buf.isValid());
+
+    // Missing records and scratch.
+    resource::RayTracingClusterOperationParams params{};
+    params.initializer = init;
+    cmdList.executeMultiIndirectClusterOperation(params);
+    cmdList.immediateFlush(command::ImmediateFlushType::FlushRHIThread);
+    EXPECT_GE(getValidationFailureCount(), 1u);
+    EXPECT_NE(getLastValidationFailureMessage().view().find("requires inputCount"), gp::StringView::npos);
+    clearValidationFailures();
+
+    // Implicit placement without result storage.
+    params.inputCount = buf.get();
+    params.inputs = buf.get();
+    params.scratch = buf.get();
+    params.resultAddresses = buf.get();
+    cmdList.executeMultiIndirectClusterOperation(params);
+    cmdList.immediateFlush(command::ImmediateFlushType::FlushRHIThread);
+    EXPECT_GE(getValidationFailureCount(), 1u);
+    EXPECT_NE(getLastValidationFailureMessage().view().find("implicit mode"), gp::StringView::npos);
+    clearValidationFailures();
+
+    // Explicit placement reads the destinations from resultAddresses, so it needs no storage buffer.
+    params.initializer.mode = resource::RayTracingClusterOperationMode::ExplicitDestinations;
+    cmdList.executeMultiIndirectClusterOperation(params);
+    params.initializer.mode = resource::RayTracingClusterOperationMode::ImplicitDestinations;
+    params.resultData = buf.get();
+    cmdList.executeMultiIndirectClusterOperation(params);
+    cmdList.immediateFlush(command::ImmediateFlushType::FlushRHIThread);
+    EXPECT_EQ(getValidationFailureCount(), 0u) << getLastValidationFailureMessage().cString();
+}
 
 TEST_F(RHIValidationFixture, UnwrapsBackendRHIAndValidatesValidRenderPassAndTransitions)
 {
