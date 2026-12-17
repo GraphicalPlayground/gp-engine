@@ -1,0 +1,116 @@
+// Copyright (c) - Graphical Playground. All rights reserved.
+// For more information, see https://graphical-playground/legal
+// mailto:support AT graphical-playground DOT com
+
+#include "materials/MaterialShaderManager.hpp"
+#include <gtest/gtest.h>
+
+namespace gp::renderer::tests
+{
+
+namespace
+{
+
+/// @brief Builds a one-parameter material shader keyed by `shaderHash`.
+MaterialShaderDesc makeShaderDesc(const UInt64 shaderHash)
+{
+    MaterialShaderDesc desc{};
+    desc.key.shaderHash = shaderHash;
+    desc.key.parameterVectorCount = 1u;
+    desc.key.textureParameterCount = 1u;
+    desc.hlsl = gp::String("void evaluateMaterialPixel() {}");
+    desc.parameters.pushBack(
+        MaterialShaderParameter{ gp::String("Roughness"), MaterialShaderParameterType::Scalar, 0u }
+    );
+    desc.parameters.pushBack(
+        MaterialShaderParameter{
+          gp::String("Normal"), MaterialShaderParameterType::Texture, 0u, FallbackTexture::FlatNormal }
+    );
+    return desc;
+}
+
+}   // namespace
+
+TEST(MaterialShaderManagerTest, SameShaderHashSharesOneParent)
+{
+    MaterialShaderManager manager{};
+
+    const MaterialShaderId first = manager.registerShader(makeShaderDesc(0x1234u));
+    const MaterialShaderId again = manager.registerShader(makeShaderDesc(0x1234u));
+    const MaterialShaderId other = manager.registerShader(makeShaderDesc(0x5678u));
+
+    EXPECT_NE(first, kInvalidMaterialShaderId);
+    EXPECT_EQ(first, again);
+    EXPECT_NE(first, other);
+    EXPECT_EQ(manager.getShaderCount(), 2u);
+}
+
+TEST(MaterialShaderManagerTest, RejectsShaderWithoutHlsl)
+{
+    MaterialShaderManager manager{};
+    MaterialShaderDesc desc = makeShaderDesc(0x1234u);
+    desc.hlsl = gp::String();
+
+    EXPECT_EQ(manager.registerShader(desc), kInvalidMaterialShaderId);
+    EXPECT_EQ(manager.getShaderCount(), 0u);
+}
+
+TEST(MaterialShaderManagerTest, CompilesPendingShadersInOrderAndExposesReadyOnes)
+{
+    MaterialShaderManager manager{};
+    const MaterialShaderId first = manager.registerShader(makeShaderDesc(0x1u));
+    const MaterialShaderId second = manager.registerShader(makeShaderDesc(0x2u));
+    MaterialShaderStages compiled{};
+    compiled.shade.index = 7u;
+    compiled.shade.generation = 1u;
+    compiled.rasterVS.index = 8u;
+    compiled.rasterVS.generation = 1u;
+
+    EXPECT_EQ(manager.getState(first), MaterialShaderState::Pending);
+    EXPECT_FALSE(manager.getShader(first).isValid());
+    EXPECT_EQ(manager.getStages(first), nullptr);
+    EXPECT_EQ(manager.getNextPendingShader(), first);
+
+    manager.setCompiled(first, compiled);
+    EXPECT_EQ(manager.getState(first), MaterialShaderState::Ready);
+    EXPECT_EQ(manager.getShader(first).index, 7u);
+    ASSERT_NE(manager.getStages(first), nullptr);
+    EXPECT_EQ(manager.getStages(first)->rasterVS.index, 8u);
+    EXPECT_EQ(manager.getNextPendingShader(), second);
+
+    manager.setFailed(second);
+    EXPECT_EQ(manager.getState(second), MaterialShaderState::Failed);
+    EXPECT_FALSE(manager.getShader(second).isValid());
+    EXPECT_EQ(manager.getStages(second), nullptr);
+    EXPECT_EQ(manager.getNextPendingShader(), kInvalidMaterialShaderId);
+}
+
+TEST(MaterialShaderManagerTest, OnlyMaskedOrWpoShadersNeedCompiledRaster)
+{
+    rendercore::MaterialPermutationKey key{};
+    EXPECT_FALSE(needsCompiledRaster(key));
+    key.flags = rendercore::MaterialPermutationFlags::TwoSided;
+    EXPECT_FALSE(needsCompiledRaster(key));
+    key.flags = rendercore::MaterialPermutationFlags::Masked;
+    EXPECT_TRUE(needsCompiledRaster(key));
+    key.flags = rendercore::MaterialPermutationFlags::WorldPositionOffset;
+    EXPECT_TRUE(needsCompiledRaster(key));
+}
+
+TEST(MaterialShaderManagerTest, FindsParametersByNameAndRejectsUnknownIds)
+{
+    MaterialShaderManager manager{};
+    const MaterialShaderId id = manager.registerShader(makeShaderDesc(0x1u));
+
+    const MaterialShaderParameter* const normal = manager.findParameter(id, "Normal");
+    ASSERT_NE(normal, nullptr);
+    EXPECT_EQ(normal->type, MaterialShaderParameterType::Texture);
+    EXPECT_EQ(normal->fallback, FallbackTexture::FlatNormal);
+    EXPECT_EQ(manager.findParameter(id, "Missing"), nullptr);
+
+    EXPECT_EQ(manager.getDesc(kInvalidMaterialShaderId), nullptr);
+    EXPECT_EQ(manager.getDesc(99u), nullptr);
+    EXPECT_EQ(manager.getState(99u), MaterialShaderState::Failed);
+}
+
+}   // namespace gp::renderer::tests
