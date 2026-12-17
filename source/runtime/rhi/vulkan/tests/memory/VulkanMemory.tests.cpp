@@ -26,6 +26,7 @@
 #include "VulkanConfiguration.hpp"
 #include "VulkanThirdParty.hpp"   // IWYU pragma: keep
 #include <gtest/gtest.h>
+#include <utility>
 
 namespace gp::rhi::vulkan::tests
 {
@@ -147,6 +148,47 @@ TEST(VulkanMemoryEnumsTest, StringsFlagsRangeCoalescingAndAtomSize)
     EXPECT_FLOAT_EQ(
         VulkanMemoryManager::calculateBufferPriority(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT), kVulkanMemoryHigherPriority
     );
+}
+
+// A sparse buffer keeps its owning blocks in a `gp::Vector`; growing it must hand ownership to the new storage
+// instead of leaving it on the destroyed originals (which asserted when a viewport-sized buffer grew past a block).
+TEST(VulkanMemoryOfflineTest, MovingAnAllocationTransfersOwnership)
+{
+    gp::Vector<VulkanAllocation> blocks{};
+    for (gp::UInt32 index = 0u; index < 9u; ++index)
+    {
+        VulkanAllocation& block = blocks.emplaceBack();
+        block.init(
+            VulkanAllocationType::PooledBuffer, VulkanAllocationMetaType::MultiBuffer, 1u, 64u, index * 64u, 0u, 0u, 1u
+        );
+    }
+    blocks.reserve(64u);
+    for (gp::UInt32 index = 0u; index < blocks.size(); ++index)
+    {
+        EXPECT_TRUE(blocks[index].hasAllocation());
+        EXPECT_EQ(blocks[index].offset, index * 64u);
+    }
+
+    VulkanAllocation moved(std::move(blocks[0]));
+    EXPECT_TRUE(moved.hasAllocation());
+    EXPECT_FALSE(blocks[0].hasAllocation());
+
+    VulkanAllocation assigned{};
+    assigned = std::move(moved);
+    EXPECT_TRUE(assigned.hasAllocation());
+    EXPECT_FALSE(moved.hasAllocation());
+
+    VulkanAllocation swapped{};
+    swapped.swap(assigned);
+    EXPECT_TRUE(swapped.hasAllocation());
+    EXPECT_FALSE(assigned.hasAllocation());
+
+    // No real memory backs these handles: release them without the memory manager.
+    swapped.disown();
+    for (VulkanAllocation& block: blocks)
+    {
+        block.disown();
+    }
 }
 
 TEST(VulkanMemoryOfflineTest, NullDeviceGuardsAndAllocationSemantics)
