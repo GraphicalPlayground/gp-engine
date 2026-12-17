@@ -246,6 +246,7 @@ void CliApplication::onRender([[maybe_unused]] const gp::time::FrameTimeStats& t
     {
         return;
     }
+    m_shaders.compilePendingMaterialShader(m_engine.getResources()->getMaterialShaders());
 
     ecs::World& world = m_engine.getScene().getWorld();
     if (engine::LocalTransform* const eye = world.getMutable<engine::LocalTransform>(m_cameraEntity))

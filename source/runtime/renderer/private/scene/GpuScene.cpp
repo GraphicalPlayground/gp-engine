@@ -590,6 +590,7 @@ bool GpuScene::initialize() noexcept
         return true;
     }
     if (!allocateInstanceBuffers(m_capacity) || !allocateMaterialTableBuffer(m_materialCapacity) ||
+        !allocateMaterialParameterBuffer(m_materialParameterCapacity) ||
         !allocateDagInstanceBuffer(m_dagInstanceCapacity) || !allocatePayloadBuffers())
     {
         release();
@@ -647,6 +648,8 @@ void GpuScene::release() noexcept
     }
     m_growCopySlotCount = 0u;
     m_materialTableBuffer.reset();
+    m_materialParameterBuffer.reset();
+    m_materialParameterWords.clear();
     m_dagInstanceBuffer.reset();
     m_payloadStore.release();
     m_payloadUploadBuffer.reset();
@@ -744,6 +747,16 @@ void GpuScene::sync(
         const UInt32 clampedCount = (materialSlotCount <= m_materialCapacity) ? materialSlotCount : m_materialCapacity;
         m_materials.resize(clampedCount);
         static_cast<void>(resources.copyGpuMaterials(m_materials.data(), clampedCount));
+        resources.packMaterialParameters(m_materials.data(), clampedCount, m_materialParameterWords);
+        const UInt32 parameterBytes = static_cast<UInt32>(m_materialParameterWords.size() * sizeof(UInt32));
+        if (parameterBytes > m_materialParameterCapacity)
+        {
+            const UInt32 grown = computeGrownCapacity(m_materialParameterCapacity, parameterBytes);
+            if (!isInitialized() || allocateMaterialParameterBuffer(grown))
+            {
+                m_materialParameterCapacity = grown;
+            }
+        }
         m_materialTableRevision = materialRevision;
         m_hasDirtyMaterials = true;
     }
@@ -1390,6 +1403,55 @@ gp::rhi::resource::Buffer* GpuScene::getPayloadUploadBuffer() const noexcept
 gp::rhi::resource::Buffer* GpuScene::getMaterialTableBuffer() const noexcept
 {
     return m_materialTableBuffer.get();
+}
+
+gp::rhi::resource::Buffer* GpuScene::getMaterialParameterBuffer() const noexcept
+{
+    return m_materialParameterBuffer.get();
+}
+
+UInt32 GpuScene::getMaterialParameterByteCount() const noexcept
+{
+    const UInt32 bytes = static_cast<UInt32>(m_materialParameterWords.size() * sizeof(UInt32));
+    return bytes <= m_materialParameterCapacity ? bytes : 0u;
+}
+
+void GpuScene::writeMaterialParameters(void* const outBytes) const noexcept
+{
+    if (outBytes != nullptr)
+    {
+        gp::memory::copyMemory(outBytes, m_materialParameterWords.data(), getMaterialParameterByteCount());
+    }
+}
+
+bool GpuScene::consumeIsMaterialParameterBufferNew() noexcept
+{
+    const bool isNew = m_isMaterialParameterBufferNew;
+    m_isMaterialParameterBufferNew = false;
+    return isNew;
+}
+
+bool GpuScene::allocateMaterialParameterBuffer(const UInt32 byteCapacity) noexcept
+{
+    using gp::rhi::resource::BufferUsageFlags;
+    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
+    gp::rhi::resource::BufferRef next = cmdList.createBuffer(
+        gp::rhi::resource::BufferCreateDesc::create(
+            "GpuMaterialParameters",
+            byteCapacity,
+            4u,
+            BufferUsageFlags::Static | BufferUsageFlags::ByteAddressBuffer | BufferUsageFlags::ShaderResource
+        )
+    );
+    if (!next.isValid())
+    {
+        return false;
+    }
+
+    m_materialParameterBuffer = std::move(next);
+    m_isMaterialParameterBufferNew = true;
+    m_hasDirtyMaterials = true;
+    return true;
 }
 
 const char* GpuScene::getName(const GpuSceneBuffer buffer) noexcept

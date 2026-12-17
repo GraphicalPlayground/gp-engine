@@ -122,8 +122,10 @@ struct ShadedView
     gp::Float32 farPlane{ 100.0f };             ///< Camera far plane.
     gp::Float32 tanHalfFov{ 0.57735f };         ///< Tangent of half vertical FOV for screen-space LOD projection.
     gp::Float32 deltaTime{ 1.0f / 60.0f };      ///< Frame delta time in seconds.
-    gp::UInt32 frameIndex{ 0u };                ///< Monotonic frame counter (TAA jitter sequence).
-    gp::Float32 cameraPosition[3]{};            ///< World-space camera position.
+    gp::Float32 timeSeconds{ 0.0f };            ///< Compiled materials' `Time` input.
+    gp::Float32 materialTextureMipBias{ 0.0f };        ///< Compiled-material texture gradient scale (`log2`).
+    gp::UInt32 frameIndex{ 0u };                       ///< Monotonic frame counter (TAA jitter sequence).
+    gp::Float32 cameraPosition[3]{};                   ///< World-space camera position.
     gp::Float32 sunDirection[3]{ 0.0f, 1.0f, 0.0f };   ///< Unit direction toward the first directional light.
     gp::Float32 sunIntensity{ 0.0f };       ///< Its brightest channel, for the sky and path tracer (0: none).
     gp::Float32 ambientIntensity{ 1.0f };   ///< Hemispherical ambient scale.
@@ -160,12 +162,16 @@ GP_SRV_BUFFER(gDrawClusterArgs)       ///< Structured `DrawIndirectParameters` t
 GP_SRV_BUFFER(gGeometryPagePool)      ///< Raw `GeometryPagePool` byte buffer (`VisBufferRaster.hlsl`).
 GP_SRV_BUFFER(gClusterPageFixups)     ///< Structured `ClusterPageFixupEntry` table (`VisBufferRaster.hlsl`).
 GP_SRV_BUFFER(gPageResidencyTable)    ///< Structured `PageResidencyEntry` table (`VisBufferRaster.hlsl`).
+GP_SRV_BUFFER(gMaterialTable)         ///< Structured `GpuMaterial` table (compiled-material vertex stages).
+GP_SAMPLER(gMaterialSampler)          ///< Material texture sampler (compiled-material vertex stages).
+GP_SRV_BUFFER(gMaterialParameters)    ///< Raw compiled-material parameter blocks (compiled-material vertex stages).
 GP_END_SHADER_PARAMS()
 
 /// @brief Pixel-stage shader parameters of every scene raster pass: the material table and its sampler.
 GP_BEGIN_SHADER_PARAMS(SceneMaterialParams)
-GP_SRV_BUFFER(gMaterialTable)   ///< Structured `GpuMaterial` table.
-GP_SAMPLER(gMaterialSampler)    ///< Material texture sampler.
+GP_SRV_BUFFER(gMaterialTable)        ///< Structured `GpuMaterial` table.
+GP_SAMPLER(gMaterialSampler)         ///< Material texture sampler.
+GP_SRV_BUFFER(gMaterialParameters)   ///< Raw compiled-material parameter blocks (compiled masked pixel stages).
 GP_END_SHADER_PARAMS()
 
 /// @brief Shader parameters a scene raster pass binds: the vertex (or mesh) stage and the pixel stage.
@@ -374,6 +380,9 @@ struct CullingData
     /// @brief Global AoS GPU material table buffer imported into the graph after this frame's material upload.
     RDGBufferHandle materialTable{};
 
+    /// @brief Material parameter collection + compiled-material parameter blocks (`gMaterialParameters`).
+    RDGBufferHandle materialParameters{};
+
     /// @brief `GeometryPool` vertex streams imported into the graph (invalid without a shaded view).
     RDGBufferHandle positions{};
     RDGBufferHandle tangentFrames{};
@@ -517,6 +526,10 @@ static_assert(
     DeferredRenderer::kShadowCascadeCount == kDirectionalShadowCascadeCount,
     "computeShadowCascades() fills exactly the renderer's cascades."
 );
+
+/// @brief Tells whether materials shade and rasterize through their compiled shaders (`r.Material.UseCompiled`).
+/// @return The console variable, read on the render thread.
+[[nodiscard]] bool isCompiledMaterialEnabled() noexcept;
 
 /// @brief Records the indirect draws of a scene-geometry pass (shadow cascade, depth pre-pass, or G-buffer).
 /// @param[in] ctx Execution context of the pass.

@@ -10,6 +10,7 @@
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandList.hpp"
 #include "commands/CommandTypes.hpp"   // IWYU pragma: keep
+#include "console/AutoConsoleVariable.hpp"
 #include "dispatch/RDGComputePass.hpp"
 #include "lighting/lightgrid/LightGridPasses.hpp"
 #include "maths/base/Arithmetic.hpp"
@@ -22,12 +23,21 @@
 #include "shaders/RDGShaderParameterMacros.hpp"
 #include "transfer/RDGClearPasses.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"   // IWYU pragma: keep
+#include <bit>
 
 namespace gp::renderer::deferred
 {
 
 namespace
 {
+
+/// @brief Shades material bins through their compiled material shader once it is ready (P8.1); 0 keeps every bin on
+///        the fixed-function uber shader.
+gp::console::AutoConsoleVariable<bool> g_cvarMaterialUseCompiled(
+    "r.Material.UseCompiled",
+    true,
+    "Shade materials with their compiled material shader once ready (0 = fixed-function uber shader for every bin)."
+);
 
 constexpr gp::UInt32 kIBLQuadrantSize = 256u;
 
@@ -108,6 +118,7 @@ GP_SRV_BUFFER(gLightGridIndices)
 GP_SRV_BUFFER(gLights)
 GP_UAV_TEXTURE(gAovEmissive)
 GP_TEXTURE(gVsmShadowMask)
+GP_SRV_BUFFER(gMaterialParameters)   // Compiled-material builds only; the uber binding table has no slot for it.
 GP_END_SHADER_PARAMS()
 
 /// @brief Pass payload of `VisBufferShade` per-material indirect dispatch loop.
@@ -120,6 +131,7 @@ struct VisShadeBinPassData
     RDGBufferHandle indirectArgs{};
     gp::UInt32 binCount{ 0u };
     ShadingBinFeatureDomain binDomains[kMaxShadingBins]{};
+    ShaderAssetHandle binShaders[kMaxShadingBins]{};   ///< Ready compiled material shader per bin, else invalid.
     bool canShade{ false };
 };
 
@@ -264,6 +276,13 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
     globals.targetSize[2] = inputs.useVsmShadowMask ? 1u : 0u;
     globals.lightGrid = inputs.lightGrid->params;
     globals.shadeParams[2] = culling.gpuSceneFrame;
+    if (inputs.shadedView != nullptr)
+    {
+        globals.shadeParams[1] = std::bit_cast<gp::UInt32>(inputs.shadedView->timeSeconds);
+        globals.shadeParams[3] = std::bit_cast<gp::UInt32>(inputs.shadedView->materialTextureMipBias);
+        globals.targetSize[3] =
+            std::bit_cast<gp::UInt32>(inputs.shadedView->timeSeconds - inputs.shadedView->deltaTime);
+    }
     if (inputs.hasView && inputs.shadedView != nullptr)
     {
         rendercore::toGpuColumnMajor(inputs.shadedView->viewProjection, globals.currUnjitteredViewProj);
@@ -305,6 +324,17 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
             makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(GpuMaterial)), culling.materialTableCapacity)
         );
     }
+    if (culling.materialParameters.isValid())
+    {
+        shade.gMaterialParameters = builder.createSRV(
+            culling.materialParameters,
+            gp::rhi::view::ViewDesc::createBufferSRV().setType(gp::rhi::view::BufferViewType::Raw).asViewDesc()
+        );
+    }
+    const MaterialShaderManager* const materialShaders =
+        (isCompiledMaterialEnabled() && inputs.shadedView != nullptr && inputs.shadedView->resources != nullptr)
+            ? &inputs.shadedView->resources->getMaterialShaders()
+            : nullptr;
     shade.gShadingBinMeta = binMetaSRV;
     shade.gShadingBinPixels = builder.createSRV(binPixelsBuf, makeStructuredBufferSRVDesc(kUintStride, pixelCapacity));
 
@@ -373,7 +403,10 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
          hasPageStreaming,
          canShade,
          bindings,
-         nullPolicy](RDGPassBuilder& passBuilder, VisShadeBinPassData& passData) -> void
+         nullPolicy,
+         materialShaders,
+         materialParameters =
+             culling.materialParameters](RDGPassBuilder& passBuilder, VisShadeBinPassData& passData) -> void
     {
         passData.params = shade;
         passData.shaders = passResources.shaders;
@@ -391,6 +424,11 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
                                             ? inputs.gpuScene->getMaterial(matIdx).textures2AndFlags[1]
                                             : 0u;
             passData.binDomains[bin] = makeMaterialShadingBinDomain(matFlags, hasPageStreaming);
+            const MaterialShaderId compiledShader = (inputs.gpuScene != nullptr && matIdx < materialCount)
+                                                        ? inputs.gpuScene->getMaterial(matIdx).reserved[1]
+                                                        : kInvalidMaterialShaderId;
+            passData.binShaders[bin] =
+                materialShaders != nullptr ? materialShaders->getShader(compiledShader) : ShaderAssetHandle{};
             if (inputs.pipelineCache != nullptr)
             {
                 inputs.pipelineCache->requestPrecompile(passData.binDomains[bin]);
@@ -399,6 +437,11 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
 
         static_cast<void>(passBuilder.useIndirectArgsBuffer(binIndirectArgsBuf));
         static_cast<void>(passBuilder.declareShaderParameters(shade, bindings, nullPolicy));
+        // The uber binding table has no `gMaterialParameters`, so the compiled builds' read is declared here.
+        if (materialParameters.isValid())
+        {
+            static_cast<void>(passBuilder.readBuffer(materialParameters, gp::rhi::sync::ResourceAccess::SRVCompute));
+        }
     },
         [](const RDGPassExecutionContext& ctx, const VisShadeBinPassData& passData) -> void
     {
@@ -427,9 +470,30 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
         VisShadeBinShaderParams binParams = passData.params;
         for (gp::UInt32 bin = 0u; bin < passData.binCount; ++bin)
         {
-            bool usedFallback = false;
-            gp::rhi::pipeline::ComputePipelineState* const pipeline =
-                passData.pipelineCache->resolvePipeline(passData.binDomains[bin], usedFallback);
+            // A ready compiled material shades with its own build and binding table; anything else, the uber shader.
+            gp::rhi::shader::ComputeShader* binShader = computeShader;
+            const gp::rdg::RDGShaderBindingTable* binBindings = activeBindings;
+            gp::rhi::pipeline::ComputePipelineState* pipeline = nullptr;
+            if (passData.binShaders[bin].isValid())
+            {
+                gp::rhi::shader::ComputeShader* const compiled =
+                    passData.shaders->getShaderAs<gp::rhi::shader::ComputeShader>(passData.binShaders[bin]);
+                const gp::rdg::RDGShaderBindingTable* const compiledBindings =
+                    passData.shaders->getBindingTable(passData.binShaders[bin]);
+                pipeline = (compiled != nullptr && compiledBindings != nullptr)
+                               ? passData.pipelineCache->resolveCompiledPipeline(compiled, passData.binDomains[bin])
+                               : nullptr;
+                if (pipeline != nullptr)
+                {
+                    binShader = compiled;
+                    binBindings = compiledBindings;
+                }
+            }
+            if (pipeline == nullptr)
+            {
+                bool usedFallback = false;
+                pipeline = passData.pipelineCache->resolvePipeline(passData.binDomains[bin], usedFallback);
+            }
             if (pipeline == nullptr)
             {
                 continue;
@@ -441,12 +505,17 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
             }
             binParams.globals.shadeParams[0] = bin;
             gp::rhi::shader::BatchedShaderParameters& batched = ctx.cmdList.getScratchShaderParameters();
-            static_cast<void>(gp::rdg::bindShaderParameters(ctx.resources, *activeBindings, binParams, batched));
-            ctx.cmdList.setBatchedShaderParameters(computeShader, batched);
+            static_cast<void>(gp::rdg::bindShaderParameters(ctx.resources, *binBindings, binParams, batched));
+            ctx.cmdList.setBatchedShaderParameters(binShader, batched);
             ctx.cmdList.dispatchIndirectComputeShader(indirectArgs, bin * kDispatchArgsBytes);
         }
     }
     ));
+}
+
+bool isCompiledMaterialEnabled() noexcept
+{
+    return g_cvarMaterialUseCompiled.getValueOnRenderThread();
 }
 
 }   // namespace gp::renderer::deferred

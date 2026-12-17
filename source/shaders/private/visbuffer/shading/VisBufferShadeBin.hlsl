@@ -7,6 +7,14 @@
 // compacted pixel list (`gShadingBinMeta` + `gShadingBinPixels`) produced by `ShadingBinBuild.hlsl`.
 // Feature toggles are specialized via Vulkan `[[vk::constant_id(0..4)]]` (`ShadingBinFeatureDomain`), eliminating
 // sky/emissive/paged runtime branches per material permutation while keeping a single compiled SPIR-V module.
+//
+// Compiled materials (P8.1): the host builds this file again per material shader with `GP_COMPILED_MATERIAL=1` and
+// `GP_COMPILED_MATERIAL_HEADER` naming the header `materialc` generated. That build replaces the fixed-function
+// material fetch below with `evaluateMaterialPixel`, fed with analytic derivatives seeded from the VisBuffer
+// barycentrics; lighting, AOVs and motion vectors stay shared, so both paths shade identically.
+#if !defined(GP_COMPILED_MATERIAL)
+    #define GP_COMPILED_MATERIAL 0
+#endif
 
 #include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
 #include "/Engine/RenderCore/lighting/BRDF.hlsli"
@@ -30,8 +38,10 @@ float4x4 uCurrUnjitteredViewProj;
 float4x4 uPrevUnjitteredViewProj;
 CascadeShadowParams uCascadeShadow;   // `params.w`: SkyIBL quadrant texels.
 float4 uCameraPosition;               // xyz: eye, w: ambient intensity.
-uint4 uTargetSize;                    // xy: target width and height in pixels.
-uint4 uShadeParams;                   // x: active shading bin index, z: GPU Scene frame, yw: unused.
+uint4 uTargetSize;                    // xy: target width and height in pixels, z: VSM shadow mask on,
+                                      // w: asfloat previous frame's material time (WPO motion vectors).
+uint4 uShadeParams;                   // x: active shading bin index, y: asfloat time (s), z: GPU Scene frame,
+                                      // w: asfloat material texture mip bias (log2; the upscaler's hook, P10.1).
 GeometryPoolBda uGeometryPool;
 LightGridParams uLightGrid;
 
@@ -66,6 +76,73 @@ LightGridParams uLightGrid;
 [[vk::binding(29)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gAovEmissive;
 [[vk::binding(30)]] Texture2D<float> gVsmShadowMask;
 [[vk::binding(1, 5)]] Texture2D gBindlessTextures[];
+
+#if GP_COMPILED_MATERIAL
+// The parameter collection, then one block per compiled material (`GpuMaterial.reserved.x` is its offset).
+[[vk::binding(31)]] ByteAddressBuffer gMaterialParameters;
+    #include GP_COMPILED_MATERIAL_HEADER
+
+/// Evaluates the material's vertex stage at the three corners, as `VisBufferRaster.hlsl` did, and moves them by the
+/// world position offset so the resolve meets the rasterized triangle. Returns last frame's corners, displaced with
+/// last frame's transform and time, for the motion vectors.
+void evaluateMaterialCorners(
+    inout VisBufferTriangle tri,
+    uint parameterOffset,
+    float time,
+    float previousTime,
+    PackedTransform3x4 prevXform,
+    out MaterialVertexOutputs corners[3],
+    out float3 prevWorldPos[3]
+)
+{
+    [unroll] for (uint i = 0u; i < 3u; ++i)
+    {
+        MaterialVertexParameters vertexParameters;
+        vertexParameters.worldPosition = tri.worldPos[i];
+        vertexParameters.texCoord = tri.uv0[i];
+        vertexParameters.vertexColor = float4(1.0f, 1.0f, 1.0f, 1.0f);
+        vertexParameters.time = time;
+        vertexParameters.parameterOffset = parameterOffset;
+        corners[i] = getDefaultMaterialVertexOutputs();
+        evaluateMaterialVertex(vertexParameters, corners[i]);
+        prevWorldPos[i] = transformPoint(prevXform, tri.prevLocalPos[i]);
+    #if GP_MATERIAL_WPO
+        MaterialVertexOutputs previous = getDefaultMaterialVertexOutputs();
+        evaluateMaterialVertex(
+            makePreviousMaterialVertexParameters(vertexParameters, prevWorldPos[i], previousTime), previous
+        );
+        prevWorldPos[i] += previous.worldPositionOffset;
+        tri.worldPos[i] += corners[i].worldPositionOffset;
+        tri.clipPos[i] = mul(uViewProj, float4(tri.worldPos[i], 1.0f));
+    #endif
+    }
+}
+
+/// Blends the corners' custom interpolators with the pixel's barycentrics and their derivatives, so the pixel stage
+/// reads them as exact dual numbers.
+void interpolateMaterialVertexOutputs(
+    MaterialVertexOutputs corners[3], VisBufferBarycentrics bary, inout MaterialPixelParameters parameters
+)
+{
+    [unroll] for (uint k = 0u; k < GP_MATERIAL_INTERPOLATOR_ARRAY_SIZE; ++k)
+    {
+        parameters.interpolators[k] = dualConstant(float4(0.0f, 0.0f, 0.0f, 0.0f));
+    }
+    #if GP_MATERIAL_INTERPOLATOR_COUNT > 0
+    [unroll] for (uint j = 0u; j < GP_MATERIAL_INTERPOLATOR_COUNT; ++j)
+    {
+        const float4 a = corners[0].interpolators[j];
+        const float4 b = corners[1].interpolators[j];
+        const float4 c = corners[2].interpolators[j];
+        parameters.interpolators[j] = makeDual(
+            bary.lambda.x * a + bary.lambda.y * b + bary.lambda.z * c,
+            bary.ddx.x * a + bary.ddx.y * b + bary.ddx.z * c,
+            bary.ddy.x * a + bary.ddy.y * b + bary.ddy.z * c
+        );
+    }
+    #endif
+}
+#endif
 
 float4 sampleBindlessGrad(uint slot, float2 uv, float2 ddxUv, float2 ddyUv)
 {
@@ -118,7 +195,8 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
     const uint triId = unpackVisBufferTriangleId(visId);
     const VisibleCluster vc = gVisibleClusters[clusterSlot];
     const SceneInstanceData inst = gInstanceData[vc.instanceIndex];
-    const GpuMaterial material = gMaterialTable[inst.materialIndex];
+    // The bin key: the meshlet-resolved material (`inst.materialIndex` is only the instance base).
+    const GpuMaterial material = gMaterialTable[vc.materialIndex];
 
     const PackedTransform3x4 xform = gWorldFromLocal[vc.instanceIndex];
     const PackedTransform3x4 prevXform =
@@ -142,8 +220,41 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
             loadInstanceSkinningOffset(gInstancePayload, inst.payloadHeader)
         );
     }
+#if GP_COMPILED_MATERIAL
+    // shortcut: WPO leaves the normals and tangents undisplaced, and shadows / VSM / HZB / ray tracing still see the
+    // undisplaced mesh; fine for sway-sized offsets, revisit with the first material that moves vertices far.
+    MaterialVertexOutputs materialCorners[3];
+    float3 prevWorldCorners[3];
+    evaluateMaterialCorners(
+        tri, material.reserved.x, asfloat(uShadeParams.y), asfloat(uTargetSize.w), prevXform, materialCorners,
+        prevWorldCorners
+    );
+#endif
     const VisBufferSurface surf = resolveVisBufferSurface(tri, pixel, targetSize);
 
+#if GP_COMPILED_MATERIAL
+    const VisBufferBarycentrics bary = computeVisBufferPixelBarycentrics(tri, pixel, targetSize);
+    MaterialPixelParameters materialParameters;
+    materialParameters.texCoord = makeDual(surf.uv, surf.uvDdx, surf.uvDdy);
+    materialParameters.worldPosition = makeDual(
+        surf.worldPosition,
+        visInterpolateDdx(bary, tri.worldPos[0], tri.worldPos[1], tri.worldPos[2]),
+        visInterpolateDdy(bary, tri.worldPos[0], tri.worldPos[1], tri.worldPos[2])
+    );
+    materialParameters.vertexColor = dualConstant(float4(1.0f, 1.0f, 1.0f, 1.0f));   // VisBuffer has no color yet.
+    materialParameters.time = asfloat(uShadeParams.y);
+    materialParameters.parameterOffset = material.reserved.x;
+    materialParameters.textureMipBias = asfloat(uShadeParams.w);
+    interpolateMaterialVertexOutputs(materialCorners, bary, materialParameters);
+    MaterialPixelOutputs materialOutputs = getDefaultMaterialPixelOutputs();
+    evaluateMaterialPixel(materialParameters, materialOutputs);
+
+    const float3 albedo = materialOutputs.baseColor;
+    const float metallic = saturate(materialOutputs.metallic);
+    const float roughness = saturate(materialOutputs.roughness);
+    const float bakedAO = materialOutputs.ambientOcclusion;
+    const float3 emissive = materialOutputs.emissive;
+#else
     const float4 baseColorSample = sampleBindlessGrad(material.textures0.x, surf.uv, surf.uvDdx, surf.uvDdy);
     const float3 albedo = decodeSRGB(baseColorSample.rgb) * material.baseColorFactor.rgb;
 
@@ -161,6 +272,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
             decodeSRGB(sampleBindlessGrad(material.textures1.x, surf.uv, surf.uvDdx, surf.uvDdy).rgb);
         emissive = emissiveSample * material.emissiveOcclusion.xyz;
     }
+#endif
 
     const float3 geomN = surf.worldNormal;
     float3 N = geomN;
@@ -172,11 +284,15 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
         const float tangentSign = (surf.worldTangent.w < 0.0f) ? -1.0f : 1.0f;
         const float3 B = cross(geomN, T) * tangentSign;
 
+#if GP_COMPILED_MATERIAL
+        float3 tsNormal = materialOutputs.normal;
+#else
         float3 tsNormal;
         tsNormal.xy = sampleBindlessGrad(material.textures0.z, surf.uv, surf.uvDdx, surf.uvDdy).xy * (255.0f / 127.0f) -
                       (128.0f / 127.0f);
         tsNormal.z = sqrt(saturate(1.0f - dot(tsNormal.xy, tsNormal.xy)));
         tsNormal.xy *= material.materialParams.w;
+#endif
         const float tsLen = length(tsNormal);
         if (tsLen > 0.0001f)
         {
@@ -256,8 +372,16 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
 
     const float3 ambient = (kD * albedo * diffuseIrradiance * ao + envBRDF * specularRadiance * specAO) * uCameraPosition.w;
     color += ambient + emissive;
+#if GP_COMPILED_MATERIAL && GP_MATERIAL_SHADING_MODEL == GP_MATERIAL_SHADING_MODEL_UNLIT
+    color = emissive;   // Unlit: the emissive output is the color; the compiler drops the lighting above.
+#endif
 
+#if GP_COMPILED_MATERIAL
+    const float3 prevWorldPos = bary.lambda.x * prevWorldCorners[0] + bary.lambda.y * prevWorldCorners[1] +
+                                bary.lambda.z * prevWorldCorners[2];
+#else
     const float3 prevWorldPos = transformPoint(prevXform, surf.prevLocalPosition);
+#endif
     const float4 currClip = mul(uCurrUnjitteredViewProj, float4(worldPos, 1.0f));
     const float4 prevClip = mul(uPrevUnjitteredViewProj, float4(prevWorldPos, 1.0f));
     const float2 currNDC = currClip.xy / max(abs(currClip.w), 0.00001f);

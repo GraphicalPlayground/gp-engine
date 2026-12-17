@@ -9,6 +9,7 @@
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "geometry/MeshLayout.hpp"
+#include "materials/MaterialShaderManager.hpp"
 #include "Renderer.hpp"
 #include "resources/BindlessTable.hpp"
 #include "resources/GeometryPool.hpp"
@@ -300,6 +301,51 @@ public:
     /// @return Number of entries written.
     UInt32 copyGpuMaterials(GpuMaterial* const outMaterials, const UInt32 maxCount) const noexcept;
 
+    /// @brief Packs every compiled material's parameter block after the parameter collection, for
+    /// `gMaterialParameters`.
+    /// @details Layout (bytes): `[0, kMaterialCollectionVectorCount * 16)` the collection, then one block per material
+    ///          with a compiled shader (`getMaterialParameterBlockBytes`: vectors, then bindless indices). Each such
+    ///          material's `reserved[0]` receives its block offset. Texture parameters resolve through `BindlessTable`
+    ///          with the layout's fallback, like the fixed-function textures.
+    /// @param[in,out] materials Table filled by `copyGpuMaterials`.
+    /// @param[in] count Entries in `materials`.
+    /// @param[out] outWords Receives the buffer contents as 32-bit words.
+    void packMaterialParameters(
+        GpuMaterial* const materials, const UInt32 count, gp::Vector<UInt32>& outWords
+    ) const noexcept;
+
+    /// @brief Sets one parameter of a material instance by name (the dynamic instance path): no shader recompiles.
+    /// @param[in] handle Material.
+    /// @param[in] name Scalar or vector parameter of its compiled shader.
+    /// @param[in] value New value (a scalar reads `value[0]`).
+    /// @return False for a stale handle, a material without a compiled shader, or an unknown name.
+    bool setMaterialParameter(
+        const MaterialHandle handle, const gp::StringView name, const Float32 (&value)[4]
+    ) noexcept;
+
+    /// @brief Sets one texture parameter of a material instance by name.
+    /// @param[in] handle Material.
+    /// @param[in] name Texture parameter of its compiled shader.
+    /// @param[in] texture New texture; an invalid handle reads the parameter's fallback.
+    /// @return False for a stale handle, a material without a compiled shader, or an unknown name.
+    bool setMaterialTextureParameter(
+        const MaterialHandle handle, const gp::StringView name, const TextureHandle texture
+    ) noexcept;
+
+    /// @brief Sets one vector of the global material parameter collection (read by `CollectionParameter` nodes).
+    /// @param[in] slot Collection slot, below `rendercore::kMaterialCollectionVectorCount`.
+    /// @param[in] value New value.
+    /// @return False for a slot out of range.
+    bool setMaterialCollectionVector(const UInt32 slot, const Float32 (&value)[4]) noexcept;
+
+    /// @brief Returns the compiled material shaders (parents) the materials reference.
+    /// @return The manager.
+    [[nodiscard]] MaterialShaderManager& getMaterialShaders() noexcept;
+
+    /// @brief Returns the compiled material shaders (parents) the materials reference.
+    /// @return The manager.
+    [[nodiscard]] const MaterialShaderManager& getMaterialShaders() const noexcept;
+
     /// @brief Returns the renderer's bindless texture table (`TextureHandle` -> bindless heap index).
     /// @return Const reference to `BindlessTable`.
     [[nodiscard]] const BindlessTable& getBindlessTable() const noexcept;
@@ -396,6 +442,8 @@ private:
     GeometryPagePool m_pagePool{};
     PageStreamingManager* m_pageStreamingManager{ nullptr };
     BindlessTable m_bindlessTable{};
+    MaterialShaderManager m_materialShaders{};
+    Float32 m_materialCollection[rendercore::kMaterialCollectionVectorCount][4]{};
     gp::SlotMap<GpuMesh, MeshTag> m_meshes{};
     gp::SlotMap<GpuTexture, TextureTag> m_textures{};
     gp::SlotMap<MaterialRecord, MaterialTag> m_materials{};

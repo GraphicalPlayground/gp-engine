@@ -370,6 +370,10 @@ gp::ConstVectorView<CliApplication::CommandEntry> CliApplication::getCommands() 
          &CliApplication::cmdInspect,
          true                                                                                                                                                                                 },
         {      "textures",                           "[filter]",                                          "Lists the RDG textures of the last frame.",     &CliApplication::cmdTextures, false },
+        {     "materials",
+         "",                               "Lists the compiled material shaders and their state.",
+         &CliApplication::cmdMaterials,
+         false                                                                                                                                                                                },
         {     "wireframe",                              "<0|1>",                                              "Rasterizes the geometry as wireframe.",    &CliApplication::cmdWireframe,  true },
         {        "camera",                                   "",                                     "Prints the camera as commands that restore it.",       &CliApplication::cmdCamera, false },
         {    "camera.pos",                        "<x> <y> <z>",                                                                  "Moves the camera.",    &CliApplication::cmdCameraPos,  true },
@@ -471,7 +475,10 @@ CommandResult CliApplication::cmdWaitStreaming(const gp::StringView* const args,
         return CommandResult::Usage;
     }
     const engine::RenderAssetStreamingStats& stats = m_engine.getAssets()->getStreamingStats();
-    const bool isIdle = stats.loadingCount == 0u && stats.pendingUploadCount == 0u && stats.inFlightUploadCount == 0u;
+    // Compiled materials count as streaming: until their shader compiles they render through the uber shader.
+    const bool isIdle =
+        stats.loadingCount == 0u && stats.pendingUploadCount == 0u && stats.inFlightUploadCount == 0u &&
+        m_engine.getResources()->getMaterialShaders().getNextPendingShader() == renderer::kInvalidMaterialShaderId;
     LineBuffer message{};
     // At least one frame: a load only queues its requests.
     if (isIdle && m_yieldCount > 0u)
@@ -634,6 +641,36 @@ CommandResult CliApplication::cmdTextures(const gp::StringView* const args, cons
                 writeOutput(text);
             }
         }
+    }
+    return CommandResult::Done;
+}
+
+CommandResult CliApplication::cmdMaterials(const gp::StringView*, const gp::UInt32 argCount) noexcept
+{
+    if (argCount != 1u)
+    {
+        return CommandResult::Usage;
+    }
+    const renderer::MaterialShaderManager& shaders = m_engine.getResources()->getMaterialShaders();
+    for (renderer::MaterialShaderId id = 1u; id <= shaders.getShaderCount(); ++id)
+    {
+        const renderer::MaterialShaderDesc* const desc = shaders.getDesc(id);
+        const renderer::MaterialShaderState state = shaders.getState(id);
+        const gp::StringView stateName = (state == renderer::MaterialShaderState::Ready)    ? "ready"
+                                         : (state == renderer::MaterialShaderState::Failed) ? "failed"
+                                                                                            : "pending";
+        LineBuffer line{};
+        writeOutput(
+            gp::log::formatTo(
+                line,
+                "#{} {:016x} {} vectors={} textures={}",
+                id,
+                desc->key.shaderHash,
+                stateName,
+                desc->key.parameterVectorCount,
+                desc->key.textureParameterCount
+            )
+        );
     }
     return CommandResult::Done;
 }

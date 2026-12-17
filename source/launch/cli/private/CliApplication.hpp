@@ -161,6 +161,7 @@ private:
     [[nodiscard]] CommandResult cmdView(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdInspect(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdTextures(const gp::StringView* args, gp::UInt32 argCount) noexcept;
+    [[nodiscard]] CommandResult cmdMaterials(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdWireframe(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdCamera(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdCameraPos(const gp::StringView* args, gp::UInt32 argCount) noexcept;

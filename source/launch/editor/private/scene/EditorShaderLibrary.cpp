@@ -3,10 +3,13 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "EditorShaderLibrary.hpp"
+#include "containers/strings/FixedString.hpp"
 #include "deferred/DeferredRendererShaderManifest.hpp"
 #include "device/DynamicRHI.hpp"
+#include "device/RHIGlobals.hpp"
 #include "EditorLog.hpp"
 #include "execution/RDGHost.hpp"
+#include "logging/LogFormatter.hpp"
 #include "modules/ModuleManager.hpp"
 #include "platforms/base/system/FileSystem.hpp"
 #include "platforms/base/system/Paths.hpp"
@@ -292,12 +295,66 @@ void EditorShaderLibrary::pollErrorEvents(gp::Vector<gp::rdg::ShaderReloadError>
     }
 }
 
+void EditorShaderLibrary::compilePendingMaterialShader(gp::renderer::MaterialShaderManager& materials) noexcept
+{
+    const gp::renderer::MaterialShaderId id = materials.getNextPendingShader();
+    const gp::renderer::MaterialShaderDesc* const desc = materials.getDesc(id);
+    if (m_host == nullptr || desc == nullptr)
+    {
+        return;
+    }
+
+    gp::FixedString<64> header{};
+    static_cast<void>(gp::log::formatTo(header, "/Engine/Generated/Material_{:016x}.hlsli", desc->key.shaderHash));
+    if (!m_includeResolver.addVirtualFile(header.view(), desc->hlsl.view()))
+    {
+        materials.setFailed(id);
+        return;
+    }
+
+    using gp::rhi::shader::ShaderFrequency;
+    const auto compileStage = [this, &header](
+                                  const gp::StringView file, const gp::StringView entry, const ShaderFrequency frequency
+                              ) -> gp::rdg::ShaderAssetHandle
+    {
+        return compileAndRegister(
+            file, entry, frequency, gp::shaderc::ShaderModel::SM_6_6, gp::StringView{}, header.view()
+        );
+    };
+    gp::renderer::MaterialShaderStages stages{};
+    stages.shade = compileStage("visbuffer/shading/VisBufferShadeBin.hlsl", "mainCS", ShaderFrequency::Compute);
+    bool isComplete = stages.shade.isValid();
+    if (isComplete && gp::renderer::needsCompiledRaster(desc->key))
+    {
+        constexpr gp::StringView kRaster = "visbuffer/VisBufferRaster.hlsl";
+        stages.rasterVS = compileStage(kRaster, "mainVS", ShaderFrequency::Vertex);
+        stages.rasterPS = compileStage(kRaster, "mainPS", ShaderFrequency::Pixel);
+        isComplete = stages.rasterVS.isValid() && stages.rasterPS.isValid();
+        if (isComplete && gp::rhi::getRHIGlobals().supportsMeshShadersTier0)
+        {
+            stages.rasterMS = compileStage(kRaster, "mainMS", ShaderFrequency::Mesh);
+            stages.rasterMeshPS = compileStage(kRaster, "mainPSMesh", ShaderFrequency::Pixel);
+            isComplete = stages.rasterMS.isValid() && stages.rasterMeshPS.isValid();
+        }
+    }
+    if (isComplete)
+    {
+        materials.setCompiled(id, stages);
+        GP_LOG_INFO(LogEditor, "Compiled material shader {:016x}.", desc->key.shaderHash);
+    }
+    else
+    {
+        materials.setFailed(id);
+    }
+}
+
 gp::rdg::ShaderAssetHandle EditorShaderLibrary::compileAndRegister(
     const gp::StringView fileName,
     const gp::StringView entryPoint,
     const gp::rhi::shader::ShaderFrequency frequency,
     const gp::shaderc::ShaderModel shaderModel,
-    const gp::StringView defineName
+    const gp::StringView defineName,
+    const gp::StringView materialHeader
 ) noexcept
 {
     gp::shaderc::ShaderCompileRequest request{};
@@ -320,10 +377,23 @@ gp::rdg::ShaderAssetHandle EditorShaderLibrary::compileAndRegister(
     {
         request.macros.define(gp::StringView(deviceDefine), "1");
     }
+    gp::String quotedHeader("\"");
+    if (!materialHeader.isEmpty())
+    {
+        quotedHeader.append(materialHeader);
+        quotedHeader.append("\"");
+        request.macros.define("GP_COMPILED_MATERIAL", "1");
+        request.macros.define("GP_COMPILED_MATERIAL_HEADER", quotedHeader.view());
+    }
 
     gp::String key(fileName);
     key.append(":");
     key.append(entryPoint);
+    if (!materialHeader.isEmpty())
+    {
+        key.append(":");
+        key.append(materialHeader);
+    }
 
     gp::shaderc::ShaderCompileResult result{};
     const bool isCompiled = m_compilerManager.compileSync(request, result);

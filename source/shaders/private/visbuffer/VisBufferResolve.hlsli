@@ -174,15 +174,19 @@ float3 visInterpolateDdy(VisBufferBarycentrics bary, float3 a0, float3 a1, float
     return bary.ddy.x * a0 + bary.ddy.y * a1 + bary.ddy.z * a2;
 }
 
-/// Evaluates all surface attributes and analytic UV gradients at pixel `pixel` of a `viewportSize` target.
-VisBufferSurface resolveVisBufferSurface(VisBufferTriangle tri, uint2 pixel, float2 viewportSize)
+/// Perspective-correct barycentrics and their screen-space derivatives at the center of pixel `pixel`.
+VisBufferBarycentrics computeVisBufferPixelBarycentrics(VisBufferTriangle tri, uint2 pixel, float2 viewportSize)
 {
     const float2 invViewport = rcp(max(viewportSize, float2(1.0f, 1.0f)));
     const float2 uv = (float2(pixel) + 0.5f) * invViewport;
     const float2 pixelNdc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+    return computeVisBufferBarycentrics(tri.clipPos[0], tri.clipPos[1], tri.clipPos[2], pixelNdc, invViewport);
+}
 
-    const VisBufferBarycentrics bary =
-        computeVisBufferBarycentrics(tri.clipPos[0], tri.clipPos[1], tri.clipPos[2], pixelNdc, invViewport);
+/// Evaluates all surface attributes and analytic UV gradients at pixel `pixel` of a `viewportSize` target.
+VisBufferSurface resolveVisBufferSurface(VisBufferTriangle tri, uint2 pixel, float2 viewportSize)
+{
+    const VisBufferBarycentrics bary = computeVisBufferPixelBarycentrics(tri, pixel, viewportSize);
 
     VisBufferSurface surf;
     surf.localPosition = visInterpolate(bary, tri.localPos[0], tri.localPos[1], tri.localPos[2]);

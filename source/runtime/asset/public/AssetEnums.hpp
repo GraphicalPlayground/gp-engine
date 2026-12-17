@@ -57,6 +57,7 @@ enum class ChunkType : UInt32
     Scene = 49u,             //<! `SceneBlobHeader` + tables (see `SceneBlob.hpp`).
     ManifestEntries = 50u,   //<! `AssetManifestEntry[]`.
     ManifestStrings = 51u,   //<! UTF-8 string pool referenced by `AssetManifestEntry`.
+    MaterialShader = 52u,    //<! `MaterialShaderBlobHeader` + parameter records + names + generated HLSL.
 
     // Reserved for later phases (cluster LOD, distance fields, skinning)
     ClusterDag = 64u,

@@ -100,6 +100,11 @@ TEST(RasterBinsTest, ClassifyClusterRasterBinRoutesOpaqueAndMasked)
     EXPECT_EQ(classifyClusterRasterBin(kMeshletMasked, 0u), RasterBinKind::Masked);
     EXPECT_EQ(classifyClusterRasterBin(0u, kMaterialMasked), RasterBinKind::Masked);
     EXPECT_EQ(classifyClusterRasterBin(kMeshletMasked, kMaterialMasked), RasterBinKind::Masked);
+
+    const gp::UInt32 compiledShaders[kMaxCompiledRasterShaders] = { 3u, 9u };
+    EXPECT_EQ(classifyClusterRasterBin(kMeshletMasked, kMaterialMasked, 9u, compiledShaders), RasterBinKind::Compiled);
+    EXPECT_EQ(classifyClusterRasterBin(0u, 0u, 4u, compiledShaders), RasterBinKind::FixedFunction);
+    EXPECT_EQ(classifyClusterRasterBin(0u, kMaterialMasked, 0u, compiledShaders), RasterBinKind::Masked);
 }
 
 /// @brief CPU contract: `SwRasterPermutationDomain` compiles once and specializes `kSpecAlphaMasked` (ID 0).
@@ -179,34 +184,41 @@ TEST(RasterBinsTest, RasterBinBuildPartitionsHwAndSwClusters)
         rhi::resource::BufferUsageFlags::StructuredBuffer | rhi::resource::BufferUsageFlags::ShaderResource |
         rhi::resource::BufferUsageFlags::UnorderedAccess | rhi::resource::BufferUsageFlags::DrawIndirect;
 
-    // 3 materials: [0] opaque, [1] alpha-masked via flag, [2] alpha-masked via alphaCutoff > 0.
-    GpuMaterial materials[3]{};
+    // 4 materials: [0] opaque, [1] alpha-masked via flag, [2] alpha-masked via alphaCutoff > 0, [3] compiled shader 7
+    // (also flagged masked: the compiled bin wins).
+    GpuMaterial materials[4]{};
     materials[0].textures2AndFlags[1] = 0u;
     materials[0].materialParams[2] = 0.0f;
     materials[1].textures2AndFlags[1] = static_cast<gp::UInt32>(GpuMaterialFlags::AlphaMasked);
     materials[1].materialParams[2] = 0.5f;
     materials[2].textures2AndFlags[1] = 0u;
     materials[2].materialParams[2] = 0.4f;
+    materials[3].textures2AndFlags[1] = static_cast<gp::UInt32>(GpuMaterialFlags::AlphaMasked);
+    materials[3].reserved[1] = 7u;
 
     // 6 visible clusters:
     //   HW: slot 0 (opaque), slot 1 (meshlet flag masked), slot 2 (material flag masked)
     //   SW: slot 3 (opaque), slot 4 (material alphaCutoff > 0 masked), slot 5 (meshlet flag masked)
-    rendercore::VisibleCluster clusters[6]{};
+    //   Compiled: slot 6 (HW) and slot 7 (SW, moved to the HW compiled list)
+    rendercore::VisibleCluster clusters[8]{};
     clusters[0] = { 0u, 0u, 0u, 0u };
     clusters[1] = { 0u, 1u, 0u, static_cast<gp::UInt32>(rendercore::MeshletFlags::AlphaMasked) };
     clusters[2] = { 0u, 2u, 1u, 0u };
     clusters[3] = { 0u, 3u, 0u, 0u };
     clusters[4] = { 0u, 4u, 2u, 0u };
     clusters[5] = { 0u, 5u, 0u, static_cast<gp::UInt32>(rendercore::MeshletFlags::AlphaMasked) };
+    clusters[6] = { 0u, 6u, 3u, 0u };
+    clusters[7] = { 0u, 7u, 3u, 0u };
 
-    rhi::command::DrawIndirectParameters inHwArgsData[3]{};
+    rhi::command::DrawIndirectParameters inHwArgsData[4]{};
     inHwArgsData[0] = { 12u, 1u, 0u, 0u };
     inHwArgsData[1] = { 18u, 1u, 0u, 1u };
     inHwArgsData[2] = { 24u, 1u, 0u, 2u };
-    const gp::UInt32 inHwCountsData[kClusterCullCountSlotCount] = { 3u, 0u, 0u, 0u, 0u, 0u };
+    inHwArgsData[3] = { 30u, 1u, 0u, 6u };
+    const gp::UInt32 inHwCountsData[kClusterCullCountSlotCount] = { 4u, 0u, 0u, 0u, 0u, 0u };
 
-    const gp::UInt32 inSwIndicesData[3] = { 3u, 4u, 5u };
-    const gp::UInt32 inSwArgsData[kSwClusterIndirectArgsUintCount] = { 3u, 1u, 1u, 3u, 0u, 1u, 1u, 0u };
+    const gp::UInt32 inSwIndicesData[4] = { 3u, 4u, 5u, 7u };
+    const gp::UInt32 inSwArgsData[kSwClusterIndirectArgsUintCount] = { 4u, 1u, 1u, 4u, 0u, 1u, 1u, 0u };
 
     const rhi::resource::BufferRef matBuf = createRasterBinTestBuffer(
         "RBMaterials",
@@ -257,6 +269,14 @@ TEST(RasterBinsTest, RasterBinBuildPartitionsHwAndSwClusters)
     );
     const rhi::resource::BufferRef outHwMaskedBuf = createRasterBinTestBuffer(
         "RBOutHwMasked",
+        kMaxClusters * kDrawStride,
+        kDrawStride,
+        nullptr,
+        kRwIndirectUsage,
+        rhi::sync::ResourceAccess::UAVCompute
+    );
+    const rhi::resource::BufferRef outHwCompiledBuf = createRasterBinTestBuffer(
+        "RBOutHwCompiled",
         kMaxClusters * kDrawStride,
         kDrawStride,
         nullptr,
@@ -333,17 +353,19 @@ TEST(RasterBinsTest, RasterBinBuildPartitionsHwAndSwClusters)
         );
     };
 
-    const rhi::view::ShaderResourceViewRef matSrv = makeSrv(matBuf.get(), sizeof(GpuMaterial), 3u);
-    const rhi::view::ShaderResourceViewRef vcSrv = makeSrv(vcBuf.get(), sizeof(rendercore::VisibleCluster), 6u);
-    const rhi::view::ShaderResourceViewRef inHwArgsSrv = makeSrv(inHwArgsBuf.get(), kDrawStride, 3u);
+    const rhi::view::ShaderResourceViewRef matSrv = makeSrv(matBuf.get(), sizeof(GpuMaterial), 4u);
+    const rhi::view::ShaderResourceViewRef vcSrv = makeSrv(vcBuf.get(), sizeof(rendercore::VisibleCluster), 8u);
+    const rhi::view::ShaderResourceViewRef inHwArgsSrv = makeSrv(inHwArgsBuf.get(), kDrawStride, 4u);
     const rhi::view::ShaderResourceViewRef inHwCountsSrv =
         makeSrv(inHwCountsBuf.get(), kUintStride, kClusterCullCountSlotCount);
-    const rhi::view::ShaderResourceViewRef inSwIdxSrv = makeSrv(inSwIdxBuf.get(), kUintStride, 3u);
+    const rhi::view::ShaderResourceViewRef inSwIdxSrv = makeSrv(inSwIdxBuf.get(), kUintStride, 4u);
     const rhi::view::ShaderResourceViewRef inSwArgsSrv =
         makeSrv(inSwArgsBuf.get(), kUintStride, kSwClusterIndirectArgsUintCount);
 
     const rhi::view::UnorderedAccessViewRef outHwFixedUav = makeUav(outHwFixedBuf.get(), kDrawStride, kMaxClusters);
     const rhi::view::UnorderedAccessViewRef outHwMaskedUav = makeUav(outHwMaskedBuf.get(), kDrawStride, kMaxClusters);
+    const rhi::view::UnorderedAccessViewRef outHwCompiledUav =
+        makeUav(outHwCompiledBuf.get(), kDrawStride, kMaxClusters);
     const rhi::view::UnorderedAccessViewRef outHwCountsUav =
         makeUav(outHwCountsBuf.get(), kUintStride, kHwRasterBinCountUintCount);
     const rhi::view::UnorderedAccessViewRef outSwFixedUav = makeUav(outSwFixedBuf.get(), kUintStride, kMaxClusters);
@@ -356,6 +378,7 @@ TEST(RasterBinsTest, RasterBinBuildPartitionsHwAndSwClusters)
     paramsData.params[0] = kMaxClusters;
     paramsData.params[1] = 0u;
     paramsData.params[2] = 0u;
+    paramsData.compiledShaders[0] = 7u;
 
     // 1. Prepare pass.
     cmdList.setComputePipelineState(prepPso.get());
@@ -396,6 +419,7 @@ TEST(RasterBinsTest, RasterBinBuildPartitionsHwAndSwClusters)
         sp.setUAVParameter(5u, outHwFixedUav.get());
         sp.setUAVParameter(6u, outHwMaskedUav.get());
         sp.setUAVParameter(7u, outHwCountsUav.get());
+        sp.setUAVParameter(8u, outHwCompiledUav.get());
         cmdList.setBatchedShaderParameters(hwCS.get(), sp);
     }
     cmdList.dispatchIndirectComputeShader(dispatchArgsBuf.get(), 0u);
@@ -412,11 +436,16 @@ TEST(RasterBinsTest, RasterBinBuildPartitionsHwAndSwClusters)
         sp.setUAVParameter(5u, outSwFixedUav.get());
         sp.setUAVParameter(6u, outSwMaskedUav.get());
         sp.setUAVParameter(7u, outSwArgsUav.get());
+        sp.setUAVParameter(8u, outHwCompiledUav.get());
+        sp.setUAVParameter(9u, outHwCountsUav.get());
         cmdList.setBatchedShaderParameters(swCS.get(), sp);
     }
     cmdList.dispatchIndirectComputeShader(dispatchArgsBuf.get(), 3u * kUintStride);
 
-    const rhi::sync::TransitionInfo toRead[6] = {
+    const rhi::sync::TransitionInfo toRead[7] = {
+        rhi::sync::TransitionInfo(
+            outHwCompiledBuf.get(), rhi::sync::ResourceAccess::UAVCompute, rhi::sync::ResourceAccess::CopySrc
+        ),
         rhi::sync::TransitionInfo(
             outHwCountsBuf.get(), rhi::sync::ResourceAccess::UAVCompute, rhi::sync::ResourceAccess::CopySrc
         ),
@@ -436,7 +465,7 @@ TEST(RasterBinsTest, RasterBinBuildPartitionsHwAndSwClusters)
             outSwMaskedBuf.get(), rhi::sync::ResourceAccess::UAVCompute, rhi::sync::ResourceAccess::CopySrc
         ),
     };
-    cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(toRead, 6u));
+    cmdList.transition(gp::ConstVectorView<rhi::sync::TransitionInfo>(toRead, 7u));
     cmdList.blockUntilGPUIdle(true);
 
     const auto readback = [&cmdList](rhi::resource::Buffer* const src, const gp::UInt32 byteSize, void* const dst)
@@ -453,6 +482,7 @@ TEST(RasterBinsTest, RasterBinBuildPartitionsHwAndSwClusters)
     gp::UInt32 swArgs[kSwRasterBinArgsUintCount]{};
     gp::UInt32 swFixed[kMaxClusters]{};
     gp::UInt32 swMasked[kMaxClusters]{};
+    rhi::command::DrawIndirectParameters hwCompiled[kMaxClusters]{};
 
     readback(outHwCountsBuf.get(), sizeof(hwCounts), hwCounts);
     readback(outHwFixedBuf.get(), sizeof(hwFixed), hwFixed);
@@ -460,6 +490,7 @@ TEST(RasterBinsTest, RasterBinBuildPartitionsHwAndSwClusters)
     readback(outSwArgsBuf.get(), sizeof(swArgs), swArgs);
     readback(outSwFixedBuf.get(), sizeof(swFixed), swFixed);
     readback(outSwMaskedBuf.get(), sizeof(swMasked), swMasked);
+    readback(outHwCompiledBuf.get(), sizeof(hwCompiled), hwCompiled);
 
     // HW counts: Fixed = 1 ({1,1,1,0}), Masked = 2 ({2,1,1,0}).
     EXPECT_EQ(hwCounts[0], 1u);
@@ -490,6 +521,18 @@ TEST(RasterBinsTest, RasterBinBuildPartitionsHwAndSwClusters)
     const gp::UInt32 swMaskedSum = swMasked[0] + swMasked[1];
     EXPECT_EQ(swMaskedSum, 4u + 5u);
     EXPECT_NE(swMasked[0], swMasked[1]);
+
+    // Compiled: HW slot 6 keeps its args; SW slot 7 becomes a full-size HW draw. Neither reaches the SW bins.
+    EXPECT_EQ(hwCounts[8], 2u);
+    EXPECT_EQ(swArgs[11], 0u);
+    const bool isHwFirst = hwCompiled[0].startInstanceLocation == 6u;
+    const rhi::command::DrawIndirectParameters& fromHw = isHwFirst ? hwCompiled[0] : hwCompiled[1];
+    const rhi::command::DrawIndirectParameters& fromSw = isHwFirst ? hwCompiled[1] : hwCompiled[0];
+    EXPECT_EQ(fromHw.startInstanceLocation, 6u);
+    EXPECT_EQ(fromHw.vertexCountPerInstance, 30u);
+    EXPECT_EQ(fromSw.startInstanceLocation, 7u);
+    EXPECT_EQ(fromSw.vertexCountPerInstance, rendercore::kMaxMeshletTriangles * 3u);
+    EXPECT_EQ(fromSw.instanceCount, 1u);
 }
 
 /// @brief Live Vulkan GPU test: `MicropolyRaster.hlsl` specialized with `kSpecAlphaMasked = 1` discards transparent

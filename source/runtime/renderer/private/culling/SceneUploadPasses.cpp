@@ -54,6 +54,7 @@ struct SceneUploadPassData
     GpuScene* scene{ nullptr };
     GpuSceneUploadBuffers upload{};
     RDGBufferHandle materialTable{};
+    RDGBufferHandle materialParameters{};
     RDGBufferHandle dagInstances{};
     RDGBufferHandle indirectCounts{};
     RDGBufferHandle pass1OccludedCount{};
@@ -164,6 +165,16 @@ void executeSceneUpload(const RDGPassExecutionContext& ctx, const SceneUploadPas
             ctx.cmdList.unlockBuffer(payloadBuffer);
         }
     }
+    if (passData.counts.materialCount > 0u && passData.scene->getMaterialParameterByteCount() > 0u)
+    {
+        void* const parameters =
+            lockForWrite(ctx, passData.materialParameters, passData.scene->getMaterialParameterByteCount(), buffer);
+        if (parameters != nullptr)
+        {
+            passData.scene->writeMaterialParameters(parameters);
+            ctx.cmdList.unlockBuffer(buffer);
+        }
+    }
     if (passData.counts.materialCount > 0u)
     {
         void* const materials = lockForWrite(
@@ -204,6 +215,7 @@ GpuSceneUploadBuffers importGpuScene(gp::rdg::RDGBuilder& builder, GpuScene& gpu
 {
     const bool isNew = gpuScene.consumeIsNew();
     const bool isMaterialTableNew = gpuScene.consumeIsMaterialTableNew();
+    const bool isMaterialParameterBufferNew = gpuScene.consumeIsMaterialParameterBufferNew();
     const bool isDagInstancesNew = gpuScene.consumeIsDagInstanceBufferNew();
     for (gp::UInt32 i = 0u; i < static_cast<gp::UInt32>(GpuSceneBuffer::Count); ++i)
     {
@@ -243,6 +255,12 @@ GpuSceneUploadBuffers importGpuScene(gp::rdg::RDGBuilder& builder, GpuScene& gpu
         gpuScene.getMaterialTableBuffer(),
         isMaterialTableNew ? ResourceAccess::Discard : ResourceAccess::SRVGraphicsPixel,
         ResourceAccess::SRVGraphicsPixel
+    );
+    outCulling.materialParameters = builder.importExternalBuffer(
+        "GpuMaterialParameters",
+        gpuScene.getMaterialParameterBuffer(),
+        isMaterialParameterBufferNew ? ResourceAccess::Discard : ResourceAccess::SRVCompute,
+        ResourceAccess::SRVCompute
     );
     outCulling.dagInstances = builder.importExternalBuffer(
         "GpuSceneDagInstances",
@@ -286,6 +304,7 @@ void addSceneUploadPass(
     uploadData.scene = &gpuScene;
     uploadData.upload = upload;
     uploadData.materialTable = culling.materialTable;
+    uploadData.materialParameters = culling.materialParameters;
     uploadData.dagInstances = culling.dagInstances;
     uploadData.indirectCounts = culling.indirectDrawCounts;
     uploadData.pass1OccludedCount = culling.pass1OccludedCount;
@@ -305,6 +324,7 @@ void addSceneUploadPass(
         static_cast<void>(passBuilder.writeBuffer(uploadData.upload.records, ResourceAccess::CopyDest));
         static_cast<void>(passBuilder.writeBuffer(uploadData.upload.payload, ResourceAccess::CopyDest));
         static_cast<void>(passBuilder.writeBuffer(uploadData.materialTable, ResourceAccess::CopyDest));
+        static_cast<void>(passBuilder.writeBuffer(uploadData.materialParameters, ResourceAccess::CopyDest));
         if (uploadData.dagInstances.isValid() && uploadData.counts.dagInstanceCount > 0u)
         {
             static_cast<void>(passBuilder.writeBuffer(uploadData.dagInstances, ResourceAccess::CopyDest));
