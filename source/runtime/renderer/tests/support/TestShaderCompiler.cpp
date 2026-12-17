@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "TestShaderCompiler.hpp"
+#include "deferred/DeferredRendererShaderManifest.hpp"
 #include "device/DeviceEnums.hpp"
 #include "FileSystemIncludeResolver.hpp"
 #include "platforms/base/system/FileSystem.hpp"
@@ -162,6 +163,10 @@ bool compileTestShaderResult(
     if (!defineName.isEmpty())
     {
         request.macros.define(defineName, "1");
+    }
+    if (const char* const deviceDefine = gp::renderer::getDeviceShaderDefine(); deviceDefine != nullptr)
+    {
+        request.macros.define(gp::StringView(deviceDefine), "1");
     }
 
     if (!state.compilerManager.compileSync(request, outResult) || !outResult.isValid())
