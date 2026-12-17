@@ -8,6 +8,7 @@
 #include "DerivedDataCache.hpp"
 #include "format/MaterialBlob.hpp"
 #include "format/SceneBlob.hpp"
+#include "geometry/VertexPacking.hpp"
 #include "hashing/XxHash.hpp"
 #include "ImageDescription.hpp"
 #include "logging/LogMacros.hpp"
@@ -552,6 +553,9 @@ bool appendAttribute(
     bool anyTangents = false;
     bool anyUV0 = false;
     bool anyUV1 = false;
+    bool anySkin = false;
+    gp::Vector<math::Vector4<Float32>> joints{};
+    gp::Vector<math::Vector4<Float32>> weights{};
     for (const fastgltf::Primitive& primitive: mesh.primitives)
     {
         const auto position = primitive.findAttribute("POSITION");
@@ -593,6 +597,19 @@ bool appendAttribute(
         else
         {
             outDescription.uv1.resize(vertexBase + vertexCount, math::Vector2<Float32>{ 0.0f, 0.0f });
+        }
+        // `fastgltf` widens `UNSIGNED_BYTE/SHORT` joints and normalized weights to float, so one path reads them all.
+        joints.clear();
+        weights.clear();
+        const bool hasSkin =
+            appendAttribute<fastgltf::math::fvec4>(asset, primitive, "JOINTS_0", vertexCount, joints) &&
+            appendAttribute<fastgltf::math::fvec4>(asset, primitive, "WEIGHTS_0", vertexCount, weights);
+        anySkin = anySkin || hasSkin;
+        for (USize i = 0u; i < vertexCount; ++i)
+        {
+            outDescription.skin.pushBack(
+                hasSkin ? rendercore::packVertexSkin(joints[i], weights[i]) : rendercore::VertexSkin{ {}, { 65535u } }
+            );
         }
 
         const USize indexBase = outDescription.indices.size();
@@ -639,6 +656,10 @@ bool appendAttribute(
     if (!anyUV1)
     {
         outDescription.uv1.clear();
+    }
+    if (!anySkin)
+    {
+        outDescription.skin.clear();
     }
     return !outDescription.positions.isEmpty() && !outDescription.indices.isEmpty();
 }
@@ -694,6 +715,9 @@ void readNodeTransform(const fastgltf::Node& node, asset::SceneEntity& outEntity
     gp::Vector<asset::AssetId> materialRefs{};
     gp::Vector<bool> isVisited{};
     isVisited.resize(static_cast<USize>(asset.nodes.size()), false);
+    gp::Vector<Int32> nodeEntities{};   // Entity row of each node, for skin joints.
+    nodeEntities.resize(static_cast<USize>(asset.nodes.size()), asset::kSceneNoIndex);
+    gp::Vector<Int32> entitySkins{};    // glTF skin of each entity row.
 
     // Depth-first with an explicit stack of (node, parent entity); visited flags stop malformed cycles.
     struct PendingNode
@@ -743,11 +767,71 @@ void readNodeTransform(const fastgltf::Node& node, asset::SceneEntity& outEntity
         }
 
         const Int32 entityIndex = static_cast<Int32>(entities.size());
+        nodeEntities[pending.node] = entityIndex;
+        entitySkins.pushBack(
+            (entity.mesh != asset::kInvalidAssetId && node.skinIndex.has_value() &&
+             *node.skinIndex < asset.skins.size())
+                ? static_cast<Int32>(*node.skinIndex)
+                : asset::kSceneNoIndex
+        );
         entities.pushBack(entity);
         for (std::size_t i = node.children.size(); i > 0u; --i)
         {
             stack.pushBack(PendingNode{ static_cast<USize>(node.children[i - 1u]), entityIndex });
         }
+    }
+
+    // A skin whose joints are not all in the scene cannot be posed: its meshes stay rigid.
+    gp::Vector<asset::SceneSkin> skins{};
+    gp::Vector<asset::SceneJoint> joints{};
+    gp::Vector<Int32> skinRows{};
+    skinRows.resize(static_cast<USize>(asset.skins.size()), asset::kSceneNoIndex);
+    for (USize skinIndex = 0u; skinIndex < asset.skins.size(); ++skinIndex)
+    {
+        const fastgltf::Skin& skin = asset.skins[skinIndex];
+        gp::Vector<fastgltf::math::fmat4x4> inverseBinds{};
+        inverseBinds.resize(static_cast<USize>(skin.joints.size()), fastgltf::math::fmat4x4{});
+        if (skin.inverseBindMatrices.has_value() && *skin.inverseBindMatrices < asset.accessors.size() &&
+            asset.accessors[*skin.inverseBindMatrices].count == skin.joints.size() &&
+            asset.accessors[*skin.inverseBindMatrices].type == fastgltf::AccessorType::Mat4)
+        {
+            fastgltf::copyFromAccessor<fastgltf::math::fmat4x4>(
+                asset, asset.accessors[*skin.inverseBindMatrices], inverseBinds.data()
+            );
+        }
+        asset::SceneSkin row{ static_cast<UInt32>(joints.size()), static_cast<UInt32>(skin.joints.size()) };
+        bool isPosable = !skin.joints.empty();
+        for (USize j = 0u; j < skin.joints.size() && isPosable; ++j)
+        {
+            asset::SceneJoint joint{};
+            joint.entityIndex =
+                (skin.joints[j] < nodeEntities.size()) ? nodeEntities[skin.joints[j]] : asset::kSceneNoIndex;
+            isPosable = joint.entityIndex != asset::kSceneNoIndex;
+            // glTF matrices are column-major 4x4; the joint row keeps the top three rows.
+            for (UInt32 r = 0u; r < 3u; ++r)
+            {
+                for (UInt32 c = 0u; c < 4u; ++c)
+                {
+                    joint.inverseBindMatrix[r * 4u + c] = inverseBinds[j][c][r];
+                }
+            }
+            joints.pushBack(joint);
+        }
+        if (!isPosable)
+        {
+            joints.resize(row.firstJoint);
+            GP_LOG_WARNING(
+                LogGltfImporter, "glTF: skin {} of '{}' has joints outside the scene.", skinIndex, import.sourceUri
+            );
+            continue;
+        }
+        skinRows[skinIndex] = static_cast<Int32>(skins.size());
+        skins.pushBack(row);
+    }
+    for (USize row = 0u; row < entities.size(); ++row)
+    {
+        entities[row].skinIndex =
+            (entitySkins[row] >= 0) ? skinRows[static_cast<USize>(entitySkins[row])] : asset::kSceneNoIndex;
     }
 
     gp::Vector<asset::SceneLight> lights{};
@@ -793,12 +877,16 @@ void readNodeTransform(const fastgltf::Node& node, asset::SceneEntity& outEntity
     header.materialRefCount = static_cast<UInt32>(materialRefs.size());
     header.lightCount = static_cast<UInt32>(lights.size());
     header.cameraCount = static_cast<UInt32>(cameras.size());
+    header.skinCount = static_cast<UInt32>(skins.size());
+    header.jointCount = static_cast<UInt32>(joints.size());
     gp::Vector<UInt8> chunk{};
     chunk.append(reinterpret_cast<const UInt8*>(&header), sizeof(header));
     chunk.append(reinterpret_cast<const UInt8*>(entities.data()), entities.size() * sizeof(asset::SceneEntity));
     chunk.append(reinterpret_cast<const UInt8*>(materialRefs.data()), materialRefs.size() * sizeof(asset::AssetId));
     chunk.append(reinterpret_cast<const UInt8*>(lights.data()), lights.size() * sizeof(asset::SceneLight));
     chunk.append(reinterpret_cast<const UInt8*>(cameras.data()), cameras.size() * sizeof(asset::SceneCamera));
+    chunk.append(reinterpret_cast<const UInt8*>(skins.data()), skins.size() * sizeof(asset::SceneSkin));
+    chunk.append(reinterpret_cast<const UInt8*>(joints.data()), joints.size() * sizeof(asset::SceneJoint));
 
     const UInt64 sourceHash =
         import.context->makeSourceHash(gp::ConstVectorView<UInt8>(chunk.data(), chunk.size()), {});
