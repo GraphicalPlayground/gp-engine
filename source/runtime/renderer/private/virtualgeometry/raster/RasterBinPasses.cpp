@@ -43,6 +43,7 @@ GP_SRV_BUFFER(gMaterialTable)
 GP_UAV_BUFFER(gOutHwFixedArgs)
 GP_UAV_BUFFER(gOutHwMaskedArgs)
 GP_UAV_BUFFER(gOutHwBinCounts)
+GP_UAV_BUFFER(gOutHwCompiledArgs)
 GP_END_SHADER_PARAMS()
 
 /// @brief Shader parameters of `RasterBinBuild.hlsl:binSwCS`.
@@ -55,6 +56,8 @@ GP_SRV_BUFFER(gMaterialTable)
 GP_UAV_BUFFER(gOutSwFixedIndices)
 GP_UAV_BUFFER(gOutSwMaskedIndices)
 GP_UAV_BUFFER(gOutSwBinArgs)
+GP_UAV_BUFFER(gOutHwCompiledArgs)
+GP_UAV_BUFFER(gOutHwBinCounts)
 GP_END_SHADER_PARAMS()
 
 }   // namespace
@@ -81,6 +84,12 @@ RasterBinOutputs addRasterBinPasses(gp::rdg::RDGBuilder& builder, const RasterBi
         "RasterBinHwMaskedArgs",
         gp::rhi::resource::BufferCreateDesc::create(
             "RasterBinHwMaskedArgs", maxClusters * kDrawIndirectStride, kDrawIndirectStride, kIndirectRW
+        )
+    );
+    out.hwCompiledArgs = builder.createBuffer(
+        "RasterBinHwCompiledArgs",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "RasterBinHwCompiledArgs", maxClusters * kDrawIndirectStride, kDrawIndirectStride, kIndirectRW
         )
     );
     out.hwBinCounts = builder.createBuffer(
@@ -142,6 +151,12 @@ RasterBinOutputs addRasterBinPasses(gp::rdg::RDGBuilder& builder, const RasterBi
     buildParams.params[0] = maxClusters;
     buildParams.params[1] = inputs.hwCountSlot;
     buildParams.params[2] = inputs.swArgsRecordOffset;
+    for (gp::UInt32 i = 0u; i < kMaxCompiledRasterShaders; ++i)
+    {
+        buildParams.compiledShaders[i] = inputs.compiledShaders[i];
+    }
+    const RDGUAVHandle outHwCompiledUAV =
+        builder.createUAV(out.hwCompiledArgs, makeStructuredBufferUAVDesc(kDrawIndirectStride, maxClusters));
 
     // 1. Prepare: reset per-bin counters and write indirect dispatch args for HW and SW binning.
     RasterBinPrepareParams prepParams{};
@@ -174,6 +189,7 @@ RasterBinOutputs addRasterBinPasses(gp::rdg::RDGBuilder& builder, const RasterBi
     hwParams.gOutHwMaskedArgs =
         builder.createUAV(out.hwMaskedArgs, makeStructuredBufferUAVDesc(kDrawIndirectStride, maxClusters));
     hwParams.gOutHwBinCounts = outHwCountsUAV;
+    hwParams.gOutHwCompiledArgs = outHwCompiledUAV;
     static_cast<void>(gp::rdg::addIndirectComputePass(
         builder,
         "RasterBinHw",
@@ -200,6 +216,8 @@ RasterBinOutputs addRasterBinPasses(gp::rdg::RDGBuilder& builder, const RasterBi
         swParams.gOutSwMaskedIndices =
             builder.createUAV(out.swMaskedIndices, makeStructuredBufferUAVDesc(kUintStride, maxClusters));
         swParams.gOutSwBinArgs = outSwArgsUAV;
+        swParams.gOutHwCompiledArgs = outHwCompiledUAV;
+        swParams.gOutHwBinCounts = outHwCountsUAV;
         static_cast<void>(gp::rdg::addIndirectComputePass(
             builder,
             "RasterBinSw",
