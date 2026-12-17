@@ -92,6 +92,7 @@ public:
     UInt32 evictionCount{ 0u };            ///< Cumulative LRU evictions since pool creation.
     UInt64 totalVramBytes{ 0u };           ///< Total GPU page pool buffer size in bytes.
     UInt64 usedVramBytes{ 0u };            ///< Bytes occupied by currently resident pages.
+    UInt64 committedVramBytes{ 0u };       ///< Page buffer bytes backed by memory (sparse: highest slot handed out).
 };
 
 /// @brief GPU Geometry Page Pool (fixed-slot 64-128 KiB allocator + O(1) LRU eviction) and GPU Page Residency Table
@@ -272,6 +273,7 @@ private:
     UInt32 m_lruHead{ rendercore::kInvalidPhysicalPageSlot };
     UInt32 m_lruTail{ rendercore::kInvalidPhysicalPageSlot };
 
+    UInt64 m_committedPageBytes{ 0u };   ///< Backed page buffer bytes: the whole buffer, or the sparse high-water mark.
     UInt32 m_usedPhysicalPages{ 0u };
     UInt32 m_pinnedPhysicalPages{ 0u };
     UInt32 m_registeredVirtualPages{ 0u };
