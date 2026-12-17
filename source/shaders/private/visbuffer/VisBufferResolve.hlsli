@@ -51,6 +51,7 @@ struct VisBufferTriangle
 {
     float4 clipPos[3];
     float3 localPos[3];
+    float3 prevLocalPos[3];   // Last frame's local positions: differ from `localPos` only on a skinned instance.
     float3 worldPos[3];
     float3 worldNormal[3];
     float4 worldTangent[3];
@@ -61,6 +62,7 @@ struct VisBufferTriangle
 struct VisBufferSurface
 {
     float3 localPosition;
+    float3 prevLocalPosition;
     float3 worldPosition;
     float3 worldNormal;
     float4 worldTangent;
@@ -184,6 +186,7 @@ VisBufferSurface resolveVisBufferSurface(VisBufferTriangle tri, uint2 pixel, flo
 
     VisBufferSurface surf;
     surf.localPosition = visInterpolate(bary, tri.localPos[0], tri.localPos[1], tri.localPos[2]);
+    surf.prevLocalPosition = visInterpolate(bary, tri.prevLocalPos[0], tri.prevLocalPos[1], tri.prevLocalPos[2]);
     surf.worldPosition = visInterpolate(bary, tri.worldPos[0], tri.worldPos[1], tri.worldPos[2]);
 
     const float3 nRaw = visInterpolate(bary, tri.worldNormal[0], tri.worldNormal[1], tri.worldNormal[2]);
@@ -235,13 +238,15 @@ uint3 fetchClusterTriangleVertexIdsBda(
 }
 
 /// Fetches all 3 triangle vertices via BDA from `GeometryPool` and transforms them into world and clip space.
+/// `skinningOffset` (`loadInstanceSkinningOffset`) finds a skinned instance's previous pose in the position stream.
 VisBufferTriangle fetchVisBufferTriangleBda(
     GeometryPoolBda pool,
     SceneInstanceData instance,
     PackedTransform3x4 worldFromLocal,
     float4x4 viewProj,
     uint meshletIndex,
-    uint triangleId
+    uint triangleId,
+    uint skinningOffset
 )
 {
     const uint3 vIds = fetchClusterTriangleVertexIdsBda(pool, instance, meshletIndex, triangleId);
@@ -257,6 +262,9 @@ VisBufferTriangle fetchVisBufferTriangleBda(
 
         precise const float3 worldPos = transformPoint(worldFromLocal, localPos);
         tri.localPos[corner] = localPos;
+        tri.prevLocalPos[corner] = (skinningOffset == GP_INVALID_INSTANCE_PAYLOAD_OFFSET)
+                                       ? localPos
+                                       : loadVertexPositionBda(pool.positions, streams.x + vid + skinningOffset);
         tri.worldPos[corner] = worldPos;
         tri.clipPos[corner] = mul(viewProj, float4(worldPos, 1.0f));
         tri.worldNormal[corner] = transformVector(worldFromLocal, frame.normal);
@@ -299,6 +307,7 @@ VisBufferTriangle fetchPagedVisBufferTriangle(
 
         precise const float3 worldPos = transformPoint(worldFromLocal, localPos);
         tri.localPos[corner] = localPos;
+        tri.prevLocalPos[corner] = localPos;   // Paged clusters are rigid: a skinned instance never pages.
         tri.worldPos[corner] = worldPos;
         tri.clipPos[corner] = mul(viewProj, float4(worldPos, 1.0f));
         tri.worldNormal[corner] = transformVector(worldFromLocal, frame.normal);
