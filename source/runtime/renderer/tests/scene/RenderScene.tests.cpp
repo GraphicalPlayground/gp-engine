@@ -106,6 +106,33 @@ TEST(RenderSceneTest, RemoveSwapsTheLastInstanceIntoTheHole)
     EXPECT_EQ(scene.findInstanceIndex(d), 1u);
 }
 
+TEST(RenderSceneTest, BonePalettesFollowTheirInstanceAndMarkItDirty)
+{
+    RenderScene scene{};
+    const RenderInstanceHandle a = scene.addInstance(makeInstance(1u, 1.0f));
+    const RenderInstanceHandle b = scene.addInstance(makeInstance(2u, 2.0f));
+    EXPECT_EQ(scene.getInstanceBones(0u).size(), 0u);   // Rigid until posed.
+    scene.clearDirty();
+
+    const math::Matrix3x4F bones[2] = { makeTranslation(5.0f), makeTranslation(6.0f) };
+    scene.setInstanceBones(b, gp::ConstVectorView<math::Matrix3x4F>(bones, 2u));
+    ASSERT_EQ(scene.getInstanceBones(1u).size(), 2u);
+    EXPECT_FLOAT_EQ(scene.getInstanceBones(1u)[1].m03, 6.0f);
+    const gp::Vector<RenderSceneRange> ranges = getDirtyRanges(scene);
+    ASSERT_EQ(ranges.size(), 1u);
+    EXPECT_EQ(ranges[0].first, 1u);
+
+    // The palette moves with its instance into the hole, and is dropped with it.
+    scene.removeInstance(a);
+    ASSERT_EQ(scene.getInstanceBones(0u).size(), 2u);
+    EXPECT_FLOAT_EQ(scene.getInstanceBones(0u)[0].m03, 5.0f);
+    EXPECT_EQ(scene.getInstanceBones(1u).size(), 0u);                              // Out of range.
+    scene.setInstanceBones(a, gp::ConstVectorView<math::Matrix3x4F>(bones, 1u));   // Stale: no effect.
+    EXPECT_EQ(scene.getInstanceBones(0u).size(), 2u);
+    scene.setInstanceBones(b, {});
+    EXPECT_EQ(scene.getInstanceBones(0u).size(), 0u);
+}
+
 TEST(RenderSceneTest, UpdateTransformsTracksMotionAndDirtyRuns)
 {
     RenderScene scene{};
