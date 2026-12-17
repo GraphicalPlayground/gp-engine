@@ -817,7 +817,50 @@ bool RenderAssetBridge::onMaterialLoaded(
     desc.alphaCutoff = (data.alphaMode == asset::MaterialAlphaMode::Mask) ? data.alphaCutoff : 0.0f;
     desc.isDoubleSided = (data.isDoubleSided != 0u);
 
-    outEstimatedBytes = sizeof(asset::MaterialBlobData);
+    // A compiled material registers its parent shader (deduplicated by HLSL hash) and keeps only its own values.
+    const gp::ConstVectorView<UInt8> shaderBytes = view.getRawChunkBytes(asset::ChunkType::MaterialShader);
+    asset::MaterialShaderChunkView shaderChunk{};
+    if (!shaderBytes.isEmpty() && !asset::readMaterialShaderChunk(shaderBytes, shaderChunk))
+    {
+        GP_LOG_WARNING(LogRenderAssetBridge, "Material {:016x}: bad shader chunk; fixed-function shading.", id);
+    }
+    else if (!shaderBytes.isEmpty())
+    {
+        const asset::MaterialShaderBlobHeader& header = shaderChunk.header;
+        renderer::MaterialShaderDesc shader{};
+        shader.key.shaderHash = header.shaderHash;
+        shader.key.flags = static_cast<rendercore::MaterialPermutationFlags>(header.permutationFlags);
+        shader.key.shadingModel = static_cast<rendercore::MaterialShadingModel>(header.shadingModel);
+        shader.key.customInterpolatorCount = header.customInterpolatorCount;
+        shader.key.parameterVectorCount = header.parameterVectorCount;
+        shader.key.textureParameterCount = header.textureParameterCount;
+        shader.hlsl = gp::String(shaderChunk.hlsl);
+        desc.compiledVectors.resize(static_cast<UInt64>(header.parameterVectorCount) * 4u);
+        desc.compiledTextures.resize(header.textureParameterCount);
+        for (const asset::MaterialParameterBlobRecord& record: shaderChunk.parameters)
+        {
+            renderer::MaterialShaderParameter& parameter = shader.parameters.emplaceBack();
+            parameter.name = gp::String(asset::getMaterialParameterName(shaderChunk.names, record));
+            parameter.type = static_cast<renderer::MaterialShaderParameterType>(record.kind);
+            parameter.slot = record.slot;
+            parameter.fallback = record.textureFallback == asset::MaterialTextureFallback::FlatNormal
+                                     ? renderer::FallbackTexture::FlatNormal
+                                     : renderer::FallbackTexture::White;
+            if (record.kind == asset::MaterialParameterKind::Texture)
+            {
+                desc.compiledTextures[record.slot] = self->getTexture(record.texture);
+                continue;
+            }
+            const UInt32 componentCount = record.kind == asset::MaterialParameterKind::Scalar ? 1u : 4u;
+            for (UInt32 i = 0u; i < componentCount; ++i)
+            {
+                desc.compiledVectors[record.slot * 4u + i] = record.value[i];
+            }
+        }
+        desc.compiledShader = self->m_resources->getMaterialShaders().registerShader(shader);
+    }
+
+    outEstimatedBytes = sizeof(asset::MaterialBlobData) + shaderBytes.size();
     return self->m_resources->updateMaterial(handle, desc);
 }
 
