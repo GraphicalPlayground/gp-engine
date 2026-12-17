@@ -19,10 +19,16 @@ enum class RasterBinKind : UInt32
 {
     FixedFunction = 0u,   ///< Opaque clusters: no alpha test, no UV fetch in raster, full hardware Early-Z.
     Masked = 1u,          ///< Programmable alpha-masked clusters: UV interpolation + bindless alpha discard.
-    Count = 2u
+    Compiled = 2u,        ///< Compiled masked / WPO material (P8.1): HW only, drawn once per compiled shader.
+    Count = 3u
 };
 
-/// @brief Total number of raster bins (`FixedFunction` and `Masked`).
+/// @brief Compiled material shaders the `Compiled` bin can draw in one frame (`RasterBinBuildParams::compiledShaders`).
+/// @note shortcut: shaders past the eighth keep the masked uber bin (no WPO); raise the cap or bin per shader on the
+///       GPU once a scene carries more masked / WPO shapes.
+inline constexpr UInt32 kMaxCompiledRasterShaders = 8u;
+
+/// @brief Total number of raster bins (`FixedFunction`, `Masked` and `Compiled`).
 inline constexpr UInt32 kRasterBinCount = static_cast<UInt32>(RasterBinKind::Count);
 
 /// @brief Compute workgroup size (threads along X) used by `RasterBinBuild.hlsl`.
@@ -50,14 +56,16 @@ static_assert(SwRasterPermutationDomain::kCompilePermutationCount == 1u);
 static_assert(SwRasterPermutationDomain::kSpecializationCount == 1u);
 static_assert(SwRasterPermutationDomain::kSpecializationVariantCount == 2u);
 
-/// @brief `$Globals` uniform block for `RasterBinBuild.hlsl` (16 bytes).
+/// @brief `$Globals` uniform block for `RasterBinBuild.hlsl` (48 bytes).
 struct RasterBinBuildParams
 {
 public:
     UInt32 params[4]{};   ///< `x`: maxClustersPerBin, `y`: hwCountSlot, `z`: swArgsRecordOffset, `w`: unused.
+    /// @brief `MaterialShaderId`s routed to the `Compiled` bin (ready masked / WPO shaders); `0` ends the list.
+    UInt32 compiledShaders[kMaxCompiledRasterShaders]{};
 };
 
-static_assert(sizeof(RasterBinBuildParams) == 16u, "RasterBinBuildParams must match RasterBinBuild.hlsl (16 bytes).");
+static_assert(sizeof(RasterBinBuildParams) == 48u, "RasterBinBuildParams must match RasterBinBuild.hlsl (48 bytes).");
 static_assert(std::is_trivially_copyable_v<RasterBinBuildParams>);
 
 /// @brief Classifies a cluster into its `RasterBinKind` from its meshlet flags and material flags.
@@ -71,6 +79,29 @@ static_assert(std::is_trivially_copyable_v<RasterBinBuildParams>);
     constexpr UInt32 kMaterialMasked = static_cast<UInt32>(GpuMaterialFlags::AlphaMasked);
     const bool isMasked = ((visibleClusterFlags & kMeshletMasked) != 0u) || ((materialFlags & kMaterialMasked) != 0u);
     return isMasked ? RasterBinKind::Masked : RasterBinKind::FixedFunction;
+}
+
+/// @brief Classifies a cluster, first routing a material whose compiled shader is in `compiledShaders` to `Compiled`.
+/// @param[in] visibleClusterFlags `VisibleCluster::flags`.
+/// @param[in] materialFlags Raw `GpuMaterial::textures2AndFlags[1]` bitmask.
+/// @param[in] materialShaderId `GpuMaterial::reserved[1]` (`0` = no compiled shader).
+/// @param[in] compiledShaders `RasterBinBuildParams::compiledShaders`.
+/// @return `Compiled` when the shader is listed, otherwise the fixed-function / masked classification.
+[[nodiscard]] constexpr RasterBinKind classifyClusterRasterBin(
+    const UInt32 visibleClusterFlags,
+    const UInt32 materialFlags,
+    const UInt32 materialShaderId,
+    const UInt32 (&compiledShaders)[kMaxCompiledRasterShaders]
+) noexcept
+{
+    for (UInt32 i = 0u; i < kMaxCompiledRasterShaders && materialShaderId != 0u; ++i)
+    {
+        if (compiledShaders[i] == materialShaderId)
+        {
+            return RasterBinKind::Compiled;
+        }
+    }
+    return classifyClusterRasterBin(visibleClusterFlags, materialFlags);
 }
 
 /// @brief Builds the `SwRasterPermutationDomain` for `bin`.
