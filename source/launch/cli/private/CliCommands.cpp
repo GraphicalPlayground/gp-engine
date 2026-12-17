@@ -12,12 +12,15 @@
 #include "maths/base/Constants.hpp"
 #include "maths/simd/quat/QuatF.hpp"
 #include "maths/simd/vector/Vector4F.hpp"
+#include "resources/GeometryPool.hpp"
+#include "resources/GpuResourceManager.hpp"
 #include "scene/components/CameraComponent.hpp"
 #include "scene/components/LightComponents.hpp"
 #include "scene/components/MeshComponents.hpp"
 #include "scene/components/NameComponent.hpp"
 #include "scene/components/TransformComponents.hpp"
 #include "scene/CookedScene.hpp"
+#include "scene/GpuScene.hpp"
 #include "storage/Archetype.hpp"
 #include "templates/NumericLimits.hpp"
 #include "world/World.hpp"
@@ -341,67 +344,67 @@ gp::StringView formatEntityRow(const ecs::World& world, const ecs::Entity entity
 gp::ConstVectorView<CliApplication::CommandEntry> CliApplication::getCommands() noexcept
 {
     static const CommandEntry kCommands[] = {
-        {          "help","",                                                                "Lists the commands.",&CliApplication::cmdHelp,false                                                                                                                                                                       },
-        {          "quit",                  "",                                      "Stops here (the end of the script quits too).",         &CliApplication::cmdQuit, false },
+        {          "help",         "",                                                                "Lists the commands.",&CliApplication::cmdHelp,false                                                                                                                                                                                        },
+        {          "quit",                                   "",                                      "Stops here (the end of the script quits too).",         &CliApplication::cmdQuit, false },
         {          "load",
          "<vfs uri of a .gltf>",                           "Cooks (when changed) and loads a scene; one per process.",
          &CliApplication::cmdLoad,
-         true                                                                                                                                                                },
-        {          "wait",          "<frames>",                                                          "Renders that many frames.",         &CliApplication::cmdWait, false },
+         true                                                                                                                                                                                 },
+        {          "wait",                           "<frames>",                                                          "Renders that many frames.",         &CliApplication::cmdWait, false },
         { "waitstreaming",
          "[maxFrames=600]",                  "Renders until no asset is loading or uploading; fails on timeout.",
          &CliApplication::cmdWaitStreaming,
-         false                                                                                                                                                               },
+         false                                                                                                                                                                                },
         {    "screenshot",
          "<name>", "Writes the last frame to <out>/<name>.png (renders one first if anything changed).",
          &CliApplication::cmdScreenshot,
-         false                                                                                                                                                               },
-        {           "set", "<setting> <value>",                                          "Sets a renderer setting (see 'settings').",          &CliApplication::cmdSet,  true },
-        {      "settings",          "[filter]",                                                      "Prints the renderer settings.",     &CliApplication::cmdSettings, false },
+         false                                                                                                                                                                                },
+        {           "set",                  "<setting> <value>",                                          "Sets a renderer setting (see 'settings').",          &CliApplication::cmdSet,  true },
+        {      "settings",                           "[filter]",                                                      "Prints the renderer settings.",     &CliApplication::cmdSettings, false },
         {          "view",
          "[mode]",              "Shows a buffer instead of the lit image; no argument lists the modes.",
          &CliApplication::cmdView,
-         true                                                                                                                                                                },
+         true                                                                                                                                                                                 },
         {       "inspect",
          "<texture>[@version] | off",                                 "Shows any RDG texture fullscreen (see 'textures').",
          &CliApplication::cmdInspect,
-         true                                                                                                                                                                },
-        {      "textures",          "[filter]",                                          "Lists the RDG textures of the last frame.",     &CliApplication::cmdTextures, false },
-        {     "wireframe",             "<0|1>",                                              "Rasterizes the geometry as wireframe.",    &CliApplication::cmdWireframe,  true },
-        {        "camera",                  "",                                     "Prints the camera as commands that restore it.",       &CliApplication::cmdCamera, false },
-        {    "camera.pos",       "<x> <y> <z>",                                                                  "Moves the camera.",    &CliApplication::cmdCameraPos,  true },
+         true                                                                                                                                                                                 },
+        {      "textures",                           "[filter]",                                          "Lists the RDG textures of the last frame.",     &CliApplication::cmdTextures, false },
+        {     "wireframe",                              "<0|1>",                                              "Rasterizes the geometry as wireframe.",    &CliApplication::cmdWireframe,  true },
+        {        "camera",                                   "",                                     "Prints the camera as commands that restore it.",       &CliApplication::cmdCamera, false },
+        {    "camera.pos",                        "<x> <y> <z>",                                                                  "Moves the camera.",    &CliApplication::cmdCameraPos,  true },
         {    "camera.rot",
          "<pitch> <yaw>",                                     "Turns the camera (degrees, editor convention).",
          &CliApplication::cmdCameraRot,
-         true                                                                                                                                                                },
-        { "camera.lookat",       "<x> <y> <z>",                                                   "Turns the camera toward a point.", &CliApplication::cmdCameraLookAt,  true },
-        {    "camera.fov",         "<degrees>",                                                   "Sets the vertical field of view.",    &CliApplication::cmdCameraFov,  true },
-        {  "camera.frame",                  "",                                                "Frames the whole scene, as on load.",  &CliApplication::cmdCameraFrame,  true },
+         true                                                                                                                                                                                 },
+        { "camera.lookat",                        "<x> <y> <z>",                                                   "Turns the camera toward a point.", &CliApplication::cmdCameraLookAt,  true },
+        {    "camera.fov",                          "<degrees>",                                                   "Sets the vertical field of view.",    &CliApplication::cmdCameraFov,  true },
+        {  "camera.frame",                                   "",                                                "Frames the whole scene, as on load.",  &CliApplication::cmdCameraFrame,  true },
         {      "outliner",
          "[filter]",                                 "Lists the entities whose name contains the filter.",
          &CliApplication::cmdOutliner,
-         false                                                                                                                                                               },
-        {        "entity",     "<#index|name>",                                                                 "Prints one entity.",       &CliApplication::cmdEntity, false },
+         false                                                                                                                                                                                },
+        {        "entity",                      "<#index|name>",                                                                 "Prints one entity.",       &CliApplication::cmdEntity, false },
         {    "entity.pos",
          "<#index|name> <x> <y> <z>",                                          "Moves an entity (relative to its parent).",
          &CliApplication::cmdEntityPos,
-         true                                                                                                                                                                },
+         true                                                                                                                                                                                 },
         {    "entity.rot",
          "<#index|name> <pitch> <yaw> <roll>",                               "Rotates an entity (degrees, relative to its parent).",
          &CliApplication::cmdEntityRot,
-         true                                                                                                                                                                },
+         true                                                                                                                                                                                 },
         {  "entity.scale",
          "<#index|name> <s> | <x> <y> <z>",                                                                  "Scales an entity.",
          &CliApplication::cmdEntityScale,
-         true                                                                                                                                                                },
+         true                                                                                                                                                                                 },
         {        "select",
          "<#index|name> | none",                                    "Outlines an entity (needs useVisibilityBuffer).",
          &CliApplication::cmdSelect,
-         true                                                                                                                                                                },
+         true                                                                                                                                                                                 },
         {         "stats",
-         "[rdg|ecs|vfs|streaming|dag|app]",                                         "Prints statistics; no argument prints all.",
+         "[rdg|ecs|vfs|streaming|dag|vsm|culling|gpuscene|app]",                                         "Prints statistics; no argument prints all.",
          &CliApplication::cmdStats,
-         false                                                                                                                                                               },
+         false                                                                                                                                                                                },
     };
     return gp::ConstVectorView<CommandEntry>(kCommands, sizeof(kCommands) / sizeof(kCommands[0]));
 }
@@ -859,7 +862,7 @@ CommandResult CliApplication::cmdStats(const gp::StringView* const args, const g
         return only.isEmpty() || only.equalsIgnoreCase(group);
     };
     if (!only.isEmpty() && !wants("rdg") && !wants("ecs") && !wants("vfs") && !wants("streaming") && !wants("dag") &&
-        !wants("vsm") && !wants("culling") && !wants("app"))
+        !wants("vsm") && !wants("culling") && !wants("gpuscene") && !wants("app"))
     {
         return CommandResult::Usage;
     }
@@ -1034,6 +1037,76 @@ CommandResult CliApplication::cmdStats(const gp::StringView* const args, const g
                 sh.lastQueryVsmPagesSkipped
             )
         );
+    }
+    if (wants("gpuscene"))
+    {
+        const renderer::GpuScenePayloadStats& payload = m_engine.getDeferredRenderer().getPayloadStats();
+        writeOutput(
+            gp::log::formatTo(
+                line,
+                "[gpuscene.payload] sparse={} reservedBytes={} committedBytes={} allocatedBytes={} usedExtentBytes={} " "fragmentationPct={} lastDefragBytes={}",
+                payload.isSparse ? 1u : 0u,
+                payload.reservedBytes,
+                payload.committedBytes,
+                payload.allocatedBytes,
+                payload.usedExtentBytes,
+                static_cast<UInt32>(payload.fragmentation * 100.0f + 0.5f),
+                payload.lastDefragMovedBytes
+            )
+        );
+        const renderer::ClusterRayTracingStats rtCuts = m_engine.getDeferredRenderer().getClusterRayTracingStats();
+        writeOutput(
+            gp::log::formatTo(
+                line,
+                "[rt.vg] readyMeshes={} builtMeshes={} builtPrimitives={} deferredMeshes={} residentPrimitives={} " "blasBytes={} clusterOpsMeshes={}",
+                rtCuts.readyMeshCount,
+                rtCuts.builtMeshesLastFrame,
+                rtCuts.builtPrimitivesLastFrame,
+                rtCuts.deferredMeshesLastFrame,
+                rtCuts.residentPrimitives,
+                rtCuts.blasBytes,
+                rtCuts.clusterOpsMeshCount
+            )
+        );
+        const renderer::SkinningStats& skinning = m_engine.getDeferredRenderer().getSkinningStats();
+        writeOutput(
+            gp::log::formatTo(
+                line,
+                "[skinning] posed={} refPose={} vertices={} bones={} blasBuilds={} blasRefits={} bytes={}",
+                skinning.posedInstances,
+                skinning.refPoseInstances,
+                skinning.skinnedVertices,
+                skinning.bones,
+                skinning.blasBuilds,
+                skinning.blasRefits,
+                skinning.skinnedBytes
+            )
+        );
+        const renderer::GpuResourceManager* const resources = m_engine.getResources();
+        if (resources != nullptr)
+        {
+            UInt64 arenaReservedBytes = 0u;
+            UInt64 arenaCommittedBytes = 0u;
+            for (UInt32 i = 0u; i < renderer::kGeometryArenaCount; ++i)
+            {
+                const renderer::GeometryArena arena = static_cast<renderer::GeometryArena>(i);
+                const rhi::resource::Buffer* const buffer = resources->getGeometryPool().getBuffer(arena);
+                arenaReservedBytes += (buffer != nullptr) ? buffer->getSize() : 0u;
+                arenaCommittedBytes += resources->getGeometryPool().getCommittedBytes(arena);
+            }
+            const renderer::PagePoolStats pages = resources->getPagePool().getStats();
+            writeOutput(
+                gp::log::formatTo(
+                    line,
+                    "[geometry.pool] arenaReservedBytes={} arenaCommittedBytes={} pageReservedBytes={} " "pageCommittedBytes={} pageUsedBytes={}",
+                    arenaReservedBytes,
+                    arenaCommittedBytes,
+                    pages.totalVramBytes,
+                    pages.committedVramBytes,
+                    pages.usedVramBytes
+                )
+            );
+        }
     }
     if (wants("app"))
     {
