@@ -19,6 +19,12 @@ Scene::Scene(renderer::RenderScene& renderScene) noexcept
     , m_cameras(m_world)
 {}
 
+void Scene::setJobSystem(gp::thread::JobSystem* const jobSystem) noexcept
+{
+    m_transforms.setJobSystem(jobSystem);
+    m_renderSync.setJobSystem(jobSystem);
+}
+
 void Scene::update(const Float32 aspectRatio, renderer::RenderView& outView) noexcept
 {
     m_transforms.update();

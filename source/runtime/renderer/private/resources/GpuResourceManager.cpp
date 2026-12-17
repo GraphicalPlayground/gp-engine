@@ -146,6 +146,40 @@ void rebaseClusterDag(
     return true;
 }
 
+/// @brief Builds the CPU LOD table of a mesh's Cluster DAG clusters (`GpuMesh::dagClusters`).
+/// @param[in] desc Mesh upload description with a validated DAG.
+/// @param[out] outClusters Receives one record per DAG cluster.
+void buildDagClusterLodTable(const MeshUploadDesc& desc, gp::Vector<GpuMeshDagCluster>& outClusters) noexcept
+{
+    outClusters.clear();
+    outClusters.resize(desc.dagClusters.size());
+    const rendercore::MeshLod* const lod0 = desc.lods.isEmpty() ? nullptr : &desc.lods[0];
+    for (gp::USize c = 0u; c < desc.dagClusters.size(); ++c)
+    {
+        GpuMeshDagCluster& out = outClusters[c];
+        out.triangleCount = desc.dagClusters[c].triangleCount;
+        const UInt32 src =
+            (c < desc.dagClusterSourceGroups.size()) ? desc.dagClusterSourceGroups[c] : kClusterDagLeafSourceGroup;
+        out.selfError =
+            (src != kClusterDagLeafSourceGroup && src < desc.dagGroups.size()) ? desc.dagGroups[src].parentError : 0.0f;
+        for (UInt32 s = 0u; lod0 != nullptr && s < lod0->sectionCount; ++s)
+        {
+            if (desc.sections[lod0->firstSection + s].materialSlot == desc.dagClusters[c].materialSlot)
+            {
+                out.lod0Section = static_cast<UInt16>(s);
+                break;
+            }
+        }
+    }
+    for (const rendercore::ClusterGroup& group: desc.dagGroups)
+    {
+        for (UInt32 c = group.firstCluster; c < group.firstCluster + group.clusterCount && c < outClusters.size(); ++c)
+        {
+            outClusters[c].parentError = group.parentError;
+        }
+    }
+}
+
 /// @brief Makes the RHI thread consume every recorded upload, so the caller's byte views can be freed.
 void flushUploads() noexcept
 {
@@ -283,6 +317,7 @@ MeshHandle GpuResourceManager::createMesh(const MeshUploadDesc& desc) noexcept
             mesh.dagGroupCount = desc.dagHeader.groupCount;
             mesh.dagClusterOffset = rebased.clusterOffset;
             mesh.dagClusterCount = desc.dagHeader.clusterCount;
+            buildDagClusterLodTable(desc, mesh.dagClusters);
         }
     }
     if (!isUploaded)
@@ -554,6 +589,7 @@ UploadTicket GpuResourceManager::populateMesh(
         mesh->dagGroupCount = desc.dagHeader.groupCount;
         mesh->dagClusterOffset = rebased.clusterOffset;
         mesh->dagClusterCount = desc.dagHeader.clusterCount;
+        buildDagClusterLodTable(desc, mesh->dagClusters);
     }
     else
     {
@@ -562,6 +598,7 @@ UploadTicket GpuResourceManager::populateMesh(
         mesh->dagGroupCount = 0u;
         mesh->dagClusterOffset = rendercore::kInvalidStreamOffset;
         mesh->dagClusterCount = 0u;
+        mesh->dagClusters.clear();
     }
     mesh->ready = false;
     ++m_meshRevision;
@@ -882,6 +919,11 @@ MaterialHandle GpuResourceManager::getDefaultMaterial() const noexcept
 }
 
 const GeometryPool& GpuResourceManager::getGeometryPool() const noexcept
+{
+    return m_geometryPool;
+}
+
+GeometryPool& GpuResourceManager::getGeometryPool() noexcept
 {
     return m_geometryPool;
 }

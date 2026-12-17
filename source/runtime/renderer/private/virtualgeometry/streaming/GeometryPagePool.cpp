@@ -8,6 +8,7 @@
 #include "device/RHIGlobals.hpp"
 #include "memory/Memory.hpp"
 #include "resources/BufferCreateDesc.hpp"
+#include "resources/RDGReservedBuffer.hpp"
 #include "sync/SyncEnums.hpp"
 #include "templates/NumericLimits.hpp"
 
@@ -38,11 +39,15 @@ GeometryPagePool::GeometryPagePool(const PagePoolDesc& desc) noexcept
     const rhi::resource::BufferUsageFlags commonFlags =
         rhi::resource::BufferUsageFlags::ShaderResource | rhi::resource::BufferUsageFlags::Static | bdaFlag;
 
+    // Slots are handed out lowest first, so a sparse page buffer only backs the slots streaming has reached.
+    const rhi::resource::BufferUsageFlags reservedFlag = rdg::isReservedBufferSupported()
+                                                             ? rhi::resource::BufferUsageFlags::ReservedResource
+                                                             : rhi::resource::BufferUsageFlags::None;
     m_pageBuffer = cmdList.createBuffer(
         rhi::resource::BufferCreateDesc::createByteAddress(
             "GeometryPagePool.Pages", static_cast<UInt32>(pageBufferBytes), 4u
         )
-            .addUsage(commonFlags)
+            .addUsage(commonFlags | reservedFlag)
             .setInitialState(rhi::sync::ResourceAccess::SRVCompute | rhi::sync::ResourceAccess::SRVGraphicsNonPixel)
     );
     m_residencyBuffer = cmdList.createBuffer(
@@ -61,6 +66,7 @@ GeometryPagePool::GeometryPagePool(const PagePoolDesc& desc) noexcept
         return;
     }
 
+    m_committedPageBytes = (reservedFlag == rhi::resource::BufferUsageFlags::None) ? pageBufferBytes : 0u;
     m_pageSlotBytes = desc.pageSlotBytes;
     m_maxPhysicalPages = desc.maxPhysicalPages;
     m_maxVirtualPages = desc.maxVirtualPages;
@@ -191,6 +197,13 @@ bool GeometryPagePool::allocatePage(
         slotIdx = m_freeSlots[m_freeSlots.size() - 1u];
         m_freeSlots.popBack();
         ++m_usedPhysicalPages;
+        // Back the slot before `writePage` or `GpuUploader` records its copy (grow-only: evictions reuse slots).
+        static_cast<void>(rdg::commitReservedBufferImmediate(
+            *m_pageBuffer,
+            rhi::sync::ResourceAccess::SRVCompute | rhi::sync::ResourceAccess::SRVGraphicsNonPixel,
+            static_cast<UInt64>(slotIdx + 1u) * m_pageSlotBytes,
+            m_committedPageBytes
+        ));
     }
     else
     {
@@ -507,6 +520,7 @@ PagePoolStats GeometryPagePool::getStats() const noexcept
     stats.evictionCount = m_evictionCount;
     stats.totalVramBytes = static_cast<UInt64>(m_maxPhysicalPages) * m_pageSlotBytes;
     stats.usedVramBytes = static_cast<UInt64>(m_usedPhysicalPages) * m_pageSlotBytes;
+    stats.committedVramBytes = m_committedPageBytes;
     return stats;
 }
 

@@ -371,6 +371,21 @@ void populateRHIGlobalsFromDevice(
         {
             outGlobals.rayTracing.shaderTableAlignment = extProps.rayTracingPipelineProps.shaderGroupBaseAlignment;
         }
+
+        // Cluster operations: CLAS and clustered BLAS built from GPU records, traced with ray queries.
+        const VkPhysicalDeviceClusterAccelerationStructurePropertiesNV& clusterProps =
+            extProps.clusterAccelerationStructureProps;
+        outGlobals.rayTracing.supportsClusterOps =
+            outGlobals.rayTracing.supportsInlineRayTracing && (extFlags.hasNVClusterAccelerationStructure != 0u);
+        if (outGlobals.rayTracing.supportsClusterOps)
+        {
+            outGlobals.rayTracing.maxClusterVertexCount = clusterProps.maxVerticesPerCluster;
+            outGlobals.rayTracing.maxClusterTriangleCount = clusterProps.maxTrianglesPerCluster;
+            outGlobals.rayTracing.clusterDataAlignment = gp::math::max(
+                gp::math::max(clusterProps.clusterByteAlignment, clusterProps.clusterBottomLevelByteAlignment),
+                gp::math::max(clusterProps.clusterScratchByteAlignment, 16u)
+            );
+        }
     }
 
     // Variable Rate Shading capabilities

@@ -33,7 +33,8 @@ enum class RenderInstanceFlags : UInt32
 {
     None = 0u,
     CastShadows = 1u << 0u,   //<! Drawn into shadow maps.
-    Dynamic = 1u << 1u        //<! Dynamic shadow caster (invalidates dynamic VSM slice, preserves static cache).
+    Dynamic = 1u << 1u,       //<! Dynamic shadow caster (invalidates dynamic VSM slice, preserves static cache).
+    Skinned = 1u << 2u        //<! Deforms with its bone palette (`RenderScene::setInstanceBones`).
 };
 
 /// @brief Everything needed to add one instance of a mesh to a `RenderScene`.

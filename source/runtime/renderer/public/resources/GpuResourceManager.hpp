@@ -30,6 +30,19 @@ class PageStreamingManager;
 /// @brief Sentinel BVH node index indicating that a mesh has no uploaded Cluster DAG.
 inline constexpr UInt32 kInvalidDagNodeIndex = 0xFFFFFFFFu;
 
+/// @brief CPU copy of one Cluster DAG cluster's LOD range, kept so the CPU can pick a ray tracing cut without a
+///        GPU readback (`ClusterRayTracing`).
+/// @details A cluster belongs to the cut at mesh-space error `E` when `selfError <= E < parentError`: the same
+///          test `ClusterDagTraverse.hlsl` runs per view with projected errors.
+struct GpuMeshDagCluster
+{
+    Float32 selfError{ 0.0f };     ///< Error of the simplification that produced the cluster (0 for leaves).
+    Float32 parentError{ 0.0f };   ///< Error of the coarser group built from the cluster's group.
+    UInt16 lod0Section{ 0u };      ///< LOD 0 section with the cluster's material slot.
+    UInt8 triangleCount{ 0u };     ///< Triangles in the cluster.
+    UInt8 reserved{ 0u };          ///< Keeps the record 12 bytes.
+};
+
 /// @brief A mesh resident in the `GeometryPool`, plus the tables draws read on the CPU.
 struct GpuMesh
 {
@@ -60,6 +73,9 @@ struct GpuMesh
 
     /// @brief Number of DAG clusters across all levels allocated for this mesh.
     UInt32 dagClusterCount{ 0u };
+
+    /// @brief Per-cluster LOD range and section, `dagClusterCount` entries (empty without a DAG).
+    gp::Vector<GpuMeshDagCluster> dagClusters{};
 
     /// @brief True once GPU buffers are uploaded and retired; false while placeholder or upload is in flight.
     bool ready{ true };
@@ -311,6 +327,10 @@ public:
     /// @brief Returns the geometry pool every mesh lives in (bound once by every geometry pass).
     /// @return The pool.
     [[nodiscard]] const GeometryPool& getGeometryPool() const noexcept;
+
+    /// @brief Returns the geometry pool for writers outside the uploads (the ray tracing cuts' `Index32` ranges).
+    /// @return The pool.
+    [[nodiscard]] GeometryPool& getGeometryPool() noexcept;
 
     /// @brief Returns the virtual geometry page pool (`GeometryPagePool`) storing resident `<= 128 KiB` cluster pages.
     /// @return Mutable reference to the page pool.

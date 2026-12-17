@@ -966,16 +966,17 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     meshlets[1].materialSlot = 1u;
 
     rendercore::PackedTransform3x4 transforms[2]{};
-    rendercore::PackedTransform3x4 prevTransforms[2]{};
     for (gp::UInt32 i = 0u; i < 2u; ++i)
     {
         transforms[i].rows[0][0] = 1.0f;
         transforms[i].rows[1][1] = 1.0f;
         transforms[i].rows[2][2] = 1.0f;
-        prevTransforms[i] = transforms[i];
     }
-    // Instance 1 moved +0.3 in X since the previous frame (static instance 0 stays at 0 motion).
-    prevTransforms[1].rows[0][3] = -0.3f;
+    // Instance 1 moved +0.3 in X since the previous frame: only it carries a previous-transform payload slice, so
+    // static instance 0 stays at 0 motion.
+    constexpr gp::UInt32 kShadeSceneFrame = 5u;
+    rendercore::PackedTransform3x4 prevTransforms[1] = { transforms[1] };
+    prevTransforms[0].rows[0][3] = -0.3f;
 
     GpuSceneInstanceData instances[2]{};
     instances[0].indexCount = 6u;
@@ -986,6 +987,9 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     instances[1].materialIndex = 1u;
     instances[1].meshletRange[0] = 1u;
     instances[1].meshletRange[1] = 1u;
+    instances[1].payload.payloadOffset = 0u;
+    instances[1].payload.payloadFlags = static_cast<gp::UInt32>(rendercore::InstancePayloadFlags::HasPrevTransform);
+    instances[1].payload.lastUpdateFrame = kShadeSceneFrame;
 
     GpuMaterial materials[2]{};
     for (gp::UInt32 i = 0u; i < 2u; ++i)
@@ -1037,9 +1041,9 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
         "ShadeXform", sizeof(transforms), sizeof(rendercore::PackedTransform3x4), transforms, kStructBda, kAllSrv
     );
     const rhi::resource::BufferRef prevXformBuf = createVisTestBuffer(
-        "ShadePrevXform",
+        "ShadePayload",
         sizeof(prevTransforms),
-        sizeof(rendercore::PackedTransform3x4),
+        sizeof(GpuSceneInstancePayloadElement),
         prevTransforms,
         kStructBda,
         rhi::sync::ResourceAccess::SRVCompute
@@ -1177,8 +1181,11 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     const rhi::view::ShaderResourceViewRef uvSrv = rhi->createShaderResourceView(cmdList, uvBuf.get(), rawDesc);
     const rhi::view::ShaderResourceViewRef xformSrv =
         makeStructSrv(xformBuf.get(), sizeof(rendercore::PackedTransform3x4), 2u);
-    const rhi::view::ShaderResourceViewRef prevXformSrv =
-        makeStructSrv(prevXformBuf.get(), sizeof(rendercore::PackedTransform3x4), 2u);
+    const rhi::view::ShaderResourceViewRef prevXformSrv = makeStructSrv(
+        prevXformBuf.get(),
+        sizeof(GpuSceneInstancePayloadElement),
+        static_cast<gp::UInt32>(sizeof(prevTransforms[0]) / sizeof(GpuSceneInstancePayloadElement))
+    );
     const rhi::view::ShaderResourceViewRef instSrv = makeStructSrv(instBuf.get(), sizeof(GpuSceneInstanceData), 2u);
     const rhi::view::ShaderResourceViewRef meshletSrv =
         makeStructSrv(meshletBuf.get(), sizeof(rendercore::Meshlet), 2u);
@@ -1385,6 +1392,7 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     globals.targetSize[1] = kExtent;
     globals.lightGrid = lightGridParams;
     globals.shadeParams[1] = kMaxTilesPerBin;
+    globals.shadeParams[2] = kShadeSceneFrame;
     globals.geometryPool.arenas[static_cast<gp::UInt32>(GeometryArena::Position)] = posBuf->getDeviceAddress();
     globals.geometryPool.arenas[static_cast<gp::UInt32>(GeometryArena::TangentFrame)] = tanBuf->getDeviceAddress();
     globals.geometryPool.arenas[static_cast<gp::UInt32>(GeometryArena::UV0)] = uvBuf->getDeviceAddress();

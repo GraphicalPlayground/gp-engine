@@ -16,9 +16,11 @@
 #include "maths/vector/Vector3.hpp"
 #include "maths/vector/Vector4.hpp"
 #include "RDGForward.hpp"
+#include "skinning/SkinningSceneExtension.hpp"
 #include "time/TimeTypes.hpp"
 #include "ui/RenderGraphPanel.hpp"
 #include "ui/VirtualGeometryPanel.hpp"
+#include "virtualgeometry/ClusterRayTracing.hpp"
 
 namespace gp::rhi::resource
 {
@@ -36,6 +38,7 @@ struct DeferredRendererSettings;
 struct GiSceneStats;
 struct GpuSceneLodStats;
 struct SpatialHashStats;
+struct GpuScenePayloadStats;
 struct VirtualGeometryInspectData;
 struct VsmPoolStats;
 
@@ -117,6 +120,15 @@ struct EditorUIFrame
 
     /// @brief Live Hierarchical Spatial Hash culling telemetry (may be `nullptr`).
     const gp::renderer::SpatialHashStats* spatialHashStats{ nullptr };
+
+    /// @brief GPU Scene instance payload memory telemetry (may be `nullptr`).
+    const gp::renderer::GpuScenePayloadStats* payloadStats{ nullptr };
+
+    /// @brief Ray tracing virtual geometry cut telemetry.
+    gp::renderer::ClusterRayTracingStats rayTracingCutStats{};
+
+    /// @brief GPU skinning telemetry.
+    gp::renderer::SkinningStats skinningStats{};
 };
 
 /// @brief Editor shell UI: Dear ImGui layer, drop-down console, menu bar, status bar, Scene and Statistics panels.
@@ -285,6 +297,7 @@ private:
     /// @param[in] vsmStats Live Virtual Shadow Map physical page pool telemetry (may be `nullptr`).
     /// @param[in] giStats Live Global Illumination scene extension telemetry (may be `nullptr`).
     /// @param[in] spatialHashStats Live Hierarchical Spatial Hash culling telemetry (may be `nullptr`).
+    /// @param[in] payloadStats GPU Scene instance payload memory telemetry (may be `nullptr`).
     void drawScenePanel(
         SandboxScene& scene,
         gp::renderer::DeferredRendererSettings* rendererSettings,
@@ -293,7 +306,8 @@ private:
         const gp::renderer::GpuResourceManager* resources,
         const gp::renderer::VsmPoolStats* vsmStats,
         const gp::renderer::GiSceneStats* giStats,
-        const gp::renderer::SpatialHashStats* spatialHashStats
+        const gp::renderer::SpatialHashStats* spatialHashStats,
+        const gp::renderer::GpuScenePayloadStats* payloadStats
     ) noexcept;
 
     /// @brief Draws the Details panel for the entity currently selected in the Outliner.

@@ -510,12 +510,12 @@ void endVulkanTransitions(
     const VulkanBarrierContext& context, const gp::ConstVectorView<const sync::Transition*> transitions
 ) noexcept
 {
+    // Update reserved resource memory mappings (both barrier paths: the bind is a queue operation, not a barrier).
+    handleVulkanReservedResourceCommits(context, transitions);
+
     if (context.device.supportsParallelRendering)
     {
         constexpr bool kIsBeginTransition = false;
-
-        // Update reserved resource memory mappings.
-        handleVulkanReservedResourceCommits(context, transitions);
 
         processVulkanTransitionSync2(context, transitions, kIsBeginTransition);
     }

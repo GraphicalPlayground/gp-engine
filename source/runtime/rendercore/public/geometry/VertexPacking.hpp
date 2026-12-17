@@ -122,4 +122,48 @@ inline constexpr Int16 kBitangentSignBit = 1;
                         math::toUNorm<UInt8>(color.w) };
 }
 
+/// @brief Quantizes four joint influences to the `Skin` stream element.
+/// @details Negative weights count as zero and the rest are normalized, so the four `UNorm16` weights always sum to
+///          exactly 65535: the rounding remainder goes to the largest weight. A vertex without any positive weight
+///          binds fully to its first joint, so the skinning shader never divides by zero.
+/// @param[in] joints Palette indices (rounded and clamped to `[0, 65535]`).
+/// @param[in] weights Influence weights, any scale.
+/// @return The packed skin element.
+[[nodiscard]] constexpr VertexSkin
+    packVertexSkin(const math::Vector4<Float32>& joints, const math::Vector4<Float32>& weights) noexcept
+{
+    constexpr UInt32 kWeightTotal = 65535u;
+    VertexSkin skin{};
+    Float32 positive[4]{};
+    Float32 sum = 0.0f;
+    for (UInt32 i = 0u; i < 4u; ++i)
+    {
+        const Float32 joint = joints[static_cast<Int32>(i)];
+        skin.joints[i] = (joint <= 0.0f)       ? UInt16{ 0u }
+                         : (joint >= 65535.0f) ? UInt16{ 65535u }
+                                               : static_cast<UInt16>(joint + 0.5f);
+        positive[i] = (weights[static_cast<Int32>(i)] > 0.0f) ? weights[static_cast<Int32>(i)] : 0.0f;
+        sum += positive[i];
+    }
+    if (!(sum > 0.0f))
+    {
+        skin.weights[0] = static_cast<UInt16>(kWeightTotal);
+        return skin;
+    }
+
+    UInt32 total = 0u;
+    UInt32 largest = 0u;
+    for (UInt32 i = 0u; i < 4u; ++i)
+    {
+        const UInt32 quantized = static_cast<UInt32>(positive[i] / sum * static_cast<Float32>(kWeightTotal) + 0.5f);
+        skin.weights[i] = static_cast<UInt16>(quantized < kWeightTotal ? quantized : kWeightTotal);
+        total += skin.weights[i];
+        largest = (positive[i] > positive[largest]) ? i : largest;
+    }
+    skin.weights[largest] = static_cast<UInt16>(
+        static_cast<Int32>(skin.weights[largest]) + (static_cast<Int32>(kWeightTotal) - static_cast<Int32>(total))
+    );
+    return skin;
+}
+
 }   // namespace gp::rendercore

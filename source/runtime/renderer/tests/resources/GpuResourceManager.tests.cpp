@@ -617,6 +617,7 @@ TEST_F(GpuResourceManagerTest, CreateAndPopulateMeshUploadClusterDagMetadataAndR
 
             groups[0].firstCluster = 0u;
             groups[0].clusterCount = 1u;
+            groups[0].parentError = 0.5f;
             groups[1].firstCluster = 1u;
             groups[1].clusterCount = 1u;
             groups[1].parentError = rendercore::kClusterDagInfiniteError;
@@ -678,6 +679,15 @@ TEST_F(GpuResourceManagerTest, CreateAndPopulateMeshUploadClusterDagMetadataAndR
         EXPECT_EQ(gpuA.dagClusterOffset, 0u);
         EXPECT_EQ(gpuA.dagClusterCount, 2u);
 
+        // The CPU LOD table the ray tracing cut is picked from: leaf errors come from the owning groups.
+        ASSERT_EQ(gpuA.dagClusters.size(), 2u);
+        EXPECT_FLOAT_EQ(gpuA.dagClusters[0].selfError, 0.0f);
+        EXPECT_FLOAT_EQ(gpuA.dagClusters[0].parentError, 0.5f);
+        EXPECT_FLOAT_EQ(gpuA.dagClusters[1].selfError, 0.5f);
+        EXPECT_FLOAT_EQ(gpuA.dagClusters[1].parentError, rendercore::kClusterDagInfiniteError);
+        EXPECT_EQ(gpuA.dagClusters[0].lod0Section, 0u);
+        EXPECT_EQ(gpuA.dagClusters[1].triangleCount, 1u);
+
         // Second mesh via async `populateMesh` + `GpuUploader` gets non-overlapping DAG ranges.
         GpuUploaderDesc uploaderDesc{};
         uploaderDesc.resources = &manager;
@@ -696,6 +706,7 @@ TEST_F(GpuResourceManagerTest, CreateAndPopulateMeshUploadClusterDagMetadataAndR
         EXPECT_EQ(gpuB.dagGroupCount, 2u);
         EXPECT_EQ(gpuB.dagClusterOffset, 2u);
         EXPECT_EQ(gpuB.dagClusterCount, 2u);
+        EXPECT_EQ(gpuB.dagClusters.size(), 2u);
 
         // Malformed DAG header (mismatched node count) is rejected without leaking pool space.
         TriangleMesh bad{};

@@ -120,6 +120,9 @@ public:
     gp::UInt32 viewCapacity{ 1u };              ///< Views one run may traverse; sizes the shared visible list and args.
     gp::UInt32 instanceCount{ 1u };   ///< DAG instances, each with an identity transform and its own draw slot.
     gp::UInt32 rootNodeIndex{ 0u };   ///< BVH root every instance starts from.
+    bool hasLocalBounds{ false };   ///< Every instance carries `HasLocalBounds` payload bounds (a deforming instance).
+    gp::math::Vector3<gp::Float32> localBoundsCenter{ 0.0f };   ///< Payload local bounds center (`hasLocalBounds`).
+    gp::math::Vector3<gp::Float32> localBoundsExtent{ 0.0f };   ///< Payload local bounds half extent.
 };
 
 /// @brief Runs the live `ClusterDagTraverse.hlsl` (seed + `kClusterDagTraverseDispatchCount` level-batched dispatches)
@@ -193,6 +196,8 @@ private:
     rhi::resource::BufferRef m_meshletBuf{};
     rhi::resource::BufferRef m_boundsBuf{};
     rhi::resource::BufferRef m_srcGrpBuf{};
+    rhi::resource::BufferRef m_instDataBuf{};
+    rhi::resource::BufferRef m_payloadBuf{};
 
     rhi::view::ShaderResourceViewRef m_instSrv{};
     rhi::view::ShaderResourceViewRef m_xformSrv{};
@@ -201,6 +206,8 @@ private:
     rhi::view::ShaderResourceViewRef m_meshletSrv{};
     rhi::view::ShaderResourceViewRef m_boundsSrv{};
     rhi::view::ShaderResourceViewRef m_srcGrpSrv{};
+    rhi::view::ShaderResourceViewRef m_instDataSrv{};
+    rhi::view::ShaderResourceViewRef m_payloadSrv{};
 
     RwBuffer m_queueA{};
     RwBuffer m_queueB{};

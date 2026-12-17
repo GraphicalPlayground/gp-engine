@@ -1134,6 +1134,17 @@ resource::RayTracingAccelerationStructureSizeInfo
     return calcVulkanRayTracingSceneSize(*m_device, initializer);
 }
 
+resource::RayTracingClusterOperationSize VulkanDynamicRHI::calcRayTracingClusterOperationSize(
+    const resource::RayTracingClusterOperationInitializer& initializer
+) noexcept
+{
+    if (!m_device)
+    {
+        return {};
+    }
+    return calcVulkanRayTracingClusterOperationSize(*m_device, initializer);
+}
+
 resource::RayTracingSceneRef
     VulkanDynamicRHI::createRayTracingScene(const resource::RayTracingSceneInitializer& initializer) noexcept
 {

@@ -316,6 +316,10 @@ gp::rdg::ShaderAssetHandle EditorShaderLibrary::compileAndRegister(
     {
         request.macros.define(defineName, "1");
     }
+    if (const char* const deviceDefine = gp::renderer::getDeviceShaderDefine(); deviceDefine != nullptr)
+    {
+        request.macros.define(gp::StringView(deviceDefine), "1");
+    }
 
     gp::String key(fileName);
     key.append(":");

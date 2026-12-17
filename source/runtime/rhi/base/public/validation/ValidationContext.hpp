@@ -175,6 +175,11 @@ public:
         gp::UInt64 scratchOffset = 0u
     ) noexcept override;
 
+    /// @copydoc command::IComputeContext::executeMultiIndirectClusterOperation()
+    virtual void executeMultiIndirectClusterOperation(
+        const resource::RayTracingClusterOperationParams& params
+    ) noexcept override;
+
     /// @copydoc command::IComputeContext::compactAccelerationStructure()
     virtual void compactAccelerationStructure(
         resource::RayTracingGeometry* dstCompacted, resource::RayTracingGeometry* srcGeometry
@@ -383,6 +388,11 @@ public:
         const resource::RayTracingSceneBuildParams& params,
         resource::Buffer* scratchBuffer,
         gp::UInt64 scratchOffset = 0u
+    ) noexcept override;
+
+    /// @copydoc command::IComputeContext::executeMultiIndirectClusterOperation()
+    virtual void executeMultiIndirectClusterOperation(
+        const resource::RayTracingClusterOperationParams& params
     ) noexcept override;
 
     /// @copydoc command::IComputeContext::compactAccelerationStructure()

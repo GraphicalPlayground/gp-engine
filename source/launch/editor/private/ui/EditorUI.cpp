@@ -196,7 +196,8 @@ void EditorUI::update(const EditorUIFrame& frame) noexcept
             frame.resources,
             frame.vsmStats,
             frame.giStats,
-            frame.spatialHashStats
+            frame.spatialHashStats,
+            frame.payloadStats
         );
     }
     if (m_showStatsPanel)
@@ -851,7 +852,8 @@ void EditorUI::drawScenePanel(
     const gp::renderer::GpuResourceManager* const resources,
     const gp::renderer::VsmPoolStats* const vsmStats,
     const gp::renderer::GiSceneStats* const giStats,
-    const gp::renderer::SpatialHashStats* const spatialHashStats
+    const gp::renderer::SpatialHashStats* const spatialHashStats,
+    const gp::renderer::GpuScenePayloadStats* const payloadStats
 ) noexcept
 {
     // Initial layout sizes are authored at 100 % and multiplied by the DPI-driven UI scale.
@@ -1155,6 +1157,24 @@ void EditorUI::drawScenePanel(
                 {
                     ImGui::TextDisabled("Spatial Hash: disabled (flat culling)");
                 }
+                gp::imgui::popThemeFont();
+            }
+            if (payloadStats != nullptr)
+            {
+                gp::imgui::pushThemeFont(gp::imgui::FontRole::Mono);
+                ImGui::TextDisabled(
+                    "Payload: %s  committed %.2f / reserved %.2f MiB",
+                    payloadStats->isSparse ? "sparse" : "grow-by-copy",
+                    static_cast<gp::Float64>(payloadStats->committedBytes) / (1024.0 * 1024.0),
+                    static_cast<gp::Float64>(payloadStats->reservedBytes) / (1024.0 * 1024.0)
+                );
+                ImGui::TextDisabled(
+                    "Payload: live %u B  extent %u B  frag %.1f%%  defrag %u B",
+                    payloadStats->allocatedBytes,
+                    payloadStats->usedExtentBytes,
+                    static_cast<gp::Float64>(payloadStats->fragmentation) * 100.0,
+                    payloadStats->lastDefragMovedBytes
+                );
                 gp::imgui::popThemeFont();
             }
         }
@@ -1473,6 +1493,40 @@ void EditorUI::drawStatsPanel(const EditorUIFrame& frame) noexcept
     if (ImGui::SectionHeader("Presentation"))
     {
         drawPresentationControls(frame.mainWindow);
+    }
+
+    if (ImGui::SectionHeader("Ray Tracing Cuts") && ImGui::BeginPropertyGrid("##rtcuts"))
+    {
+        const gp::renderer::ClusterRayTracingStats& cuts = frame.rayTracingCutStats;
+        char value[64]{};
+        (void)gp::log::formatTo(value, "{}", cuts.readyMeshCount);
+        propertyText("Ready meshes", value);
+        (void)gp::log::formatTo(value, "{} ({} tris)", cuts.builtMeshesLastFrame, cuts.builtPrimitivesLastFrame);
+        propertyText("Built last frame", value);
+        (void)gp::log::formatTo(value, "{}", cuts.deferredMeshesLastFrame);
+        propertyText("Deferred by budget", value);
+        (void)gp::log::formatTo(value, "{}", cuts.residentPrimitives);
+        propertyText("Resident triangles", value);
+        (void)gp::log::formatTo(value, "{:.2f} MiB", static_cast<gp::Float64>(cuts.blasBytes) / (1024.0 * 1024.0));
+        propertyText("BLAS memory", value);
+        ImGui::EndPropertyGrid();
+    }
+
+    if (ImGui::SectionHeader("Skinning") && ImGui::BeginPropertyGrid("##skinning"))
+    {
+        const gp::renderer::SkinningStats& skinning = frame.skinningStats;
+        char value[64]{};
+        (void)gp::log::formatTo(value, "{} ({} bind pose)", skinning.posedInstances, skinning.refPoseInstances);
+        propertyText("Posed instances", value);
+        (void)gp::log::formatTo(value, "{} ({} bones)", skinning.skinnedVertices, skinning.bones);
+        propertyText("Skinned vertices", value);
+        (void)gp::log::formatTo(value, "{} built, {} refitted", skinning.blasBuilds, skinning.blasRefits);
+        propertyText("BLAS", value);
+        (void)gp::log::formatTo(
+            value, "{:.2f} MiB", static_cast<gp::Float64>(skinning.skinnedBytes) / (1024.0 * 1024.0)
+        );
+        propertyText("Copy memory", value);
+        ImGui::EndPropertyGrid();
     }
 
     if (frame.streamingStats != nullptr && ImGui::SectionHeader("Asset Streaming") &&

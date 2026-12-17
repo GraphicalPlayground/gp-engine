@@ -106,7 +106,7 @@ public:
 };
 
 /// @brief `Skin` stream element: four joint influences (16 bytes, `UInt16x4` joints + `UNorm16x4` weights).
-/// @note Reserved for GPU skinning (Phase 8); no cooker writes it yet.
+/// @note Written by the mesh cooker from glTF `JOINTS_0` / `WEIGHTS_0` (`packVertexSkin`); read by `SkinVertices.hlsl`.
 struct VertexSkin
 {
 public:

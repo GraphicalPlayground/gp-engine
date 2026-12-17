@@ -38,6 +38,11 @@ TransformSystem::TransformSystem(ecs::World& world) noexcept
     , m_allChildren(world.query<ecs::With<const Parent, const LocalTransform, WorldTransform>>())
 {}
 
+void TransformSystem::setJobSystem(gp::thread::JobSystem* const jobSystem) noexcept
+{
+    m_jobSystem = jobSystem;
+}
+
 void TransformSystem::update() noexcept
 {
     // A reparented child must be recomputed even if neither its local nor its new parent moved.
@@ -58,25 +63,38 @@ void TransformSystem::update() noexcept
         rebuildChildren();
     }
 
-    // Roots only need marking when some child may read them.
+    // Roots only need marking when some child may read them. Workers stage them; the bit mask is not thread-safe.
     const bool hasChildren = !m_children.isEmpty();
-    m_changedRoots.forEachChunk(
+    m_workerDirty.resize(ecs::Query::getWorkerSlotCount(m_jobSystem));
+    m_changedRoots.forEachChunkParallel(
+        m_jobSystem,
         m_lastSeenVersion,
-        [this, hasChildren](ecs::ChunkView& chunk) -> void
+        [this, hasChildren](ecs::ChunkView& chunk, const UInt32 workerIndex) -> void
     {
         const gp::ConstVectorView<LocalTransform> locals = chunk.read<LocalTransform>();
         const gp::VectorView<WorldTransform> worlds = chunk.write<WorldTransform>();
-        const gp::ConstVectorView<ecs::Entity> entities = chunk.getEntities();
         for (UInt32 row = 0u; row < chunk.getCount(); ++row)
         {
             worlds[row].worldFromLocal = toMatrix(locals[row]);
-            if (hasChildren)
+        }
+        if (hasChildren)
+        {
+            gp::Vector<ecs::Entity>& staged = m_workerDirty[workerIndex].entities;
+            for (const ecs::Entity entity: chunk.getEntities())
             {
-                markDirty(entities[row]);
+                staged.pushBack(entity);
             }
         }
     }
     );
+    for (WorkerDirtyList& worker: m_workerDirty)
+    {
+        for (const ecs::Entity entity: worker.entities)
+        {
+            markDirty(entity);
+        }
+        worker.entities.clear();
+    }
 
     if (hasChildren)
     {

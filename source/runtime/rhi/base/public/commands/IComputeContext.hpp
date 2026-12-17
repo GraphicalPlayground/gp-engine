@@ -477,6 +477,14 @@ public:
         static_cast<void>(scratchOffset);
     }
 
+    /// @brief Builds cluster acceleration structures or clustered BLAS from GPU-resident input records.
+    /// @param[in] params Operation bounds, input records and destinations.
+    /// @note No-op when `rayTracing.supportsClusterOps` is false.
+    virtual void executeMultiIndirectClusterOperation(const resource::RayTracingClusterOperationParams& params) noexcept
+    {
+        static_cast<void>(params);
+    }
+
     /// @brief Compacts a previously built BLAS into a tighter destination BLAS
     /// (`VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR`).
     /// @param[in] dstCompacted Destination compacted BLAS.

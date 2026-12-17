@@ -54,6 +54,31 @@ void buildVulkanGeometryDescriptions(
     const VulkanDevice& device, const resource::RayTracingSceneInitializer& initializer
 ) noexcept;
 
+/// @brief Vulkan inputs of one cluster operation (`VK_NV_cluster_acceleration_structure`).
+/// @details `info.opInput` points into `triangles` or `bottomLevel`, so the struct must not be copied once filled.
+struct VulkanClusterOperationInput
+{
+    VkClusterAccelerationStructureInputInfoNV info{};                         ///< Operation, mode and bounds.
+    VkClusterAccelerationStructureTriangleClusterInputNV triangles{};         ///< CLAS bounds.
+    VkClusterAccelerationStructureClustersBottomLevelInputNV bottomLevel{};   ///< Clustered BLAS bounds.
+};
+
+/// @brief Fills the Vulkan inputs of a cluster operation.
+/// @param[in] initializer RHI operation bounds.
+/// @param[out] outInput Receives the Vulkan structs (`outInput.info` points into `outInput`).
+void buildVulkanClusterOperationInput(
+    const resource::RayTracingClusterOperationInitializer& initializer, VulkanClusterOperationInput& outInput
+) noexcept;
+
+/// @brief Queries Vulkan result and scratch sizes for a cluster operation
+/// (`vkGetClusterAccelerationStructureBuildSizesNV`).
+/// @param[in] device Logical Vulkan device.
+/// @param[in] initializer Operation type, mode and bounds.
+/// @return Required sizes in bytes (zeros without `VK_NV_cluster_acceleration_structure`).
+[[nodiscard]] resource::RayTracingClusterOperationSize calcVulkanRayTracingClusterOperationSize(
+    const VulkanDevice& device, const resource::RayTracingClusterOperationInitializer& initializer
+) noexcept;
+
 /// @brief Vulkan bottom-level acceleration structure (`VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR`).
 class GP_RHI_VULKAN_API VulkanRayTracingGeometry final : public resource::RayTracingGeometry
 {

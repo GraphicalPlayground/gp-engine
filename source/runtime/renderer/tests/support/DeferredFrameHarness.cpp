@@ -264,6 +264,7 @@ bool DeferredFrameHarness::initialize(gp::modules::ModuleManager& moduleManager)
         return false;
     }
 
+    m_renderer->setGeometryPool(&m_resources.getGeometryPool());
     DeferredRendererSettings& settings = m_renderer->getRendererSettings();
     settings.renderWidth = kWidth;
     settings.renderHeight = kHeight;

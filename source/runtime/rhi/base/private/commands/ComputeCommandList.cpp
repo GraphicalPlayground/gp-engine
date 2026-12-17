@@ -504,6 +504,21 @@ void ComputeCommandList::compactAccelerationStructure(
     });
 }
 
+void ComputeCommandList::executeMultiIndirectClusterOperation(
+    const resource::RayTracingClusterOperationParams& params
+) noexcept
+{
+    if (isBottomOfPipe())
+    {
+        getComputeContext().executeMultiIndirectClusterOperation(params);
+        return;
+    }
+    enqueueLambda([params](ComputeCommandList& cmdList) noexcept
+    {
+        cmdList.getComputeContext().executeMultiIndirectClusterOperation(params);
+    });
+}
+
 void ComputeCommandList::setRayTracingPipelineState(pipeline::RayTracingPipelineState* const pipelineState) noexcept
 {
     if (isBottomOfPipe())

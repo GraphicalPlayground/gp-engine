@@ -242,6 +242,16 @@ VulkanRayTracingPipelineState::VulkanRayTracingPipelineState(
     pipeInfo.pGroups = groups.data();
     pipeInfo.maxPipelineRayRecursionDepth = (desc.maxRayRecursionDepth > 0u) ? desc.maxRayRecursionDepth : 1u;
     pipeInfo.layout = m_pipelineLayout;
+    // A pipeline only sees clustered BLAS in its TLAS when it opts in.
+    VkRayTracingPipelineClusterAccelerationStructureCreateInfoNV clusterInfo =
+        zeroVulkanStruct<VkRayTracingPipelineClusterAccelerationStructureCreateInfoNV>(
+            VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CLUSTER_ACCELERATION_STRUCTURE_CREATE_INFO_NV
+        );
+    if (m_services.device->getOptionalExtensions().hasNVClusterAccelerationStructure != 0u)
+    {
+        clusterInfo.allowClusterAccelerationStructure = VK_TRUE;
+        pipeInfo.pNext = &clusterInfo;
+    }
 
     const VkResult res = dynamic_api::vkCreateRayTracingPipelinesKHR(
         m_services.device->getHandle(),

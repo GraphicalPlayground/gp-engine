@@ -37,7 +37,8 @@ public:
     Vec2 uv0{};
     Vec2 uv1{};
     Vec4 color{};
-    UInt32 section{ 0u };   //<! Material slot, then index of the section run.
+    rendercore::VertexSkin skin{};   //<! Already quantized: influences weld only when bit-identical.
+    UInt32 section{ 0u };            //<! Material slot, then index of the section run.
 };
 
 /// @brief Quantized vertex as the GPU will see it; its raw bytes are the weld key.
@@ -49,10 +50,11 @@ public:
     rendercore::VertexUV uv0{};
     rendercore::VertexUV uv1{};
     rendercore::VertexColor color{};
+    rendercore::VertexSkin skin{};
     UInt32 section{ 0u };
 };
 
-static_assert(sizeof(WeldKey) == 36u, "WeldKey must have no padding: its raw bytes are compared when welding.");
+static_assert(sizeof(WeldKey) == 52u, "WeldKey must have no padding: its raw bytes are compared when welding.");
 
 /// @brief Contiguous range of LOD 0 triangles sharing one material slot.
 struct SectionRun
@@ -115,6 +117,7 @@ public:
                                (desc.uv0.isEmpty() || desc.uv0.size() == vertexCount) &&
                                (desc.uv1.isEmpty() || desc.uv1.size() == vertexCount) &&
                                (desc.colors.isEmpty() || desc.colors.size() == vertexCount) &&
+                               (desc.skin.isEmpty() || desc.skin.size() == vertexCount) &&
                                (desc.triangleSections.isEmpty() || desc.triangleSections.size() == triangleCount);
     if (!areSizesValid)
     {
@@ -240,6 +243,7 @@ void mikkSetTSpaceBasic(
         vertex.uv0 = desc.uv0.isEmpty() ? Vec2(0.0f) : desc.uv0[source];
         vertex.uv1 = desc.uv1.isEmpty() ? Vec2(0.0f) : desc.uv1[source];
         vertex.color = desc.colors.isEmpty() ? Vec4(0.0f) : desc.colors[source];
+        vertex.skin = desc.skin.isEmpty() ? rendercore::VertexSkin{} : desc.skin[source];
         vertex.section = desc.triangleSections.isEmpty() ? 0u : desc.triangleSections[corner / 3u];
     }
 
@@ -426,6 +430,7 @@ void emitLod(
 
     const bool hasUV1 = !desc.uv1.isEmpty();
     const bool hasColor = !desc.colors.isEmpty();
+    const bool hasSkin = !desc.skin.isEmpty();
     const USize vertexCount = streams.vertices.size();
 
     gp::Vector<UVScaleBias> uv0ScaleBias{};
@@ -441,6 +446,7 @@ void emitLod(
     gp::Vector<VertexUV> uv0{};
     gp::Vector<VertexUV> uv1{};
     gp::Vector<VertexColor> colors{};
+    gp::Vector<VertexSkin> skins{};
     positions.reserve(vertexCount);
     tangentFrames.reserve(vertexCount);
     uv0.reserve(vertexCount);
@@ -458,6 +464,10 @@ void emitLod(
         if (hasColor)
         {
             colors.pushBack(packColor(vertex.color));
+        }
+        if (hasSkin)
+        {
+            skins.pushBack(vertex.skin);
         }
     }
 
@@ -489,6 +499,7 @@ void emitLod(
     header.streams = VertexStreamMask::Required;
     header.streams |= hasUV1 ? VertexStreamMask::UV1 : VertexStreamMask::None;
     header.streams |= hasColor ? VertexStreamMask::Color : VertexStreamMask::None;
+    header.streams |= hasSkin ? VertexStreamMask::Skin : VertexStreamMask::None;
 
     // Select the cooked ray-tracing fallback LOD closest to `settings.rtFallbackPercentTriangles` of LOD 0 triangles.
     const Float32 rtPercent = gp::math::clamp(settings.rtFallbackPercentTriangles, 0.01f, 1.0f);
@@ -532,6 +543,10 @@ void emitLod(
     if (hasColor)
     {
         writer.addChunkOf(streamChunk(VertexStream::Color), gp::ConstVectorView<VertexColor>(colors));
+    }
+    if (hasSkin)
+    {
+        writer.addChunkOf(streamChunk(VertexStream::Skin), gp::ConstVectorView<VertexSkin>(skins));
     }
 
     if (header.indexFormat == IndexFormat::UInt16)
@@ -690,6 +705,7 @@ bool cookMesh(const MeshDescription& description, const MeshCookSettings& settin
         keys[i].uv0 = rendercore::packUV(corner.uv0, rendercore::computeUVScaleBias(run.minUV0, run.maxUV0));
         keys[i].uv1 = rendercore::packUV(corner.uv1, rendercore::computeUVScaleBias(run.minUV1, run.maxUV1));
         keys[i].color = rendercore::packColor(corner.color);
+        keys[i].skin = corner.skin;
         keys[i].section = corner.section;
     }
 

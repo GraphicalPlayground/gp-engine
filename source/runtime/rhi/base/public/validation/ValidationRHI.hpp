@@ -552,6 +552,11 @@ public:
     [[nodiscard]] virtual resource::RayTracingAccelerationStructureSizeInfo
         calcRayTracingSceneSize(const resource::RayTracingSceneInitializer& initializer) noexcept override;
 
+    /// @copydoc DynamicRHI::calcRayTracingClusterOperationSize()
+    [[nodiscard]] virtual resource::RayTracingClusterOperationSize calcRayTracingClusterOperationSize(
+        const resource::RayTracingClusterOperationInitializer& initializer
+    ) noexcept override;
+
     /// @copydoc DynamicRHI::createRayTracingScene()
     [[nodiscard]] virtual resource::RayTracingSceneRef
         createRayTracingScene(const resource::RayTracingSceneInitializer& initializer) noexcept override;

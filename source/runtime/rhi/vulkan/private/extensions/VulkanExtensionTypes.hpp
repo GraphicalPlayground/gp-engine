@@ -90,6 +90,7 @@ struct OptionalVulkanDeviceExtensions final
     gp::UInt64 hasAccelerationStructure : 1;
     gp::UInt64 hasRayTracingPipeline : 1;
     gp::UInt64 hasRayQuery : 1;
+    gp::UInt64 hasNVClusterAccelerationStructure : 1;
     gp::UInt64 hasKHRPipelineLibrary : 1;
     gp::UInt64 hasDeferredHostOperations : 1;
     gp::UInt64 hasEXTCalibratedTimestamps : 1;
@@ -208,6 +209,7 @@ struct OptionalVulkanDeviceExtensionProperties final
     VkPhysicalDeviceSubgroupSizeControlPropertiesEXT subgroupSizeControlProperties{};
     VkPhysicalDeviceAccelerationStructurePropertiesKHR accelerationStructureProps{};
     VkPhysicalDeviceRayTracingPipelinePropertiesKHR rayTracingPipelineProps{};
+    VkPhysicalDeviceClusterAccelerationStructurePropertiesNV clusterAccelerationStructureProps{};
     VkPhysicalDeviceFragmentShadingRateFeaturesKHR fragmentShadingRateFeatures{};
     VkPhysicalDeviceFragmentDensityMapFeaturesEXT fragmentDensityMapFeatures{};
     VkPhysicalDeviceFragmentDensityMap2FeaturesEXT fragmentDensityMap2Features{};

@@ -12,6 +12,7 @@
 #include "memory/Memory.hpp"
 #include "Renderer.hpp"
 #include "resources/BufferCreateDesc.hpp"
+#include "resources/RDGReservedBuffer.hpp"
 #include "sync/SyncEnums.hpp"
 
 namespace gp::renderer
@@ -70,36 +71,67 @@ static_assert(static_cast<UInt32>(GeometryArena::Skin) + 1u == rendercore::kVert
 /// @param[in] info Arena layout.
 /// @param[in] sizeInBytes Buffer size.
 /// @return The buffer, or an invalid reference on failure.
+/// @brief Returns the state an arena's buffer rests in between frames (its creation state).
+/// @param[in] info Arena description.
+/// @return `VertexOrIndexBuffer` for index arenas, `SRVGraphicsNonPixel` otherwise.
+[[nodiscard]] rhi::sync::ResourceAccess getRestAccess(const ArenaInfo& info) noexcept
+{
+    return info.kind == ArenaKind::Index ? rhi::sync::ResourceAccess::VertexOrIndexBuffer
+                                         : rhi::sync::ResourceAccess::SRVGraphicsNonPixel;
+}
+
+/// @brief Creates an arena buffer: reserved (sparse, committed on demand) when `rdg::isReservedBufferSupported()`.
 [[nodiscard]] rhi::resource::BufferRef createArenaBuffer(const ArenaInfo& info, const UInt32 sizeInBytes) noexcept
 {
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
     const rhi::resource::BufferUsageFlags bdaFlag = rhi::getRHIGlobals().supportsBufferDeviceAddress
                                                         ? rhi::resource::BufferUsageFlags::ShaderDeviceAddress
                                                         : rhi::resource::BufferUsageFlags::None;
+    const rhi::resource::BufferUsageFlags reservedFlag = rdg::isReservedBufferSupported()
+                                                             ? rhi::resource::BufferUsageFlags::ReservedResource
+                                                             : rhi::resource::BufferUsageFlags::None;
+    const rhi::resource::BufferUsageFlags commonFlags =
+        rhi::resource::BufferUsageFlags::Static | bdaFlag | reservedFlag;
     if (info.kind == ArenaKind::Index)
     {
+        // 32-bit indices are also a raw UAV: `ClusterStreamOut.hlsl` writes ray tracing cut indices into the arena.
+        const rhi::resource::BufferUsageFlags writable = (info.stride == 4u)
+                                                             ? (rhi::resource::BufferUsageFlags::UnorderedAccess |
+                                                                rhi::resource::BufferUsageFlags::ByteAddressBuffer)
+                                                             : rhi::resource::BufferUsageFlags::None;
         return cmdList.createBuffer(
             rhi::resource::BufferCreateDesc::createIndex(info.debugName, sizeInBytes, info.stride)
-                .addUsage(rhi::resource::BufferUsageFlags::Static | bdaFlag)
-                .setInitialState(rhi::sync::ResourceAccess::VertexOrIndexBuffer)
+                .addUsage(commonFlags | writable)
+                .setInitialState(getRestAccess(info))
         );
     }
 
-    const rhi::resource::BufferUsageFlags shaderRead =
-        rhi::resource::BufferUsageFlags::ShaderResource | rhi::resource::BufferUsageFlags::Static | bdaFlag;
+    const rhi::resource::BufferUsageFlags shaderRead = rhi::resource::BufferUsageFlags::ShaderResource | commonFlags;
     if (info.kind == ArenaKind::Structured)
     {
         return cmdList.createBuffer(
             rhi::resource::BufferCreateDesc::createStructured(info.debugName, sizeInBytes, info.stride)
                 .addUsage(shaderRead)
-                .setInitialState(rhi::sync::ResourceAccess::SRVGraphicsNonPixel)
+                .setInitialState(getRestAccess(info))
         );
     }
+    // Positions and tangent frames are also a raw UAV: `SkinVertices.hlsl` writes each skinned instance's posed copy.
+    const bool isSkinnedStream = (&info == &kArenaInfos[static_cast<UInt32>(GeometryArena::Position)]) ||
+                                 (&info == &kArenaInfos[static_cast<UInt32>(GeometryArena::TangentFrame)]);
+    const rhi::resource::BufferUsageFlags skinWritable =
+        isSkinnedStream ? rhi::resource::BufferUsageFlags::UnorderedAccess : rhi::resource::BufferUsageFlags::None;
     return cmdList.createBuffer(
         rhi::resource::BufferCreateDesc::createByteAddress(info.debugName, sizeInBytes, info.stride)
-            .addUsage(shaderRead)
-            .setInitialState(rhi::sync::ResourceAccess::SRVGraphicsNonPixel)
+            .addUsage(shaderRead | skinWritable)
+            .setInitialState(getRestAccess(info))
     );
+}
+
+/// @brief Returns true if `buffer` was created with `BufferUsageFlags::ReservedResource`.
+[[nodiscard]] bool isReservedBuffer(const rhi::resource::Buffer& buffer) noexcept
+{
+    return (buffer.getUsage() & rhi::resource::BufferUsageFlags::ReservedResource) !=
+           rhi::resource::BufferUsageFlags::None;
 }
 
 /// @brief Returns true if `arena` shares its capacity and allocator with `GeometryArena::Meshlet`.
@@ -177,6 +209,10 @@ GeometryPool::GeometryPool(const GeometryPoolDesc& desc) noexcept
         }
 
         m_arenas[i].buffer = createArenaBuffer(kArenaInfos[i], static_cast<UInt32>(sizeInBytes));
+        if (m_arenas[i].buffer.isValid() && !isReservedBuffer(*m_arenas[i].buffer))
+        {
+            m_arenas[i].committedBytes = sizeInBytes;
+        }
         if (m_arenas[i].buffer.isValid() && !sharesMeshletAllocator(arena))
         {
             m_arenas[i].allocator = gp::makeUnique<memory::OffsetAllocator>(capacity, desc.maxAllocations);
@@ -200,6 +236,7 @@ bool GeometryPool::allocate(
     }
 
     UInt32 offsets[kGeometryArenaCount]{};
+    UInt32 ends[kGeometryArenaCount]{};
     for (UInt32 i = 0u; i < kGeometryArenaCount; ++i)
     {
         offsets[i] = rendercore::kInvalidStreamOffset;
@@ -229,6 +266,15 @@ bool GeometryPool::allocate(
         }
         outAllocation.ranges[i] = range;
         offsets[i] = range.offset;
+        ends[i] = range.offset + count;
+    }
+
+    // Back every touched range before the caller writes it (`write` and `GpuUploader` record after this commit).
+    for (UInt32 i = 0u; i < kGeometryArenaCount; ++i)
+    {
+        const UInt32 owner =
+            sharesMeshletAllocator(static_cast<GeometryArena>(i)) ? static_cast<UInt32>(GeometryArena::Meshlet) : i;
+        commitArena(i, ends[owner]);
     }
 
     rendercore::MeshStreamTable& table = outAllocation.streamTable;
@@ -259,6 +305,30 @@ void GeometryPool::free(GeometryAllocation& allocation) noexcept
         }
     }
     allocation = GeometryAllocation{};
+}
+
+memory::OffsetAllocation GeometryPool::allocateRange(const GeometryArena arena, const UInt32 count) noexcept
+{
+    memory::OffsetAllocator* const allocator =
+        (count != 0u && !sharesMeshletAllocator(arena)) ? getAllocator(arena) : nullptr;
+    const memory::OffsetAllocation range =
+        (allocator != nullptr) ? allocator->allocate(count) : memory::OffsetAllocation{};
+    if (range.isValid())
+    {
+        const UInt32 index = static_cast<UInt32>(arena);
+        commitArena(index, range.offset + count);
+    }
+    return range;
+}
+
+void GeometryPool::freeRange(const GeometryArena arena, memory::OffsetAllocation& range) noexcept
+{
+    memory::OffsetAllocator* const allocator = sharesMeshletAllocator(arena) ? nullptr : getAllocator(arena);
+    if (range.isValid() && allocator != nullptr)
+    {
+        allocator->free(range);
+    }
+    range = memory::OffsetAllocation{};
 }
 
 bool GeometryPool::write(
@@ -328,6 +398,26 @@ memory::OffsetAllocatorStorageReport GeometryPool::getStorageReport(const Geomet
 {
     const memory::OffsetAllocator* const allocator = getAllocator(arena);
     return allocator != nullptr ? allocator->storageReport() : memory::OffsetAllocatorStorageReport{};
+}
+
+UInt64 GeometryPool::getCommittedBytes(const GeometryArena arena) const noexcept
+{
+    return arena < GeometryArena::Count ? m_arenas[static_cast<UInt32>(arena)].committedBytes : 0u;
+}
+
+void GeometryPool::commitArena(const UInt32 arena, const UInt32 endElement) noexcept
+{
+    // shortcut: grow-only, freed tails stay committed; decommit on compaction when arenas get a defrag pass.
+    Arena& target = m_arenas[arena];
+    if (target.buffer.isValid() && endElement != 0u && isReservedBuffer(*target.buffer))
+    {
+        static_cast<void>(rdg::commitReservedBufferImmediate(
+            *target.buffer,
+            getRestAccess(kArenaInfos[arena]),
+            static_cast<UInt64>(endElement) * kArenaInfos[arena].stride,
+            target.committedBytes
+        ));
+    }
 }
 
 memory::OffsetAllocator* GeometryPool::getAllocator(const GeometryArena arena) const noexcept

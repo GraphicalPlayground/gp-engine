@@ -24,10 +24,10 @@
 [[vk::binding(4)]] ByteAddressBuffer gVertexTangentFrames;
 [[vk::binding(5)]] ByteAddressBuffer gVertexUV0;
 
-// Instance transforms (bindings 6-7). A stage keeps the ones it reads, after the streams: only `Velocity` reads the
-// previous one (`setSceneGeometryParameters`).
+// Instance transform and payload (bindings 6-7). A stage keeps the ones it reads, after the streams: only `Velocity`
+// reads the payload, for last frame's transform (`setSceneGeometryParameters`).
 [[vk::binding(6)]] StructuredBuffer<PackedTransform3x4> gWorldFromLocal;
-[[vk::binding(7)]] StructuredBuffer<PackedTransform3x4> gPrevWorldFromLocal;
+[[vk::binding(7)]] StructuredBuffer<float4> gInstancePayload;
 
 // Stream offsets, UV scale/bias, and material index of each instance (binding 8, last in every vertex stage).
 [[vk::binding(8)]] StructuredBuffer<SceneInstanceData> gInstanceData;

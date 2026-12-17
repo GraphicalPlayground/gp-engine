@@ -150,7 +150,7 @@ GP_SRV_BUFFER(gVertexPositions)       ///< Raw `Position` stream.
 GP_SRV_BUFFER(gVertexTangentFrames)   ///< Raw `TangentFrame` stream.
 GP_SRV_BUFFER(gVertexUV0)             ///< Raw `UV0` stream.
 GP_SRV_BUFFER(gWorldFromLocal)        ///< Structured `PackedTransform3x4`.
-GP_SRV_BUFFER(gPrevWorldFromLocal)    ///< Structured `PackedTransform3x4`.
+GP_SRV_BUFFER(gInstancePayload)       ///< Structured `float4` instance payload (last frame's transform).
 GP_SRV_BUFFER(gInstanceData)          ///< Structured `SceneInstanceData` (stream offsets + material index).
 GP_SRV_BUFFER(gMeshlets)              ///< Structured `Meshlet` descriptors (cluster path).
 GP_SRV_BUFFER(gMeshletVertices)       ///< Raw `UInt32` meshlet vertex remap (cluster path).
@@ -178,7 +178,7 @@ struct SceneGeometryViews
     [[nodiscard]] bool isValid() const noexcept
     {
         return material.gMaterialTable.isValid() && vertex.gWorldFromLocal.isValid() &&
-               vertex.gPrevWorldFromLocal.isValid() && vertex.gVertexPositions.isValid() &&
+               vertex.gInstancePayload.isValid() && vertex.gVertexPositions.isValid() &&
                vertex.gVertexTangentFrames.isValid() && vertex.gVertexUV0.isValid() && vertex.gInstanceData.isValid();
     }
 
@@ -349,6 +349,15 @@ struct CullingData
 
     /// @brief Current allocated capacity of the global GPU material table buffer.
     gp::UInt32 materialTableCapacity{ GpuScene::kInitialMaterialCapacity };
+
+    /// @brief Current `float4` capacity of the GPU Scene instance payload buffer.
+    gp::UInt32 instancePayloadCapacity{ GpuScene::kInitialPayloadCapacity };
+
+    /// @brief GPU Scene frame of this frame's sync; payload blocks written on another frame are stale.
+    gp::UInt32 gpuSceneFrame{ 0u };
+
+    /// @brief GPU Scene instance payload buffer (`StructuredBuffer<float4>`) after this frame's scatter upload.
+    RDGBufferHandle instancePayload{};
 
     /// @brief GPU Scene buffers imported into the graph, indexed by `GpuSceneBuffer`, after this frame's scatter
     /// upload.

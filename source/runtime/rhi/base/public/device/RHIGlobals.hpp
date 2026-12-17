@@ -191,6 +191,16 @@ struct RayTracingCapabilities
     /// @brief True when cluster-level acceleration structure operations are supported.
     bool supportsClusterOps{ false };
 
+    /// @brief Largest vertex count of one cluster acceleration structure (0 without cluster operations).
+    gp::UInt32 maxClusterVertexCount{ 0u };
+
+    /// @brief Largest triangle count of one cluster acceleration structure (0 without cluster operations).
+    gp::UInt32 maxClusterTriangleCount{ 0u };
+
+    /// @brief Byte alignment of cluster results and scratch: the largest of the CLAS, clustered BLAS and scratch
+    ///        alignments (0 without cluster operations).
+    gp::UInt32 clusterDataAlignment{ 0u };
+
     /// @brief True when vendor hit-token intrinsics are supported.
     bool supportsAMDHitToken{ false };
 

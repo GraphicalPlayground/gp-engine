@@ -31,8 +31,8 @@ namespace gp::engine
 ///          1. `EngineSceneInputs` publishes `renderer::RenderFrameInputs` (scene, resources, view).
 ///          2. `DeferredRenderer` consumes them.
 ///          An application registering its own features before `initialize()` runs them before both.
-/// @note shortcut: systems run on the calling thread; spread chunk passes over the `JobSystem` once a scene's
-///       transform or sync pass shows up in a profile.
+/// @note The scene's chunk passes run on the `JobSystem` given to `initialize()`; without one they run on the calling
+///       thread.
 class GP_ENGINE_API Engine final
 {
 public:
@@ -49,7 +49,8 @@ public:
     /// @param[in,out] host Render-graph host; nothing is registered when it is not initialized.
     /// @param[in] shaders Deferred pipeline shaders, or `nullptr` to run without rendering (no GPU resources, no
     ///            render features: the scene still updates).
-    /// @param[in] jobSystem Optional `JobSystem` forwarded to `RenderAssetBridge` for background zstd decode.
+    /// @param[in] jobSystem Optional `JobSystem`: the scene systems' parallel chunk passes and `RenderAssetBridge`'s
+    ///            background zstd decode run on it. Set even when rendering is off.
     void initialize(
         rdg::RDGHost& host, const renderer::DeferredRendererShaders* shaders, gp::thread::JobSystem* jobSystem = nullptr
     ) noexcept;

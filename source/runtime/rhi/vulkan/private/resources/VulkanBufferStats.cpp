@@ -5,6 +5,7 @@
 #include "resources/VulkanBufferStats.hpp"
 #include "CoreMinimal.hpp"
 #include "memory/MemoryOrder.hpp"
+#include "profiling/RHICoreStats.hpp"
 #include "resources/BufferEnums.hpp"
 #include "resources/VulkanBufferEnums.hpp"
 #include "resources/VulkanBufferUsage.hpp"
@@ -89,6 +90,8 @@ void updateVulkanReservedBufferStatsOnCommit(const gp::UInt64 commitDelta, const
 
     static_cast<void>(g_bufferStatCounters.reservedCommittedBytes.fetchAdd(delta, kStatOrder));
     static_cast<void>(g_bufferStatCounters.categoryBytes[uncommittedIndex].fetchSub(delta, kStatOrder));
+    // Mirror into the backend-neutral counters the renderer stats read.
+    profiling::updateReservedResourceStatsOnCommit(static_cast<gp::Int64>(commitDelta), true, isCommitting);
 }
 
 VulkanBufferMemoryStats getVulkanBufferMemoryStats() noexcept

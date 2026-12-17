@@ -209,4 +209,56 @@ TEST(ClusterDagTraverseParamsTest, LimitsViewCountAndPassAreCarried)
     EXPECT_EQ(pass1.outputLimits[3], 32u);
 }
 
+/// @brief A deforming instance (`HasLocalBounds` payload) is culled by its payload bounds, not the cooked node and
+///        cluster spheres: bounds behind the camera cull everything, bounds around the mesh keep at least the cooked
+///        survivors (never a false cull of a limb animated out of its cooked bounds).
+TEST(ClusterDagTraversalTest, PayloadLocalBoundsReplaceCookedCullSpheres)
+{
+    ValidationRHIScope rhiScope{};
+    if (!rhiScope.initialize(rhi::kVulkanRHIModuleName))
+    {
+        GTEST_SKIP() << "Vulkan RHI unavailable on this host.";
+    }
+    const rhi::resource::TextureRef hzb = createSolidHzbTexture("DagHzbClear", 0.0f);
+    ASSERT_TRUE(hzb.isValid());
+
+    const ProceduralCubeSphereDag dag = buildCubeSphereDag();
+    const auto runFrustumCulled = [&dag,
+                                   &hzb](const ClusterDagGpuRunnerConfig& config, ClusterDagGpuRunResult& out) -> void
+    {
+        ClusterDagGpuRunner runner(dag, config);
+        ASSERT_TRUE(runner.isValid());
+        ClusterDagGpuRunDesc desc{};
+        desc.eye = kMixedLodEye;
+        desc.pixelThreshold = kMixedLodThreshold;
+        desc.cullFlags = static_cast<gp::UInt32>(ClusterCullFlags::Frustum);
+        desc.hzb = hzb.get();
+        runner.run(desc, out);
+    };
+
+    ClusterDagGpuRunnerConfig config{};
+    ClusterDagGpuRunResult cooked{};
+    runFrustumCulled(config, cooked);
+    ASSERT_GT(cooked.visible.size(), 0u);
+
+    // Bounds well behind the camera (it looks at the origin): the whole instance is off-screen.
+    config.hasLocalBounds = true;
+    config.localBoundsCenter = kMixedLodEye * 4.0f;
+    config.localBoundsExtent = Vec3{ 0.1f, 0.1f, 0.1f };
+    ClusterDagGpuRunResult behind{};
+    runFrustumCulled(config, behind);
+    EXPECT_EQ(behind.visible.size(), 0u);
+    EXPECT_GT(behind.stats.nodesFrustumCulled, 0u);
+
+    // Bounds enclosing the mesh: every cooked survivor stays, and clusters the cooked spheres culled may come back.
+    config.localBoundsCenter = Vec3{ 0.0f };
+    config.localBoundsExtent = Vec3{ 1.5f, 1.5f, 1.5f };
+    ClusterDagGpuRunResult enclosing{};
+    runFrustumCulled(config, enclosing);
+    EXPECT_GE(enclosing.visible.size(), cooked.visible.size());
+
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+        << rhi::validation::getLastValidationFailureMessage().data();
+}
+
 }   // namespace gp::renderer::tests

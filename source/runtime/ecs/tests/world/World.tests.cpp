@@ -222,4 +222,95 @@ TEST(WorldTest, OnlyMutableAccessStampsTheColumnVersion)
     EXPECT_EQ(world.get<Health>(entity)->value, 5);
 }
 
+TEST(WorldRemovalLogTest, RemoveAndDestroyAreLoggedInOrder)
+{
+    World world;
+    world.trackRemovals<Health>();
+    const Entity removed = world.create();
+    const Entity destroyed = world.create();
+    const Entity kept = world.create();
+    world.add(removed, Health{ 1 });
+    world.add(destroyed, Health{ 2 });
+    world.add(kept, Health{ 3 });
+
+    EXPECT_TRUE(world.remove<Health>(removed));
+    EXPECT_TRUE(world.destroy(destroyed));
+
+    gp::Vector<Entity> log;
+    world.consumeRemovals<Health>(log);
+    ASSERT_EQ(log.size(), 2u);
+    EXPECT_EQ(log[0].index, removed.index);
+    EXPECT_EQ(log[0].generation, removed.generation);
+    EXPECT_EQ(log[1].index, destroyed.index);
+    EXPECT_TRUE(world.isAlive(log[0]));    // Component removed: the entity still resolves.
+    EXPECT_FALSE(world.isAlive(log[1]));   // Destroyed: the handle is stale.
+}
+
+TEST(WorldRemovalLogTest, ConsumeDrainsTheLog)
+{
+    World world;
+    world.trackRemovals<Health>();
+    const Entity entity = world.create();
+    world.add(entity, Health{});
+    EXPECT_TRUE(world.remove<Health>(entity));
+
+    gp::Vector<Entity> log;
+    world.consumeRemovals<Health>(log);
+    EXPECT_EQ(log.size(), 1u);
+    world.consumeRemovals<Health>(log);
+    EXPECT_TRUE(log.isEmpty());
+}
+
+TEST(WorldRemovalLogTest, OnlyTrackedComponentsAreLogged)
+{
+    World world;
+    world.trackRemovals<Health>();
+    world.trackRemovals<Health>();   // Idempotent.
+    const Entity entity = world.create();
+    world.add(entity, Position{});
+    world.add(entity, Velocity{});
+    EXPECT_TRUE(world.remove<Velocity>(entity));
+    EXPECT_TRUE(world.destroy(entity));   // Had Position only: nothing tracked.
+
+    gp::Vector<Entity> log;
+    world.consumeRemovals<Health>(log);
+    EXPECT_TRUE(log.isEmpty());
+    world.consumeRemovals<Velocity>(log);   // Never tracked.
+    EXPECT_TRUE(log.isEmpty());
+}
+
+TEST(WorldRemovalLogTest, FailedRemovalAndOtherStructuralChangesAreNotLogged)
+{
+    World world;
+    world.trackRemovals<Health>();
+    const Entity entity = world.create();
+    EXPECT_FALSE(world.remove<Health>(entity));   // Never had it.
+    world.add(entity, Health{});
+    world.add(entity, Position{});                // Archetype move, Health kept.
+    EXPECT_FALSE(world.destroy(Entity{}));        // Invalid handle.
+
+    gp::Vector<Entity> log;
+    world.consumeRemovals<Health>(log);
+    EXPECT_TRUE(log.isEmpty());
+}
+
+TEST(WorldRemovalLogTest, CommandBufferPlaybackIsLogged)
+{
+    World world;
+    world.trackRemovals<Health>();
+    const Entity removed = world.create();
+    const Entity destroyed = world.create();
+    world.add(removed, Health{});
+    world.add(destroyed, Health{});
+
+    EntityCommandBuffer commands;
+    commands.remove<Health>(0u, removed);
+    commands.destroy(1u, destroyed);
+    world.playback(commands);
+
+    gp::Vector<Entity> log;
+    world.consumeRemovals<Health>(log);
+    EXPECT_EQ(log.size(), 2u);
+}
+
 }   // namespace gp::ecs::tests

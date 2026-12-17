@@ -189,7 +189,7 @@ void traceProbesCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
                 const SceneInstanceData inst = gInstanceData[instIdx];
                 const PackedTransform3x4 xform = gWorldFromLocal[instIdx];
                 const RayHitSurface hitSurf = reconstructRayHitSurfaceBda(
-                    uGeometryPool, inst, xform, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(), false
+                    uGeometryPool, inst, xform, getCommittedRayHitPrimitiveIndex(q), q.CommittedTriangleBarycentrics(), false
                 );
                 const uint matIdx = (hitSurf.materialIndex < uSceneCountsAndRc.y) ? hitSurf.materialIndex : 0u;
                 const GpuMaterial mat = gMaterialTable[matIdx];

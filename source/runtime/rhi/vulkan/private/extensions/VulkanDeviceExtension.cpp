@@ -407,6 +407,7 @@ VulkanDeviceExtensionArray VulkanDeviceExtension::getSupportedDeviceExtensions(
     outExtensions.pushBack(gp::makeUnique<VulkanKHRAccelerationStructureExtension>(inDevice));
     outExtensions.pushBack(gp::makeUnique<VulkanKHRRayTracingPipelineExtension>(inDevice));
     outExtensions.pushBack(gp::makeUnique<VulkanKHRRayQueryExtension>(inDevice));
+    outExtensions.pushBack(gp::makeUnique<VulkanNVClusterAccelerationStructureExtension>(inDevice));
     addSimpleDeviceExtension(
         outExtensions,
         inDevice,

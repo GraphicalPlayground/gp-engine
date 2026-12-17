@@ -2,14 +2,83 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "../../support/ComputeTestBuffers.hpp"
 #include "../../support/RendererTestRHI.hpp"
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "device/RHIGlobals.hpp"
+#include "resources/RDGReservedBuffer.hpp"
+#include "sync/TransitionDesc.hpp"
 #include "virtualgeometry/streaming/GeometryPagePool.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests
 {
+
+TEST(PagePoolReservedTest, SlotsCommitOnFirstUseAndPageWritesLandOnVulkan)
+{
+    ValidationRHIScope rhiScope{};
+    if (!rhiScope.initialize(kVulkanRHIModuleName))
+    {
+        GTEST_SKIP() << "Vulkan RHI unavailable on this host.";
+    }
+    if (!rdg::isReservedBufferSupported())
+    {
+        GTEST_SKIP() << "Reserved buffers are not supported on this RHI.";
+    }
+    const UInt64 tile = rhi::getRHIGlobals().reservedResources.tileSizeInBytes;
+    PagePoolDesc desc{};
+    desc.pageSlotBytes = 64u * 1024u;
+    desc.maxPhysicalPages = 8u;
+    desc.maxVirtualPages = 64u;
+    desc.maxMeshRegistrations = 4u;
+    GeometryPagePool pool(desc);
+    ASSERT_TRUE(pool.isValid());
+    EXPECT_EQ(pool.getStats().committedVramBytes, 0u);
+    EXPECT_EQ(pool.getStats().totalVramBytes, 8u * desc.pageSlotBytes);
+
+    VirtualPageRange range{};
+    ASSERT_TRUE(pool.registerMeshPages(3u, range));
+    UInt32 slots[3]{};
+    PageEvictionRecord evicted{};
+    ASSERT_TRUE(pool.allocatePage(range.baseVirtualPageId + 0u, PageKey{ 1u, 0u }, true, 1u, slots[0], &evicted));
+    const UInt64 oneSlot = ((desc.pageSlotBytes + tile - 1u) / tile) * tile;
+    EXPECT_EQ(pool.getStats().committedVramBytes, oneSlot);
+    ASSERT_TRUE(pool.allocatePage(range.baseVirtualPageId + 1u, PageKey{ 1u, 1u }, false, 1u, slots[1], &evicted));
+    const UInt64 twoSlots = ((2u * desc.pageSlotBytes + tile - 1u) / tile) * tile;
+    EXPECT_EQ(pool.getStats().committedVramBytes, twoSlots);
+
+    gp::Vector<UInt8> payload(4096u);
+    for (UInt32 i = 0u; i < payload.size(); ++i)
+    {
+        payload[i] = static_cast<UInt8>(i * 13u + 5u);
+    }
+    ASSERT_TRUE(pool.writePageData(slots[1], gp::ConstVectorView<UInt8>(payload.data(), payload.size())));
+
+    rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+    cmdList.transition(
+        rhi::sync::TransitionInfo(
+            pool.getPageBuffer(),
+            rhi::sync::ResourceAccess::SRVCompute | rhi::sync::ResourceAccess::SRVGraphicsNonPixel,
+            rhi::sync::ResourceAccess::CopySrc
+        )
+    );
+    cmdList.blockUntilGPUIdle(true);
+    const UInt32 readBytes = (slots[1] + 1u) * desc.pageSlotBytes;
+    gp::Vector<UInt8> readback(readBytes);
+    ASSERT_TRUE(readComputeTestBuffer(pool.getPageBuffer(), readback.data(), readBytes));
+    UInt32 mismatches = 0u;
+    for (UInt32 i = 0u; i < payload.size(); ++i)
+    {
+        mismatches += (readback[slots[1] * desc.pageSlotBytes + i] != payload[i]) ? 1u : 0u;
+    }
+    EXPECT_EQ(mismatches, 0u);
+
+    // A freed slot is reused before a new one, so the commit does not grow.
+    pool.freePage(range.baseVirtualPageId + 1u);
+    ASSERT_TRUE(pool.allocatePage(range.baseVirtualPageId + 2u, PageKey{ 1u, 2u }, false, 2u, slots[2], &evicted));
+    EXPECT_EQ(slots[2], slots[1]);
+    EXPECT_EQ(pool.getStats().committedVramBytes, twoSlots);
+}
 
 TEST(PagePoolTest, AllocatesWritesAndFreesFixedSlotsWithConsistentResidencyTable)
 {
@@ -26,6 +95,7 @@ TEST(PagePoolTest, AllocatesWritesAndFreesFixedSlotsWithConsistentResidencyTable
     ASSERT_TRUE(pool.isValid());
     ASSERT_NE(pool.getPageBuffer(), nullptr);
     ASSERT_NE(pool.getResidencyBuffer(), nullptr);
+    EXPECT_EQ(pool.getStats().committedVramBytes, pool.getStats().totalVramBytes);   // Ordinary buffer: fully backed.
     EXPECT_FALSE(pool.isResidencyDirty());
 
     VirtualPageRange meshRange{};

@@ -31,6 +31,17 @@ public:
     /// @brief Copy assignment operator.
     VulkanAllocation& operator=(const VulkanAllocation&) noexcept = default;
 
+    /// @brief Move constructor: takes over `other`'s ownership and leaves it a non-owning reference.
+    /// @details Containers relocate elements by move-construct + destroy; a copy there would leave the destroyed
+    ///          original still owning the memory.
+    /// @param[in,out] other Allocation to move from (disowned on return).
+    VulkanAllocation(VulkanAllocation&& other) noexcept;
+
+    /// @brief Move assignment: takes over `other`'s ownership and leaves it a non-owning reference.
+    /// @param[in,out] other Allocation to move from (disowned on return).
+    /// @return This allocation.
+    VulkanAllocation& operator=(VulkanAllocation&& other) noexcept;
+
     /// @brief Initializes all fields of this allocation and marks it owned (`hasOwnership = 1`).
     /// @param[in] allocType Allocation backing category.
     /// @param[in] allocMetaType Diagnostic usage category.

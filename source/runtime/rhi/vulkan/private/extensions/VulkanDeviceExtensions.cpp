@@ -2424,6 +2424,79 @@ void VulkanKHRRayQueryExtension::preCreateDevice(VkDeviceCreateInfo& deviceCreat
     }
 }
 
+VulkanNVClusterAccelerationStructureExtension::VulkanNVClusterAccelerationStructureExtension(
+    VulkanDevice* const inDevice
+) noexcept
+    : VulkanDeviceExtension(inDevice, VK_NV_CLUSTER_ACCELERATION_STRUCTURE_EXTENSION_NAME, kVulkanExtensionEnabled)
+    , m_features(
+          zeroVulkanStruct<VkPhysicalDeviceClusterAccelerationStructureFeaturesNV>(
+              VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_FEATURES_NV
+          )
+      )
+    , m_fallbackProperties(
+          zeroVulkanStruct<VkPhysicalDeviceClusterAccelerationStructurePropertiesNV>(
+              VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_PROPERTIES_NV
+          )
+      )
+{
+    m_enabledInCode = m_enabledInCode && isRayTracingAllowed();
+}
+
+VkPhysicalDeviceClusterAccelerationStructurePropertiesNV&
+    VulkanNVClusterAccelerationStructureExtension::resolveProperties() noexcept
+{
+    if (m_device != nullptr)
+    {
+        return m_device->getOptionalExtensionPropertiesMutable().clusterAccelerationStructureProps;
+    }
+    return m_fallbackProperties;
+}
+
+void VulkanNVClusterAccelerationStructureExtension::prePhysicalDeviceFeatures(
+    VkPhysicalDeviceFeatures2& physicalDeviceFeatures2
+) noexcept
+{
+    m_features = zeroVulkanStruct<VkPhysicalDeviceClusterAccelerationStructureFeaturesNV>(
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_FEATURES_NV
+    );
+    addToPNext(physicalDeviceFeatures2, m_features);
+}
+
+void VulkanNVClusterAccelerationStructureExtension::postPhysicalDeviceFeatures(
+    OptionalVulkanDeviceExtensions& extensionFlags
+) noexcept
+{
+    // Cluster BLAS are traced with ray queries only, and built from GPU-written records addressed by BDA.
+    m_requirementsPassed = (m_features.clusterAccelerationStructure == VK_TRUE) &&
+                           (extensionFlags.hasAccelerationStructure != 0u) && (extensionFlags.hasRayQuery != 0u);
+    if (m_requirementsPassed)
+    {
+        extensionFlags.hasNVClusterAccelerationStructure = 1u;
+    }
+}
+
+void VulkanNVClusterAccelerationStructureExtension::prePhysicalDeviceProperties(
+    VkPhysicalDeviceProperties2& physicalDeviceProperties2
+) noexcept
+{
+    if (m_requirementsPassed)
+    {
+        VkPhysicalDeviceClusterAccelerationStructurePropertiesNV& props = resolveProperties();
+        props = zeroVulkanStruct<VkPhysicalDeviceClusterAccelerationStructurePropertiesNV>(
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_PROPERTIES_NV
+        );
+        addToPNext(physicalDeviceProperties2, props);
+    }
+}
+
+void VulkanNVClusterAccelerationStructureExtension::preCreateDevice(VkDeviceCreateInfo& deviceCreateInfo) noexcept
+{
+    if (m_requirementsPassed)
+    {
+        addToPNext(deviceCreateInfo, m_features);
+    }
+}
+
 VulkanNVDeviceDiagnosticConfigExtension::VulkanNVDeviceDiagnosticConfigExtension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME, kVulkanExtensionEnabled)
     , m_features(

@@ -2067,6 +2067,40 @@ void ValidationComputeContext::buildRayTracingScene(
     m_innerContext->buildRayTracingScene(params, scratchBuffer, scratchOffset);
 }
 
+namespace
+{
+
+/// @brief Reports the missing buffers of a cluster operation.
+/// @param[in] params Operation to check.
+void validateClusterOperationParams(const resource::RayTracingClusterOperationParams& params) noexcept
+{
+    if (params.inputCount == nullptr || params.inputs == nullptr || params.scratch == nullptr ||
+        params.resultAddresses == nullptr)
+    {
+        validation::reportValidationFailure(
+            "executeMultiIndirectClusterOperation requires inputCount, inputs, scratch and resultAddresses."
+        );
+        return;
+    }
+    if (params.initializer.mode == resource::RayTracingClusterOperationMode::ImplicitDestinations &&
+        params.resultData == nullptr)
+    {
+        validation::reportValidationFailure(
+            "executeMultiIndirectClusterOperation in implicit mode requires resultData."
+        );
+    }
+}
+
+}   // namespace
+
+void ValidationComputeContext::executeMultiIndirectClusterOperation(
+    const resource::RayTracingClusterOperationParams& params
+) noexcept
+{
+    validateClusterOperationParams(params);
+    m_innerContext->executeMultiIndirectClusterOperation(params);
+}
+
 void ValidationComputeContext::compactAccelerationStructure(
     resource::RayTracingGeometry* const dstCompacted, resource::RayTracingGeometry* const srcGeometry
 ) noexcept
@@ -2178,6 +2212,20 @@ void ValidationContext::buildRayTracingScene(
     }
 #endif
     m_innerContext->buildRayTracingScene(params, scratchBuffer, scratchOffset);
+}
+
+void ValidationContext::executeMultiIndirectClusterOperation(
+    const resource::RayTracingClusterOperationParams& params
+) noexcept
+{
+    if (m_insideRenderPass)
+    {
+        validation::reportValidationFailure(
+            "executeMultiIndirectClusterOperation is forbidden inside an active render pass."
+        );
+    }
+    validateClusterOperationParams(params);
+    m_innerContext->executeMultiIndirectClusterOperation(params);
 }
 
 void ValidationContext::compactAccelerationStructure(

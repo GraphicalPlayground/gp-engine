@@ -18,6 +18,28 @@
 
 static const uint kRayHitInvalidTextureIndex = 0xFFFFFFFFu;
 
+#if GP_RT_CLUSTER_OPS
+// `OpRayQueryGetIntersectionClusterIdNV` (`SPV_NV_cluster_acceleration_structure`): the committed hit's CLAS id, or -1
+// when the hit BLAS was built from triangles. DXC has no intrinsic for it, so it is declared inline.
+[[vk::ext_extension("SPV_NV_cluster_acceleration_structure")]]
+[[vk::ext_capability(5437)]]
+[[vk::ext_instruction(5345)]]
+int rayQueryGetIntersectionClusterIdNV([[vk::ext_reference]] RayQuery<RAY_FLAG_FORCE_OPAQUE> q, int committed);
+#endif
+
+/// Committed hit's triangle in its BLAS geometry, as `reconstructRayHitSurfaceBda` reads it from `Index32`.
+/// A cluster BLAS reports the triangle inside its CLAS; the CLAS id is the cluster's first triangle in the geometry
+/// (`ClusterStreamOut.hlsl`), so the sum is the triangle the streamed indices hold.
+uint getCommittedRayHitPrimitiveIndex(RayQuery<RAY_FLAG_FORCE_OPAQUE> q)
+{
+#if GP_RT_CLUSTER_OPS
+    const int clusterId = rayQueryGetIntersectionClusterIdNV(q, 1);
+    return q.CommittedPrimitiveIndex() + (clusterId >= 0 ? uint(clusterId) : 0u);
+#else
+    return q.CommittedPrimitiveIndex();
+#endif
+}
+
 /// Reconstructed surface geometry at a ray-triangle intersection point.
 struct RayHitSurface
 {

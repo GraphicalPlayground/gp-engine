@@ -5,9 +5,11 @@
 #pragma once
 
 #include "CoreMinimal.hpp"
+#include "dispatch/RDGComputePass.hpp"
 #include "memory/pointers/UniquePtr.hpp"
 #include "Renderer.hpp"
 #include "scene/extensions/SceneExtension.hpp"
+#include "virtualgeometry/ClusterRayTracing.hpp"
 
 namespace gp::rhi::resource
 {
@@ -18,12 +20,17 @@ namespace gp::renderer
 {
 
 class RayTracingSceneManager;
+class SkinningSceneExtension;
 
 /// @brief Scene extension owning the hardware ray tracing scene (per-mesh BLASes, the TLAS, the LOD 0 hit instances).
 /// @details The renderer enables it each frame a pass traces rays (`setEnabled`). While enabled, `onSceneUpdate`
 ///          creates the `RayTracingSceneManager` on first use and synchronizes it with the frame's GPU Scene, so the
 ///          TLAS is built before any pass is added. While disabled it does nothing and keeps its BLAS cache, so
 ///          re-enabling costs only the TLAS refresh.
+///          Cluster DAG meshes trace their live virtual geometry cut instead (`ClusterRayTracing`) once the renderer
+///          gave the extension a writable `GeometryPool` and the frame's view (`setClusterRayTracingFrame`):
+///          `onSceneUpdate` publishes last frame's cuts into the TLAS and picks this frame's, `postRender` adds the
+///          stream-out and BLAS build passes.
 /// @note Render thread only. The sync records its BLAS/TLAS builds on the immediate command list.
 class GP_RENDERER_API RayTracingSceneExtension final : public ISceneExtension
 {
@@ -56,9 +63,33 @@ public:
         const RenderScene& scene, const GpuResourceManager& resources, const GpuScene& gpuScene
     ) noexcept override;
 
+    /// @copydoc ISceneExtension::postRender()
+    /// @note Adds the virtual geometry cut passes when `onSceneUpdate` queued rebuilds and the frame imported the
+    ///       geometry arenas (`CullingData`).
+    virtual void postRender(gp::rdg::RDGBuilder& builder) noexcept override;
+
     /// @copydoc ISceneExtension::release()
-    /// @note Frees every BLAS, the TLAS and the hit instance buffer.
+    /// @note Frees every BLAS, the TLAS, the hit instance buffer and the virtual geometry cuts.
     virtual void release() noexcept override;
+
+    /// @brief Sets the pool the virtual geometry cuts stream their indices into.
+    /// @param[in] pool Writable pool of the `GpuResourceManager` the frames pass, or null to trace fallback LODs only.
+    void setGeometryPool(GeometryPool* const pool) noexcept;
+
+    /// @brief Sets the skinning whose posed BLAS the TLAS traces for skinned instances.
+    /// @param[in] skinning Renderer-owned skinning that outlives this extension, or null for bind-pose BLAS only.
+    void setSkinning(const SkinningSceneExtension* const skinning) noexcept;
+
+    /// @brief Sets this frame's inputs of the virtual geometry cuts; call before `onSceneUpdate`.
+    /// @param[in] view Primary view the cuts are picked for.
+    /// @param[in] streamOut `ClusterStreamOut.hlsl:mainCS` (an invalid shader skips the rebuilds).
+    void setClusterRayTracingFrame(
+        const ClusterRayTracingView& view, const gp::rdg::RDGComputeShader& streamOut
+    ) noexcept;
+
+    /// @brief Returns the virtual geometry cuts.
+    /// @return The cut cache.
+    [[nodiscard]] const ClusterRayTracing& getClusterRayTracing() const noexcept;
 
     /// @brief Checks whether this frame's sync built a TLAS that shaders can bind.
     /// @return True when the last enabled `onSceneUpdate` succeeded and the TLAS has a bindless slot.
@@ -86,6 +117,16 @@ private:
 
     /// @brief True when the last enabled sync succeeded.
     bool m_isSynced{ false };
+
+    /// @brief Live virtual geometry cuts of the Cluster DAG meshes.
+    ClusterRayTracing m_clusterRayTracing{};
+    const SkinningSceneExtension* m_skinning{ nullptr };   ///< Posed skinned BLAS (see `setSkinning`).
+
+    /// @brief View the frame's cuts are picked for.
+    ClusterRayTracingView m_clusterView{};
+
+    /// @brief Stream-out shader of the frame.
+    gp::rdg::RDGComputeShader m_streamOut{};
 };
 
 }   // namespace gp::renderer

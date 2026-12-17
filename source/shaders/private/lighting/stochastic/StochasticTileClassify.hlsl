@@ -11,7 +11,7 @@ float4 gThresholds;              ///< x = reflection roughness threshold, y = sk
 [[vk::binding(1, 0)]] Texture2D<float> gSceneDepth;
 [[vk::binding(2, 0)]] Texture2D<float4> gNormalRoughness;
 [[vk::binding(3, 0)]] RWTexture2D<float> gOutDownsampledDepth;
-[[vk::binding(4, 0)]] RWTexture2D<float4> gOutDownsampledNormal;
+[[vk::binding(4, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutDownsampledNormal;
 [[vk::binding(5, 0)]] RWStructuredBuffer<uint> gOutTileBitmask;
 [[vk::binding(6, 0)]] RWStructuredBuffer<uint> gOutGiTileList;
 [[vk::binding(7, 0)]] RWStructuredBuffer<uint> gOutReflectionTileList;

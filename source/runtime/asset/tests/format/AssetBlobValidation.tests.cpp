@@ -299,4 +299,66 @@ TEST(AssetBlobTest, SceneChunkValidatesEveryCrossReference)
     EXPECT_TRUE(readSceneChunk(chunk, view));
 }
 
+TEST(AssetBlobTest, SceneChunkValidatesSkinsAndJoints)
+{
+    SceneBlobHeader header{};
+    header.entityCount = 2u;
+    header.skinCount = 1u;
+    header.jointCount = 2u;
+
+    gp::Vector<UInt64> storage{};
+    storage.resize(static_cast<gp::USize>(computeSceneChunkSize(header) / 8u), 0u);
+    UInt8* const bytes = reinterpret_cast<UInt8*>(storage.data());
+
+    SceneEntity mesh{};
+    mesh.mesh = 9u;
+    mesh.skinIndex = 0;
+    SceneEntity bone{};
+    bone.parentIndex = 0;
+    const SceneSkin skin{ 0u, 2u };
+    SceneJoint joints[2]{};
+    joints[0].entityIndex = 1;
+    joints[1].entityIndex = 0;
+    joints[1].inverseBindMatrix[3] = -2.0f;
+
+    UInt8* cursor = bytes;
+    gp::memory::copyMemory(cursor, &header, sizeof(header));
+    cursor += sizeof(header);
+    SceneEntity* const meshSlot = reinterpret_cast<SceneEntity*>(cursor);
+    gp::memory::copyMemory(meshSlot, &mesh, sizeof(mesh));
+    gp::memory::copyMemory(meshSlot + 1, &bone, sizeof(bone));
+    cursor += 2u * sizeof(SceneEntity);
+    SceneSkin* const skinSlot = reinterpret_cast<SceneSkin*>(cursor);
+    gp::memory::copyMemory(skinSlot, &skin, sizeof(skin));
+    SceneJoint* const jointSlots = reinterpret_cast<SceneJoint*>(cursor + sizeof(SceneSkin));
+    gp::memory::copyMemory(jointSlots, joints, sizeof(joints));
+
+    const gp::ConstVectorView<UInt8> chunk(bytes, storage.size() * 8u);
+    SceneBlobView view{};
+    ASSERT_TRUE(readSceneChunk(chunk, view));
+    ASSERT_EQ(view.skins.size(), 1u);
+    ASSERT_EQ(view.joints.size(), 2u);
+    EXPECT_EQ(view.joints[0].entityIndex, 1);
+    EXPECT_FLOAT_EQ(view.joints[1].inverseBindMatrix[3], -2.0f);
+    EXPECT_FLOAT_EQ(view.joints[0].inverseBindMatrix[0], 1.0f);
+
+    jointSlots[1].entityIndex = 2;   // Past the entity table.
+    EXPECT_FALSE(readSceneChunk(chunk, view));
+    jointSlots[1].entityIndex = 0;
+
+    skinSlot->jointCount = 3u;   // Past the joint table.
+    EXPECT_FALSE(readSceneChunk(chunk, view));
+    skinSlot->jointCount = 2u;
+
+    meshSlot[0].skinIndex = 1;   // Past the skin table.
+    EXPECT_FALSE(readSceneChunk(chunk, view));
+    meshSlot[0].skinIndex = 0;
+
+    meshSlot[1].skinIndex = 0;   // A skin needs a mesh.
+    EXPECT_FALSE(readSceneChunk(chunk, view));
+    meshSlot[1].skinIndex = kSceneNoIndex;
+
+    EXPECT_TRUE(readSceneChunk(chunk, view));
+}
+
 }   // namespace gp::asset::tests

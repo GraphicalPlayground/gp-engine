@@ -168,6 +168,68 @@ OffsetAllocation OffsetAllocator::allocate(const UInt32 size) noexcept
     return OffsetAllocation{ m_nodes[nodeIndex].dataOffset, nodeIndex };
 }
 
+OffsetAllocation OffsetAllocator::allocateAt(const UInt32 offset, const UInt32 size) noexcept
+{
+    if (size == 0u || offset > m_size || size > m_size - offset)
+    {
+        return OffsetAllocation{};
+    }
+
+    // Every free region sits in exactly one bin list: walking the bins finds the one holding the range.
+    UInt32 regionIndex = kUnused;
+    for (UInt32 binIndex = 0u; binIndex < kLeafBinCount && regionIndex == kUnused; ++binIndex)
+    {
+        for (UInt32 nodeIndex = m_binIndices[binIndex]; nodeIndex != kUnused;
+             nodeIndex = m_nodes[nodeIndex].binListNext)
+        {
+            const Node& node = m_nodes[nodeIndex];
+            if (node.dataOffset <= offset && offset + size <= node.dataOffset + node.dataSize)
+            {
+                regionIndex = nodeIndex;
+                break;
+            }
+        }
+    }
+    if (regionIndex == kUnused)
+    {
+        return OffsetAllocation{};
+    }
+
+    const Node region = m_nodes[regionIndex];
+    const UInt32 headSize = offset - region.dataOffset;
+    const UInt32 tailSize = region.dataOffset + region.dataSize - (offset + size);
+    // The region's own node is recycled, so the split needs one extra node per non-empty piece beyond the first.
+    const UInt32 requiredNodes = 1u + ((headSize > 0u) ? 1u : 0u) + ((tailSize > 0u) ? 1u : 0u);
+    if (m_freeNodeCount + 1u < requiredNodes)
+    {
+        return OffsetAllocation{};
+    }
+    removeNodeFromBin(regionIndex);
+
+    const UInt32 headIndex = (headSize > 0u) ? insertNodeIntoBin(headSize, region.dataOffset) : kUnused;
+    const UInt32 usedIndex = m_freeNodes[--m_freeNodeCount];
+    m_nodes[usedIndex] = Node{ offset, size, kUnused, kUnused, kUnused, kUnused, true };
+    const UInt32 tailIndex = (tailSize > 0u) ? insertNodeIntoBin(tailSize, offset + size) : kUnused;
+
+    // Relink the address-order chain: prev <-> head <-> used <-> tail <-> next (new nodes start unlinked).
+    const UInt32 chain[5] = { region.neighborPrev, headIndex, usedIndex, tailIndex, region.neighborNext };
+    UInt32 previous = kUnused;
+    for (const UInt32 link: chain)
+    {
+        if (link == kUnused)
+        {
+            continue;
+        }
+        if (previous != kUnused)
+        {
+            m_nodes[previous].neighborNext = link;
+            m_nodes[link].neighborPrev = previous;
+        }
+        previous = link;
+    }
+    return OffsetAllocation{ offset, usedIndex };
+}
+
 void OffsetAllocator::free(const OffsetAllocation allocation) noexcept
 {
     if (!allocation.isValid())

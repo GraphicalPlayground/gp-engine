@@ -43,6 +43,7 @@
 #include "shadows/vsm/VsmClipmap.hpp"
 #include "shadows/vsm/VsmPageMarking.hpp"
 #include "shadows/vsm/VsmTypes.hpp"
+#include "skinning/SkinningSceneExtension.hpp"
 #include "transfer/RDGReadbackRing.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"   // IWYU pragma: keep
 #include "virtualgeometry/ClusterDagPermutations.hpp"
@@ -57,6 +58,7 @@ namespace gp::renderer
 class DeferredRenderer;
 class GpuScene;
 struct GpuSceneLodStats;
+struct GpuScenePayloadStats;
 class LightTreeManager;
 class VsmPhysicalPagePool;
 
@@ -180,6 +182,17 @@ struct DeferredRendererShaders
 
     /// @brief GPU Scene scatter-upload compute shader: writes each dirty instance into its slot.
     gp::rdg::ShaderAssetHandle sceneScatterUploadCS{};
+
+    /// @brief GPU TLSF compaction copy compute shader (`GpuTlsfCopy.hlsl:mainCS`); optional: no shader, no defrag.
+    gp::rdg::ShaderAssetHandle gpuTlsfCopyCS{};
+
+    /// @brief Ray tracing cut stream-out compute shader (`ClusterStreamOut.hlsl:mainCS`); optional: no shader, the
+    ///        Cluster DAG meshes trace their fallback-LOD BLAS.
+    gp::rdg::ShaderAssetHandle clusterStreamOutCS{};
+
+    /// @brief GPU skinning compute shader (`SkinVertices.hlsl:mainCS`); optional: no shader, skinned meshes draw their
+    ///        bind pose.
+    gp::rdg::ShaderAssetHandle skinVerticesCS{};
 
     /// @brief GPU hierarchical spatial-hash block/cell culling compute shader (`SpatialHashCull.hlsl:mainCS`).
     gp::rdg::ShaderAssetHandle spatialHashCullCS{};
@@ -716,6 +729,24 @@ public:
     /// @return Const reference to the latest LOD stats.
     [[nodiscard]] const GpuSceneLodStats& getLodStats() const noexcept;
 
+    /// @brief Returns the GPU Scene instance payload memory telemetry (reserved vs. committed, fragmentation).
+    /// @return Const reference to the latest payload stats (all zero before the first frame).
+    [[nodiscard]] const GpuScenePayloadStats& getPayloadStats() const noexcept;
+
+    /// @brief Returns the counters of the ray tracing virtual geometry cuts (`ClusterRayTracing`).
+    /// @return Statistics of the last frames (all zero while no pass traces rays).
+    [[nodiscard]] ClusterRayTracingStats getClusterRayTracingStats() const noexcept
+    {
+        return m_rayTracingSceneExtension.getClusterRayTracing().getStats();
+    }
+
+    /// @brief Returns the GPU skinning counters of the last frame.
+    /// @return Statistics (all zero while the scene has no skinned instance).
+    [[nodiscard]] const SkinningStats& getSkinningStats() const noexcept
+    {
+        return m_skinning.getStats();
+    }
+
     /// @brief Returns the latest non-blocking GPU readback telemetry from continuous Cluster DAG traversal.
     /// @return Const reference to the latest Cluster DAG live stats.
     [[nodiscard]] const ClusterDagLiveStats& getClusterDagStats() const noexcept;
@@ -785,6 +816,15 @@ public:
     [[nodiscard]] SceneExtensionRegistry& getSceneExtensions() noexcept
     {
         return m_sceneExtensions;
+    }
+
+    /// @brief Gives the ray tracing scene the writable pool its virtual geometry cuts stream into.
+    /// @param[in] pool `GpuResourceManager::getGeometryPool()` of the manager the frames pass, or null before that
+    ///            manager is destroyed (traces the fallback LODs only).
+    void setGeometryPool(GeometryPool* const pool) noexcept
+    {
+        m_rayTracingSceneExtension.setGeometryPool(pool);
+        m_skinning.setGeometryPool(pool);
     }
 
     /// @brief Returns the mutable settings; changes apply from the next frame.
@@ -1069,6 +1109,15 @@ private:
     /// @brief GPU Scene scatter-upload compute pipeline.
     gp::rdg::PipelineHandle m_sceneScatterUploadPipeline{};
 
+    /// @brief GPU TLSF compaction copy compute pipeline (GPU Scene payload defrag).
+    gp::rdg::PipelineHandle m_gpuTlsfCopyPipeline{};
+
+    /// @brief Ray tracing cut stream-out compute pipeline.
+    gp::rdg::PipelineHandle m_clusterStreamOutPipeline{};
+
+    /// @brief GPU skinning compute pipeline.
+    gp::rdg::PipelineHandle m_skinVerticesPipeline{};
+
     /// @brief GPU hierarchical spatial-hash block/cell culling compute pipeline.
     gp::rdg::PipelineHandle m_spatialHashCullPipeline{};
 
@@ -1258,6 +1307,10 @@ private:
     /// @brief Hardware ray tracing scene, synced while `DeferredViewData::usePathTracing` (registered in
     ///        `m_sceneExtensions`).
     RayTracingSceneExtension m_rayTracingSceneExtension{};
+
+    /// @brief GPU skinning of `RenderInstanceFlags::Skinned` instances; driven by the culling stage around the GPU
+    ///        Scene sync (not a registered scene extension: it must run before that sync).
+    SkinningSceneExtension m_skinning{};
 
     /// @brief Global illumination scene state, driven by `r.Gi.Method` (registered in `m_sceneExtensions`).
     GiSceneExtension m_giSceneExtension{};

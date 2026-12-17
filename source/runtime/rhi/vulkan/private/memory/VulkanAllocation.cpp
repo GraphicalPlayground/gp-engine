@@ -23,6 +23,22 @@ VulkanAllocation::~VulkanAllocation() noexcept
     );
 }
 
+VulkanAllocation::VulkanAllocation(VulkanAllocation&& other) noexcept
+    : VulkanAllocation(static_cast<const VulkanAllocation&>(other))
+{
+    other.disown();
+}
+
+VulkanAllocation& VulkanAllocation::operator=(VulkanAllocation&& other) noexcept
+{
+    if (this != &other)
+    {
+        *this = static_cast<const VulkanAllocation&>(other);
+        other.disown();
+    }
+    return *this;
+}
+
 void VulkanAllocation::init(
     const VulkanAllocationType allocType,
     const VulkanAllocationMetaType allocMetaType,

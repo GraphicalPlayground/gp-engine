@@ -115,6 +115,8 @@ GP_UAV_BUFFER(gGpuMessages)
 GP_SRV_BUFFER(gPackedViews)
 GP_UAV_BUFFER(gPass1OccludedClusters)
 GP_UAV_BUFFER(gPass1OccludedClusterArgs)
+GP_SRV_BUFFER(gInstanceData)
+GP_SRV_BUFFER(gInstancePayload)
 GP_END_SHADER_PARAMS()
 
 /// @brief Shader parameters of `ClusterDagTraverse.hlsl:retestOccludedClustersCS`.
@@ -138,6 +140,8 @@ GP_UAV_BUFFER(gSwIndirectArgs)
 GP_UAV_BUFFER(gDisoccludedClusterArgs)
 GP_UAV_BUFFER(gDisoccludedSwClusterIndices)
 GP_UAV_BUFFER(gGpuMessages)
+GP_SRV_BUFFER(gInstanceData)
+GP_SRV_BUFFER(gInstancePayload)
 GP_END_SHADER_PARAMS()
 
 /// @brief Node buffers one dispatch binds, resolved from its `ClusterDagDispatchStep`.
@@ -247,6 +251,16 @@ void addTraverseDispatchPass(
     shaderParams.gWorldFromLocal = builder.createSRV(
         culling.getGpuScene(GpuSceneBuffer::WorldFromLocal),
         makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::WorldFromLocal), culling.gpuSceneCapacity)
+    );
+    shaderParams.gInstanceData = builder.createSRV(
+        culling.getGpuScene(GpuSceneBuffer::InstanceData),
+        makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::InstanceData), culling.gpuSceneCapacity)
+    );
+    shaderParams.gInstancePayload = builder.createSRV(
+        culling.instancePayload,
+        makeStructuredBufferSRVDesc(
+            static_cast<gp::UInt32>(sizeof(GpuSceneInstancePayloadElement)), culling.instancePayloadCapacity
+        )
     );
     shaderParams.gClusterNodes = builder.createSRV(
         culling.clusterNodes,
@@ -571,6 +585,16 @@ void addClusterDagRetestClustersPass(
     shaderParams.gWorldFromLocal = builder.createSRV(
         culling.getGpuScene(GpuSceneBuffer::WorldFromLocal),
         makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::WorldFromLocal), culling.gpuSceneCapacity)
+    );
+    shaderParams.gInstanceData = builder.createSRV(
+        culling.getGpuScene(GpuSceneBuffer::InstanceData),
+        makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::InstanceData), culling.gpuSceneCapacity)
+    );
+    shaderParams.gInstancePayload = builder.createSRV(
+        culling.instancePayload,
+        makeStructuredBufferSRVDesc(
+            static_cast<gp::UInt32>(sizeof(GpuSceneInstancePayloadElement)), culling.instancePayloadCapacity
+        )
     );
     shaderParams.gMeshlets = builder.createSRV(
         culling.meshlets,

@@ -91,12 +91,30 @@ RenderInstanceDesc makeInstance(
     return desc;
 }
 
-/// @brief Consumes the dirty set and returns the records.
-gp::Vector<GpuSceneUploadRecord> takeRecords(GpuScene& scene)
+/// @brief Consumes the dirty set and returns the records; their payload slices go to `outPayload`.
+gp::Vector<GpuSceneUploadRecord> takeRecords(GpuScene& scene, gp::Vector<GpuSceneInstancePayloadElement>& outPayload)
 {
     gp::Vector<GpuSceneUploadRecord> records(scene.getDirtyCount());
-    scene.writeUploadRecords(records.data());
+    outPayload.clear();
+    outPayload.resize(scene.getDirtyPayloadSize());
+    scene.writeUploadRecords(records.data(), outPayload.data());
     return records;
+}
+
+/// @brief Consumes the dirty set and returns the records (payload slices dropped).
+gp::Vector<GpuSceneUploadRecord> takeRecords(GpuScene& scene)
+{
+    gp::Vector<GpuSceneInstancePayloadElement> payload{};
+    return takeRecords(scene, payload);
+}
+
+/// @brief Moves `handle` to `x` (a world translation), as a frame's transform update.
+void moveInstance(RenderScene& scene, const RenderInstanceHandle handle, const Float32 x)
+{
+    const math::Matrix3x4F moved = math::Matrix3x4F::translation(math::Vector3<Float32>(x, 0.0f, 0.0f));
+    scene.updateInstanceTransforms(
+        gp::ConstVectorView<RenderInstanceHandle>(&handle, 1u), gp::ConstVectorView<math::Matrix3x4F>(&moved, 1u)
+    );
 }
 
 /// @brief Null RHI behind `ValidationRHI`; each test's manager is destroyed before the RHI shuts down.
@@ -150,9 +168,10 @@ TEST_F(GpuSceneTest, FirstSyncPacksMeshMaterialAndTransform)
     );
     EXPECT_FLOAT_EQ(instance.worldFromLocal.rows[0][3], 2.0f);
     EXPECT_FLOAT_EQ(instance.worldFromLocal.rows[0][0], 3.0f);
-    EXPECT_FLOAT_EQ(instance.prevWorldFromLocal.rows[0][3], 2.0f);   // New instance: no motion.
+    EXPECT_EQ(instance.instanceData.payload.payloadFlags, 0u);   // New instance: no motion, no payload.
+    EXPECT_FLOAT_EQ(gpuScene.getInstancePrevTransform(1u).rows[0][3], 2.0f);
     EXPECT_FLOAT_EQ(instance.bounds[0], 2.0f);
-    EXPECT_FLOAT_EQ(instance.bounds[3], 6.0f);                       // Mesh radius 2, scaled by 3.
+    EXPECT_FLOAT_EQ(instance.bounds[3], 6.0f);   // Mesh radius 2, scaled by 3.
     EXPECT_EQ(instance.instanceData.materialIndex, resources.getMaterialIndex(material));
     EXPECT_EQ(records[0].instance.instanceData.materialIndex, instance.instanceData.materialIndex);
     EXPECT_FLOAT_EQ(instance.instanceData.uv0ScaleBias[0], 1.0f);
@@ -199,7 +218,8 @@ TEST_F(GpuSceneTest, OnlyChangedInstancesAreUploaded)
     ASSERT_EQ(records.size(), 1u);
     EXPECT_EQ(records[0].instanceIndex, 1u);
     EXPECT_FLOAT_EQ(records[0].instance.worldFromLocal.rows[0][3], 20.0f);
-    EXPECT_FLOAT_EQ(records[0].instance.prevWorldFromLocal.rows[0][3], 1.0f);
+    EXPECT_EQ(records[0].payloadSize, rendercore::kInstancePayloadPrevTransformSize);
+    EXPECT_FLOAT_EQ(gpuScene.getInstancePrevTransform(1u).rows[0][3], 1.0f);
     scene.clearDirty();
 
     // A frame built but never executed keeps its updates for the next one.
@@ -435,7 +455,8 @@ TEST_F(GpuSceneTest, ExpandsMultiSectionMeshesAndUpdatesDirtyTransformsInPlace)
     for (UInt32 s = 0u; s < 3u; ++s)
     {
         EXPECT_FLOAT_EQ(records[s].instance.worldFromLocal.rows[0][3], 12.0f);
-        EXPECT_FLOAT_EQ(records[s].instance.prevWorldFromLocal.rows[0][3], 4.0f);
+        EXPECT_FLOAT_EQ(gpuScene.getInstancePrevTransform(s).rows[0][3], 4.0f);
+        EXPECT_EQ(records[s].payloadSize, rendercore::kInstancePayloadPrevTransformSize);
     }
 }
 
@@ -881,6 +902,246 @@ TEST_F(GpuSceneTest, ReleaseDropsAPendingGrowCopy)
     gpuScene.release();
     EXPECT_EQ(gpuScene.getPendingGrowCopySlotCount(), 0u);
     EXPECT_EQ(gpuScene.getGrowCopySource(GpuSceneBuffer::WorldFromLocal), nullptr);
+}
+
+TEST_F(GpuSceneTest, StaticInstancesCarryNoPayloadAndOnlyMovingOnesPayForPrevTransform)
+{
+    constexpr UInt32 kInstanceCount = 100u;
+    constexpr UInt32 kMovingCount = 10u;
+    GpuResourceManager resources(makeTestPoolDesc());
+    const TriangleMesh triangle(rendercore::IndexFormat::UInt32);
+    const MeshHandle mesh = resources.createMesh(triangle.desc);
+    RenderScene scene{};
+    gp::Vector<RenderInstanceHandle> handles{};
+    for (UInt32 i = 0u; i < kInstanceCount; ++i)
+    {
+        handles.pushBack(scene.addInstance(makeInstance(mesh, static_cast<Float32>(i), {})));
+    }
+
+    GpuScene gpuScene{};
+    gpuScene.sync(scene, resources);
+    EXPECT_EQ(gpuScene.getAllocatedPayloadSize(), 0u);   // A fully static scene holds no previous transform.
+    EXPECT_EQ(gpuScene.getDirtyPayloadSize(), 0u);
+    for (const GpuSceneUploadRecord& record: takeRecords(gpuScene))
+    {
+        EXPECT_EQ(record.payloadSize, 0u);
+        EXPECT_EQ(record.instance.instanceData.payload.payloadOffset, rendercore::kInvalidInstancePayloadOffset);
+    }
+    scene.clearDirty();
+
+    scene.beginFrame();
+    for (UInt32 i = 0u; i < kMovingCount; ++i)
+    {
+        moveInstance(scene, handles[i], 1000.0f + static_cast<Float32>(i));
+    }
+    gpuScene.sync(scene, resources);
+    constexpr UInt32 kMovingPayload = kMovingCount * rendercore::kInstancePayloadPrevTransformSize;
+    EXPECT_EQ(gpuScene.getAllocatedPayloadSize(), kMovingPayload);
+    EXPECT_EQ(gpuScene.getDirtyPayloadSize(), kMovingPayload);
+    // 10 moving draws × 48 B instead of a fixed 100 × 48 B previous-transform table.
+    EXPECT_LT(
+        gpuScene.getAllocatedPayloadSize() * sizeof(GpuSceneInstancePayloadElement),
+        kInstanceCount * sizeof(rendercore::PackedTransform3x4)
+    );
+
+    gp::Vector<GpuSceneInstancePayloadElement> payload{};
+    const gp::Vector<GpuSceneUploadRecord> records = takeRecords(gpuScene, payload);
+    ASSERT_EQ(records.size(), kMovingCount);
+    for (const GpuSceneUploadRecord& record: records)
+    {
+        const rendercore::InstancePayloadHeader& header = record.instance.instanceData.payload;
+        EXPECT_EQ(header.payloadFlags, static_cast<UInt32>(rendercore::InstancePayloadFlags::HasPrevTransform));
+        EXPECT_EQ(header.lastUpdateFrame, gpuScene.getFrameIndex());
+        ASSERT_EQ(record.payloadSize, rendercore::kInstancePayloadPrevTransformSize);
+        // The uploaded slice is last frame's transform: row 0, column 3 is the old x translation.
+        EXPECT_FLOAT_EQ(payload[record.payloadUploadOffset].values[3], static_cast<Float32>(record.instanceIndex));
+    }
+    scene.clearDirty();
+
+    // At rest again: every slice is freed and the draws re-upload without one.
+    scene.beginFrame();
+    gpuScene.sync(scene, resources);
+    EXPECT_EQ(gpuScene.getAllocatedPayloadSize(), 0u);
+    EXPECT_EQ(gpuScene.getDirtyCount(), kMovingCount);
+    EXPECT_EQ(gpuScene.getDirtyPayloadSize(), 0u);
+}
+
+TEST_F(GpuSceneTest, MovingAndStationaryVelocityParityHasNoStalePrevTransform)
+{
+    GpuResourceManager resources(makeTestPoolDesc());
+    const TriangleMesh triangle(rendercore::IndexFormat::UInt32);
+    const MeshHandle mesh = resources.createMesh(triangle.desc);
+    RenderScene scene{};
+    const RenderInstanceHandle moving = scene.addInstance(makeInstance(mesh, 0.0f, {}));
+    static_cast<void>(scene.addInstance(makeInstance(mesh, 50.0f, {})));
+
+    GpuScene gpuScene{};
+    gpuScene.sync(scene, resources);
+    static_cast<void>(takeRecords(gpuScene));
+    scene.clearDirty();
+
+    for (UInt32 frame = 1u; frame <= 3u; ++frame)
+    {
+        scene.beginFrame();
+        moveInstance(scene, moving, static_cast<Float32>(frame));
+        gpuScene.sync(scene, resources);
+        static_cast<void>(takeRecords(gpuScene));
+        scene.clearDirty();
+
+        // The moving draw sees last frame's position; the stationary one no object motion at all.
+        EXPECT_FLOAT_EQ(gpuScene.getInstancePrevTransform(0u).rows[0][3], static_cast<Float32>(frame - 1u));
+        EXPECT_FLOAT_EQ(gpuScene.getInstance(0u).worldFromLocal.rows[0][3], static_cast<Float32>(frame));
+        EXPECT_FLOAT_EQ(gpuScene.getInstancePrevTransform(1u).rows[0][3], 50.0f);
+        EXPECT_EQ(gpuScene.getInstance(1u).instanceData.payload.payloadFlags, 0u);
+    }
+
+    // A frame that evaluates nothing must not replay the old block: it was written on an older frame.
+    gpuScene.sync(scene, resources);
+    EXPECT_EQ(gpuScene.getDirtyCount(), 0u);
+    EXPECT_NE(gpuScene.getInstance(0u).instanceData.payload.lastUpdateFrame, gpuScene.getFrameIndex());
+    EXPECT_FLOAT_EQ(gpuScene.getInstancePrevTransform(0u).rows[0][3], 3.0f);
+
+    // The frame after the last move: the draw re-uploads at rest, with prev == current.
+    scene.beginFrame();
+    gpuScene.sync(scene, resources);
+    EXPECT_EQ(gpuScene.getDirtyCount(), 1u);
+    EXPECT_EQ(gpuScene.getInstance(0u).instanceData.payload.payloadFlags, 0u);
+    EXPECT_FLOAT_EQ(gpuScene.getInstancePrevTransform(0u).rows[0][3], 3.0f);
+}
+
+TEST_F(GpuSceneTest, PayloadGrowthKeepsEverySliceUniqueAndInRange)
+{
+    // More moving draws than the initial payload capacity holds (4096 / 3 = 1365 slices).
+    constexpr UInt32 kMovingCount = 2000u;
+    GpuResourceManager resources(makeTestPoolDesc());
+    const TriangleMesh triangle(rendercore::IndexFormat::UInt32);
+    const MeshHandle mesh = resources.createMesh(triangle.desc);
+    RenderScene scene{};
+    gp::Vector<RenderInstanceHandle> handles{};
+    for (UInt32 i = 0u; i < kMovingCount; ++i)
+    {
+        handles.pushBack(scene.addInstance(makeInstance(mesh, static_cast<Float32>(i), {})));
+    }
+
+    GpuScene gpuScene{};
+    ASSERT_TRUE(gpuScene.initialize());
+    EXPECT_FALSE(gpuScene.getPayloadStore().isSparse());   // The null RHI has no reserved resources: grow by copy.
+    gpuScene.sync(scene, resources);
+    static_cast<void>(takeRecords(gpuScene));
+    scene.clearDirty();
+
+    scene.beginFrame();
+    for (UInt32 i = 0u; i < kMovingCount; ++i)
+    {
+        moveInstance(scene, handles[i], -1.0f - static_cast<Float32>(i));
+    }
+    gpuScene.sync(scene, resources);
+    EXPECT_GT(gpuScene.getPayloadCapacity(), GpuScene::kInitialPayloadCapacity);
+    ASSERT_NE(gpuScene.getPayloadAllocator(), nullptr);
+    EXPECT_EQ(
+        gpuScene.getPayloadAllocator()->getCapacity(),
+        gpuScene.getPayloadCapacity() * static_cast<UInt32>(sizeof(GpuSceneInstancePayloadElement))
+    );
+    EXPECT_EQ(gpuScene.getAllocatedPayloadSize(), kMovingCount * rendercore::kInstancePayloadPrevTransformSize);
+
+    gp::Vector<GpuSceneInstancePayloadElement> payload{};
+    const gp::Vector<GpuSceneUploadRecord> records = takeRecords(gpuScene, payload);
+    ASSERT_EQ(records.size(), kMovingCount);
+    gp::Vector<UInt32> offsets{};
+    for (const GpuSceneUploadRecord& record: records)
+    {
+        const rendercore::InstancePayloadHeader& header = record.instance.instanceData.payload;
+        ASSERT_EQ(record.payloadSize, rendercore::kInstancePayloadPrevTransformSize);
+        EXPECT_LE(header.payloadOffset + record.payloadSize, gpuScene.getPayloadCapacity());
+        EXPECT_FLOAT_EQ(payload[record.payloadUploadOffset].values[3], static_cast<Float32>(record.instanceIndex));
+        EXPECT_FLOAT_EQ(
+            gpuScene.getInstancePrevTransform(record.instanceIndex).rows[0][3],
+            static_cast<Float32>(record.instanceIndex)
+        );
+        offsets.pushBack(header.payloadOffset);
+    }
+    offsets.sortAndDeduplicate();
+    EXPECT_EQ(offsets.size(), kMovingCount);   // No two draws share a slice after the growth.
+    gpuScene.release();
+}
+
+TEST_F(GpuSceneTest, CompactPayloadPacksSlicesAndUploadsHeadersOnly)
+{
+    constexpr UInt32 kInstanceCount = 20u;
+    constexpr UInt32 kSliceSize = rendercore::kInstancePayloadPrevTransformSize;
+    GpuResourceManager resources(makeTestPoolDesc());
+    const TriangleMesh triangle(rendercore::IndexFormat::UInt32);
+    const MeshHandle mesh = resources.createMesh(triangle.desc);
+    RenderScene scene{};
+    gp::Vector<RenderInstanceHandle> handles{};
+    for (UInt32 i = 0u; i < kInstanceCount; ++i)
+    {
+        handles.pushBack(scene.addInstance(makeInstance(mesh, static_cast<Float32>(i), {})));
+    }
+    GpuScene gpuScene{};
+    gpuScene.sync(scene, resources);
+    static_cast<void>(takeRecords(gpuScene));
+    scene.clearDirty();
+    EXPECT_EQ(gpuScene.compactPayload(1024u * 1024u), 0u);   // Nothing allocated: nothing to move.
+
+    // Frame 2: everything moves, so slices pack back to back. Frame 3: the even draws rest and leave holes.
+    scene.beginFrame();
+    for (UInt32 i = 0u; i < kInstanceCount; ++i)
+    {
+        moveInstance(scene, handles[i], 1000.0f + static_cast<Float32>(i));
+    }
+    gpuScene.sync(scene, resources);
+    static_cast<void>(takeRecords(gpuScene));
+    scene.clearDirty();
+    scene.beginFrame();
+    for (UInt32 i = 1u; i < kInstanceCount; i += 2u)
+    {
+        moveInstance(scene, handles[i], 2000.0f + static_cast<Float32>(i));
+    }
+    gpuScene.sync(scene, resources);
+    static_cast<void>(takeRecords(gpuScene));
+    const GpuTlsfAllocator* const allocator = gpuScene.getPayloadAllocator();
+    ASSERT_NE(allocator, nullptr);
+    EXPECT_GT(allocator->getFragmentation(), 0.0f);
+
+    constexpr UInt32 kSliceBytes = kSliceSize * static_cast<UInt32>(sizeof(GpuSceneInstancePayloadElement));
+    EXPECT_EQ(gpuScene.compactPayload(1024u * 1024u), (kInstanceCount / 2u) * kSliceBytes);
+    EXPECT_FLOAT_EQ(allocator->getFragmentation(), 0.0f);
+    const GpuScenePayloadStats& stats = gpuScene.getPayloadStats();
+    EXPECT_FALSE(stats.isSparse);
+    EXPECT_EQ(stats.lastDefragMovedBytes, (kInstanceCount / 2u) * kSliceBytes);
+    EXPECT_EQ(stats.allocatedBytes, (kInstanceCount / 2u) * kSliceBytes);
+    EXPECT_EQ(stats.usedExtentBytes, stats.allocatedBytes);
+    EXPECT_FLOAT_EQ(stats.fragmentation, 0.0f);
+    EXPECT_EQ(allocator->getUsedExtent(), (kInstanceCount / 2u) * kSliceBytes);
+    const GpuTlsfCopyPlan& plan = gpuScene.getPayloadCopyPlan();
+    EXPECT_EQ(plan.mode, rendercore::kGpuTlsfCopyModeSequential);   // Slices slide onto their neighbors' old ranges.
+    EXPECT_EQ(plan.groupCount, 1u);
+    EXPECT_EQ(plan.ops.size(), kInstanceCount / 2u);
+
+    // The moved draws upload their new header only; their slice travels by GPU copy.
+    EXPECT_EQ(gpuScene.getDirtyCount(), kInstanceCount / 2u);
+    EXPECT_EQ(gpuScene.getDirtyPayloadSize(), 0u);
+    gp::Vector<GpuSceneInstancePayloadElement> payload{};
+    const gp::Vector<GpuSceneUploadRecord> records = takeRecords(gpuScene, payload);
+    ASSERT_EQ(records.size(), kInstanceCount / 2u);
+    for (UInt32 r = 0u; r < static_cast<UInt32>(records.size()); ++r)
+    {
+        const GpuSceneUploadRecord& record = records[r];
+        EXPECT_EQ(record.instanceIndex % 2u, 1u);
+        EXPECT_EQ(record.payloadSize, 0u);
+        EXPECT_EQ(record.instance.instanceData.payload.payloadOffset, r * kSliceSize);
+        // The CPU mirror moved with the slices: the previous transform is still last frame's.
+        EXPECT_FLOAT_EQ(
+            gpuScene.getInstancePrevTransform(record.instanceIndex).rows[0][3],
+            1000.0f + static_cast<Float32>(record.instanceIndex)
+        );
+    }
+    EXPECT_EQ(gpuScene.compactPayload(1024u * 1024u), 0u);   // Packed already.
+    EXPECT_EQ(gpuScene.getPayloadCopyPlan().groupCount, 0u);
+    EXPECT_EQ(gpuScene.getPayloadStats().lastDefragMovedBytes, 0u);
+    gpuScene.release();
+    EXPECT_EQ(gpuScene.getPayloadStats().allocatedBytes, 0u);
 }
 
 }   // namespace gp::renderer::tests

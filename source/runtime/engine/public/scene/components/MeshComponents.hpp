@@ -7,7 +7,9 @@
 #include "component/ComponentMacros.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"                   // IWYU pragma: keep
+#include "EcsTypes.hpp"
 #include "EngineForward.hpp"
+#include "maths/matrix/Matrix3x4.hpp"
 #include "resources/RenderResourceHandles.hpp"
 #include "scene/RenderSceneTypes.hpp"
 
@@ -41,6 +43,36 @@ struct StaticMeshComponent
     getStaticMeshMaterials(UInt32 offset, UInt32 count) noexcept;
 
 GP_ECS_COMPONENT(StaticMeshComponent);
+
+/// @brief One joint of a skin: the entity whose `WorldTransform` animates it and its bind pose.
+struct SkinJoint
+{
+    ecs::Entity entity{};                                                 //<! Joint entity.
+    math::Matrix3x4F inverseBindMatrix{ math::Matrix3x4F::identity() };   //<! Mesh bind space to joint space.
+};
+
+/// @brief Deforms the entity's `StaticMeshComponent` with a skeleton of ordinary joint entities.
+/// @details The joints live in the engine's joint-run pool at `(jointRunOffset, jointCount)`; the `Skin` stream's
+///          joint indices are positions in that run. Every frame `RenderSyncSystem` turns the joints' world transforms
+///          into the instance's bone palette. Animating a joint is moving its entity.
+struct SkinnedMeshComponent
+{
+    UInt32 jointRunOffset{ 0u };   //<! Offset in the joint-run pool.
+    UInt32 jointCount{ 0u };       //<! Joint count.
+};
+
+/// @brief Appends a skin's joints to the engine's joint-run pool and returns its starting offset.
+/// @param[in] joints Joints in skin order.
+/// @return Starting offset in the joint-run pool.
+[[nodiscard]] GP_ENGINE_API UInt32 appendSkinJoints(gp::ConstVectorView<SkinJoint> joints) noexcept;
+
+/// @brief Returns the joints stored at `(offset, count)` in the engine's joint-run pool.
+/// @param[in] offset Starting offset returned by `appendSkinJoints`.
+/// @param[in] count Number of joints in the run.
+/// @return View over the stored joints (empty if out of bounds).
+[[nodiscard]] GP_ENGINE_API gp::ConstVectorView<SkinJoint> getSkinJoints(UInt32 offset, UInt32 count) noexcept;
+
+GP_ECS_COMPONENT(SkinnedMeshComponent);
 
 /// @brief The `RenderScene` instance created for an entity; added by `RenderSyncSystem`, never by gameplay code.
 struct RenderInstanceLink
