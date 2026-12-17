@@ -7,6 +7,14 @@
 //   - `mainMS` + `mainPSMesh`: `VK_EXT_mesh_shader` cluster rasterization (`vkCmdDrawMeshTasksIndirectEXT`).
 // Writes a packed 32-bit `R32_UINT` visibility ID `(visibleClusterSlot + 1, triangleId)` alongside Reverse-Z
 // `D32_Float` depth for both opaque and alpha-masked clusters (skipping tangent-frame fetches).
+//
+// Compiled materials (P8.1): the host builds `mainVS` / `mainMS` / `mainPS` / `mainPSMesh` again per masked or WPO
+// material shader with `GP_COMPILED_MATERIAL=1`. Such a build draws the `Compiled` raster bin, which holds every
+// compiled shader's clusters: it culls the clusters of other shaders, offsets vertices by the material's world position
+// offset, and alpha-tests with the material's opacity.
+#if !defined(GP_COMPILED_MATERIAL)
+    #define GP_COMPILED_MATERIAL 0
+#endif
 
 #if defined(GP_VISBUFFER_UNIFIED_64)
 #define GP_VISBUFFER_ENABLE_INT64
@@ -17,8 +25,8 @@
 #include "/Engine/Shaders/private/visbuffer/VisibilityBuffer.hlsli"
 
 float4x4 uViewProj;
-#if defined(GP_VISBUFFER_UNIFIED_64)
-uint4 uTargetSize;   // x: width, y: height, zw: unused.
+#if defined(GP_VISBUFFER_UNIFIED_64) || GP_COMPILED_MATERIAL
+uint4 uTargetSize;   // x: width, y: height (unified 64-bit target); compiled materials: z: `MaterialShaderId`, w: time.
 #endif
 
 // Pixel stage resources (bindings 1-2 -> pixel resource indices 0-1, matching `DepthPrePass.hlsl` / `GBuffer.hlsl`).
@@ -43,6 +51,35 @@ uint4 uTargetSize;   // x: width, y: height, zw: unused.
 [[vk::binding(13)]] StructuredBuffer<ClusterPageFixupEntry> gClusterPageFixups;
 [[vk::binding(14)]] StructuredBuffer<PageResidencyEntry> gPageResidencyTable;
 
+#if GP_COMPILED_MATERIAL
+[[vk::binding(16)]] ByteAddressBuffer gMaterialParameters;
+    #include GP_COMPILED_MATERIAL_HEADER
+
+
+/// True when the cluster's material uses the shader this draw rasterizes (the bin mixes every compiled shader).
+bool isCompiledRasterCluster(VisibleCluster vc)
+{
+    return gMaterialTable[vc.materialIndex].reserved.y == uTargetSize.z;
+}
+
+/// Runs the material's vertex stage at one vertex: applies its world position offset and returns its outputs.
+MaterialVertexOutputs evaluateCompiledRasterVertex(uint materialIndex, float2 uv, inout float3 worldPosition)
+{
+    MaterialVertexParameters parameters;
+    parameters.worldPosition = worldPosition;
+    parameters.texCoord = uv;
+    parameters.vertexColor = float4(1.0f, 1.0f, 1.0f, 1.0f);   // VisBuffer has no vertex color yet.
+    parameters.time = asfloat(uTargetSize.w);
+    parameters.parameterOffset = gMaterialTable[materialIndex].reserved.x;
+    MaterialVertexOutputs outputs = getDefaultMaterialVertexOutputs();
+    evaluateMaterialVertex(parameters, outputs);
+    #if GP_MATERIAL_WPO
+    worldPosition += outputs.worldPositionOffset;
+    #endif
+    return outputs;
+}
+#endif
+
 float4 sampleBindless(uint slot, SamplerState samplerState, float2 uv)
 {
     return gBindlessTextures[NonUniformResourceIndex(slot)].Sample(samplerState, uv);
@@ -60,6 +97,11 @@ struct VisVSOutput
     float2 uv                          : TEXCOORD0;
     nointerpolation uint materialIndex : TEXCOORD1;
     nointerpolation uint visId         : TEXCOORD2;
+#if GP_COMPILED_MATERIAL
+    float3 worldPosition               : TEXCOORD3;
+    nointerpolation float time         : TEXCOORD4;
+    float4 interpolators[GP_MATERIAL_INTERPOLATOR_ARRAY_SIZE] : TEXCOORD5;
+#endif
 };
 
 struct VisMSVertex
@@ -67,6 +109,11 @@ struct VisMSVertex
     float4 position                    : SV_Position;
     float2 uv                          : TEXCOORD0;
     nointerpolation uint materialIndex : TEXCOORD1;
+#if GP_COMPILED_MATERIAL
+    float3 worldPosition               : TEXCOORD2;
+    nointerpolation float time         : TEXCOORD3;
+    float4 interpolators[GP_MATERIAL_INTERPOLATOR_ARRAY_SIZE] : TEXCOORD4;
+#endif
 };
 
 struct VisMSPrimitive
@@ -83,6 +130,7 @@ VisVSOutput mainVS(VisVSInput input)
 
     float3 position;
     float2 uv;
+    uint triCount;
     if ((vc.flags & GP_VISIBLE_CLUSTER_FLAG_PAGED) != 0u)
     {
         const ClusterPageFixupEntry fixup = gClusterPageFixups[vc.meshletIndex];
@@ -90,6 +138,7 @@ VisVSOutput mainVS(VisVSInput input)
         const uint pageBase = res.byteOffset;
         const ClusterPageHeader hdr = loadClusterPageHeader(gGeometryPagePool, pageBase);
         const Meshlet m = loadPageMeshlet(gGeometryPagePool, pageBase, hdr, fixup.localClusterIndex);
+        triCount = getMeshletTriangleCount(m);
         const ClusterPositionQuantization quant =
             loadPageQuantization(gGeometryPagePool, pageBase, hdr, fixup.localClusterIndex);
         const float4 uvScaleBias = loadPageUvScaleBias(gGeometryPagePool, pageBase, hdr, fixup.localClusterIndex);
@@ -103,6 +152,7 @@ VisVSOutput mainVS(VisVSInput input)
     {
         const SceneInstanceData instance = gInstanceData[vc.instanceIndex];
         const Meshlet m = gMeshlets[vc.meshletIndex];
+        triCount = getMeshletTriangleCount(m);
         const uint localVert = loadMeshletTriangleByte(gMeshletTriangles, instance.meshletRange.w + m.triangleOffset + triIndex * 3u + corner);
         const uint meshLocalVertexId = gMeshletVertices.Load((instance.meshletRange.z + m.vertexOffset + localVert) * 4u);
         const uint4 streams = instance.vertexOffsets;
@@ -112,8 +162,23 @@ VisVSOutput mainVS(VisVSInput input)
 
     VisVSOutput output;
     // `precise`: matches `ClusterGeometry.hlsl` and `ClusterVelocity.hlsl` bit-for-bit for `Equal` depth testing.
-    precise const float4 worldPosition = float4(transformPoint(worldFromLocal, position), 1.0f);
+    precise float4 worldPosition = float4(transformPoint(worldFromLocal, position), 1.0f);
+#if GP_COMPILED_MATERIAL
+    const MaterialVertexOutputs materialOutputs =
+        evaluateCompiledRasterVertex(vc.materialIndex, uv, worldPosition.xyz);
+    output.worldPosition = worldPosition.xyz;
+    output.time = asfloat(uTargetSize.w);
+    output.interpolators = materialOutputs.interpolators;
+#endif
     output.position = mul(uViewProj, worldPosition);
+#if GP_COMPILED_MATERIAL
+    // Another compiled shader's cluster, or a corner past the meshlet (SW clusters are drawn at full size): a NaN
+    // position makes the rasterizer drop the triangle.
+    if (!isCompiledRasterCluster(vc) || triIndex >= triCount)
+    {
+        output.position = asfloat(0x7FC00000u).xxxx;
+    }
+#endif
     output.uv = uv;
     output.materialIndex = vc.materialIndex;
     output.visId = packVisBufferId(input.clusterSlot, triIndex);
@@ -133,6 +198,13 @@ void mainMS(
     const uint clusterSlot = gDrawClusterArgs[groupId.x].startInstanceLocation;
     const VisibleCluster vc = gVisibleClusters[clusterSlot];
     const PackedTransform3x4 worldFromLocal = gWorldFromLocal[vc.instanceIndex];
+#if GP_COMPILED_MATERIAL
+    if (!isCompiledRasterCluster(vc))
+    {
+        SetMeshOutputCounts(0u, 0u);   // Uniform per group: one cluster, one material.
+        return;
+    }
+#endif
 
     if ((vc.flags & GP_VISIBLE_CLUSTER_FLAG_PAGED) != 0u)
     {
@@ -155,9 +227,16 @@ void mainMS(
             const float3 position = loadPageVertexPosition(gGeometryPagePool, pageBase, hdr, quant, pageVert);
 
             VisMSVertex v;
-            precise const float4 worldPosition = float4(transformPoint(worldFromLocal, position), 1.0f);
-            v.position = mul(uViewProj, worldPosition);
+            precise float4 worldPosition = float4(transformPoint(worldFromLocal, position), 1.0f);
             v.uv = loadPageVertexUV0(gGeometryPagePool, pageBase, hdr, pageVert, uvScaleBias);
+#if GP_COMPILED_MATERIAL
+            const MaterialVertexOutputs materialOutputs =
+                evaluateCompiledRasterVertex(vc.materialIndex, v.uv, worldPosition.xyz);
+            v.worldPosition = worldPosition.xyz;
+            v.time = asfloat(uTargetSize.w);
+            v.interpolators = materialOutputs.interpolators;
+#endif
+            v.position = mul(uViewProj, worldPosition);
             v.materialIndex = vc.materialIndex;
             outVerts[gtid.x] = v;
         }
@@ -192,9 +271,16 @@ void mainMS(
         const float3 position = loadVertexPosition(gVertexPositions, streams.x + meshLocalVertexId);
 
         VisMSVertex v;
-        precise const float4 worldPosition = float4(transformPoint(worldFromLocal, position), 1.0f);
-        v.position = mul(uViewProj, worldPosition);
+        precise float4 worldPosition = float4(transformPoint(worldFromLocal, position), 1.0f);
         v.uv = loadVertexUV(gVertexUV0, streams.z + meshLocalVertexId, instance.uv0ScaleBias);
+#if GP_COMPILED_MATERIAL
+        const MaterialVertexOutputs materialOutputs =
+            evaluateCompiledRasterVertex(vc.materialIndex, v.uv, worldPosition.xyz);
+        v.worldPosition = worldPosition.xyz;
+        v.time = asfloat(uTargetSize.w);
+        v.interpolators = materialOutputs.interpolators;
+#endif
+        v.position = mul(uViewProj, worldPosition);
         v.materialIndex = vc.materialIndex;
         outVerts[gtid.x] = v;
     }
@@ -224,10 +310,49 @@ uint shadeVisBuffer(float2 uv, uint materialIndex, uint visId)
     return visId;
 }
 
+#if GP_COMPILED_MATERIAL
+/// Alpha-tests a compiled masked material with its own opacity (hardware derivatives seed the dual inputs).
+uint shadeCompiledVisBuffer(
+    float2 uv,
+    float3 worldPosition,
+    float time,
+    float4 interpolators[GP_MATERIAL_INTERPOLATOR_ARRAY_SIZE],
+    uint materialIndex,
+    uint visId
+)
+{
+    #if GP_MATERIAL_MASKED
+    const GpuMaterial material = gMaterialTable[materialIndex];
+    MaterialPixelParameters parameters;
+    parameters.texCoord = makeDual(uv, ddx(uv), ddy(uv));
+    parameters.worldPosition = makeDual(worldPosition, ddx(worldPosition), ddy(worldPosition));
+    parameters.vertexColor = dualConstant(float4(1.0f, 1.0f, 1.0f, 1.0f));
+    [unroll] for (uint k = 0u; k < GP_MATERIAL_INTERPOLATOR_ARRAY_SIZE; ++k)
+    {
+        parameters.interpolators[k] = makeDual(interpolators[k], ddx(interpolators[k]), ddy(interpolators[k]));
+    }
+    parameters.time = time;
+    parameters.parameterOffset = material.reserved.x;
+    parameters.textureMipBias = 0.0f;
+    MaterialPixelOutputs outputs = getDefaultMaterialPixelOutputs();
+    evaluateMaterialPixel(parameters, outputs);
+    clip(outputs.opacity - material.materialParams.z);
+    #endif
+    return visId;
+}
+
+uint mainPS(VisVSOutput input) : SV_Target0
+{
+    return shadeCompiledVisBuffer(
+        input.uv, input.worldPosition, input.time, input.interpolators, input.materialIndex, input.visId
+    );
+}
+#else
 uint mainPS(VisVSOutput input) : SV_Target0
 {
     return shadeVisBuffer(input.uv, input.materialIndex, input.visId);
 }
+#endif
 
 /// Fixed-function opaque pixel shader (P3.7): no `clip()`, no material table or bindless fetch, full hardware Early-Z.
 uint mainPSOpaque(VisVSOutput input) : SV_Target0
@@ -237,7 +362,13 @@ uint mainPSOpaque(VisVSOutput input) : SV_Target0
 
 uint mainPSMesh(VisMSVertex vertex, uint visId : SV_PrimitiveID) : SV_Target0
 {
+#if GP_COMPILED_MATERIAL
+    return shadeCompiledVisBuffer(
+        vertex.uv, vertex.worldPosition, vertex.time, vertex.interpolators, vertex.materialIndex, visId
+    );
+#else
     return shadeVisBuffer(vertex.uv, vertex.materialIndex, visId);
+#endif
 }
 
 /// Fixed-function opaque mesh pixel shader (P3.7): no `clip()`, no material table or bindless fetch, full Early-Z.
