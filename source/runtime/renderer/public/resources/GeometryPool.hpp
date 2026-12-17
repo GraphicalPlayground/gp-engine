@@ -62,11 +62,12 @@ struct GeometryPoolDesc
     ///        `ClusterPageFixup` are ignored: all follow `Meshlet`.
     /// @details `MeshletTriangle` counts 4-byte units (`kMeshletTriangleAlignment`). Sized for large AAA scenes
     ///          (e.g. BistroExterior ~2.9M verts / ~8.5M indices + LODs + DAGs): 8M vertices for
-    ///          Position/Tangent/UV0/UV1, 2M Color, 16M Index16, 16M Index32, 1M meshlets (discrete + DAG), 32M meshlet
-    ///          vertices, 64 MiB meshlet triangles, 256K DAG nodes, and 256K DAG groups.
+    ///          Position/Tangent/UV0/UV1, 2M Color, 2M Skin, 16M Index16, 16M Index32, 1M meshlets (discrete + DAG),
+    ///          32M meshlet vertices, 64 MiB meshlet triangles, 256K DAG nodes, and 256K DAG groups. Skinned instances
+    ///          also take `2 * vertexCount` positions and `vertexCount` tangent frames each (`SkinningSceneExtension`).
     /// @note Meshlet vertices outgrow the vertex count: meshlets repeat shared vertices and the DAG adds every LOD
     ///       level. Bistro needs ~17.9M, past the old 16M.
-    UInt32 capacities[kGeometryArenaCount]{ 1u << 23u, 1u << 23u, 1u << 23u, 1u << 23u, 1u << 21u, 0u,
+    UInt32 capacities[kGeometryArenaCount]{ 1u << 23u, 1u << 23u, 1u << 23u, 1u << 23u, 1u << 21u, 1u << 21u,
                                             1u << 24u, 1u << 24u, 1u << 20u, 0u,        1u << 25u, 1u << 24u,
                                             1u << 18u, 1u << 18u, 0u,        0u };
 
@@ -144,6 +145,21 @@ public:
     /// @param[in,out] allocation Ranges returned by `allocate`.
     void free(GeometryAllocation& allocation) noexcept;
 
+    /// @brief Reserves a range in one arena that belongs to no mesh, and backs it with memory when the arena is
+    ///        reserved.
+    /// @details Used for GPU-written data that lives next to the meshes, such as the ray tracing cut indices
+    ///          `ClusterRayTracing` streams into `Index32`, so shaders keep reading one buffer.
+    /// @param[in] arena Arena that owns an allocator (`MeshletBounds` and the other followers of `Meshlet` have none).
+    /// @param[in] count Elements to reserve; must be greater than zero.
+    /// @return The range, or an invalid allocation when the arena is full or not pooled.
+    [[nodiscard]] memory::OffsetAllocation allocateRange(const GeometryArena arena, const UInt32 count) noexcept;
+
+    /// @brief Gives back a range from `allocateRange` and invalidates it. No effect on an invalid range.
+    /// @note The caller defers this until no frame in flight still reads the range.
+    /// @param[in] arena Arena the range came from.
+    /// @param[in,out] range Range returned by `allocateRange`.
+    void freeRange(const GeometryArena arena, memory::OffsetAllocation& range) noexcept;
+
     /// @brief Copies bytes into an arena starting at an element, through the immediate command list.
     /// @details The RHI stages the copy (device-local buffers are never mapped directly), so this is safe while
     ///          earlier frames still read other ranges of the same buffer.
@@ -178,16 +194,29 @@ public:
     /// @return Free space report; all zero for an arena that is not pooled.
     [[nodiscard]] memory::OffsetAllocatorStorageReport getStorageReport(const GeometryArena arena) const noexcept;
 
+    /// @brief Returns the bytes of `arena`'s buffer backed by memory.
+    /// @details Reserved (sparse) arenas commit pages up to their allocation high-water mark in `allocate`; ordinary
+    ///          arenas are fully backed at creation.
+    /// @param[in] arena Arena to query.
+    /// @return Committed bytes, or `0` for an arena that is not pooled.
+    [[nodiscard]] UInt64 getCommittedBytes(const GeometryArena arena) const noexcept;
+
 private:
     /// @brief Buffer and range allocator of one arena.
     struct Arena
     {
         rhi::resource::BufferRef buffer{};
         gp::UniquePtr<memory::OffsetAllocator> allocator{};
+        UInt64 committedBytes{ 0u };   ///< Backed bytes: the whole buffer, or the sparse high-water mark.
     };
 
     /// @brief Returns the allocator owning `arena`'s ranges (`Meshlet` for `MeshletBounds`), or null if not pooled.
     [[nodiscard]] memory::OffsetAllocator* getAllocator(const GeometryArena arena) const noexcept;
+
+    /// @brief Commits `arena`'s reserved buffer up to `endElement` (no effect on an ordinary buffer).
+    /// @param[in] arena Arena index.
+    /// @param[in] endElement One past the last element that must be backed, in `arena`'s elements.
+    void commitArena(const UInt32 arena, const UInt32 endElement) noexcept;
 
     Arena m_arenas[kGeometryArenaCount]{};
 };
