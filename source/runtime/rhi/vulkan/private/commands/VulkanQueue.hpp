@@ -215,6 +215,16 @@ private:
     /// @return `VkResult` from `vkQueueSubmit2KHR`.
     [[nodiscard]] VkResult submitPayloadSync2(VulkanPayload& payload) noexcept;
 
+    /// @brief Applies the reserved-buffer commits of `payload` with `vkQueueBindSparse` before its command buffers run.
+    /// @details Growth binds fresh pages no earlier work can reference. Shrinks unbind pages earlier submissions may
+    ///          still read, so the queue drains first (fence-safe decommit). The CPU waits on the bind fence, which
+    ///          orders the binds before the following `vkQueueSubmit` (sparse binds are not ordered with submits).
+    /// @note Called under `m_queueExecutionMutex`. shortcut: CPU waits on each bind batch; commits only happen when a
+    ///       reserved buffer grows or shrinks, upgrade to a semaphore chain if commits become per-frame.
+    /// @param[in,out] payload Payload whose `reservedResourceCommits` are consumed.
+    /// @return `VK_SUCCESS` when every bind was applied (or nothing had to change).
+    [[nodiscard]] VkResult bindReservedResources(VulkanPayload& payload) noexcept;
+
     VulkanDevice& m_device;
     VulkanFenceManager& m_fenceManager;
     VkQueue m_queue{ VK_NULL_HANDLE };

@@ -15,10 +15,12 @@
 #include "loader/VulkanLoader.hpp"
 #include "logging/LogMacros.hpp"
 #include "memory/MemoryOrder.hpp"
+#include "resources/VulkanBuffer.hpp"
 #include "sync/VulkanFence.hpp"
 #include "sync/VulkanSemaphore.hpp"
 #include "sync/VulkanSyncEnums.hpp"
 #include "sync/VulkanSyncPoint.hpp"
+#include "templates/NumericLimits.hpp"
 #include "threading/sync/UniqueLock.hpp"
 #include "utils/VulkanResult.hpp"
 #include "VulkanCommon.hpp"
@@ -495,6 +497,83 @@ VkResult VulkanQueue::submitPayloadLegacy(VulkanPayload& payload) noexcept
     return result;
 }
 
+VkResult VulkanQueue::bindReservedResources(VulkanPayload& payload) noexcept
+{
+    if (payload.reservedResourceCommits.isEmpty())
+    {
+        return VK_SUCCESS;
+    }
+
+    // Each commit turns into the page binds that move the buffer from its committed size to the requested one.
+    gp::Vector<gp::Vector<VkSparseMemoryBind>> bindsPerBuffer{};
+    gp::Vector<VkSparseBufferMemoryBindInfo> bufferBinds{};
+    bool hasUnbind = false;
+    for (const VulkanCommitReservedResourceDesc& commit: payload.reservedResourceCommits)
+    {
+        VulkanBuffer* const buffer = static_cast<VulkanBuffer*>(commit.resource);
+        if (buffer == nullptr || !buffer->isReservedResource())
+        {
+            continue;
+        }
+        gp::Vector<VkSparseMemoryBind> binds = buffer->commitReservedResource(commit.commitSizeInBytes);
+        if (binds.isEmpty())
+        {
+            continue;
+        }
+        hasUnbind = hasUnbind || (binds[0u].memory == VK_NULL_HANDLE);
+        bindsPerBuffer.pushBack(std::move(binds));
+        VkSparseBufferMemoryBindInfo& info = bufferBinds.emplaceBack();
+        info.buffer = buffer->getCurrentBufferAlloc().alloc.getBufferHandle();
+        info.bindCount = static_cast<gp::UInt32>(bindsPerBuffer.back().size());
+        info.pBinds = bindsPerBuffer.back().data();
+    }
+    payload.reservedResourceCommits.clear();
+    if (bufferBinds.isEmpty())
+    {
+        return VK_SUCCESS;
+    }
+    if (m_queue == VK_NULL_HANDLE || dynamic_api::vkQueueBindSparse == nullptr)
+    {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+    if (hasUnbind)
+    {
+        // Pages leaving the buffer may still be read by work already submitted to this queue (lock already held).
+        static_cast<void>(vkQueueWaitIdle(m_queue));
+    }
+
+    VkBindSparseInfo bindInfo = zeroVulkanStruct<VkBindSparseInfo>(VK_STRUCTURE_TYPE_BIND_SPARSE_INFO);
+    bindInfo.bufferBindCount = static_cast<gp::UInt32>(bufferBinds.size());
+    bindInfo.pBufferBinds = bufferBinds.data();
+
+    VulkanFence* fence = m_fenceManager.allocateFence(false);
+    const VkFence fenceHandle = (fence != nullptr) ? fence->getHandle() : VK_NULL_HANDLE;
+    const VkResult result = vkQueueBindSparse(m_queue, 1u, &bindInfo, fenceHandle);
+    if (result != VK_SUCCESS)
+    {
+        GP_LOG_ERROR(
+            LogVulkanRHI,
+            "vkQueueBindSparse failed on {} queue with {}.",
+            getVulkanQueueTypeName(m_queueType),
+            vulkanResultToString(result)
+        );
+    }
+    else if (fence != nullptr)
+    {
+        static_cast<void>(m_fenceManager.waitForFence(fence, gp::NumericLimits<gp::UInt64>::max()));
+    }
+    else
+    {
+        static_cast<void>(vkQueueWaitIdle(m_queue));
+    }
+    if (fence != nullptr)
+    {
+        m_fenceManager.releaseFence(fence);
+    }
+    return result;
+}
+
 VkResult VulkanQueue::submitPayloadSync2(VulkanPayload& payload) noexcept
 {
     if (m_queue == VK_NULL_HANDLE)
@@ -668,7 +747,11 @@ gp::Int32 VulkanQueue::submitQueuedPayloads(
                 payload->fence = m_fenceManager.allocateFence(false);
             }
 
-            submitResult = canUseSubmit2 ? submitPayloadSync2(*payload) : submitPayloadLegacy(*payload);
+            submitResult = bindReservedResources(*payload);
+            if (submitResult == VK_SUCCESS)
+            {
+                submitResult = canUseSubmit2 ? submitPayloadSync2(*payload) : submitPayloadLegacy(*payload);
+            }
 
             if (submitResult == VK_SUCCESS)
             {
