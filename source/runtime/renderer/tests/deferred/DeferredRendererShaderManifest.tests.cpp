@@ -3,6 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "deferred/DeferredRendererShaderManifest.hpp"
+#include "containers/views/StringView.hpp"   // IWYU pragma: keep
+#include "device/RHIGlobals.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests
@@ -72,6 +74,22 @@ TEST(DeferredRendererShaderManifestTest, RequiredShadersNeedNoCapability)
 TEST(DeferredRendererShaderManifestTest, NoRequirementIsAlwaysMet)
 {
     EXPECT_TRUE(isShaderRequirementMet(DeferredShaderRequirement::None));
+}
+
+TEST(DeferredRendererShaderManifestTest, DeviceDefineFollowsClusterOperationSupport)
+{
+    rhi::RayTracingCapabilities& caps = rhi::getRHIGlobals().rayTracing;
+    const bool wasSupported = caps.supportsClusterOps;
+
+    caps.supportsClusterOps = false;
+    EXPECT_EQ(getDeviceShaderDefine(), nullptr);
+
+    caps.supportsClusterOps = true;
+    const char* const define = getDeviceShaderDefine();
+    ASSERT_NE(define, nullptr);
+    EXPECT_EQ(gp::StringView(define), gp::StringView("GP_RT_CLUSTER_OPS"));
+
+    caps.supportsClusterOps = wasSupported;
 }
 
 }   // namespace gp::renderer::tests
