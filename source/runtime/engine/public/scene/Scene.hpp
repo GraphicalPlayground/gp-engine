@@ -10,6 +10,7 @@
 #include "scene/systems/CameraSystem.hpp"
 #include "scene/systems/RenderSyncSystem.hpp"
 #include "scene/systems/TransformSystem.hpp"
+#include "threading/jobs/JobSystemForward.hpp"
 #include "world/World.hpp"
 
 namespace gp::renderer
@@ -45,6 +46,10 @@ public:
     {
         return m_world;
     }
+
+    /// @brief Gives the systems a job system for their parallel chunk passes.
+    /// @param[in] jobSystem Running job system, or `nullptr` to run every pass on the calling thread.
+    void setJobSystem(gp::thread::JobSystem* const jobSystem) noexcept;
 
     /// @brief Runs the frame's systems and fills the camera fields of `outView`.
     /// @param[in] aspectRatio Viewport width over height.

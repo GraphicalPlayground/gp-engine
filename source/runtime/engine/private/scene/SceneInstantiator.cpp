@@ -7,6 +7,7 @@
 #include "logging/LogFormatter.hpp"
 #include "maths/simd/quat/QuatF.hpp"
 #include "maths/simd/vector/Vector4F.hpp"
+#include "memory/Memory.hpp"
 #include "scene/components/CameraComponent.hpp"
 #include "scene/components/LightComponents.hpp"
 #include "scene/components/MeshComponents.hpp"
@@ -26,7 +27,34 @@ gp::Vector<renderer::MaterialHandle>& getStaticMeshMaterialPool() noexcept
     return s_pool;
 }
 
+gp::Vector<SkinJoint>& getSkinJointPool() noexcept
+{
+    static gp::Vector<SkinJoint> s_pool{};
+    return s_pool;
+}
+
 }   // namespace
+
+UInt32 appendSkinJoints(const gp::ConstVectorView<SkinJoint> joints) noexcept
+{
+    gp::Vector<SkinJoint>& pool = getSkinJointPool();
+    const UInt32 offset = static_cast<UInt32>(pool.size());
+    for (USize i = 0u; i < joints.size(); ++i)
+    {
+        pool.pushBack(joints[i]);
+    }
+    return offset;
+}
+
+gp::ConstVectorView<SkinJoint> getSkinJoints(const UInt32 offset, const UInt32 count) noexcept
+{
+    const gp::Vector<SkinJoint>& pool = getSkinJointPool();
+    if (count == 0u || static_cast<USize>(offset) + static_cast<USize>(count) > pool.size())
+    {
+        return {};
+    }
+    return gp::ConstVectorView<SkinJoint>(pool.data() + offset, count);
+}
 
 UInt32 appendStaticMeshMaterials(const gp::ConstVectorView<renderer::MaterialHandle> materials) noexcept
 {
@@ -149,6 +177,34 @@ void spawnSceneEntities(
             camera.farPlane = sourceCamera.farZ > 0.0f ? sourceCamera.farZ : camera.farPlane;   // 0 is infinite.
             world.add(entity, camera);
         }
+    }
+
+    // Joints may come after the mesh they deform, so skins resolve once every entity exists.
+    gp::Vector<SkinJoint> joints{};
+    for (USize row = 0u; row < scene.entities.size(); ++row)
+    {
+        const Int32 skinIndex = scene.entities[row].skinIndex;
+        if (skinIndex < 0 || static_cast<USize>(skinIndex) >= scene.skins.size() ||
+            !world.has<StaticMeshComponent>(outEntities[row]))
+        {
+            continue;
+        }
+        const asset::SceneSkin& skin = scene.skins[static_cast<USize>(skinIndex)];
+        joints.clear();
+        for (UInt32 j = 0u; j < skin.jointCount; ++j)
+        {
+            const asset::SceneJoint& source = scene.joints[skin.firstJoint + j];
+            SkinJoint joint{};
+            joint.entity = outEntities[static_cast<USize>(source.entityIndex)];
+            gp::memory::copyMemory(
+                &joint.inverseBindMatrix, source.inverseBindMatrix, sizeof(source.inverseBindMatrix)
+            );
+            joints.pushBack(joint);
+        }
+        SkinnedMeshComponent skinned{};
+        skinned.jointRunOffset = appendSkinJoints(gp::ConstVectorView<SkinJoint>(joints.data(), joints.size()));
+        skinned.jointCount = skin.jointCount;
+        world.add(outEntities[row], skinned);
     }
 }
 
