@@ -203,7 +203,9 @@ void testAndEmitCluster(
     computeWorldSphere(worldFromLocal, bounds, worldCenter, worldRadius);
 
     const uint enableMask = uCullFlags.x;
-    const bool hasValidSphere = (worldRadius > 0.0f);
+    // A deforming instance (payload local bounds) leaves its bind-pose cluster spheres: its instance bounds cull it.
+    const bool isDeforming = (instance.payloadHeader.y & GP_INSTANCE_PAYLOAD_FLAG_LOCAL_BOUNDS) != 0u;
+    const bool hasValidSphere = (worldRadius > 0.0f) && !isDeforming;
 
     if (hasValidSphere && (enableMask & kCullFlagFrustum) != 0u)
     {
