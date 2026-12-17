@@ -1067,6 +1067,38 @@ private:
     VkPhysicalDeviceRayQueryFeaturesKHR m_features{};
 };
 
+/// @brief Descriptor for `VK_NV_cluster_acceleration_structure` (cluster operations, `supportsClusterOps`).
+/// @details Retains `VkPhysicalDeviceClusterAccelerationStructurePropertiesNV` (cluster vertex and triangle limits,
+///          result and scratch alignments) in the device's extension properties. Needs ray queries: the renderer
+///          traces cluster BLAS only from compute shaders.
+class GP_RHI_VULKAN_API VulkanNVClusterAccelerationStructureExtension final : public VulkanDeviceExtension
+{
+public:
+    /// @brief Constructs the `VK_NV_cluster_acceleration_structure` extension descriptor.
+    /// @param[in] inDevice Owning `VulkanDevice` pointer (nullable during standalone discovery).
+    explicit VulkanNVClusterAccelerationStructureExtension(VulkanDevice* inDevice) noexcept;
+
+    /// @copydoc VulkanDeviceExtension::prePhysicalDeviceFeatures()
+    virtual void prePhysicalDeviceFeatures(VkPhysicalDeviceFeatures2& physicalDeviceFeatures2) noexcept override;
+
+    /// @copydoc VulkanDeviceExtension::postPhysicalDeviceFeatures()
+    virtual void postPhysicalDeviceFeatures(OptionalVulkanDeviceExtensions& extensionFlags) noexcept override;
+
+    /// @copydoc VulkanDeviceExtension::prePhysicalDeviceProperties()
+    virtual void prePhysicalDeviceProperties(VkPhysicalDeviceProperties2& physicalDeviceProperties2) noexcept override;
+
+    /// @copydoc VulkanDeviceExtension::preCreateDevice()
+    virtual void preCreateDevice(VkDeviceCreateInfo& deviceCreateInfo) noexcept override;
+
+private:
+    /// @brief Resolves either the device's retained cluster properties or the local fallback struct.
+    /// @return Mutable reference to `VkPhysicalDeviceClusterAccelerationStructurePropertiesNV`.
+    [[nodiscard]] VkPhysicalDeviceClusterAccelerationStructurePropertiesNV& resolveProperties() noexcept;
+
+    VkPhysicalDeviceClusterAccelerationStructureFeaturesNV m_features{};
+    VkPhysicalDeviceClusterAccelerationStructurePropertiesNV m_fallbackProperties{};
+};
+
 /// @brief Descriptor for `VK_NV_device_diagnostics_config`.
 class GP_RHI_VULKAN_API VulkanNVDeviceDiagnosticConfigExtension final : public VulkanDeviceExtension
 {
