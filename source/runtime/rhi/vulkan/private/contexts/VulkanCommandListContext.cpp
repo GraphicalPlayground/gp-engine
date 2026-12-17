@@ -1793,6 +1793,84 @@ void VulkanCommandListContext::buildAccelerationStructures(
     }
 }
 
+void VulkanCommandListContext::executeMultiIndirectClusterOperation(
+    const resource::RayTracingClusterOperationParams& params
+) noexcept
+{
+    VulkanCommandBuffer* const commandBuffer = getCommandBuffer();
+    if ((commandBuffer == nullptr) || (params.inputCount == nullptr) || (params.inputs == nullptr) ||
+        (params.scratch == nullptr) || (params.resultAddresses == nullptr) ||
+        (params.initializer.mode == resource::RayTracingClusterOperationMode::ImplicitDestinations &&
+         params.resultData == nullptr) ||
+        (dynamic_api::vkCmdBuildClusterAccelerationStructureIndirectNV == nullptr))
+    {
+        return;
+    }
+
+    VulkanClusterOperationInput input{};
+    buildVulkanClusterOperationInput(params.initializer, input);
+    const bool isBottomLevel =
+        params.initializer.type == resource::RayTracingClusterOperationType::BuildClustersBottomLevel;
+    const VkDeviceSize inputStride =
+        isBottomLevel ? sizeof(resource::RayTracingClusterBlasDesc) : sizeof(resource::RayTracingClusterTriangleDesc);
+    const VkDeviceSize maxCount = params.initializer.maxResultCount;
+
+    VkClusterAccelerationStructureCommandsInfoNV commands =
+        zeroVulkanStruct<VkClusterAccelerationStructureCommandsInfoNV>(
+            VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_COMMANDS_INFO_NV
+        );
+    commands.input = input.info;
+    // The scratch range must start on the device's cluster scratch alignment; pooled buffers only guarantee the
+    // storage-buffer one, so callers reserve that much slack and the start is rounded up here.
+    const gp::UInt64 scratchAlign = gp::math::max<gp::UInt64>(
+        getDevice().getOptionalExtensionProperties().clusterAccelerationStructureProps.clusterScratchByteAlignment, 16u
+    );
+    commands.scratchData =
+        (params.scratch->getDeviceAddress() + params.scratchOffset + scratchAlign - 1u) & ~(scratchAlign - 1u);
+    commands.dstImplicitData =
+        (params.resultData != nullptr) ? params.resultData->getDeviceAddress() + params.resultDataOffset : 0u;
+    commands.dstAddressesArray.deviceAddress =
+        params.resultAddresses->getDeviceAddress() + params.resultAddressesOffset;
+    commands.dstAddressesArray.stride = sizeof(gp::UInt64);
+    commands.dstAddressesArray.size = maxCount * sizeof(gp::UInt64);
+    if (params.resultSizes != nullptr)
+    {
+        commands.dstSizesArray.deviceAddress = params.resultSizes->getDeviceAddress() + params.resultSizesOffset;
+        commands.dstSizesArray.stride = sizeof(gp::UInt32);
+        commands.dstSizesArray.size = maxCount * sizeof(gp::UInt32);
+    }
+    commands.srcInfosArray.deviceAddress = params.inputs->getDeviceAddress() + params.inputsOffset;
+    commands.srcInfosArray.stride = inputStride;
+    commands.srcInfosArray.size = maxCount * inputStride;
+    commands.srcInfosCount = params.inputCount->getDeviceAddress() + params.inputCountOffset;
+
+    // shortcut: global barriers on both sides instead of per-buffer RDG accesses (the RHI has no cluster-build access
+    // type yet); upgrade when `ResourceAccess` grows one and RDG can place these barriers itself.
+    const auto globalBarrier = [commandBuffer](
+                                   const VkPipelineStageFlags srcStage,
+                                   const VkAccessFlags srcAccess,
+                                   const VkPipelineStageFlags dstStage,
+                                   const VkAccessFlags dstAccess
+                               ) noexcept -> void
+    {
+        VkMemoryBarrier barrier = zeroVulkanStruct<VkMemoryBarrier>(VK_STRUCTURE_TYPE_MEMORY_BARRIER);
+        barrier.srcAccessMask = srcAccess;
+        barrier.dstAccessMask = dstAccess;
+        vkCmdPipelineBarrier(
+            commandBuffer->getHandle(), srcStage, dstStage, 0u, 1u, &barrier, 0u, nullptr, 0u, nullptr
+        );
+    };
+    // The build also writes plain buffers (addresses, sizes), so every access goes through the memory bits.
+    constexpr VkAccessFlags kAllAccess = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    globalBarrier(
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, kAllAccess
+    );
+    dynamic_api::vkCmdBuildClusterAccelerationStructureIndirectNV(commandBuffer->getHandle(), &commands);
+    globalBarrier(
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, kAllAccess
+    );
+}
+
 void VulkanCommandListContext::buildRayTracingScene(
     const resource::RayTracingSceneBuildParams& params,
     resource::Buffer* const scratchBuffer,

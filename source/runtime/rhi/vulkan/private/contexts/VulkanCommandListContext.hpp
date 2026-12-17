@@ -310,6 +310,13 @@ public:
         const command::CopyTextureInfo& copyInfo
     ) noexcept override;
 
+    /// @copydoc command::IComputeContext::executeMultiIndirectClusterOperation()
+    /// @note Records `vkCmdBuildClusterAccelerationStructureIndirectNV` between two global memory barriers, so the
+    ///       records a shader just wrote are visible and the results are visible to later builds and ray queries.
+    virtual void executeMultiIndirectClusterOperation(
+        const resource::RayTracingClusterOperationParams& params
+    ) noexcept override;
+
     /// @copydoc command::IComputeContext::buildAccelerationStructures()
     virtual void buildAccelerationStructures(
         gp::ConstVectorView<resource::RayTracingGeometryBuildParams> params,
