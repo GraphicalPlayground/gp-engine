@@ -81,7 +81,7 @@ GP_CONSTANTS(VisShadeBinGlobals, globals)
 GP_TEXTURE(gVisibilityBuffer)
 GP_SRV_BUFFER(gVisibleClusters)
 GP_SRV_BUFFER(gWorldFromLocal)
-GP_SRV_BUFFER(gPrevWorldFromLocal)
+GP_SRV_BUFFER(gInstancePayload)
 GP_SRV_BUFFER(gInstanceData)
 GP_SRV_BUFFER(gMaterialTable)
 GP_SRV_BUFFER(gShadingBinMeta)
@@ -263,6 +263,7 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
     globals.targetSize[1] = inputs.height;
     globals.targetSize[2] = inputs.useVsmShadowMask ? 1u : 0u;
     globals.lightGrid = inputs.lightGrid->params;
+    globals.shadeParams[2] = culling.gpuSceneFrame;
     if (inputs.hasView && inputs.shadedView != nullptr)
     {
         rendercore::toGpuColumnMajor(inputs.shadedView->viewProjection, globals.currUnjitteredViewProj);
@@ -277,10 +278,10 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
     }
 
     const RDGBufferHandle worldBuf = culling.getGpuScene(GpuSceneBuffer::WorldFromLocal);
-    const RDGBufferHandle prevWorldBuf = culling.getGpuScene(GpuSceneBuffer::PrevWorldFromLocal);
+    const RDGBufferHandle payloadBuf = culling.instancePayload;
     const RDGBufferHandle instBuf = culling.getGpuScene(GpuSceneBuffer::InstanceData);
     const bool hasMaterialTable = culling.materialTable.isValid();
-    const bool hasSceneInputs = worldBuf.isValid() && prevWorldBuf.isValid() && instBuf.isValid() && hasMaterialTable;
+    const bool hasSceneInputs = worldBuf.isValid() && payloadBuf.isValid() && instBuf.isValid() && hasMaterialTable;
     shade.gVisibilityBuffer = inputs.visibilityBuffer;
     shade.gVisibleClusters = visibleClusters;
     if (hasSceneInputs)
@@ -289,10 +290,10 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
             worldBuf,
             makeStructuredBufferSRVDesc(GpuScene::getStride(GpuSceneBuffer::WorldFromLocal), culling.gpuSceneCapacity)
         );
-        shade.gPrevWorldFromLocal = builder.createSRV(
-            prevWorldBuf,
+        shade.gInstancePayload = builder.createSRV(
+            payloadBuf,
             makeStructuredBufferSRVDesc(
-                GpuScene::getStride(GpuSceneBuffer::PrevWorldFromLocal), culling.gpuSceneCapacity
+                static_cast<gp::UInt32>(sizeof(GpuSceneInstancePayloadElement)), culling.instancePayloadCapacity
             )
         );
         shade.gInstanceData = builder.createSRV(
