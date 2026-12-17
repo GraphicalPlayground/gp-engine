@@ -308,6 +308,7 @@
       "lighting": "skills",
       "pathtracing": "claude",
       "material": "moon",
+      "materials": "moon",
       "materialc": "moon",
       "graph": "gh-workflows",
       "ir": "generator",
