@@ -10,6 +10,7 @@
 #include "resources/VulkanBuffer.hpp"
 #include "VulkanCommon.hpp"
 #include "VulkanConfiguration.hpp"
+#include <cstddef>
 
 namespace gp::rhi::vulkan
 {
@@ -169,6 +170,87 @@ resource::RayTracingAccelerationStructureSizeInfo calcVulkanRayTracingGeometrySi
     result.resultSize = static_cast<gp::UInt64>(sizesInfo.accelerationStructureSize);
     result.buildScratchSize = static_cast<gp::UInt64>(sizesInfo.buildScratchSize);
     result.updateScratchSize = static_cast<gp::UInt64>(sizesInfo.updateScratchSize);
+    return result;
+}
+
+// The RHI records are written by shaders, so they must match the Vulkan input layouts byte for byte.
+static_assert(
+    sizeof(resource::RayTracingClusterTriangleDesc) == sizeof(VkClusterAccelerationStructureBuildTriangleClusterInfoNV)
+);
+static_assert(
+    offsetof(resource::RayTracingClusterTriangleDesc, indexBuffer) ==
+    offsetof(VkClusterAccelerationStructureBuildTriangleClusterInfoNV, indexBuffer)
+);
+static_assert(
+    offsetof(resource::RayTracingClusterTriangleDesc, vertexBuffer) ==
+    offsetof(VkClusterAccelerationStructureBuildTriangleClusterInfoNV, vertexBuffer)
+);
+static_assert(
+    sizeof(resource::RayTracingClusterBlasDesc) == sizeof(VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV)
+);
+static_assert(
+    offsetof(resource::RayTracingClusterBlasDesc, clusterReferences) ==
+    offsetof(VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV, clusterReferences)
+);
+
+void buildVulkanClusterOperationInput(
+    const resource::RayTracingClusterOperationInitializer& initializer, VulkanClusterOperationInput& outInput
+) noexcept
+{
+    outInput.info = zeroVulkanStruct<VkClusterAccelerationStructureInputInfoNV>(
+        VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_INPUT_INFO_NV
+    );
+    outInput.info.maxAccelerationStructureCount = initializer.maxResultCount;
+    // Only the trace/build trade-off applies to cluster operations.
+    outInput.info.flags = translateVulkanBuildFlags(
+        initializer.buildFlags & (resource::RayTracingBuildFlags::FastTrace | resource::RayTracingBuildFlags::FastBuild)
+    );
+    outInput.info.opMode = (initializer.mode == resource::RayTracingClusterOperationMode::ExplicitDestinations)
+                               ? VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_EXPLICIT_DESTINATIONS_NV
+                               : VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_IMPLICIT_DESTINATIONS_NV;
+    if (initializer.type == resource::RayTracingClusterOperationType::BuildClustersBottomLevel)
+    {
+        outInput.bottomLevel = zeroVulkanStruct<VkClusterAccelerationStructureClustersBottomLevelInputNV>(
+            VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_CLUSTERS_BOTTOM_LEVEL_INPUT_NV
+        );
+        outInput.bottomLevel.maxClusterCountPerAccelerationStructure = initializer.maxClustersPerBlas;
+        outInput.bottomLevel.maxTotalClusterCount = initializer.maxTotalClusterCount;
+        outInput.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_CLUSTERS_BOTTOM_LEVEL_NV;
+        outInput.info.opInput.pClustersBottomLevel = &outInput.bottomLevel;
+        return;
+    }
+    outInput.triangles = zeroVulkanStruct<VkClusterAccelerationStructureTriangleClusterInputNV>(
+        VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_TRIANGLE_CLUSTER_INPUT_NV
+    );
+    outInput.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+    outInput.triangles.maxGeometryIndexValue = initializer.maxGeometryIndex;
+    outInput.triangles.maxClusterUniqueGeometryCount = 1u;
+    outInput.triangles.maxClusterTriangleCount = initializer.maxTrianglesPerCluster;
+    outInput.triangles.maxClusterVertexCount = initializer.maxVerticesPerCluster;
+    outInput.triangles.maxTotalTriangleCount = initializer.maxTotalTriangleCount;
+    outInput.triangles.maxTotalVertexCount = initializer.maxTotalVertexCount;
+    outInput.info.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_TRIANGLE_CLUSTER_NV;
+    outInput.info.opInput.pTriangleClusters = &outInput.triangles;
+}
+
+resource::RayTracingClusterOperationSize calcVulkanRayTracingClusterOperationSize(
+    const VulkanDevice& device, const resource::RayTracingClusterOperationInitializer& initializer
+) noexcept
+{
+    resource::RayTracingClusterOperationSize result{};
+    if ((device.getOptionalExtensions().hasNVClusterAccelerationStructure == 0u) ||
+        (dynamic_api::vkGetClusterAccelerationStructureBuildSizesNV == nullptr) || (initializer.maxResultCount == 0u))
+    {
+        return result;
+    }
+    VulkanClusterOperationInput input{};
+    buildVulkanClusterOperationInput(initializer, input);
+    VkAccelerationStructureBuildSizesInfoKHR sizesInfo = zeroVulkanStruct<VkAccelerationStructureBuildSizesInfoKHR>(
+        VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR
+    );
+    dynamic_api::vkGetClusterAccelerationStructureBuildSizesNV(device.getHandle(), &input.info, &sizesInfo);
+    result.resultMaxSizeInBytes = static_cast<gp::UInt64>(sizesInfo.accelerationStructureSize);
+    result.scratchSizeInBytes = static_cast<gp::UInt64>(sizesInfo.buildScratchSize);
     return result;
 }
 
