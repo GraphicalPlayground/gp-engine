@@ -62,4 +62,11 @@ struct DeferredRendererShaderEntry
 /// @note Reads the globals of the active RHI: call it after `rhiInit`.
 [[nodiscard]] GP_RENDERER_API bool isShaderRequirementMet(DeferredShaderRequirement requirement) noexcept;
 
+/// @brief Returns the device macro hosts define to `1` for every shader they compile, or `nullptr`.
+/// @details `"GP_RT_CLUSTER_OPS"` when the active RHI builds cluster acceleration structures: `RayHitFetch.hlsli` then
+///          adds a hit's CLAS id to its primitive index, so ray queries decode cut BLASes built from clusters.
+/// @return The macro name, or `nullptr` when no device macro applies.
+/// @note Reads the globals of the active RHI: call it after `rhiInit`.
+[[nodiscard]] GP_RENDERER_API const char* getDeviceShaderDefine() noexcept;
+
 }   // namespace gp::renderer

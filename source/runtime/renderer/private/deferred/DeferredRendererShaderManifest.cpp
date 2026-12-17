@@ -36,6 +36,9 @@ constexpr DeferredRendererShaderEntry kManifest[] = {
     { &Shaders::bloomUpsampleCS, "postprocess/Bloom.hlsl", "upsampleCS", ShaderFrequency::Compute },
     { &Shaders::buildHzbCS, "culling/BuildHZB.hlsl", "mainCS", ShaderFrequency::Compute },
     { &Shaders::sceneScatterUploadCS, "scene/SceneScatterUpload.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::gpuTlsfCopyCS, "transfer/GpuTlsfCopy.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::clusterStreamOutCS, "virtualgeometry/ClusterStreamOut.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::skinVerticesCS, "skinning/SkinVertices.hlsl", "mainCS", ShaderFrequency::Compute },
     { &Shaders::spatialHashCullCS, "culling/SpatialHashCull.hlsl", "mainCS", ShaderFrequency::Compute },
     { &Shaders::instanceCullCS, "culling/InstanceCull.hlsl", "mainCS", ShaderFrequency::Compute },
     { &Shaders::clusterCullCS, "virtualgeometry/ClusterCull.hlsl", "mainCS", ShaderFrequency::Compute },
@@ -239,6 +242,11 @@ bool isShaderRequirementMet(const DeferredShaderRequirement requirement) noexcep
         break;
     }
     return false;
+}
+
+const char* getDeviceShaderDefine() noexcept
+{
+    return rhi::getRHIGlobals().rayTracing.supportsClusterOps ? "GP_RT_CLUSTER_OPS" : nullptr;
 }
 
 }   // namespace gp::renderer
