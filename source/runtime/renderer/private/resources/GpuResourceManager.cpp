@@ -13,6 +13,7 @@
 #include "sync/SyncEnums.hpp"
 #include "views/ViewDesc.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
+#include <bit>
 #include <utility>
 
 namespace gp::renderer
@@ -831,6 +832,8 @@ GpuMaterial GpuResourceManager::packMaterial(const MaterialDesc& desc) const noe
     gpu.textures0[2] = m_bindlessTable.getTextureIndex(desc.normalTexture, FallbackTexture::FlatNormal);
     gpu.textures0[3] = m_bindlessTable.getTextureIndex(desc.occlusionTexture, FallbackTexture::White);
 
+    gpu.reserved[1] = desc.compiledShader;
+
     gpu.textures1[0] = m_bindlessTable.getTextureIndex(desc.emissiveTexture, FallbackTexture::White);
     gpu.textures1[1] = m_bindlessTable.getTextureIndex(desc.transmissionTexture, FallbackTexture::White);
     gpu.textures1[2] = m_bindlessTable.getTextureIndex(desc.clearcoatTexture, FallbackTexture::White);
@@ -864,6 +867,124 @@ GpuMaterial GpuResourceManager::packMaterial(const MaterialDesc& desc) const noe
     gpu.textures2AndFlags[2] = 0u;
     gpu.textures2AndFlags[3] = 0u;
     return gpu;
+}
+
+void GpuResourceManager::packMaterialParameters(
+    GpuMaterial* const materials, const UInt32 count, gp::Vector<UInt32>& outWords
+) const noexcept
+{
+    constexpr UInt32 kWordsPerVector = rendercore::kMaterialParameterVectorBytes / 4u;
+    outWords.clear();
+    outWords.resize(rendercore::kMaterialCollectionVectorCount * kWordsPerVector);
+    for (UInt32 i = 0u; i < rendercore::kMaterialCollectionVectorCount * kWordsPerVector; ++i)
+    {
+        outWords[i] = std::bit_cast<UInt32>(m_materialCollection[i / kWordsPerVector][i % kWordsPerVector]);
+    }
+
+    for (const MaterialRecord& record: m_materials)
+    {
+        const MaterialShaderDesc* const shader = m_materialShaders.getDesc(record.desc.compiledShader);
+        if (materials == nullptr || record.gpuSlot >= count || shader == nullptr)
+        {
+            continue;
+        }
+
+        const UInt32 vectorCount = shader->key.parameterVectorCount;
+        const UInt32 base = static_cast<UInt32>(outWords.size());
+        materials[record.gpuSlot].reserved[0] = base * 4u;
+        outWords.resize(
+            base + rendercore::getMaterialParameterBlockBytes(vectorCount, shader->key.textureParameterCount) / 4u
+        );
+
+        const UInt64 valueCount = record.desc.compiledVectors.size();
+        for (UInt32 i = 0u; i < vectorCount * kWordsPerVector && i < valueCount; ++i)
+        {
+            outWords[base + i] = std::bit_cast<UInt32>(record.desc.compiledVectors[i]);
+        }
+        for (const MaterialShaderParameter& parameter: shader->parameters)
+        {
+            if (parameter.type != MaterialShaderParameterType::Texture)
+            {
+                continue;
+            }
+            const TextureHandle texture = parameter.slot < record.desc.compiledTextures.size()
+                                              ? record.desc.compiledTextures[parameter.slot]
+                                              : TextureHandle{};
+            outWords[base + vectorCount * kWordsPerVector + parameter.slot] =
+                m_bindlessTable.getTextureIndex(texture, parameter.fallback);
+        }
+    }
+}
+
+bool GpuResourceManager::setMaterialParameter(
+    const MaterialHandle handle, const gp::StringView name, const Float32 (&value)[4]
+) noexcept
+{
+    MaterialRecord* const record = m_materials.get(handle);
+    const MaterialShaderParameter* const parameter =
+        record != nullptr ? m_materialShaders.findParameter(record->desc.compiledShader, name) : nullptr;
+    if (parameter == nullptr || parameter->type == MaterialShaderParameterType::Texture)
+    {
+        return false;
+    }
+
+    gp::Vector<Float32>& vectors = record->desc.compiledVectors;
+    const UInt32 first = parameter->slot * 4u;
+    if (vectors.size() < first + 4u)
+    {
+        vectors.resize(first + 4u);
+    }
+    const UInt32 componentCount = parameter->type == MaterialShaderParameterType::Scalar ? 1u : 4u;
+    for (UInt32 i = 0u; i < componentCount; ++i)
+    {
+        vectors[first + i] = value[i];
+    }
+    ++m_materialRevision;
+    return true;
+}
+
+bool GpuResourceManager::setMaterialTextureParameter(
+    const MaterialHandle handle, const gp::StringView name, const TextureHandle texture
+) noexcept
+{
+    MaterialRecord* const record = m_materials.get(handle);
+    const MaterialShaderParameter* const parameter =
+        record != nullptr ? m_materialShaders.findParameter(record->desc.compiledShader, name) : nullptr;
+    if (parameter == nullptr || parameter->type != MaterialShaderParameterType::Texture)
+    {
+        return false;
+    }
+
+    gp::Vector<TextureHandle>& textures = record->desc.compiledTextures;
+    if (textures.size() <= parameter->slot)
+    {
+        textures.resize(parameter->slot + 1u);
+    }
+    textures[parameter->slot] = texture;
+    ++m_materialRevision;
+    return true;
+}
+
+bool GpuResourceManager::setMaterialCollectionVector(const UInt32 slot, const Float32 (&value)[4]) noexcept
+{
+    if (slot >= rendercore::kMaterialCollectionVectorCount)
+    {
+        return false;
+    }
+
+    gp::memory::copyMemory(m_materialCollection[slot], value, sizeof(m_materialCollection[slot]));
+    ++m_materialRevision;
+    return true;
+}
+
+MaterialShaderManager& GpuResourceManager::getMaterialShaders() noexcept
+{
+    return m_materialShaders;
+}
+
+const MaterialShaderManager& GpuResourceManager::getMaterialShaders() const noexcept
+{
+    return m_materialShaders;
 }
 
 UInt32 GpuResourceManager::copyGpuMaterials(GpuMaterial* const outMaterials, const UInt32 maxCount) const noexcept
