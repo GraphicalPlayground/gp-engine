@@ -165,4 +165,25 @@ TEST_F(RayTracingSceneExtensionTest, ReleaseDestroysTheManager)
     EXPECT_TRUE(extension.isEnabled());   // Enable is per-frame view state, not GPU state.
 }
 
+TEST_F(RayTracingSceneExtensionTest, ClusterRayTracingFollowsThePoolAndBuildsNothingWithoutRayTracing)
+{
+    RayTracingSceneExtension extension{};
+    EXPECT_EQ(extension.getClusterRayTracing().getGeometryPool(), nullptr);
+    extension.setGeometryPool(&m_resources->getGeometryPool());
+    EXPECT_EQ(extension.getClusterRayTracing().getGeometryPool(), &m_resources->getGeometryPool());
+
+    addInstance();
+    ClusterRayTracingView view{};
+    view.projScale = 1000.0f;
+    extension.setClusterRayTracingFrame(view, gp::rdg::RDGComputeShader{});
+    extension.setEnabled(true);
+    extension.onSceneUpdate(m_scene, *m_resources, m_gpuScene);
+    EXPECT_EQ(extension.getClusterRayTracing().getStats().readyMeshCount, 0u);   // Null RHI: no ray tracing.
+
+    extension.release();
+    EXPECT_EQ(extension.getClusterRayTracing().getGeometryPool(), &m_resources->getGeometryPool());
+    extension.setGeometryPool(nullptr);
+    EXPECT_EQ(extension.getClusterRayTracing().getGeometryPool(), nullptr);
+}
+
 }   // namespace gp::renderer::tests

@@ -61,7 +61,7 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
     {
         // The BLAS holds one geometry per LOD 0 section, and each section owns the next draw slot.
         const uint instanceId = q.CommittedInstanceID() + q.CommittedGeometryIndex();
-        const uint primitiveId = q.CommittedPrimitiveIndex();
+        const uint primitiveId = getCommittedRayHitPrimitiveIndex(q);
         const SceneInstanceData instance = gInstanceData[instanceId];
         const RayHitSurface surface = reconstructRayHitSurfaceBda(
             poolBda,
