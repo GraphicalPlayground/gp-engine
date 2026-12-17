@@ -350,7 +350,7 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
             // 5. Reconstruct secondary hit surface & material via Phase 13 `RayHitFetch.hlsli`.
             // The BLAS holds one geometry per LOD 0 section, and each section owns the next draw slot.
             const uint instId = q.CommittedInstanceID() + q.CommittedGeometryIndex();
-            const uint primId = q.CommittedPrimitiveIndex();
+            const uint primId = getCommittedRayHitPrimitiveIndex(q);
             const float2 bary = q.CommittedTriangleBarycentrics();
 
             const SceneInstanceData inst = gInstanceData[instId];
