@@ -152,6 +152,24 @@ public:
         rhi::sync::ResourceAccess finalAccess = rhi::sync::ResourceAccess::SRVGraphics
     ) noexcept;
 
+    /// @brief Requests that a reserved (sparse) buffer has `commitSizeInBytes` physically committed when the graph
+    /// runs.
+    /// @details The commit is a graph-level operation recorded at the start of `execute()`, before any pass and any
+    ///          barrier, so it survives pass culling: a buffer whose producers were all culled is still committed.
+    ///          Shrinking decommits trailing 64 KiB pages; the backend drains in-flight work before unbinding them.
+    ///          Re-queuing on the same handle overwrites the previous request.
+    /// @note Only external buffers created with `BufferUsageFlags::ReservedResource` are accepted (`GP_CHECKF`).
+    /// @param[in] buffer Imported reserved buffer.
+    /// @param[in] commitSizeInBytes Bytes to keep committed; clamped to the buffer's reserved size.
+    void queueCommitReservedBuffer(RDGBufferHandle buffer, gp::UInt64 commitSizeInBytes) noexcept;
+
+    /// @brief Deferred-size overload: `sizeFn(userData)` is evaluated at `execute()`, after every setup callback ran.
+    /// @details Lets passes recorded later in the frame (allocators, uploads) grow the requirement before it is read.
+    /// @param[in] buffer Imported reserved buffer.
+    /// @param[in] sizeFn Non-null callback returning the bytes to commit.
+    /// @param[in] userData Opaque pointer passed to `sizeFn`; must stay valid until `execute()` returns.
+    void queueCommitReservedBuffer(RDGBufferHandle buffer, RDGReservedCommitSizeFn sizeFn, void* userData) noexcept;
+
     /// @section Deferred View Registration
 
     /// @brief Declares a texture SRV created lazily once the texture is physically resolved.
@@ -438,6 +456,15 @@ private:
     /// @brief Appends an uninitialized edge to the pending read or write list of the pass being set up.
     /// @return Edge pointer, or `nullptr` on arena exhaustion.
     [[nodiscard]] RDGResourceAccessEdge* appendPendingEdge(bool isWrite) noexcept;
+
+    /// @brief Validates `buffer` for a reserved commit and returns its node.
+    /// @param[in] buffer Handle passed to `queueCommitReservedBuffer()`.
+    /// @return Node to update, or `nullptr` when the handle is stale or the buffer is not an imported reserved buffer.
+    [[nodiscard]] RDGBufferNode* findReservedBufferNode(RDGBufferHandle buffer) noexcept;
+
+    /// @brief Records every queued reserved-buffer commit as a commit transition, ahead of the first pass.
+    /// @param[in,out] cmdList Immediate command list the graph executes on.
+    void commitReservedBuffers(rhi::command::CommandListImmediate& cmdList) noexcept;
 
 private:
     gp::memory::IAllocator* m_frameArena{ nullptr };

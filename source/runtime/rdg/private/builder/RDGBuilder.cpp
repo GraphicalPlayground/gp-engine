@@ -265,6 +265,52 @@ void RDGBuilder::queueBufferExtraction(
     node.finalAccess = finalAccess;
 }
 
+RDGBufferNode* RDGBuilder::findReservedBufferNode(const RDGBufferHandle buffer) noexcept
+{
+    if (!isLiveHandle(buffer, m_buffers.count))
+    {
+        return nullptr;
+    }
+    RDGBufferNode& node = m_buffers.data[buffer.getIndex()];
+    const bool isReserved =
+        (node.desc.usage & rhi::resource::BufferUsageFlags::ReservedResource) != rhi::resource::BufferUsageFlags::None;
+    GP_CHECKF(
+        node.lifetime == RDGResourceLifetime::External && isReserved,
+        "RDGBuilder::queueCommitReservedBuffer() needs an imported ReservedResource buffer (index=%u).",
+        buffer.getIndex()
+    );
+    return (node.lifetime == RDGResourceLifetime::External && isReserved) ? &node : nullptr;
+}
+
+void RDGBuilder::queueCommitReservedBuffer(const RDGBufferHandle buffer, const gp::UInt64 commitSizeInBytes) noexcept
+{
+    RDGBufferNode* const node = findReservedBufferNode(buffer);
+    if (node == nullptr)
+    {
+        return;
+    }
+    node->reservedCommitSize = commitSizeInBytes;
+    node->reservedCommitFn = nullptr;
+    node->reservedCommitUserData = nullptr;
+    node->hasReservedCommit = true;
+}
+
+void RDGBuilder::queueCommitReservedBuffer(
+    const RDGBufferHandle buffer, const RDGReservedCommitSizeFn sizeFn, void* const userData
+) noexcept
+{
+    GP_CHECKF(sizeFn != nullptr, "RDGBuilder::queueCommitReservedBuffer() received a null size callback.");
+    RDGBufferNode* const node = findReservedBufferNode(buffer);
+    if (node == nullptr || sizeFn == nullptr)
+    {
+        return;
+    }
+    node->reservedCommitSize = 0u;
+    node->reservedCommitFn = sizeFn;
+    node->reservedCommitUserData = userData;
+    node->hasReservedCommit = true;
+}
+
 RDGSRVHandle RDGBuilder::createSRV(const RDGTextureHandle texture, const rhi::view::ViewDesc& desc) noexcept
 {
     if (!isLiveHandle(texture, m_textures.count))
