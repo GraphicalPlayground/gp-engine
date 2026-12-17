@@ -41,6 +41,7 @@ bool World::destroy(const Entity entity) noexcept
     }
 
     const EntityLocation removed = *location;
+    recordDestroyedEntity(entity, removed.archetype->getSignature());
     const Entity moved = removed.archetype->removeRow(removed.chunkRow, m_version);
     if (moved.isValid())
     {
@@ -220,7 +221,49 @@ bool World::removeComponent(const Entity entity, const ComponentId componentId) 
         edge.remove->getEdge(componentId).add = &source;
     }
 
-    return moveEntity(entity, *edge.remove);
+    if (!moveEntity(entity, *edge.remove))
+    {
+        return false;
+    }
+    if (m_trackedRemovals.test(componentId))
+    {
+        m_removalLogs.findPtr(componentId)->pushBack(entity);
+    }
+    return true;
+}
+
+void World::trackRemovals(const ComponentId componentId) noexcept
+{
+    if (componentId == kInvalidComponentId || m_trackedRemovals.test(componentId))
+    {
+        return;
+    }
+    m_trackedRemovals.set(componentId);
+    m_removalLogs.insert(componentId, gp::Vector<Entity>{});
+}
+
+void World::consumeRemovals(const ComponentId componentId, gp::Vector<Entity>& outEntities) noexcept
+{
+    outEntities.clear();
+    if (componentId == kInvalidComponentId || !m_trackedRemovals.test(componentId))
+    {
+        return;
+    }
+    // Swap keeps both buffers' capacity: steady-state draining allocates nothing.
+    gp::Vector<Entity>& log = *m_removalLogs.findPtr(componentId);
+    log.swap(outEntities);
+}
+
+void World::recordDestroyedEntity(const Entity entity, const ComponentSet& signature) noexcept
+{
+    for (USize componentId = m_trackedRemovals.findFirstSet(); componentId != ComponentSet::npos;
+         componentId = m_trackedRemovals.findFirstSet(componentId + 1u))
+    {
+        if (signature.test(componentId))
+        {
+            m_removalLogs.findPtr(static_cast<ComponentId>(componentId))->pushBack(entity);
+        }
+    }
 }
 
 const void* World::getComponent(const Entity entity, const ComponentId componentId) const noexcept

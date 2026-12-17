@@ -148,6 +148,29 @@ public:
         return Query(*this, desc);
     }
 
+    /// @brief Starts logging every entity that loses `T`, by `remove<T>()` or by `destroy()`.
+    /// @details Removal log: a consumer mirroring `T` elsewhere (a render instance, a physics body) drains the log
+    ///          with `consumeRemovals<T>()` instead of polling `isAlive()` on everything it mirrors. Only removals made
+    ///          after this call are logged; calling it again changes nothing.
+    /// @tparam T Type registered with `GP_ECS_COMPONENT`.
+    template <IsComponent T>
+    void trackRemovals() noexcept
+    {
+        trackRemovals(m_components.registerComponent<T>());
+    }
+
+    /// @brief Moves the entities that lost `T` since the last call into `outEntities`, in removal order.
+    /// @details An entity appears once per removal: removed, re-added and removed again in one frame, it appears
+    ///          twice. A destroyed entity's handle is stale; a live one (component removed) still resolves.
+    /// @note One consumer per component: draining empties the log for every reader.
+    /// @tparam T Type passed to `trackRemovals<T>()`.
+    /// @param[out] outEntities Cleared, then filled with the logged entities.
+    template <IsComponent T>
+    void consumeRemovals(gp::Vector<Entity>& outEntities) noexcept
+    {
+        consumeRemovals(m_components.find<T>(), outEntities);
+    }
+
     /// @brief Applies every command recorded in `buffer`, in sort-key order, then clears it.
     /// @details Call at a sync point, when no job is recording into `buffer` or iterating this world.
     /// @param[in,out] buffer Recorded commands; empty on return.
@@ -181,6 +204,20 @@ private:
     /// @return True if the entity was alive and had the component.
     bool removeComponent(const Entity entity, const ComponentId componentId) noexcept;
 
+    /// @brief Starts the removal log of one component.
+    /// @param[in] componentId Component to log; `kInvalidComponentId` is ignored.
+    void trackRemovals(const ComponentId componentId) noexcept;
+
+    /// @brief Drains the removal log of one component.
+    /// @param[in] componentId Component whose log is drained; untracked or invalid ids yield nothing.
+    /// @param[out] outEntities Cleared, then filled with the logged entities.
+    void consumeRemovals(const ComponentId componentId, gp::Vector<Entity>& outEntities) noexcept;
+
+    /// @brief Logs a destroyed entity under every tracked component of its archetype.
+    /// @param[in] entity Entity being destroyed (still alive when called).
+    /// @param[in] signature Components the entity had.
+    void recordDestroyedEntity(const Entity entity, const ComponentSet& signature) noexcept;
+
     /// @brief Locates a component value of an entity.
     /// @return Pointer to the value, or `nullptr`.
     const void* getComponent(const Entity entity, const ComponentId componentId) const noexcept;
@@ -201,8 +238,10 @@ private:
     ComponentRegistry m_components;
     ChunkAllocator m_chunkAllocator;
     EntityRegistry m_entities;
-    gp::Vector<gp::UniquePtr<Archetype>> m_archetypes;   //<! After the allocator, so archetypes free chunks first.
+    gp::Vector<gp::UniquePtr<Archetype>> m_archetypes;        //<! After the allocator, so archetypes free chunks first.
     gp::Map<ComponentSet, ArchetypeId> m_archetypeIdsBySignature;
+    ComponentSet m_trackedRemovals{};                         //<! Components whose removals are logged.
+    gp::Map<ComponentId, gp::Vector<Entity>> m_removalLogs;   //<! Entities that lost a tracked component.
     ChangeVersion m_version{ 1u };
 };
 
