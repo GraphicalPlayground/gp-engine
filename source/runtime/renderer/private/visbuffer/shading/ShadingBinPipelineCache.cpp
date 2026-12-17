@@ -90,6 +90,10 @@ void ShadingBinPipelineCache::shutdown() noexcept
     }
     m_skyPipeline.reset();
     m_fallbackPipeline.reset();
+    {
+        const gp::thread::ScopedLock<gp::thread::Mutex> lock(m_compiledMutex);
+        m_compiledPipelines.clear();
+    }
     m_shader.reset();
     m_pendingCount.store(0u, gp::memory::MemoryOrder::Relaxed);
     m_readyCount.store(0u, gp::memory::MemoryOrder::Relaxed);
@@ -173,8 +177,41 @@ ShadingBinPipelineStats ShadingBinPipelineCache::getStats() const noexcept
 rhi::pipeline::ComputePipelineStateRef
     ShadingBinPipelineCache::compileSpecializedPipeline(const ShadingBinFeatureDomain& domain) const noexcept
 {
+    return createSpecializedPipeline(m_shader.get(), domain);
+}
+
+rhi::pipeline::ComputePipelineState* ShadingBinPipelineCache::resolveCompiledPipeline(
+    rhi::shader::ComputeShader* const shader, const ShadingBinFeatureDomain& domain
+) noexcept
+{
+    if (shader == nullptr)
+    {
+        return nullptr;
+    }
+
+    const UInt32 specializationId = domain.toSpecializationId();
+    const gp::thread::ScopedLock<gp::thread::Mutex> lock(m_compiledMutex);
+    for (const CompiledPipeline& entry: m_compiledPipelines)
+    {
+        if (entry.shader.get() == shader && entry.specializationId == specializationId)
+        {
+            return entry.pipeline.get();
+        }
+    }
+
+    CompiledPipeline& entry = m_compiledPipelines.emplaceBack();
+    entry.shader = rhi::shader::ComputeShaderRef(shader, gp::kRetainRef);
+    entry.specializationId = specializationId;
+    entry.pipeline = createSpecializedPipeline(shader, domain);
+    return entry.pipeline.get();
+}
+
+rhi::pipeline::ComputePipelineStateRef ShadingBinPipelineCache::createSpecializedPipeline(
+    rhi::shader::ComputeShader* const shader, const ShadingBinFeatureDomain& domain
+) noexcept
+{
     rhi::DynamicRHI* const rhi = rhi::getDynamicRHI();
-    if (rhi == nullptr || !m_shader.isValid())
+    if (rhi == nullptr || shader == nullptr)
     {
         return {};
     }
@@ -182,7 +219,7 @@ rhi::pipeline::ComputePipelineStateRef
     constants.reserve(ShadingBinFeatureDomain::kSpecializationCount);
     domain.collectSpecializationConstants(constants);
     const rhi::pipeline::ComputePipelineStateInitializer initializer(
-        m_shader.get(), rhi::shader::SpecializationView(constants.data(), constants.size())
+        shader, rhi::shader::SpecializationView(constants.data(), constants.size())
     );
     return rhi->createComputePipelineState(initializer);
 }

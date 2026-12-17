@@ -82,6 +82,19 @@ public:
     [[nodiscard]] rhi::pipeline::ComputePipelineState*
         resolvePipeline(const ShadingBinFeatureDomain& domain, bool& outUsedFallback) noexcept;
 
+    /// @brief Returns the pipeline of a compiled material shader (P8.1) for `domain`, creating it on first use.
+    /// @details Compiled materials are separate `VisBufferShadeBin.hlsl` builds, one per material shader; each
+    ///          specializes like the uber shader. They are cached here so a hot reload or a shutdown drops them with
+    ///          the uber pipelines.
+    /// @note Thread-safe. shortcut: the first use of a (shader, domain) pair creates the PSO on the calling thread
+    ///       (a one-time hitch per material shape); route it through the background worker once scenes stream
+    ///       material shapes in mid-play.
+    /// @param[in] shader Live compiled-material compute shader.
+    /// @param[in] domain Target feature specialization domain.
+    /// @return The pipeline, or `nullptr` if creation failed (the caller falls back to the uber pipeline).
+    [[nodiscard]] rhi::pipeline::ComputePipelineState*
+        resolveCompiledPipeline(rhi::shader::ComputeShader* shader, const ShadingBinFeatureDomain& domain) noexcept;
+
     /// @brief Blocks until all currently queued background compilations have finished (for deterministic tests).
     void waitUntilIdle() noexcept;
 
@@ -107,6 +120,21 @@ private:
     [[nodiscard]] rhi::pipeline::ComputePipelineStateRef
         compileSpecializedPipeline(const ShadingBinFeatureDomain& domain) const noexcept;
 
+    /// @brief Creates one specialized pipeline of `shader` synchronously on the calling thread.
+    /// @param[in] shader Compute shader to specialize.
+    /// @param[in] domain Feature domain to specialize.
+    /// @return Pipeline reference (invalid on failure).
+    [[nodiscard]] static rhi::pipeline::ComputePipelineStateRef
+        createSpecializedPipeline(rhi::shader::ComputeShader* shader, const ShadingBinFeatureDomain& domain) noexcept;
+
+    /// @brief One compiled-material pipeline.
+    struct CompiledPipeline
+    {
+        rhi::shader::ComputeShaderRef shader{};              ///< Keeps the key's address alive.
+        UInt32 specializationId{ 0u };                       ///< `ShadingBinFeatureDomain::toSpecializationId()`.
+        rhi::pipeline::ComputePipelineStateRef pipeline{};   ///< Null if creation failed (not retried).
+    };
+
     /// @brief Dedicated OS worker loop draining `m_pendingQueue`.
     void workerLoop() noexcept;
 
@@ -126,6 +154,9 @@ private:
     gp::thread::Atomic<UInt64> m_backgroundCompileCount{ 0u };
     gp::thread::Atomic<UInt64> m_fallbackDispatchCount{ 0u };
     gp::thread::Atomic<bool> m_shutdownRequested{ false };
+
+    gp::thread::Mutex m_compiledMutex{};
+    gp::Vector<CompiledPipeline> m_compiledPipelines{};
 
     gp::UniquePtr<gp::platform::ScopedThread> m_worker{};
     bool m_isInitialized{ false };
