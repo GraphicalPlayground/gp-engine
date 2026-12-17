@@ -23,14 +23,14 @@ float4x4 uPrevUnjitteredViewProj;
 CascadeShadowParams uCascadeShadow;   // `params.w`: SkyIBL quadrant texels.
 float4 uCameraPosition;     // xyz: eye, w: ambient intensity.
 uint4 uTargetSize;          // xy: target width and height in pixels.
-uint4 uShadeParams;         // x: active VisShadingModel bin, y: maxTilesPerBin, zw: unused.
+uint4 uShadeParams;         // x: active VisShadingModel bin, y: maxTilesPerBin, z: GPU Scene frame, w: unused.
 GeometryPoolBda uGeometryPool;
 LightGridParams uLightGrid;
 
 [[vk::binding(1)]] Texture2D<uint> gVisibilityBuffer;
 [[vk::binding(2)]] StructuredBuffer<VisibleCluster> gVisibleClusters;
 [[vk::binding(3)]] StructuredBuffer<PackedTransform3x4> gWorldFromLocal;
-[[vk::binding(4)]] StructuredBuffer<PackedTransform3x4> gPrevWorldFromLocal;
+[[vk::binding(4)]] StructuredBuffer<float4> gInstancePayload;
 [[vk::binding(5)]] StructuredBuffer<SceneInstanceData> gInstanceData;
 [[vk::binding(6)]] StructuredBuffer<GpuMaterial> gMaterialTable;
 [[vk::binding(7)]] StructuredBuffer<uint> gTileWorklists;
@@ -119,7 +119,8 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     // Reconstruct triangle attributes & analytic UV partial derivatives directly from `GeometryPagePool` (paged
     // clusters) or via 64-bit BDA from `GeometryPool` (`VisBufferResolve.hlsli`).
     const PackedTransform3x4 xform = gWorldFromLocal[vc.instanceIndex];
-    const PackedTransform3x4 prevXform = gPrevWorldFromLocal[vc.instanceIndex];
+    const PackedTransform3x4 prevXform =
+        loadInstancePrevTransform(gInstancePayload, inst.payloadHeader, xform, uShadeParams.z);
     VisBufferTriangle tri;
     if ((vc.flags & GP_VISIBLE_CLUSTER_FLAG_PAGED) != 0u)
     {
@@ -129,7 +130,15 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     }
     else
     {
-        tri = fetchVisBufferTriangleBda(uGeometryPool, inst, xform, uViewProj, vc.meshletIndex, triId);
+        tri = fetchVisBufferTriangleBda(
+            uGeometryPool,
+            inst,
+            xform,
+            uViewProj,
+            vc.meshletIndex,
+            triId,
+            loadInstanceSkinningOffset(gInstancePayload, inst.payloadHeader)
+        );
     }
     const VisBufferSurface surf = resolveVisBufferSurface(tri, pixel, targetSize);
 
@@ -252,7 +261,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     color += ambient + emissive;
 
     // Analytic screen-space motion vectors (matches `Velocity.hlsl:mainPS` unjittered UV delta).
-    const float3 prevWorldPos = transformPoint(prevXform, surf.localPosition);
+    const float3 prevWorldPos = transformPoint(prevXform, surf.prevLocalPosition);
     const float4 currClip = mul(uCurrUnjitteredViewProj, float4(worldPos, 1.0f));
     const float4 prevClip = mul(uPrevUnjitteredViewProj, float4(prevWorldPos, 1.0f));
     const float2 currNDC = currClip.xy / max(abs(currClip.w), 0.00001f);
