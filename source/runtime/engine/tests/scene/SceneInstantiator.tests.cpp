@@ -74,6 +74,43 @@ TEST(SceneInstantiatorTest, SpawnsOneEntityPerRowWithParentsAndComponents)
     EXPECT_EQ(world.get<StaticMeshComponent>(entities[2]), nullptr);
 }
 
+TEST(SceneInstantiatorTest, SkinnedMeshGetsItsJointRun)
+{
+    // Row 0: a skinned mesh. Rows 1 and 2: its joints, bound in reverse order. Row 3: a skin index on a mesh-less row.
+    asset::SceneEntity rows[4]{};
+    rows[0].mesh = 42u;
+    rows[0].skinIndex = 0;
+    rows[3].skinIndex = 0;
+    asset::SceneSkin skins[1]{};
+    skins[0].jointCount = 2u;
+    asset::SceneJoint joints[2]{};
+    joints[0].entityIndex = 2;
+    joints[0].inverseBindMatrix[3] = -5.0f;
+    joints[1].entityIndex = 1;
+
+    asset::SceneBlobView scene{};
+    scene.entities = gp::ConstVectorView<asset::SceneEntity>(rows);
+    scene.skins = gp::ConstVectorView<asset::SceneSkin>(skins);
+    scene.joints = gp::ConstVectorView<asset::SceneJoint>(joints);
+
+    ecs::World world{};
+    RenderAssetBridge bridge(nullptr);
+    gp::Vector<ecs::Entity> entities{};
+    spawnSceneEntities(scene, bridge, world, entities);
+    ASSERT_EQ(entities.size(), 4u);
+
+    const SkinnedMeshComponent* const skinned = world.get<SkinnedMeshComponent>(entities[0]);
+    ASSERT_NE(skinned, nullptr);
+    ASSERT_EQ(skinned->jointCount, 2u);
+    const gp::ConstVectorView<SkinJoint> run = getSkinJoints(skinned->jointRunOffset, skinned->jointCount);
+    ASSERT_EQ(run.size(), 2u);
+    EXPECT_EQ(run[0].entity, entities[2]);
+    EXPECT_EQ(run[1].entity, entities[1]);
+    EXPECT_FLOAT_EQ(run[0].inverseBindMatrix.m03, -5.0f);
+    EXPECT_FLOAT_EQ(run[1].inverseBindMatrix.m00, 1.0f);
+    EXPECT_EQ(world.get<SkinnedMeshComponent>(entities[3]), nullptr);   // A skin needs a mesh.
+}
+
 TEST(SceneInstantiatorTest, MissingSceneSpawnsNothing)
 {
     ecs::World world{};
