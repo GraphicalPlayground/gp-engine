@@ -44,7 +44,8 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
         gWorldFromLocal[vc.instanceIndex],
         uViewProj,
         vc.meshletIndex,
-        unpackVisBufferTriangleId(visId)
+        unpackVisBufferTriangleId(visId),
+        GP_INVALID_INSTANCE_PAYLOAD_OFFSET
     );
     const VisBufferSurface surface = resolveVisBufferSurface(tri, dtid.xy, uViewportSize.xy);
     gOutMip[dtid.xy] = gMipColorTex.SampleGrad(gTrilinearSampler, surface.uv, surface.uvDdx, surface.uvDdy).x;
