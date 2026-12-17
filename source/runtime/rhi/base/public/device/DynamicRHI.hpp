@@ -993,6 +993,16 @@ public:
         return {};
     }
 
+    /// @brief Queries the result and scratch sizes of a cluster operation (`rayTracing.supportsClusterOps`).
+    /// @param[in] initializer Operation type, placement mode and upper bounds.
+    /// @return Backend size requirements (all zeros when cluster operations are unsupported).
+    [[nodiscard]] virtual resource::RayTracingClusterOperationSize
+        calcRayTracingClusterOperationSize(const resource::RayTracingClusterOperationInitializer& initializer) noexcept
+    {
+        static_cast<void>(initializer);
+        return {};
+    }
+
     /// @brief Allocates a top-level acceleration structure (`RayTracingScene` / TLAS) and binds it into the bindless
     ///        acceleration-structure heap when supported.
     /// @param[in] initializer TLAS instance capacity and build flags.
