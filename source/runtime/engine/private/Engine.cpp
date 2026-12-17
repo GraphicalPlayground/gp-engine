@@ -29,12 +29,15 @@ void Engine::initialize(
     rdg::RDGHost& host, const renderer::DeferredRendererShaders* const shaders, gp::thread::JobSystem* const jobSystem
 ) noexcept
 {
+    // The systems spread their chunk passes over the workers even when nothing is rendered.
+    m_scene.setJobSystem(jobSystem);
     if (!host.isInitialized() || shaders == nullptr)
     {
         return;
     }
     m_resources = gp::makeUnique<renderer::GpuResourceManager>();
     m_assets = gp::makeUnique<RenderAssetBridge>(m_resources.get(), jobSystem);
+    m_deferredRenderer.setGeometryPool(&m_resources->getGeometryPool());
     m_deferredRenderer.getRendererSettings().shaders = *shaders;
     // Callbacks run in registration order: the inputs must be on the blackboard before the deferred renderer.
     host.getPassRegistry().registerPass(rdg::RDGHost::makeFeatureId(kSceneInputsFeature), &publishFrameInputs, this);
@@ -52,7 +55,8 @@ void Engine::shutdown(rdg::RDGHost& host) noexcept
         static_cast<void>(host.getPassRegistry().unregisterFeature(rdg::RDGHost::makeFeatureId(kSceneInputsFeature)));
     }
     m_isRegistered = false;
-    m_assets.reset();   // Releases its resources while the manager is alive.
+    m_deferredRenderer.setGeometryPool(nullptr);   // Frees the ray tracing cuts while the pool is alive.
+    m_assets.reset();                              // Releases its resources while the manager is alive.
     m_resources.reset();
 }
 
