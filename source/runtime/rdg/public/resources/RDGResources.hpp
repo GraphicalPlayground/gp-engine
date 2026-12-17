@@ -61,6 +61,11 @@ struct RDGTextureNode
     gp::UInt32 transientEntry{ 0xFFFFFFFFu };
 };
 
+/// @brief Deferred commit-size callback of `RDGBuilder::queueCommitReservedBuffer()`, evaluated at `execute()`.
+/// @param[in] userData Opaque pointer given with the callback.
+/// @return Byte size the reserved buffer must have committed (physically backed) when the graph starts.
+using RDGReservedCommitSizeFn = gp::UInt64 (*)(void* userData) noexcept;
+
 /// @brief Frame-arena-allocated virtual buffer node registered during the RDG setup phase.
 /// @details Buffer counterpart of `RDGTextureNode`; transient nodes are backed by `RDGBufferPool` at compile time.
 struct RDGBufferNode
@@ -95,6 +100,18 @@ struct RDGBufferNode
     /// @brief `RDGTransientAllocator` entry backing `physicalBuffer` when the node is aliased on a shared heap
     ///        (`0xFFFFFFFF` otherwise; such a node has no `pooledHandle`).
     gp::UInt32 transientEntry{ 0xFFFFFFFFu };
+
+    /// @brief Commit size queued by `RDGBuilder::queueCommitReservedBuffer()` (used when `reservedCommitFn` is null).
+    gp::UInt64 reservedCommitSize{ 0u };
+
+    /// @brief Deferred commit-size callback; wins over `reservedCommitSize` when set.
+    RDGReservedCommitSizeFn reservedCommitFn{ nullptr };
+
+    /// @brief Opaque pointer passed to `reservedCommitFn`.
+    void* reservedCommitUserData{ nullptr };
+
+    /// @brief True once a commit was queued: it runs at the start of `execute()`, whether or not any pass survives.
+    bool hasReservedCommit{ false };
 };
 
 /// @brief Frame-arena-allocated node wrapping an imported ray-tracing acceleration structure (BLAS or TLAS).
