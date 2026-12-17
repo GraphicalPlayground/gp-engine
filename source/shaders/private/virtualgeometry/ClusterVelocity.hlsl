@@ -24,11 +24,12 @@ struct VelocityVSOutput
 float4x4 uJitteredViewProj;
 float4x4 uCurrUnjitteredViewProj;
 float4x4 uPrevUnjitteredViewProj;
+uint4 uSceneParams;   // x: GPU Scene frame, compared to each payload's lastUpdateFrame (`loadInstancePrevTransform`).
 
 [[vk::binding(1)]] ByteAddressBuffer gVertexPositions;
 [[vk::binding(2)]] ByteAddressBuffer gVertexUV0;
 [[vk::binding(3)]] StructuredBuffer<PackedTransform3x4> gWorldFromLocal;
-[[vk::binding(4)]] StructuredBuffer<PackedTransform3x4> gPrevWorldFromLocal;
+[[vk::binding(4)]] StructuredBuffer<float4> gInstancePayload;
 [[vk::binding(5)]] StructuredBuffer<SceneInstanceData> gInstanceData;
 [[vk::binding(6)]] StructuredBuffer<Meshlet> gMeshlets;
 [[vk::binding(7)]] ByteAddressBuffer gMeshletVertices;
@@ -51,7 +52,10 @@ VelocityVSOutput evaluateClusterVelocityVertex(
     precise const float4 worldPosition = float4(transformPoint(worldFromLocal, position), 1.0f);
     output.position = mul(uJitteredViewProj, worldPosition);
     output.currClip = mul(uCurrUnjitteredViewProj, worldPosition);
-    const float3 prevWorldPosition = transformPoint(prevWorldFromLocal, position);
+    const float3 prevPosition = loadInstancePrevLocalPosition(
+        gInstancePayload, instance.payloadHeader, gVertexPositions, streams.x + meshLocalVertexId, position
+    );
+    const float3 prevWorldPosition = transformPoint(prevWorldFromLocal, prevPosition);
     output.prevClip = mul(uPrevUnjitteredViewProj, float4(prevWorldPosition, 1.0f));
     output.uv = loadVertexUV(gVertexUV0, streams.z + meshLocalVertexId, instance.uv0ScaleBias);
     output.materialIndex = instance.materialIndex;
@@ -69,7 +73,8 @@ VelocityVSOutput mainVS(ClusterVSInput input)
     const VisibleCluster vc = gVisibleClusters[input.clusterSlot];
     const SceneInstanceData instance = gInstanceData[vc.instanceIndex];
     const PackedTransform3x4 worldFromLocal = gWorldFromLocal[vc.instanceIndex];
-    const PackedTransform3x4 prevWorldFromLocal = gPrevWorldFromLocal[vc.instanceIndex];
+    const PackedTransform3x4 prevWorldFromLocal =
+        loadInstancePrevTransform(gInstancePayload, instance.payloadHeader, worldFromLocal, uSceneParams.x);
     const Meshlet m = gMeshlets[vc.meshletIndex];
 
     const uint triIndex = input.vertexId / 3u;
@@ -93,7 +98,8 @@ void mainMS(
     const VisibleCluster vc = gVisibleClusters[clusterSlot];
     const SceneInstanceData instance = gInstanceData[vc.instanceIndex];
     const PackedTransform3x4 worldFromLocal = gWorldFromLocal[vc.instanceIndex];
-    const PackedTransform3x4 prevWorldFromLocal = gPrevWorldFromLocal[vc.instanceIndex];
+    const PackedTransform3x4 prevWorldFromLocal =
+        loadInstancePrevTransform(gInstancePayload, instance.payloadHeader, worldFromLocal, uSceneParams.x);
     const Meshlet m = gMeshlets[vc.meshletIndex];
 
     const uint vertCount = getMeshletVertexCount(m);
