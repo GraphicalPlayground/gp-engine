@@ -66,6 +66,31 @@ bool RDGResourceResolver::isAccessAllowed(
 #endif
 }
 
+void RDGBuilder::commitReservedBuffers(rhi::command::CommandListImmediate& cmdList) noexcept
+{
+    // Walks nodes, not live passes: a commit is never culled with the passes that would have touched the buffer.
+    for (gp::UInt32 i = 0u; i < m_buffers.count; ++i)
+    {
+        RDGBufferNode& node = m_buffers.data[i];
+        if (!node.hasReservedCommit || node.physicalBuffer == nullptr)
+        {
+            continue;
+        }
+        const gp::UInt64 requested = (node.reservedCommitFn != nullptr)
+                                         ? node.reservedCommitFn(node.reservedCommitUserData)
+                                         : node.reservedCommitSize;
+        const gp::UInt64 reservedSize = static_cast<gp::UInt64>(node.desc.size);
+        const gp::UInt64 commitSize = (requested < reservedSize) ? requested : reservedSize;
+        // Same access on both sides: the barrier only orders the bind; the graph's own transitions follow.
+        cmdList.transition(
+            rhi::sync::TransitionInfo(
+                node.physicalBuffer, node.initialAccess, node.initialAccess, rhi::sync::CommitResourceInfo(commitSize)
+            )
+        );
+        node.hasReservedCommit = false;
+    }
+}
+
 bool RDGBuilder::execute(rhi::command::CommandListImmediate& cmdList, gp::thread::JobSystem* const jobSystem) noexcept
 {
     GP_CHECKF(m_recordingPass == nullptr, "RDGBuilder::execute() called from inside a pass setup callback.");
@@ -78,6 +103,7 @@ bool RDGBuilder::execute(rhi::command::CommandListImmediate& cmdList, gp::thread
     m_executablePool = nullptr;
 
     const RDGResourceResolver resolver(*this);
+    commitReservedBuffers(cmdList);
     beginSplitsBeforeFirstPass(cmdList, m_compiledGraph);
     bool recordedInParallel = false;
     if (jobSystem != nullptr && jobSystem->isInitialized())
