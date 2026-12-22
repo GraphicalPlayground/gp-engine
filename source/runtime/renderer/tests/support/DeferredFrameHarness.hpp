@@ -110,6 +110,13 @@ public:
     /// @return Live settings of the registered renderer.
     [[nodiscard]] DeferredRendererSettings& getSettings() noexcept;
 
+    /// @brief Returns the scene, for the tests that move a light between frames.
+    /// @return Mutable scene.
+    [[nodiscard]] RenderScene& getScene() noexcept
+    {
+        return m_scene;
+    }
+
     /// @brief Returns the camera published to the renderer each frame.
     /// @return Mutable view; `frameIndex` and the previous-frame matrix are managed by `renderFrames`.
     [[nodiscard]] RenderView& getView() noexcept;

@@ -293,6 +293,8 @@ bool DeferredFrameHarness::initialize(gp::modules::ModuleManager& moduleManager)
     DeferredRendererSettings& settings = m_renderer->getRendererSettings();
     settings.renderWidth = kWidth;
     settings.renderHeight = kHeight;
+    // Tests light analytic scenes with exact intensities: the ones about the atmosphere turn it on.
+    settings.enableAtmosphere = false;
     if (!registerManifestShaders(settings.shaders))
     {
         return false;
