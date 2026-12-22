@@ -30,6 +30,7 @@
 #include "maths/matrix/Matrix4x4.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "memory/pointers/UniquePtr.hpp"
+#include "pathtracing/PathTracingTerm.hpp"
 #include "pathtracing/RayTracingSceneExtension.hpp"
 #include "pipeline/BlendState.hpp"                  // IWYU pragma: keep
 #include "pipeline/DepthStencilState.hpp"           // IWYU pragma: keep
@@ -590,9 +591,16 @@ struct DeferredRendererSettings
     /// @brief True to enable SVGF/ReBLUR temporal accumulation & denoising in live path tracing.
     bool enableDenoiser{ true };
 
-    /// @brief True to enable unbiased progressive accumulation (`r.PathTracing.ReferenceMode`), resetting on camera
-    /// move.
+    /// @brief True to trace the unbiased reference (`r.PathTracing.ReferenceMode`): own primary rays, full-detail
+    /// meshes,
+    ///        alpha masks, no clamp, no resampling, paths ended by Russian roulette, averaged over every frame.
+    /// @note `pathTracingMaxBounces`, `enableRestir` and `enableDenoiser` do not apply to it. Accumulation restarts
+    /// when
+    ///       the camera, a light, a material, an instance or a path tracing setting changes.
     bool pathTracingReferenceMode{ false };
+
+    /// @brief Lighting term the path tracer outputs (`PathTracingTerm`), so a real-time term can be scored alone.
+    gp::UInt32 pathTracingTerm{ static_cast<gp::UInt32>(PathTracingTerm::All) };
 
     /// @brief True to replace the path traced image by the outcome of each pixel's first bounce ray.
     /// @details Green: escaped to the sky. Red: hit a surface. Magenta: hit a surface closer than 5 cm (the ray left
@@ -844,6 +852,14 @@ public:
     {
         m_rayTracingSceneExtension.setGeometryPool(pool);
         m_skinning.setGeometryPool(pool);
+    }
+
+    /// @brief Returns how many samples per pixel the path traced image of the last built frame averages.
+    /// @return Accumulated samples per pixel in reference mode, one frame's samples otherwise; `0` without path
+    /// tracing.
+    [[nodiscard]] gp::UInt32 getPathTracingSampleCount() const noexcept
+    {
+        return m_ptSampleCount;
     }
 
     /// @brief Returns the mutable settings; changes apply from the next frame.
@@ -1405,14 +1421,14 @@ private:
     gp::UInt32 m_ptHistoryWidth{ 0u };
     gp::UInt32 m_ptHistoryHeight{ 0u };
 
-    /// @brief Progressive accumulation counter for `r.PathTracing.ReferenceMode` (resets on camera move).
+    /// @brief Frames accumulated before the current one; `0` right after a reset.
     gp::UInt32 m_ptAccumFrameCount{ 0u };
 
-    /// @brief Path tracer program of the last frame: another one evaluates materials differently, so it resets.
-    gp::rdg::ShaderAssetHandle m_ptLastShader{};
+    /// @brief Hash of everything the accumulated image depends on: a change restarts the accumulation.
+    gp::UInt64 m_ptAccumulationKey{ 0u };
 
-    /// @brief Previous unjittered view-projection matrix used to detect camera motion for Reference Mode resets.
-    gp::math::Matrix4x4F m_ptLastViewProj{};
+    /// @brief Samples per pixel in the path traced image of the last built frame.
+    gp::UInt32 m_ptSampleCount{ 0u };
 
     /// @brief Cached FNV-1a hash of scene lights to trigger `LightTreeManager` re-upload when lights add/move/change.
     gp::UInt64 m_ptLastLightsHash{ 0u };

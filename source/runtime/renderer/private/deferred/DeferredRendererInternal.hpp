@@ -275,6 +275,9 @@ struct DeferredViewData
     ///        built. Enables `RayTracingSceneExtension` before the scene extensions update.
     bool usePathTracing{ false };
 
+    /// @brief True when path tracing runs as the unbiased reference (setting or `r.PathTracing.ReferenceMode`).
+    bool isPathTracingReference{ false };
+
     /// @brief Active global illumination method resolved from `r.Gi.Method` for this frame.
     GiMethod giMethod{ GiMethod::None };
 

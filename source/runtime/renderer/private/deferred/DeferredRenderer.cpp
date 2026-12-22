@@ -1451,11 +1451,11 @@ void DeferredRenderer::addFrameSetup(
                                                           g_cvarShadowVirtualEnable.getValueOnRenderThread())));
     const gp::Int32 requestedVsmPages = g_cvarShadowVirtualMaxPhysicalPages.getValueOnRenderThread();
     viewData.vsmMaxPhysicalPages = static_cast<gp::UInt32>(gp::math::clamp(requestedVsmPages, 16, 4096));
-    const bool ptReferenceMode = settings.pathTracingReferenceMode || isPathTracingReferenceModeEnabled();
+    viewData.isPathTracingReference = settings.pathTracingReferenceMode || isPathTracingReferenceModeEnabled();
     // Disable Halton jitter + TAA blending while inspecting buffers or when Path Tracing accumulates
     // (Reference/Denoiser).
     viewData.useCameraJitter = settings.enableTAA && !viewData.isVisualizing && !viewData.hasDebugInspectRequest &&
-                               !(wantsPathTracing && (ptReferenceMode || settings.enableDenoiser));
+                               !(wantsPathTracing && (viewData.isPathTracingReference || settings.enableDenoiser));
     const bool useCameraJitter = viewData.useCameraJitter;
 
     // Camera jitter for TAA (Halton 2,3 over 16 frames) and cascade matrices.
