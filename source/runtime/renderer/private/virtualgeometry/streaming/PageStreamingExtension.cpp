@@ -58,6 +58,7 @@ void PageStreamingExtension::postRender(gp::rdg::RDGBuilder& builder) noexcept
     const PageStreamingFrameData* const frameData = builder.getBlackboard().tryGet<PageStreamingFrameData>();
     if (frameData != nullptr && frameData->isFeedbackWritten && m_manager != nullptr)
     {
+        m_manager->enqueueFeedbackReadback(builder, frameData->feedbackRing);
         m_manager->markFeedbackSlotActive();
     }
 }
