@@ -79,6 +79,11 @@ void RayTracingSceneExtension::setEnabled(const bool isEnabled) noexcept
     m_isEnabled = isEnabled;
 }
 
+void RayTracingSceneExtension::setFullDetail(const bool useFullDetail) noexcept
+{
+    m_useFullDetail = useFullDetail;
+}
+
 bool RayTracingSceneExtension::isEnabled() const noexcept
 {
     return m_isEnabled;
@@ -98,7 +103,8 @@ void RayTracingSceneExtension::onSceneUpdate(
         m_sceneManager = gp::makeUnique<RayTracingSceneManager>();
     }
     // Disabled cuts stay cached (and age out) but no instance traces them.
-    const ClusterRayTracingSettings settings = readClusterRayTracingSettings();
+    ClusterRayTracingSettings settings = readClusterRayTracingSettings();
+    settings.isEnabled = settings.isEnabled && !m_useFullDetail;
     m_clusterRayTracing.beginFrame();
     m_isSynced = m_sceneManager->syncFromScene(
         scene,
@@ -106,7 +112,8 @@ void RayTracingSceneExtension::onSceneUpdate(
         resources,
         gp::rhi::command::getImmediateCommandList(),
         settings.isEnabled ? &m_clusterRayTracing : nullptr,
-        m_skinning
+        m_skinning,
+        m_useFullDetail
     );
     if (m_streamOut.shader.isValid())
     {
