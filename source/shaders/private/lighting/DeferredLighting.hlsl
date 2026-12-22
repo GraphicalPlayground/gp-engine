@@ -12,8 +12,10 @@
 //         specular occlusion.
 
 #include "/Engine/RenderCore/lighting/BRDF.hlsli"
+#include "/Engine/RenderCore/material/MaterialLayers.hlsli"
 #include "/Engine/RenderCore/lighting/SkyLighting.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
+#include "/Engine/Shaders/private/materials/MaterialClosures.hlsli"
 #include "/Engine/Shaders/private/lighting/LightGridCommon.hlsli"
 
 float4x4 uInvViewProj;
@@ -39,6 +41,9 @@ LightGridParams uLightGrid;
 [[vk::binding(15)]] StructuredBuffer<uint> gLightGridIndices;
 [[vk::binding(16)]] StructuredBuffer<GpuLight> gLights;
 [[vk::binding(17)]] Texture2D<float> gVsmShadowMask;
+[[vk::binding(18)]] Texture2DArray<float2> gEnergyLut;   // Layered BSDF energy tables.
+[[vk::binding(19)]] StructuredBuffer<GpuMaterial> gMaterialTable;
+[[vk::binding(20)]] Texture2D<uint2> gAovMaterial;   // G-buffer E (`MaterialClosures.hlsli`).
 
 [numthreads(GP_SCREEN_TILE_SIZE, GP_SCREEN_TILE_SIZE, 1)]
 void mainCS(uint3 dispatchId : SV_DispatchThreadID)
@@ -79,6 +84,12 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
     const float3 V = toEye / max(cameraDist, 0.0001f);
 
     // Directional lights light every pixel; the first one is the sun and the only one with shadow maps.
+    float3 shadingTangent;
+    const MaterialSlab slab = makeMaterialSlabFromAov(
+        gMaterialTable, gAovMaterial.Load(int3(pixel, 0)), albedo, metallic, roughness, shadingTangent
+    );
+    const MaterialLayersContext layers =
+        prepareMaterialLayers(slab, N, V, shadingTangent, gEnergyLut, gLinearClampSampler);
     float3 color = float3(0.0f, 0.0f, 0.0f);
     for (uint lightIndex = 0u; lightIndex < uLightGrid.lights.x; ++lightIndex)
     {
@@ -116,7 +127,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
                 );
             }
         }
-        color += evaluateBRDF(N, V, lightSample.L, albedo, metallic, roughness, lightSample.irradiance * shadow);
+        color += evaluateMaterialLayers(layers, V, lightSample.L, gEnergyLut, gLinearClampSampler) * lightSample.irradiance * shadow;
     }
 
     // Point and spot lights listed by the froxel holding this pixel.
@@ -126,23 +137,31 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
         const LightRadiance lightSample = evaluateLightRadiance(gLights[gLightGridIndices[cellRange.x + slot]], worldPos);
         if (any(lightSample.irradiance > 0.0f))
         {
-            color += evaluateBRDF(N, V, lightSample.L, albedo, metallic, roughness, lightSample.irradiance);
+            color += evaluateMaterialLayers(layers, V, lightSample.L, gEnergyLut, gLinearClampSampler) * lightSample.irradiance;
         }
     }
 
     // Image-based lighting (diffuse irradiance + split-sum prefiltered specular) modulated by SSAO.
-    const float NoV = max(dot(N, V), 0.0001f);
+    const float NoV = layers.NoV;
     const float3 R = reflect(-V, N);
-    const float3 f0 = lerp(float3(kDielectricF0, kDielectricF0, kDielectricF0), albedo, metallic);
-    const float3 envBRDF = envBRDFApprox(f0, roughness, NoV);
-    const float3 kD = (1.0f - envBRDF) * (1.0f - metallic);
+    const MaterialEnvironmentResponse environment = evaluateMaterialEnvironment(layers);
 
     const float2 diffUV = getIBLAtlasUV(octahedralEncode(N), 3u, uCascadeShadow.params.w);
     const float3 diffuseIrradiance = gSkyIBL.SampleLevel(gLinearClampSampler, diffUV, 0.0f).rgb;
-    const float3 specularRadiance = samplePrefilteredIBL(gSkyIBL, gLinearClampSampler, uCascadeShadow.params.w, R, roughness);
+    const float3 specularRadiance = samplePrefilteredIBL(
+        gSkyIBL, gLinearClampSampler, uCascadeShadow.params.w, R, environment.specularRoughness
+    );
+    float3 coatRadiance = float3(0.0f, 0.0f, 0.0f);
+    if (environment.coat > 0.0f)
+    {
+        coatRadiance = environment.coat *
+                       samplePrefilteredIBL(gSkyIBL, gLinearClampSampler, uCascadeShadow.params.w, R, environment.coatRoughness);
+    }
     const float specAO = computeSpecularAO(NoV, ao, roughness);
 
-    const float3 ambient = (kD * albedo * diffuseIrradiance * ao + envBRDF * specularRadiance * specAO) * uCameraPosition.w;
+    const float3 ambient =
+        (environment.diffuse * diffuseIrradiance * ao + (environment.specular * specularRadiance + coatRadiance) * specAO) *
+        uCameraPosition.w;
     color += ambient + emissive;
 
     gSceneColor[pixel] = float4(color, 1.0f);
