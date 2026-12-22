@@ -70,6 +70,7 @@ VulkanPhysicalDeviceInfo makeCandidate(
     info.properties2.properties.apiVersion = VK_API_VERSION_1_3;
     info.properties2.properties.driverVersion = VK_MAKE_VERSION(24u, 2u, 1u);
     info.properties2.properties.limits.timestampPeriod = 1.0f;
+    info.properties2.properties.limits.timestampComputeAndGraphics = VK_TRUE;
 
     info.memoryProperties.memoryHeapCount = 2u;
     info.memoryProperties.memoryHeaps[0].size = vramBytes;
