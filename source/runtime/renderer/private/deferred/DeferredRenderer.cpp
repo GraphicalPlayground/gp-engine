@@ -459,8 +459,8 @@ bool DeferredRenderer::ensurePipelines() noexcept
         gbuffer.depthStencilState = m_depthEqualState.get();
         gbuffer.depthTargetLoadAction = RenderTargetLoadAction::Load;
         gbuffer.depthStencilAccess = gp::rhi::resource::ExclusiveDepthStencil::kDepthReadStencilNop;
-        gbuffer.renderTargetsEnabled = 4u;
-        for (gp::UInt32 target = 0u; target < 4u; ++target)
+        gbuffer.renderTargetsEnabled = kGBufferTargetCount;
+        for (gp::UInt32 target = 0u; target < kGBufferTargetCount; ++target)
         {
             gbuffer.renderTargetFormats[target] = kGBufferFormats[target];
         }
@@ -593,6 +593,7 @@ bool DeferredRenderer::ensurePipelines() noexcept
     }
     m_buildHzbPipeline = cache.registerComputePipeline(m_settings.shaders.buildHzbCS);
     m_skyIBLPipeline = cache.registerComputePipeline(m_settings.shaders.skyIBLCS);
+    m_buildEnergyLutPipeline = cache.registerComputePipeline(m_settings.shaders.buildEnergyLutCS);
     m_lightGridCountPipeline = cache.registerComputePipeline(m_settings.shaders.lightGridCountCS);
     m_lightGridPrefixSumPipeline = cache.registerComputePipeline(m_settings.shaders.lightGridPrefixSumCS);
     m_lightGridScatterPipeline = cache.registerComputePipeline(m_settings.shaders.lightGridScatterCS);
@@ -1041,6 +1042,7 @@ void DeferredRenderer::releasePipelines() noexcept
         }
         static_cast<void>(cache.unregisterPipeline(m_buildHzbPipeline));
         static_cast<void>(cache.unregisterPipeline(m_skyIBLPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_buildEnergyLutPipeline));
         static_cast<void>(cache.unregisterPipeline(m_lightGridCountPipeline));
         static_cast<void>(cache.unregisterPipeline(m_lightGridPrefixSumPipeline));
         static_cast<void>(cache.unregisterPipeline(m_lightGridScatterPipeline));
@@ -1150,6 +1152,7 @@ void DeferredRenderer::releasePipelines() noexcept
     }
     m_buildHzbPipeline = PipelineHandle{};
     m_skyIBLPipeline = PipelineHandle{};
+    m_buildEnergyLutPipeline = PipelineHandle{};
     m_lightGridCountPipeline = PipelineHandle{};
     m_lightGridPrefixSumPipeline = PipelineHandle{};
     m_lightGridScatterPipeline = PipelineHandle{};
@@ -1246,6 +1249,7 @@ void DeferredRenderer::releasePipelines() noexcept
     m_surfaceCacheAtlas.release();
     m_screenProbeHistory.release();
     m_radianceCache.release();
+    m_energyLut.release();
     m_giReflectionsHistory.release();
     m_stochasticManyLightsHistory.release();
     if (m_host != nullptr)
@@ -1323,6 +1327,15 @@ void DeferredRenderer::addFrameSetup(
         {
             viewData.shaderPrint = createShaderPrintBuffer(builder);
         }
+        // Built on the first shaded frame, then only imported: every shading pass reads it.
+        viewData.energyLut = addEnergyLutPass(
+            builder,
+            renderer.m_energyLut,
+            gp::rdg::RDGComputeShader{ viewData.resources.shaders,
+                                       viewData.resources.pipelines,
+                                       settings.shaders.buildEnergyLutCS,
+                                       renderer.m_buildEnergyLutPipeline }
+        );
     }
     viewData.view = view;
     const ShadedView* const shadedView = viewData.view;

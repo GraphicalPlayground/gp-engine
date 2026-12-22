@@ -76,12 +76,18 @@ inline constexpr gp::UInt32 kIndirectCountSlotCount = kDisoccludedCountSlot + 1u
 /// @brief Thread-group edge, in pixels, of the full-screen lighting and histogram dispatches (`GP_SCREEN_TILE_SIZE`).
 inline constexpr gp::UInt32 kScreenTileSize = 16u;
 
-/// @brief Formats of the four G-buffer targets, in MRT order (A: albedo, B: normal, C: metallic/roughness/AO, D:
-/// emissive).
-inline constexpr gp::rhi::PixelFormat kGBufferFormats[4u] = { gp::rhi::PixelFormat::R8G8B8A8_UNorm,
-                                                              gp::rhi::PixelFormat::R10G10B10A2_UNorm,
-                                                              gp::rhi::PixelFormat::R8G8B8A8_UNorm,
-                                                              gp::rhi::PixelFormat::R16G16B16A16_Float };
+/// @brief Number of G-buffer render targets (`GBuffer.hlsl`).
+inline constexpr gp::UInt32 kGBufferTargetCount = 5u;
+
+/// @brief Formats of the G-buffer targets, in MRT order (A: albedo, B: normal, C: metallic/roughness/AO, D: emissive,
+///        E: material AOV, the material index + shading tangent `MaterialClosures.hlsli` rebuilds closures from).
+inline constexpr gp::rhi::PixelFormat kGBufferFormats[kGBufferTargetCount] = {
+    gp::rhi::PixelFormat::R8G8B8A8_UNorm,
+    gp::rhi::PixelFormat::R10G10B10A2_UNorm,
+    gp::rhi::PixelFormat::R8G8B8A8_UNorm,
+    gp::rhi::PixelFormat::R16G16B16A16_Float,
+    gp::rhi::PixelFormat::R32G32_UInt
+};
 
 /// @brief Color targets sampled later (`RenderTargetable | ShaderResource`).
 inline constexpr TextureCreateFlags kRenderTarget =
@@ -315,6 +321,10 @@ struct DeferredViewData
     /// @brief This frame's shader print buffer (`ShaderPrint.hlsli`); invalid unless `settings.enableShaderPrint` and
     ///        the shader print shaders are set.
     RDGBufferHandle shaderPrint{};
+
+    /// @brief The layered BSDF energy LUT (`EnergyConservation.hlsli`), read by every shading pass; invalid when the
+    ///        frame cannot shade.
+    RDGTextureHandle energyLut{};
 };
 
 /// @brief GPU culling output published by `addCullingPasses`.

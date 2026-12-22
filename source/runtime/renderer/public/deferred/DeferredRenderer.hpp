@@ -26,6 +26,7 @@
 #include "hotreload/IRenderFeatureModule.hpp"
 #include "lighting/stochastic/StochasticLightingFrontEnd.hpp"
 #include "lighting/stochastic/StochasticManyLights.hpp"
+#include "materials/EnergyConservationLut.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "memory/pointers/UniquePtr.hpp"
@@ -106,6 +107,7 @@ public:
 ///          | `gbufferVS / PS`               | `GBuffer.hlsl`            | `mainVS` / `mainPS`       |
 ///          | `velocityVS / PS`              | `Velocity.hlsl`           | `mainVS` / `mainPS`       |
 ///          | `skyIBLCS`                     | `SkyIBL.hlsl`             | `mainCS`                  |
+///          | `buildEnergyLutCS`             | `BuildEnergyLut.hlsl`     | `mainCS`                  |
 ///          | `lightGridCountCS`             | `LightGridBuild.hlsl`     | `countCS`                 |
 ///          | `lightGridPrefixSumCS`         | `LightGridBuild.hlsl`     | `prefixSumCS`             |
 ///          | `lightGridScatterCS`           | `LightGridBuild.hlsl`     | `scatterCS`               |
@@ -138,6 +140,9 @@ struct DeferredRendererShaders
 
     /// @brief Procedural atmospheric sky and prefiltered IBL atlas compute shader.
     gp::rdg::ShaderAssetHandle skyIBLCS{};
+
+    /// @brief Layered BSDF multi-scatter energy LUT build compute shader (runs once, the first shaded frame).
+    gp::rdg::ShaderAssetHandle buildEnergyLutCS{};
 
     /// @brief Froxel light grid build, step 1: per-cell light counts.
     gp::rdg::ShaderAssetHandle lightGridCountCS{};
@@ -440,11 +445,12 @@ struct DeferredRendererShaders
     [[nodiscard]] bool isComplete() const noexcept
     {
         return depthPrePassVS.isValid() && depthPrePassPS.isValid() && gbufferVS.isValid() && gbufferPS.isValid() &&
-               velocityVS.isValid() && velocityPS.isValid() && skyIBLCS.isValid() && lightGridCountCS.isValid() &&
-               lightGridPrefixSumCS.isValid() && lightGridScatterCS.isValid() && bentNormalAoCS.isValid() &&
-               lightingCS.isValid() && taaCS.isValid() && histogramCS.isValid() && autoExposureCS.isValid() &&
-               bloomDownsampleCS.isValid() && bloomUpsampleCS.isValid() && buildHzbCS.isValid() &&
-               instanceCullCS.isValid() && sceneScatterUploadCS.isValid() && tonemapVS.isValid() && tonemapPS.isValid();
+               velocityVS.isValid() && velocityPS.isValid() && skyIBLCS.isValid() && buildEnergyLutCS.isValid() &&
+               lightGridCountCS.isValid() && lightGridPrefixSumCS.isValid() && lightGridScatterCS.isValid() &&
+               bentNormalAoCS.isValid() && lightingCS.isValid() && taaCS.isValid() && histogramCS.isValid() &&
+               autoExposureCS.isValid() && bloomDownsampleCS.isValid() && bloomUpsampleCS.isValid() &&
+               buildHzbCS.isValid() && instanceCullCS.isValid() && sceneScatterUploadCS.isValid() &&
+               tonemapVS.isValid() && tonemapPS.isValid();
     }
 };
 
@@ -1166,6 +1172,9 @@ private:
     /// @brief Procedural sky and prefiltered IBL compute pipeline.
     gp::rdg::PipelineHandle m_skyIBLPipeline{};
 
+    /// @brief `BuildEnergyLut.hlsl` pipeline.
+    gp::rdg::PipelineHandle m_buildEnergyLutPipeline{};
+
     /// @brief Froxel light grid count compute pipeline (`LightGridBuild.hlsl:countCS`).
     gp::rdg::PipelineHandle m_lightGridCountPipeline{};
 
@@ -1463,6 +1472,9 @@ private:
     StochasticLightingHistory m_stochasticFrontEndHistory{};
     ScreenProbeHistory m_screenProbeHistory{};
     RadianceCache m_radianceCache{};
+
+    /// @brief Layered BSDF multi-scatter energy tables, built on the first shaded frame.
+    EnergyConservationLut m_energyLut{};
     GiReflectionsHistory m_giReflectionsHistory{};
     StochasticManyLightsHistory m_stochasticManyLightsHistory{};
 
