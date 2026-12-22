@@ -8,7 +8,9 @@
 
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 
-float4 uParams;   // xy: output size, z: threshold (downsample) or filter radius (upsample), w: knee (downsample).
+float4 uParams;   // xy: output size, z: threshold (downsample) or filter radius (upsample), w: brightest input (downsample).
+
+static const float kKnee = 0.5f;
 
 [[vk::binding(1)]] Texture2D<float4> gSource;
 [[vk::binding(2)]] SamplerState gLinearClampSampler;
@@ -21,6 +23,14 @@ float3 applySoftThreshold(float3 color, float threshold, float knee)
     const float softContrib = (soft * soft) / max(4.0f * knee, 0.0001f);
     const float contribution = max(softContrib, brightness - threshold) / max(brightness, 0.0001f);
     return color * saturate(contribution);
+}
+
+/// Reads the source, dimming what is brighter than the limit without changing its hue. The sun is thousands of times
+/// brighter than white: unbounded, even the faint tail of the filter shows as white, in the square shape of the filter.
+float3 sampleBounded(float2 uv)
+{
+    const float3 color = gSource.SampleLevel(gLinearClampSampler, uv, 0.0f).rgb;
+    return color * min(1.0f, uParams.w / max(max(color.r, max(color.g, color.b)), 0.0001f));
 }
 
 float karisWeight(float3 color)
@@ -43,19 +53,19 @@ void downsampleCS(uint3 dispatchId : SV_DispatchThreadID)
     const float2 texel = invOut * 0.5f;
 
     // 13-tap Call of Duty downsample pattern with Karis firefly suppression.
-    const float3 a = gSource.SampleLevel(gLinearClampSampler, uv + float2(-2.0f, -2.0f) * texel, 0.0f).rgb;
-    const float3 b = gSource.SampleLevel(gLinearClampSampler, uv + float2( 0.0f, -2.0f) * texel, 0.0f).rgb;
-    const float3 c = gSource.SampleLevel(gLinearClampSampler, uv + float2( 2.0f, -2.0f) * texel, 0.0f).rgb;
-    const float3 d = gSource.SampleLevel(gLinearClampSampler, uv + float2(-1.0f, -1.0f) * texel, 0.0f).rgb;
-    const float3 e = gSource.SampleLevel(gLinearClampSampler, uv + float2( 1.0f, -1.0f) * texel, 0.0f).rgb;
-    const float3 f = gSource.SampleLevel(gLinearClampSampler, uv + float2(-2.0f,  0.0f) * texel, 0.0f).rgb;
-    const float3 g = gSource.SampleLevel(gLinearClampSampler, uv, 0.0f).rgb;
-    const float3 h = gSource.SampleLevel(gLinearClampSampler, uv + float2( 2.0f,  0.0f) * texel, 0.0f).rgb;
-    const float3 i = gSource.SampleLevel(gLinearClampSampler, uv + float2(-1.0f,  1.0f) * texel, 0.0f).rgb;
-    const float3 j = gSource.SampleLevel(gLinearClampSampler, uv + float2( 1.0f,  1.0f) * texel, 0.0f).rgb;
-    const float3 k = gSource.SampleLevel(gLinearClampSampler, uv + float2(-2.0f,  2.0f) * texel, 0.0f).rgb;
-    const float3 l = gSource.SampleLevel(gLinearClampSampler, uv + float2( 0.0f,  2.0f) * texel, 0.0f).rgb;
-    const float3 m = gSource.SampleLevel(gLinearClampSampler, uv + float2( 2.0f,  2.0f) * texel, 0.0f).rgb;
+    const float3 a = sampleBounded(uv + float2(-2.0f, -2.0f) * texel);
+    const float3 b = sampleBounded(uv + float2( 0.0f, -2.0f) * texel);
+    const float3 c = sampleBounded(uv + float2( 2.0f, -2.0f) * texel);
+    const float3 d = sampleBounded(uv + float2(-1.0f, -1.0f) * texel);
+    const float3 e = sampleBounded(uv + float2( 1.0f, -1.0f) * texel);
+    const float3 f = sampleBounded(uv + float2(-2.0f,  0.0f) * texel);
+    const float3 g = sampleBounded(uv);
+    const float3 h = sampleBounded(uv + float2( 2.0f,  0.0f) * texel);
+    const float3 i = sampleBounded(uv + float2(-1.0f,  1.0f) * texel);
+    const float3 j = sampleBounded(uv + float2( 1.0f,  1.0f) * texel);
+    const float3 k = sampleBounded(uv + float2(-2.0f,  2.0f) * texel);
+    const float3 l = sampleBounded(uv + float2( 0.0f,  2.0f) * texel);
+    const float3 m = sampleBounded(uv + float2( 2.0f,  2.0f) * texel);
 
     const float3 g0 = (d + e + i + j) * 0.25f;
     const float3 g1 = (a + b + f + g) * 0.25f;
@@ -70,7 +80,7 @@ void downsampleCS(uint3 dispatchId : SV_DispatchThreadID)
     const float w4 = karisWeight(g4) * 0.125f;
     const float3 averaged = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / max(w0 + w1 + w2 + w3 + w4, 0.0001f);
 
-    const float3 filtered = applySoftThreshold(averaged, uParams.z, uParams.w);
+    const float3 filtered = applySoftThreshold(averaged, uParams.z, kKnee);
     gOutput[pixel] = float4(filtered, 1.0f);
 }
 
