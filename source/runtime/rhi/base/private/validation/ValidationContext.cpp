@@ -675,6 +675,16 @@ void ValidationComputeContext::writeGPUFence(sync::GPUFence* const fence) noexce
     m_innerContext->writeGPUFence(fence);
 }
 
+void ValidationComputeContext::endRenderQuery(sync::RenderQuery* const renderQuery) noexcept
+{
+    if (renderQuery == nullptr)
+    {
+        validation::reportValidationFailure("endRenderQuery called with a null RenderQuery.");
+        return;
+    }
+    m_innerContext->endRenderQuery(renderQuery);
+}
+
 void ValidationComputeContext::setGPUMask(const GPUMask gpuMask) noexcept
 {
     command::IComputeContext::setGPUMask(gpuMask);
