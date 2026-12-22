@@ -157,6 +157,87 @@ TEST(SurfaceCacheAtlasTest, BudgetedCaptureFeedbackPriorityAndLruEviction)
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
 }
 
+TEST(SurfaceCacheAtlasTest, MovedInstanceKeepsItsCardsAndRecaptures)
+{
+    SurfaceCacheAtlas atlas{};
+    ASSERT_EQ(atlas.addInstanceBoxCards(1u, math::Vector3F{ 0.0f, 0.0f, 0.0f }, 1.0f), 6u);
+    gp::Vector<SurfaceCacheCaptureJob> jobs{};
+    atlas.selectCaptureJobs(math::Vector3F{ 0.0f, 0.0f, 0.0f }, 1ULL, jobs);
+    ASSERT_EQ(jobs.size(), 6u);
+    const gp::Float32 pageU = atlas.getCardsGpuData()[0u].atlasUvMinAndScale[0];
+
+    EXPECT_EQ(atlas.addInstanceBoxCards(1u, math::Vector3F{ 5.0f, 0.0f, 0.0f }, 2.0f), 6u);
+    ASSERT_EQ(atlas.getCardsGpuData().size(), 6u) << "Moving every frame must not grow the card table.";
+    EXPECT_FLOAT_EQ(atlas.getCardsGpuData()[0u].worldCenterAndHalfDepth[0], 5.0f);
+    EXPECT_FLOAT_EQ(atlas.getCardsGpuData()[0u].atlasUvMinAndScale[0], pageU);
+    atlas.selectCaptureJobs(math::Vector3F{ 0.0f, 0.0f, 0.0f }, 2ULL, jobs);
+    EXPECT_EQ(jobs.size(), 6u);
+
+    atlas.selectCaptureJobs(math::Vector3F{ 0.0f, 0.0f, 0.0f }, 3ULL, jobs);
+    EXPECT_TRUE(jobs.isEmpty());
+    atlas.invalidateAllCards();
+    atlas.selectCaptureJobs(math::Vector3F{ 0.0f, 0.0f, 0.0f }, 4ULL, jobs);
+    EXPECT_EQ(jobs.size(), 6u);
+}
+
+TEST(SurfaceCacheAtlasTest, OwnersAreTheNearestAndCardSlotsAreReused)
+{
+    // Same size along +X; key 9 is too small to deserve cards, key 8 surrounds the camera.
+    gp::Vector<GiInstanceRecord> instances{};
+    for (gp::UInt32 i = 0u; i < 4u; ++i)
+    {
+        GiInstanceRecord instance{};
+        instance.handle.index = 10u + i;
+        instance.worldBounds[0] = static_cast<gp::Float32>(i) * 10.0f;
+        instance.worldBounds[3] = 1.0f;
+        instances.pushBack(instance);
+    }
+    GiInstanceRecord tiny{};
+    tiny.handle.index = 9u;
+    tiny.worldBounds[3] = 0.01f;
+    instances.pushBack(tiny);
+    GiInstanceRecord street{};
+    street.handle.index = 8u;
+    street.worldBounds[3] = 100.0f;
+    instances.pushBack(street);
+
+    SurfaceCacheAtlas atlas{};
+    gp::Vector<gp::UInt32> owners{};
+    const auto update = [&atlas, &instances, &owners](const gp::Float32 cameraX) -> void
+    {
+        atlas.selectOwners(instances, math::Vector3F{ cameraX, 5.0f, 0.0f }, 2u, owners);
+        for (const gp::UInt32 owner: owners)
+        {
+            const GiInstanceRecord& instance = instances[owner];
+            if (!atlas.hasInstanceCards(instance.handle.index))
+            {
+                const math::Vector3F center{ instance.worldBounds[0], 0.0f, 0.0f };
+                EXPECT_EQ(atlas.addInstanceBoxCards(instance.handle.index, center, 1.0f), 6u);
+            }
+        }
+    };
+
+    update(-1.0f);
+    ASSERT_EQ(owners.size(), 2u);
+    EXPECT_EQ(owners[0u], 0u);
+    EXPECT_EQ(owners[1u], 1u);
+
+    // Slightly past the midpoint of keys 10 and 12: the current owner keeps its cards.
+    update(10.5f);
+    EXPECT_TRUE(atlas.hasInstanceCards(10u));
+    EXPECT_FALSE(atlas.hasInstanceCards(12u));
+
+    update(31.0f);
+    EXPECT_FALSE(atlas.hasInstanceCards(10u));
+    EXPECT_TRUE(atlas.hasInstanceCards(12u));
+    EXPECT_TRUE(atlas.hasInstanceCards(13u));
+    EXPECT_EQ(atlas.getCardsGpuData().size(), 12u) << "New owners must reuse the slots of the old ones.";
+
+    instances.clear();
+    update(31.0f);
+    EXPECT_FALSE(atlas.hasInstanceCards(13u)) << "An instance that left the scene must lose its cards.";
+}
+
 TEST(SurfaceCacheGpuTest, CardAtlasCaptureAndDebugViewOnVulkan)
 {
     ValidationRHIScope rhi{};
