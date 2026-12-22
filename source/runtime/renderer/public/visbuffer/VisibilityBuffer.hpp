@@ -255,7 +255,8 @@ enum class VisShadingModel : UInt32
     Sky = 0u,           ///< Empty/sky pixels (`!isVisBufferValid(visId)`).
     StandardPbr = 1u,   ///< Standard metallic-roughness PBR (no emissive / transmission / clearcoat lobes).
     EmissivePbr = 2u,   ///< Metallic-roughness PBR with HDR emissive radiance (`HasEmissive`).
-    ExtendedPbr = 3u,   ///< Extended PBR with transmission or clearcoat (`HasTransmission | HasClearcoat`).
+    ExtendedPbr = 3u,   ///< Multi-closure tier: transmission or any layered BSDF closure
+                        ///< (`kGpuMaterialLayeredClosureFlags`: clear coat, sheen, anisotropy, thin film, ...).
     Count = 4u
 };
 
@@ -298,8 +299,9 @@ inline constexpr UInt32 kVisTileIndirectArgsUintCount = kVisShadingModelCount * 
 {
     constexpr UInt32 kHasEmissive = 1u << 2u;
     constexpr UInt32 kHasTransmission = 1u << 3u;
-    constexpr UInt32 kHasClearcoat = 1u << 4u;
-    if ((materialFlags & (kHasTransmission | kHasClearcoat)) != 0u)
+    // Mirrors `kGpuMaterialLayeredClosureFlags` (`resources/MaterialDesc.hpp`): clear coat .. subsurface.
+    constexpr UInt32 kLayeredClosures = 0x3F0u;
+    if ((materialFlags & (kHasTransmission | kLayeredClosures)) != 0u)
     {
         return VisShadingModel::ExtendedPbr;
     }
