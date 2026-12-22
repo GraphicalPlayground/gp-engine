@@ -16,8 +16,10 @@
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
 #include "execution/RDGHost.hpp"
+#include "gi/surfacecache/SurfaceCacheCardPass.hpp"
 #include "hotreload/RDGPassRegistry.hpp"
 #include "lighting/LightTree.hpp"
+#include "materials/MaterialShaderManager.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
 #include "memory/Memory.hpp"
@@ -30,6 +32,7 @@
 #include "pipeline/PipelineEnums.hpp"
 #include "pipeline/RasterizerStateDesc.hpp"
 #include "pipeline/SamplerStateDesc.hpp"
+#include "resources/GpuResourceManager.hpp"
 #include "resources/RDGResourcePool.hpp"
 #include "scene/RenderScene.hpp"
 #include "shadows/vsm/VsmPagePool.hpp"
@@ -236,6 +239,11 @@ const VsmPoolStats& DeferredRenderer::getVsmPoolStats() const noexcept
 const GiSceneStats& DeferredRenderer::getGiStats() const noexcept
 {
     return m_giSceneExtension.getStats();
+}
+
+const SurfaceCacheAtlas& DeferredRenderer::getSurfaceCacheAtlas() const noexcept
+{
+    return m_surfaceCacheAtlas;
 }
 
 const SpatialHashStats& DeferredRenderer::getSpatialHashStats() const noexcept
@@ -605,6 +613,24 @@ bool DeferredRenderer::ensurePipelines() noexcept
     if (m_settings.shaders.surfaceCacheCaptureCS.isValid())
     {
         m_surfaceCacheCapturePipeline = cache.registerComputePipeline(m_settings.shaders.surfaceCacheCaptureCS);
+    }
+    m_surfaceCacheCardInitializer = geometry;
+    m_surfaceCacheCardInitializer.rasterizerState = m_rasterizerStates[0].get();
+    m_surfaceCacheCardInitializer.depthStencilState = m_depthWriteState.get();
+    m_surfaceCacheCardInitializer.depthTargetLoadAction = RenderTargetLoadAction::Clear;
+    m_surfaceCacheCardInitializer.depthTargetStoreAction = RenderTargetStoreAction::NoAction;
+    m_surfaceCacheCardInitializer.depthStencilAccess = gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop;
+    m_surfaceCacheCardInitializer.renderTargetsEnabled = kSurfaceCacheCardTargetCount;
+    for (gp::UInt32 target = 0u; target < kSurfaceCacheCardTargetCount; ++target)
+    {
+        m_surfaceCacheCardInitializer.renderTargetFormats[target] = kSurfaceCacheCardFormats[target];
+    }
+    if (m_settings.shaders.surfaceCacheCardVS.isValid() && m_settings.shaders.surfaceCacheCardPS.isValid())
+    {
+        m_surfaceCacheCardPipeline = cache.registerGraphicsPipeline(
+            m_surfaceCacheCardInitializer, m_settings.shaders.surfaceCacheCardVS, m_settings.shaders.surfaceCacheCardPS
+        );
+        static_cast<void>(cache.resolveGraphicsPipeline(m_surfaceCacheCardPipeline));
     }
     if (m_settings.shaders.surfaceCacheDirectLightingCS.isValid())
     {
@@ -982,6 +1008,43 @@ gp::rdg::PipelineHandle DeferredRenderer::getCompiledRasterPipeline(
     return entry.pipeline;
 }
 
+DeferredRenderer::MaterialSwitchPipeline DeferredRenderer::resolveMaterialSwitchPipeline(
+    const GpuResourceManager& resources, const bool isPathTrace
+) noexcept
+{
+    const MaterialSwitchPipeline uber =
+        isPathTrace ? MaterialSwitchPipeline{ m_builtShaders.pathTraceLiveCS, m_pathTraceLivePipeline }
+                    : MaterialSwitchPipeline{ m_builtShaders.surfaceCacheCardPS, m_surfaceCacheCardPipeline };
+    const MaterialSwitchStages& stages = resources.getMaterialShaders().getSwitchStages();
+    const ShaderAssetHandle shader = isPathTrace ? stages.pathTraceCS : stages.cardCapturePS;
+    if (!isCompiledMaterialEnabled() || !shader.isValid() || !uber.pipeline.isValid())
+    {
+        return uber;
+    }
+
+    MaterialSwitchPipeline& entry = isPathTrace ? m_pathTraceSwitch : m_surfaceCacheCardSwitch;
+    if (entry.shader != shader)
+    {
+        RuntimePSOCache& cache = m_host->getPSOCache();
+        static_cast<void>(cache.unregisterPipeline(entry.pipeline));
+        entry.shader = shader;
+        // Resolved here, on the render thread's stack, like every warmed pipeline.
+        if (isPathTrace)
+        {
+            entry.pipeline = cache.registerComputePipeline(shader);
+            static_cast<void>(cache.resolveComputePipeline(entry.pipeline));
+        }
+        else
+        {
+            entry.pipeline = cache.registerGraphicsPipeline(
+                m_surfaceCacheCardInitializer, m_builtShaders.surfaceCacheCardVS, shader
+            );
+            static_cast<void>(cache.resolveGraphicsPipeline(entry.pipeline));
+        }
+    }
+    return entry.pipeline.isValid() ? entry : uber;
+}
+
 void DeferredRenderer::releasePipelines() noexcept
 {
     if (m_host != nullptr)
@@ -1049,6 +1112,9 @@ void DeferredRenderer::releasePipelines() noexcept
         static_cast<void>(cache.unregisterPipeline(m_bentNormalAoPipeline));
         static_cast<void>(cache.unregisterPipeline(m_globalSdfComposePipeline));
         static_cast<void>(cache.unregisterPipeline(m_surfaceCacheCapturePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_surfaceCacheCardPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_surfaceCacheCardSwitch.pipeline));
+        static_cast<void>(cache.unregisterPipeline(m_pathTraceSwitch.pipeline));
         static_cast<void>(cache.unregisterPipeline(m_surfaceCacheDirectLightingPipeline));
         static_cast<void>(cache.unregisterPipeline(m_surfaceCacheRadiosityPipeline));
         static_cast<void>(cache.unregisterPipeline(m_surfaceCacheCombinePipeline));
@@ -1159,6 +1225,9 @@ void DeferredRenderer::releasePipelines() noexcept
     m_bentNormalAoPipeline = PipelineHandle{};
     m_globalSdfComposePipeline = PipelineHandle{};
     m_surfaceCacheCapturePipeline = PipelineHandle{};
+    m_surfaceCacheCardPipeline = PipelineHandle{};
+    m_surfaceCacheCardSwitch = MaterialSwitchPipeline{};
+    m_pathTraceSwitch = MaterialSwitchPipeline{};
     m_surfaceCacheDirectLightingPipeline = PipelineHandle{};
     m_surfaceCacheRadiosityPipeline = PipelineHandle{};
     m_surfaceCacheCombinePipeline = PipelineHandle{};
