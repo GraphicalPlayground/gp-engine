@@ -414,10 +414,12 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
     traceParams.globals.skyAndRayParams[1] = inputs.skyRadiance[1];
     traceParams.globals.skyAndRayParams[2] = inputs.skyRadiance[2];
     traceParams.globals.skyAndRayParams[3] = inputs.maxTraceDistance;
-    traceParams.globals.sunDirAndIntensity[0] = inputs.sunDirection[0];
-    traceParams.globals.sunDirAndIntensity[1] = inputs.sunDirection[1];
-    traceParams.globals.sunDirAndIntensity[2] = inputs.sunDirection[2];
-    traceParams.globals.sunDirAndIntensity[3] = inputs.sunIntensity;
+    traceParams.globals.sunDirection[0] = inputs.sunDirection[0];
+    traceParams.globals.sunDirection[1] = inputs.sunDirection[1];
+    traceParams.globals.sunDirection[2] = inputs.sunDirection[2];
+    traceParams.globals.sunIrradiance[0] = inputs.sunIrradiance[0];
+    traceParams.globals.sunIrradiance[1] = inputs.sunIrradiance[1];
+    traceParams.globals.sunIrradiance[2] = inputs.sunIrradiance[2];
     traceParams.globals.sceneCountsAndRc[0] = inputs.instanceCapacity;
     traceParams.globals.sceneCountsAndRc[1] = inputs.materialCapacity;
     traceParams.globals.sceneCountsAndRc[2] =

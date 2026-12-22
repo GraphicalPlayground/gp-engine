@@ -73,7 +73,7 @@ struct alignas(16) ScreenProbePlaceParamsGpu
 static_assert(sizeof(ScreenProbePlaceParamsGpu) == 112u, "ScreenProbePlaceParamsGpu must be 112 bytes.");
 static_assert(std::is_trivially_copyable_v<ScreenProbePlaceParamsGpu>, "ScreenProbePlaceParamsGpu is uploaded raw.");
 
-/// @brief GPU-visible constant buffer for `ScreenProbeTrace.hlsl` (1184 bytes).
+/// @brief GPU-visible constant buffer for `ScreenProbeTrace.hlsl` (1216 bytes).
 struct alignas(16) ScreenProbeTraceParamsGpu
 {
     Float32 viewProj[16]{};          ///< Column-major view-projection matrix (for HZB screen trace).
@@ -82,7 +82,8 @@ struct alignas(16) ScreenProbeTraceParamsGpu
     UInt32 screenAndGridDims[4]{};   ///< `xy` = screen width/height, `zw` = uniform probesX/probesY.
     UInt32 traceAndFrame[4]{};       ///< `x` = frameIndex, `y` = maxSteps, `z` = hasPrevAtlas, `w` = tlasIndex.
     Float32 skyAndRayParams[4]{ 0.25f, 0.40f, 0.65f, 16.0f };   ///< `xyz` = sky radiance, `w` = max trace distance.
-    Float32 sunDirAndIntensity[4]{ 0.3f, 0.9f, 0.2f, 1.0f };    ///< `xyz` = unit sun direction, `w` = sun intensity.
+    Float32 sunDirection[4]{ 0.3f, 0.9f, 0.2f, 0.0f };          ///< `xyz` = unit sun direction, `w` = unused.
+    Float32 sunIrradiance[4]{ 1.0f, 1.0f, 1.0f, 0.0f };         ///< `rgb` = sun illuminance, `w` = unused.
     UInt32 sceneCountsAndRc[4]{};   ///< `x` = instanceCount, `y` = materialCount, `z` = hasRadianceCache, `w` = 0.
     GeometryPoolAddresses geometryPool{};     ///< 64-bit BDA vertex/index streams for HWRT hit fetch.
     RadianceCacheParamsGpu radianceCache{};   ///< P6.2 toroidal world radiance cache clipmap params.
@@ -90,7 +91,7 @@ struct alignas(16) ScreenProbeTraceParamsGpu
     Clipmap3DLevelGpuData sdfLevels[kClipmap3DMaxLevels]{};   ///< P5.3 Global SDF toroidal clipmap levels.
 };
 
-static_assert(sizeof(ScreenProbeTraceParamsGpu) == 1184u, "ScreenProbeTraceParamsGpu must be 1184 bytes.");
+static_assert(sizeof(ScreenProbeTraceParamsGpu) == 1216u, "ScreenProbeTraceParamsGpu must be 1216 bytes.");
 static_assert(std::is_trivially_copyable_v<ScreenProbeTraceParamsGpu>, "ScreenProbeTraceParamsGpu is uploaded raw.");
 
 /// @brief GPU-visible constant buffer for `ScreenProbeFilter.hlsl` (128 bytes).

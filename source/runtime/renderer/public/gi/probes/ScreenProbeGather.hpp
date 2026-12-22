@@ -127,7 +127,7 @@ struct ScreenProbeGatherInputs
     Float32 skyRadiance[3]{ 0.25f, 0.40f, 0.65f };   ///< Fallback sky radiance on ray miss.
     Float32 maxTraceDistance{ 16.0f };               ///< Maximum screen/SDF trace distance in world meters.
     Float32 sunDirection[3]{ 0.3f, 0.9f, 0.2f };     ///< Unit direction toward primary sun.
-    Float32 sunIntensity{ 1.0f };                    ///< Primary directional sun intensity.
+    Float32 sunIrradiance[3]{ 1.0f, 1.0f, 1.0f };    ///< RGB illuminance of the primary directional light.
 
     rdg::RDGComputeShader placeShader{};             ///< `ScreenProbePlace.hlsl:placeProbesCS`.
     rdg::RDGComputeShader traceShader{};             ///< `ScreenProbeTrace.hlsl:traceProbesCS`.
