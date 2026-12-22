@@ -41,6 +41,11 @@ struct SceneTextures
     /// @brief G-buffer MRTs: albedo, normal, metallic/roughness/AO, emissive (see `GBuffer.hlsl`).
     gp::rdg::RDGTextureHandle gbuffers[4]{};
 
+    /// @brief Material AOV (`R32G32_UInt`): material index + 1 (`0` = no surface) and the octahedral shading tangent,
+    ///        so full-screen passes rebuild a pixel's layered closures (`MaterialClosures.hlsli`). Written by the
+    ///        `GBuffer` pass or by Visibility Buffer shading.
+    gp::rdg::RDGTextureHandle materialAov{};
+
     /// @brief Screen-space UV motion vectors (`R16G16_Float`).
     gp::rdg::RDGTextureHandle velocity{};
 
