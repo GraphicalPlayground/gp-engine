@@ -7,6 +7,7 @@
 // Uses previous-frame probe radiance to construct a structured BRDF x lighting PDF,
 // marches screen-space depth (HZB/depth) to gather near-field bounce radiance, and falls back to sky radiance.
 
+#include "/Engine/RenderCore/lighting/SkyLighting.hlsli"
 #include "/Engine/Shaders/private/gi/probes/ScreenProbeCommon.hlsli"
 #include "/Engine/Shaders/private/gi/radiancecache/RadianceCacheCommon.hlsli"
 #include "/Engine/Shaders/private/gi/sdf/GlobalSdfCommon.hlsli"
@@ -24,7 +25,8 @@ float4x4 uPrevViewProj;
 uint4 uScreenAndGridDims;   // xy = screen width/height, zw = probesX/probesY
 uint4 uTraceAndFrame;       // x = frameIndex, y = maxSteps, z = hasPrevAtlas, w = tlasIndex (0xFFFFFFFF if none)
 float4 uSkyAndRayParams;    // xyz = sky radiance, w = maxTraceDistance
-float4 uSunDirAndIntensity; // xyz = unit sun direction, w = sun intensity
+float4 uSunDirection;       // xyz = unit sun direction, w = unused
+float4 uSunIrradiance;      // rgb = sun illuminance at the camera, w = unused
 uint4 uSceneCountsAndRc;    // x = instanceCount, y = materialCount, z = hasRadianceCache, w = reserved
 GeometryPoolBda uGeometryPool;
 RadianceCacheParamsGpu uRadianceCache;
@@ -209,12 +211,12 @@ void traceProbesCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
                 const float metallic = saturate(mat.materialParams.x);
                 const float3 diffuseAlbedo = baseCol * (1.0f - metallic);
                 const float3 emissive = mat.emissiveOcclusion.xyz;
-                const float3 sunDir = normalize(uSunDirAndIntensity.xyz);
+                const float3 sunDir = normalize(uSunDirection.xyz);
                 const float ndl = saturate(dot(hitN, sunDir));
                 const float hemi = saturate(hitN.y * 0.5f + 0.5f);
-                const float sunScale = clamp(uSunDirAndIntensity.w * 0.25f, 0.2f, 1.5f);
-                const float3 directSun = float3(1.0f, 0.95f, 0.86f) * (sunScale * ndl);
-                const float3 skyAmbient = lerp(float3(0.08f, 0.07f, 0.06f), uSkyAndRayParams.xyz, hemi) * 0.65f;
+                const float3 directSun = uSunIrradiance.rgb * (ndl / 3.14159265f);
+                const float3 groundAmbient = float3(0.08f, 0.07f, 0.06f) * getRelativeSkyBrightness(uSkyAndRayParams.xyz);
+                const float3 skyAmbient = lerp(groundAmbient, uSkyAndRayParams.xyz, hemi) * 0.65f;
                 float3 multiBounce = float3(0.0f, 0.0f, 0.0f);
                 if (uSdfAndScParams.y > 0u)
                 {
@@ -264,7 +266,8 @@ void traceProbesCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
                 );
             }
             const float hemi = saturate(sdfTrace.hitNormal.y * 0.5f + 0.5f);
-            const float3 fallbackAmb = lerp(float3(0.06f, 0.05f, 0.04f), uSkyAndRayParams.xyz, hemi) * 0.45f;
+            const float3 groundAmbient = float3(0.06f, 0.05f, 0.04f) * getRelativeSkyBrightness(uSkyAndRayParams.xyz);
+            const float3 fallbackAmb = lerp(groundAmbient, uSkyAndRayParams.xyz, hemi) * 0.45f;
             radiance = min(max(scRad, fallbackAmb), float3(8.0f, 8.0f, 8.0f));
             hitT = sdfTrace.hitT;
             hit = true;
