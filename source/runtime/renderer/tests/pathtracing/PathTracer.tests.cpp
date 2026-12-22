@@ -546,9 +546,10 @@ TEST(PathTracerTest, MultiBounceCornellBoxRendersColorBleedingReflectionsAndShad
     EXPECT_NEAR(direct[0][0], direct[0][1], 1e-3f);   // Direct lighting from white light has no color bleed yet.
     EXPECT_NEAR(direct[2][0], 0.0f, 1e-4f);           // Shadowed floor under occluder = 0 direct!
 
-    // 4. Multi-bounce pass (maxBounces = 3, 64 spp): color bleeding + specular reflection + GI in shadow!
+    // 4. Multi-bounce pass: color bleeding + specular reflection + GI in shadow! The light hangs close under the
+    // ceiling, whose bounce needs thousands of samples to settle.
     Float32 gi[kPixelCount][4]{};
-    runPathTracer(3u, 64u, gi);
+    runPathTracer(3u, 4096u, gi);
 
     // Pixel 0 (near RED wall): strong RED color bleeding!
     EXPECT_GT(gi[0][0], gi[0][1] * 1.15f);
