@@ -257,6 +257,35 @@ TEST_F(VulkanBufferLiveTest, StaticFirstWriteGoesThroughStagingOnUploadRecorder)
     EXPECT_EQ(m_provider.commandListRecorder.totalCommandCount(), 0u);
 }
 
+TEST_F(VulkanBufferLiveTest, HeapPlacedFirstWriteStaysOnCommandList)
+{
+    // The placed buffer borrows the memory of `heap`, as a transient heap shares its bytes between passes.
+    constexpr gp::UInt32 kHeapSize = 4096u;
+    constexpr VkDeviceSize kPlacementAlignment = 256u;
+    const VulkanBufferRef heap =
+        makeBuffer(resource::BufferUsageFlags::ByteAddressBuffer | resource::BufferUsageFlags::Static, kHeapSize);
+    const VulkanAllocation& allocation = heap->getCurrentBufferAlloc().alloc;
+    const VkDeviceSize offset = (allocation.offset + kPlacementAlignment - 1u) & ~(kPlacementAlignment - 1u);
+    const resource::BufferCreateDesc desc = resource::BufferCreateDesc::create(
+        "PlacedBuffer",
+        kBufferSize,
+        0u,
+        resource::BufferUsageFlags::ByteAddressBuffer | resource::BufferUsageFlags::Static
+    );
+    const VulkanBufferRef buffer(
+        new VulkanBuffer(m_services, desc, allocation.getDeviceMemoryHandle(*m_memoryManager), offset)
+    );
+    ASSERT_NE(buffer->getHandle(), VK_NULL_HANDLE);
+
+    ASSERT_NE(buffer->lock(cmdList(), resource::ResourceLockMode::WriteOnly, 64u, 0u), nullptr);
+    buffer->unlock(cmdList());
+
+    // Running ahead on the upload context would let an earlier pass sharing the memory overwrite the data.
+    EXPECT_EQ(m_provider.uploadRecorder.totalCommandCount(), 0u);
+    ASSERT_EQ(m_provider.commandListRecorder.copyCount, 1u);
+    EXPECT_EQ(m_provider.commandListRecorder.copies[0].dstBuffer, buffer->getHandle());
+}
+
 TEST_F(VulkanBufferLiveTest, StaticLaterWriteStaysOnCommandListAndAddsBarrier)
 {
     if (isUnifiedMemory())
