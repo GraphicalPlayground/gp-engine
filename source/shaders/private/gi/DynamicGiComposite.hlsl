@@ -4,13 +4,15 @@
 
 // Dynamic GI Composite (P6.1–P6.5):
 // Replaces baseline SkyIBL diffuse and glossy/mirror specular in `gSceneColorHDR` with:
-//   - P6.1 Screen-Probe indirect diffuse GI (modulated by kD * albedo * bent-normal AO)
-//   - P6.3 Spatiotemporally denoised mirror & glossy GI reflections (modulated by envBRDF * specAO)
+//   - P6.1 Screen-Probe indirect diffuse GI (modulated by the diffuse environment weight * bent-normal AO)
+//   - P6.3 Spatiotemporally denoised mirror & glossy GI reflections (modulated by the specular environment weight * specAO)
 //   - P6.5 Stochastic shadowed many-lights direct contribution (optional blend weight)
 
 #include "/Engine/RenderCore/lighting/BRDF.hlsli"
+#include "/Engine/RenderCore/material/MaterialLayers.hlsli"
 #include "/Engine/RenderCore/lighting/SkyLighting.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
+#include "/Engine/Shaders/private/materials/MaterialClosures.hlsli"
 
 float4x4 uInvViewProj;
 float4 uCameraPosAndAmbient;   // xyz = camera world pos, w = ambientIntensity
@@ -29,6 +31,9 @@ float4 uReflParams;            // x = maxRoughness, yzw = reserved
 [[vk::binding(9)]] Texture2D<float4> gGiReflections;
 [[vk::binding(10)]] Texture2D<float4> gStochasticDirectLighting;
 [[vk::binding(11)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gSceneColorHDR;
+[[vk::binding(12)]] Texture2DArray<float2> gEnergyLut;   // Layered BSDF energy tables.
+[[vk::binding(13)]] StructuredBuffer<GpuMaterial> gMaterialTable;
+[[vk::binding(14)]] Texture2D<uint2> gAovMaterial;   // `MaterialClosures.hlsli`.
 
 [numthreads(8, 8, 1)]
 void mainCS(uint3 dispatchId : SV_DispatchThreadID)
@@ -59,28 +64,35 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
 
     const float3 worldPos = reconstructWorldPosition(pixel, targetSize, depth, uInvViewProj);
     const float3 V = normalize(uCameraPosAndAmbient.xyz - worldPos);
-    const float NoV = max(dot(N, V), 0.0001f);
+    // The same stack the shading passes lit the pixel with, so the baseline terms below cancel exactly.
+    float3 shadingTangent;
+    const MaterialSlab slab = makeMaterialSlabFromAov(
+        gMaterialTable, gAovMaterial.Load(int3(pixel, 0)), albedo, metallic, roughness, shadingTangent
+    );
+    const MaterialLayersContext layers =
+        prepareMaterialLayers(slab, N, V, shadingTangent, gEnergyLut, gLinearClampSampler);
+    const MaterialEnvironmentResponse environment = evaluateMaterialEnvironment(layers);
+    const float NoV = layers.NoV;
     const float3 R = reflect(-V, N);
-    const float3 f0 = lerp(float3(kDielectricF0, kDielectricF0, kDielectricF0), albedo, metallic);
-    const float3 envBRDF = envBRDFApprox(f0, roughness, NoV);
-    const float3 kD = (1.0f - envBRDF) * (1.0f - metallic);
     const float specAO = computeSpecularAO(NoV, ao, roughness);
 
     // Reconstruct the baseline SkyIBL terms that DeferredLighting / VisBufferShade added, then replace them cleanly.
     const float iblQuad = max(uIblAndWeights.x, 1.0f);
     const float2 diffUV = getIBLAtlasUV(octahedralEncode(N), 3u, iblQuad);
     const float3 skyDiffuse = gSkyIBL.SampleLevel(gLinearClampSampler, diffUV, 0.0f).rgb;
-    const float3 skySpec = samplePrefilteredIBL(gSkyIBL, gLinearClampSampler, iblQuad, R, roughness);
+    // The clear coat's sky reflection stays: only the base lobes' sky terms are replaced below.
+    const float3 skySpec =
+        samplePrefilteredIBL(gSkyIBL, gLinearClampSampler, iblQuad, R, environment.specularRoughness);
     const float ambientIntensity = uCameraPosAndAmbient.w;
 
-    const float3 baseDiffuse = kD * albedo * skyDiffuse * ao * ambientIntensity;
-    const float3 baseSpecular = envBRDF * skySpec * specAO * ambientIntensity;
+    const float3 baseDiffuse = environment.diffuse * skyDiffuse * ao * ambientIntensity;
+    const float3 baseSpecular = environment.specular * skySpec * specAO * ambientIntensity;
 
     float3 color = gSceneColorHDR[pixel].rgb;
 
     // 1. Replace flat diffuse SkyIBL with P6.1 Screen-Probe multi-bounce diffuse GI.
     const float3 probeIrradiance = gScreenProbeDiffuseGI.Load(int3(pixel, 0)).rgb;
-    const float3 dynamicDiffuse = kD * albedo * probeIrradiance * ao * uIblAndWeights.y;
+    const float3 dynamicDiffuse = environment.diffuse * probeIrradiance * ao * uIblAndWeights.y;
     color = max(color - baseDiffuse, 0.0f) + dynamicDiffuse;
 
     // 2. Replace flat specular SkyIBL with P6.3 mirror/glossy reflections for surfaces within roughness threshold.
@@ -90,7 +102,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
         const float fadeBand = max(min(0.15f, maxReflRoughness * 0.5f), 0.02f);
         const float reflWeight = saturate((maxReflRoughness - roughness) / fadeBand);
         const float3 reflRadiance = gGiReflections.Load(int3(pixel, 0)).rgb;
-        const float3 dynamicSpecular = envBRDF * reflRadiance * specAO * uIblAndWeights.z;
+        const float3 dynamicSpecular = environment.specular * reflRadiance * specAO * uIblAndWeights.z;
         color = max(color - baseSpecular * reflWeight, 0.0f) + dynamicSpecular * reflWeight;
     }
 

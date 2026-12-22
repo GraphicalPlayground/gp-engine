@@ -2,10 +2,20 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+// Each card texel is the layered BSDF's dielectric base slab (`MaterialLayers.hlsli`): its diffuse lobe receives only
+// what the specular interface transmits, `1 - E(N.L)` (energy LUT diffuse layer, `.x`). The cache is view independent,
+// and over every view the raster lobe's view side integrates to one, leaving that light-side term alone; a uniform sky
+// then returns its hemispherical average (`.y`).
+
+#include "/Engine/RenderCore/material/EnergyConservation.hlsli"
 #include "/Engine/Shaders/private/gi/sdf/GlobalSdfCommon.hlsli"
 #include "/Engine/Shaders/private/gi/surfacecache/SurfaceCacheCommon.hlsli"
 
 static const float GP_SURFACE_CACHE_INV_PI = 0.31830988618f;
+
+// shortcut: cards capture albedo only, so every texel couples through one mid-rough interface; capture roughness into
+// the card atlas when glossy surfaces need their own (brighter) diffuse.
+static const float kSurfaceCacheInterfaceRoughness = 0.5f;
 
 uint4 gAtlasAndCardParams;            ///< x = atlasWidth, y = atlasHeight, z = pageSize, w = cardCount.
 uint4 gSdfParams;                     ///< x = levelCount, y = maxShadowSteps, zw = reserved.
@@ -23,6 +33,8 @@ Clipmap3DLevelParams gLevels[GP_CLIPMAP_3D_MAX_LEVELS];
 [[vk::binding(7, 0)]] SamplerState gLinearWrapSampler;
 [[vk::binding(8, 0)]] RWTexture2D<float4> gOutDirectLighting;
 [[vk::binding(9, 0)]] RWTexture2D<float4> gOutFinalLighting;
+[[vk::binding(10, 0)]] Texture2DArray<float2> gEnergyLut;
+[[vk::binding(11, 0)]] SamplerState gLinearClampSampler;
 
 [numthreads(8, 8, 1)]
 void directLightingCS(uint3 dispatchThreadId : SV_DispatchThreadID)
@@ -82,9 +94,13 @@ void directLightingCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         visibility = shadowTrace.hit ? 0.0f : 1.0f;
     }
 
+    const float2 diffuseCoupling = sampleEnergyLut(
+        gEnergyLut, gLinearClampSampler, GP_ENERGY_LUT_LAYER_DIFFUSE, max(nDotL, 0.0001f), kSurfaceCacheInterfaceRoughness
+    );
+    const float3 diffuseReflectance = albedoSample.rgb * GP_SURFACE_CACHE_INV_PI;
     float3 directRadiance =
-        (albedoSample.rgb * GP_SURFACE_CACHE_INV_PI) * gLightRadianceAndMaxDist.rgb * nDotL * visibility;
-    directRadiance += (albedoSample.rgb * GP_SURFACE_CACHE_INV_PI) * gSkyRadianceAndShadowMode.rgb;
+        diffuseReflectance * gLightRadianceAndMaxDist.rgb * nDotL * visibility * diffuseCoupling.x;
+    directRadiance += diffuseReflectance * gSkyRadianceAndShadowMode.rgb * diffuseCoupling.y;
 
     gOutDirectLighting[atlasPixel] = float4(directRadiance, 1.0f);
     gOutFinalLighting[atlasPixel] = float4(directRadiance + emissive, 1.0f);
