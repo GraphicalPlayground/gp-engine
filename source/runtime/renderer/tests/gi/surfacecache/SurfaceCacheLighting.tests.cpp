@@ -2,6 +2,7 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "../../support/EnergyLutTestBuilder.hpp"
 #include "../../support/RendererTestRHI.hpp"
 #include "../../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
@@ -573,6 +574,8 @@ TEST(SurfaceCacheLightingGpuTest, RedWallBleedsOntoWhiteFloorInCardViewOnVulkan)
         )
     );
     ASSERT_TRUE(linearClampSampler.isValid() && linearWrapSampler.isValid());
+    EnergyLutTestBuilder energyLut{};
+    ASSERT_TRUE(energyLut.build());
 
     // Compose Global SDF clipmap.
     {
@@ -890,6 +893,8 @@ TEST(SurfaceCacheLightingGpuTest, RedWallBleedsOntoWhiteFloorInCardViewOnVulkan)
         sp.setShaderSampler(7u, linearWrapSampler.get());
         sp.setUAVParameter(8u, directUav.get());
         sp.setUAVParameter(9u, finalUav.get());
+        sp.setShaderTexture(10u, energyLut.getLut().getTexture());
+        sp.setShaderSampler(11u, linearClampSampler.get());
         cmdList.setBatchedShaderParameters(directShader.get(), sp);
         cmdList.dispatchComputeShader(cacheDesc.pageSize / 8u, cacheDesc.pageSize / 8u, 2u);
 
