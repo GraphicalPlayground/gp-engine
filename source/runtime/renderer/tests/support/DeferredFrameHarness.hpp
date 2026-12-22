@@ -10,7 +10,9 @@
 #include "execution/RDGHost.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "resources/GpuResourceManager.hpp"
-#include "resources/Texture.hpp"               // IWYU pragma: keep
+#include "resources/MaterialDesc.hpp"
+#include "resources/Texture.hpp"   // IWYU pragma: keep
+#include "scene/GpuLight.hpp"
 #include "scene/RenderScene.hpp"
 #include "scene/RenderView.hpp"
 
@@ -65,6 +67,30 @@ public:
         const gp::Float32 sinAngle
     ) noexcept;
 
+    /// @brief Adds one axis-aligned box.
+    /// @param[in] position World center.
+    /// @param[in] halfExtent Half size along each axis.
+    /// @param[in] material Material of every face.
+    void addBox(
+        const math::Vector3<gp::Float32>& position,
+        const math::Vector3<gp::Float32>& halfExtent,
+        const MaterialDesc& material
+    ) noexcept;
+
+    /// @brief Adds one light to the scene.
+    /// @param[in] light Light to add.
+    void addLight(const GpuLight& light) noexcept;
+
+    /// @brief Places the camera; the lens stays the one `initialize()` set.
+    /// @param[in] eye World position.
+    /// @param[in] target World point at the image center.
+    /// @param[in] up Direction of the image's vertical axis; must not be parallel to the view direction.
+    void setCamera(
+        const math::Vector3<gp::Float32>& eye,
+        const math::Vector3<gp::Float32>& target,
+        const math::Vector3<gp::Float32>& up
+    ) noexcept;
+
     /// @brief Renders frames, advancing the scene and the resource manager like `engine::Engine` does.
     /// @param[in] frameCount Frames to render; the temporal passes (TAA, exposure) settle over several.
     /// @return True when every frame compiled and executed.
@@ -74,6 +100,11 @@ public:
     /// @param[out] outRgba Receives `kWidth * kHeight` tightly packed RGBA8 pixels.
     /// @return True when the target could be locked.
     [[nodiscard]] bool readbackColor(gp::Vector<gp::UInt8>& outRgba) noexcept;
+
+    /// @brief Drains the GPU and reads the last frame's linear scene color, before anti-aliasing and tone mapping.
+    /// @param[out] outRgb Receives `kWidth * kHeight` tightly packed RGB triplets.
+    /// @return True when the target could be locked.
+    [[nodiscard]] bool readbackSceneColorHdr(gp::Vector<gp::Float32>& outRgb) noexcept;
 
     /// @brief Returns the renderer settings (shader handles included) to tweak before `renderFrames`.
     /// @return Live settings of the registered renderer.
@@ -97,6 +128,12 @@ private:
     /// @param[in] userData The harness.
     static void publishFrame(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData);
 
+    /// @brief Pass callback registered after the renderer: copies `SceneColorHDR` into the readback target.
+    /// @param[in,out] builder Frame graph builder.
+    /// @param[in] backBuffer Unused (headless).
+    /// @param[in] userData The harness.
+    static void copySceneColorHdr(gp::rdg::RDGBuilder& builder, gp::rdg::RDGTextureHandle backBuffer, void* userData);
+
     /// @brief Compiles and registers every manifest entry the device supports.
     /// @param[out] outShaders Receives the registered handles.
     /// @return True when every supported entry compiled and the set is complete.
@@ -109,6 +146,7 @@ private:
     RenderScene m_scene{};
     RenderView m_view{};
     gp::rhi::resource::TextureRef m_colorTarget{};
+    gp::rhi::resource::TextureRef m_hdrTarget{};
     bool m_isInitialized{ false };
 };
 
