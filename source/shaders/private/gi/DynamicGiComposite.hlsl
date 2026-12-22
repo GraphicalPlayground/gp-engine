@@ -95,16 +95,19 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
     const float3 dynamicDiffuse = environment.diffuse * probeIrradiance * ao * uIblAndWeights.y;
     color = max(color - baseDiffuse, 0.0f) + dynamicDiffuse;
 
-    // 2. Replace flat specular SkyIBL with P6.3 mirror/glossy reflections for surfaces within roughness threshold.
+    // 2. Replace flat specular SkyIBL: mirror/glossy surfaces read the traced reflections, rougher ones the probe
+    // light. The sky itself knows no occluder, so it would shine on indoor and street-level surfaces.
+    // shortcut: probe irradiance around `N` stands in for the wide lobe around `R`; read directional probe radiance when
+    // rough metals look flat.
+    float3 indirectSpecular = probeIrradiance;
     const float maxReflRoughness = max(uReflParams.x, 0.05f);
     if (uTargetSizeAndFlags.z != 0u && roughness <= maxReflRoughness)
     {
         const float fadeBand = max(min(0.15f, maxReflRoughness * 0.5f), 0.02f);
         const float reflWeight = saturate((maxReflRoughness - roughness) / fadeBand);
-        const float3 reflRadiance = gGiReflections.Load(int3(pixel, 0)).rgb;
-        const float3 dynamicSpecular = environment.specular * reflRadiance * specAO * uIblAndWeights.z;
-        color = max(color - baseSpecular * reflWeight, 0.0f) + dynamicSpecular * reflWeight;
+        indirectSpecular = lerp(indirectSpecular, gGiReflections.Load(int3(pixel, 0)).rgb, reflWeight);
     }
+    color = max(color - baseSpecular, 0.0f) + environment.specular * indirectSpecular * specAO * uIblAndWeights.z;
 
     // 3. Optional P6.5 stochastic shadowed many-lights blend.
     if (uTargetSizeAndFlags.w != 0u && uIblAndWeights.w > 0.0f)
