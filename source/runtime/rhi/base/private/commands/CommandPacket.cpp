@@ -395,7 +395,7 @@ void CommandBeginRenderQuery::execute(CommandListBase& cmdList) noexcept
 
 void CommandEndRenderQuery::execute(CommandListBase& cmdList) noexcept
 {
-    cmdList.getContext().endRenderQuery(renderQuery);
+    cmdList.getComputeContext().endRenderQuery(renderQuery);
 }
 
 void CommandBeginUAVOverlap::execute(CommandListBase& cmdList) noexcept

@@ -487,7 +487,7 @@ void CommandList::endRenderQuery(sync::RenderQuery* const renderQuery) noexcept
 
     if (isBottomOfPipe())
     {
-        getContext().endRenderQuery(renderQuery);
+        getComputeContext().endRenderQuery(renderQuery);
         return;
     }
     emplaceCommand<CommandEndRenderQuery>(renderQuery);
