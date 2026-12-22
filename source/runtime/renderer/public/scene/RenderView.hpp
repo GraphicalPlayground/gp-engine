@@ -83,6 +83,10 @@ enum class BufferVisualization : gp::UInt8
 
     /// @brief Virtual Shadow Map screen-space marked pages, colored by clipmap/mip level and page grid (`P4.2`).
     VsmMarkedPages,
+
+    /// @brief Atmosphere tables: transmittance and sky view on the left, multi-scattering and the 16 aerial perspective
+    ///        slices on the right (black with the procedural sky).
+    Atmosphere,
 };
 
 /// @brief Number of buffers `BufferVisualization::Overview` shows.
