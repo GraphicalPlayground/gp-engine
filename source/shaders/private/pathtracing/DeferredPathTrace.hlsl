@@ -16,6 +16,7 @@
 // the full-detail meshes (no G-buffer, no raster LOD), tests alpha masks, reads the sharpest mip, never clamps, picks
 // lights without resampling and ends paths by Russian roulette only.
 
+#include "/Engine/RenderCore/atmosphere/AtmosphereCommon.hlsli"
 #include "/Engine/RenderCore/lighting/ProceduralSky.hlsli"
 #include "/Engine/RenderCore/lighting/SkyLighting.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
@@ -43,13 +44,14 @@ static const uint kLivePtTermDirectUnshadowed = 4u;
 static const uint kLivePtReferenceMaxBounces = 64u;
 
 float4x4 uInvViewProj;
-float4 uCameraPosition;       // xyz: camera position, w: sun intensity
-float4 uSunDirection;         // xyz: unit sun direction, w: unused
+float4 uCameraPosition;       // xyz: camera position, w: unused
+float4 uSunDirection;         // Procedural sky. xyz: unit sun direction, w: sun illuminance
 uint4 uViewportAndFrame;      // xy: width/height, z: frameIndex, w: accumFrameCount
 uint4 uPathParams;            // x: maxBounces, y: spp, z: tlasIndex, w: flags
 uint4 uLightParams;           // x: local light count, y: directional light count, z: instanceCount, w: materialCount
 float4 uRayParams;            // x: raster LOD error in pixels, y: pixel cone spread (width / distance), z: time (s), w: ambient intensity
 GeometryPoolBda uGeometryPool;
+AtmosphereViewParams uAtmosphere;
 
 /// Origin offset of rays leaving an exact ray traced hit.
 static const float kLivePtHitOffset = 2e-3f;
@@ -81,6 +83,8 @@ static const float kLivePtMaxRayDistance = 1e5f;
 #endif
 
 [[vk::binding(21)]] StructuredBuffer<GpuLight> gRasterLights;   // The raster's list: directional lights come first.
+[[vk::binding(22)]] Texture2D<float4> gAtmosphereTransmittance;
+[[vk::binding(23)]] Texture2D<float4> gAtmosphereSkyView;
 
 [[vk::binding(1, 5)]] Texture2D gBindlessTextures[];
 [[vk::binding(6, 5)]] RaytracingAccelerationStructure gTLAS[] : register(t6, space5);
@@ -245,13 +249,25 @@ bool livePtTraceVisibility(uint tlasIdx, float3 origin, float3 dir, float tMax, 
 /// Sky seen by a bounce ray. The sun disk is left out: every vertex samples the sun as a light already.
 float3 livePtSampleSky(float3 dir)
 {
-    return evaluateProceduralSky(dir, normalize(uSunDirection.xyz), uCameraPosition.w, false) * uRayParams.w;
+    const float3 sky = (uAtmosphere.isEnabled != 0u)
+                           ? sampleAtmosphereSky(gAtmosphereSkyView, gLinearClampSampler, uAtmosphere, dir)
+                           : evaluateProceduralSky(dir, uSunDirection.xyz, uSunDirection.w, false);
+    return sky * uRayParams.w;
 }
 
 /// Sky seen by the camera, with the sun disk.
 float3 livePtSampleBackground(float3 dir)
 {
-    return evaluateProceduralSky(normalize(dir), normalize(uSunDirection.xyz), uCameraPosition.w, true);
+    const float3 viewDir = normalize(dir);
+    if (uAtmosphere.isEnabled == 0u)
+    {
+        return evaluateProceduralSky(viewDir, uSunDirection.xyz, uSunDirection.w, true);
+    }
+    return min(
+        sampleAtmosphereSky(gAtmosphereSkyView, gLinearClampSampler, uAtmosphere, viewDir) +
+            evaluateAtmosphereDisks(gAtmosphereTransmittance, gLinearClampSampler, uAtmosphere, viewDir, 0.0f).rgb,
+        kAtmosphereMaxRadiance
+    );
 }
 
 /// Light reaching `vertex` straight from the lights, reflected toward `vertex.V`.
