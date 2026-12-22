@@ -224,6 +224,14 @@ void addDynamicGiAndStochasticLightingStage(
     const gp::UInt32 width = viewData.width;
     const gp::UInt32 height = viewData.height;
     const gp::UInt32 frameIndex = static_cast<gp::UInt32>(builder.getFrameIndex());
+    // Sky and far ground: measured under the physical sky, the constants the passes were tuned with otherwise.
+    gp::Float32 skyRadiance[3]{ 0.25f, 0.40f, 0.65f };
+    gp::Float32 groundRadiance[3]{ 0.28f, 0.22f, 0.18f };
+    if (viewData.sky.atmosphere.isEnabled != 0u)
+    {
+        gp::memory::copyMemory(skyRadiance, renderer.m_distantSkyLight.sky, sizeof(skyRadiance));
+        gp::memory::copyMemory(groundRadiance, renderer.m_distantSkyLight.ground, sizeof(groundRadiance));
+    }
     const math::Vector3F cameraPos(view.cameraPosition[0], view.cameraPosition[1], view.cameraPosition[2]);
     const CullingData& culling = builder.getBlackboard().get<CullingData>();
     const gp::rdg::RDGBufferHandle instanceDataBuf = culling.getGpuScene(GpuSceneBuffer::InstanceData);
@@ -638,9 +646,9 @@ void addDynamicGiAndStochasticLightingStage(
                     radParams.globals.traceAndBounceParams[1] = 24u;
                     radParams.globals.traceAndBounceParams[2] = frameIndex;
                     radParams.globals.traceAndBounceParams[3] = globalSdfLevelCount;
-                    radParams.globals.skyRadianceAndRayBias[0] = 0.25f;
-                    radParams.globals.skyRadianceAndRayBias[1] = 0.40f;
-                    radParams.globals.skyRadianceAndRayBias[2] = 0.65f;
+                    radParams.globals.skyRadianceAndRayBias[0] = skyRadiance[0];
+                    radParams.globals.skyRadianceAndRayBias[1] = skyRadiance[1];
+                    radParams.globals.skyRadianceAndRayBias[2] = skyRadiance[2];
                     radParams.globals.skyRadianceAndRayBias[3] = 0.10f;
                     radParams.globals.maxTraceDistAndClamp[0] = 24.0f;
                     radParams.globals.maxTraceDistAndClamp[1] = 6.0f;
@@ -682,14 +690,12 @@ void addDynamicGiAndStochasticLightingStage(
                     dlParams.globals.lightDirectionAndShadowBias[1] = view.sunDirection[1];
                     dlParams.globals.lightDirectionAndShadowBias[2] = view.sunDirection[2];
                     dlParams.globals.lightDirectionAndShadowBias[3] = 0.10f;
-                    const gp::Float32 sunRad = gp::math::clamp(view.sunIntensity * 0.35f, 0.25f, 2.5f);
-                    dlParams.globals.lightRadianceAndMaxDist[0] = sunRad * 1.0f;
-                    dlParams.globals.lightRadianceAndMaxDist[1] = sunRad * 0.95f;
-                    dlParams.globals.lightRadianceAndMaxDist[2] = sunRad * 0.86f;
+                    for (gp::UInt32 c = 0u; c < 3u; ++c)
+                    {
+                        dlParams.globals.lightRadianceAndMaxDist[c] = view.sunIrradiance[c];
+                        dlParams.globals.skyRadianceAndShadowMode[c] = skyRadiance[c] * 0.55f;
+                    }
                     dlParams.globals.lightRadianceAndMaxDist[3] = 32.0f;
-                    dlParams.globals.skyRadianceAndShadowMode[0] = 0.15f;
-                    dlParams.globals.skyRadianceAndShadowMode[1] = 0.22f;
-                    dlParams.globals.skyRadianceAndShadowMode[2] = 0.35f;
                     dlParams.globals.skyRadianceAndShadowMode[3] = 0.0f;
                     for (gp::UInt32 lv = 0u; lv < globalSdfLevelCount; ++lv)
                     {
@@ -751,6 +757,8 @@ void addDynamicGiAndStochasticLightingStage(
         {
             renderer.m_radianceCache.update(cameraPos, frameIndex);
             RadianceCacheUpdateInputs rcInputs{};
+            gp::memory::copyMemory(rcInputs.skyRadiance, skyRadiance, sizeof(rcInputs.skyRadiance));
+            gp::memory::copyMemory(rcInputs.groundRadiance, groundRadiance, sizeof(rcInputs.groundRadiance));
             rcInputs.traceShader = { passResources.shaders,
                                      passResources.pipelines,
                                      settings.shaders.radianceCacheTraceCS,
@@ -772,7 +780,8 @@ void addDynamicGiAndStochasticLightingStage(
     spInputs.sunDirection[0] = view.sunDirection[0];
     spInputs.sunDirection[1] = view.sunDirection[1];
     spInputs.sunDirection[2] = view.sunDirection[2];
-    spInputs.sunIntensity = view.sunIntensity;
+    gp::memory::copyMemory(spInputs.sunIrradiance, view.sunIrradiance, sizeof(spInputs.sunIrradiance));
+    gp::memory::copyMemory(spInputs.skyRadiance, skyRadiance, sizeof(spInputs.skyRadiance));
     spInputs.width = width;
     spInputs.height = height;
     spInputs.frameIndex = frameIndex;
@@ -840,7 +849,9 @@ void addDynamicGiAndStochasticLightingStage(
         reflInputs.sunDirection[0] = view.sunDirection[0];
         reflInputs.sunDirection[1] = view.sunDirection[1];
         reflInputs.sunDirection[2] = view.sunDirection[2];
-        reflInputs.sunIntensity = view.sunIntensity;
+        gp::memory::copyMemory(reflInputs.sunIrradiance, view.sunIrradiance, sizeof(reflInputs.sunIrradiance));
+        gp::memory::copyMemory(reflInputs.skyRadiance, skyRadiance, sizeof(reflInputs.skyRadiance));
+        gp::memory::copyMemory(reflInputs.groundRadiance, groundRadiance, sizeof(reflInputs.groundRadiance));
         reflInputs.cameraPosition = cameraPos;
         reflInputs.width = width;
         reflInputs.height = height;

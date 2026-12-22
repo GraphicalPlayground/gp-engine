@@ -18,16 +18,16 @@ inline constexpr UInt32 kTranslucencyVolumeDefaultX = 32u;
 inline constexpr UInt32 kTranslucencyVolumeDefaultY = 16u;
 inline constexpr UInt32 kTranslucencyVolumeDefaultZ = 32u;
 
-/// @brief GPU-visible constant buffer for `TranslucencyVolumeInject.hlsl` (384 bytes).
+/// @brief GPU-visible constant buffer for `TranslucencyVolumeInject.hlsl` (400 bytes).
 struct alignas(16) TranslucencyVolumeParamsGpu
 {
-    RadianceCacheParamsGpu radianceCache{};              ///< 288 B: camera-centered world radiance cache clipmaps.
+    RadianceCacheParamsGpu radianceCache{};              ///< 304 B: camera-centered world radiance cache clipmaps.
     Float32 invViewProj[16]{};                           ///< 64 B: column-major inverse view-projection matrix.
     UInt32 volumeDimsAndFrame[4]{};                      ///< 16 B: `xyz` = froxel dims, `w` = frameIndex.
     Float32 depthParams[4]{ 0.1f, 64.0f, 0.0f, 0.0f };   ///< 16 B: `x`=nearZ, `y`=farZ, `zw`=reserved.
 };
 
-static_assert(sizeof(TranslucencyVolumeParamsGpu) == 384u, "TranslucencyVolumeParamsGpu must be 384 bytes.");
+static_assert(sizeof(TranslucencyVolumeParamsGpu) == 400u, "TranslucencyVolumeParamsGpu must be 400 bytes.");
 static_assert(
     std::is_trivially_copyable_v<TranslucencyVolumeParamsGpu>, "TranslucencyVolumeParamsGpu is uploaded raw."
 );
