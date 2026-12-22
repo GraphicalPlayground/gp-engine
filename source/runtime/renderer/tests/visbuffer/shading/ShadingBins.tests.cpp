@@ -62,8 +62,8 @@ namespace
 TEST(ShadingBinsTest, BinIndexingPixelPackingAndFeatureDomainAreBounded)
 {
     EXPECT_EQ(ShadingBinFeatureDomain::kCompilePermutationCount, 1u);
-    EXPECT_EQ(ShadingBinFeatureDomain::kSpecializationCount, 5u);
-    EXPECT_EQ(ShadingBinFeatureDomain::kSpecializationVariantCount, 32u);
+    EXPECT_EQ(ShadingBinFeatureDomain::kSpecializationCount, 6u);
+    EXPECT_EQ(ShadingBinFeatureDomain::kSpecializationVariantCount, 64u);
 
     const gp::UInt32 packed = packShadingBinPixel(3839u, 2159u);
     EXPECT_EQ(unpackShadingBinPixelX(packed), 3839u);
@@ -91,6 +91,26 @@ TEST(ShadingBinsTest, BinIndexingPixelPackingAndFeatureDomainAreBounded)
     EXPECT_FALSE(emissive.get<ShadingBinSpecHasExtendedPbr>());
     EXPECT_TRUE(emissive.get<ShadingBinSpecHasPagedGeometry>());
     EXPECT_FALSE(emissive.get<ShadingBinSpecFallbackMaterial>());
+    EXPECT_FALSE(emissive.get<ShadingBinSpecClosureTier>());
+}
+
+TEST(ShadingBinsTest, LayeredClosuresSelectTheMultiSlabTier)
+{
+    constexpr GpuMaterialFlags kClosures[] = { GpuMaterialFlags::HasClearcoat,    GpuMaterialFlags::HasSheen,
+                                               GpuMaterialFlags::HasAnisotropy,   GpuMaterialFlags::HasThinFilm,
+                                               GpuMaterialFlags::HasDualSpecular, GpuMaterialFlags::HasSubsurface };
+    for (const GpuMaterialFlags closure: kClosures)
+    {
+        const gp::UInt32 flags = static_cast<gp::UInt32>(closure);
+        EXPECT_TRUE(makeMaterialShadingBinDomain(flags, false).get<ShadingBinSpecClosureTier>()) << flags;
+        EXPECT_EQ(classifyVisMaterialModel(flags), VisShadingModel::ExtendedPbr) << flags;
+    }
+
+    // Plain, emissive and transmissive materials keep the 1-slab fast bin.
+    EXPECT_FALSE(makeMaterialShadingBinDomain(0u, false).get<ShadingBinSpecClosureTier>());
+    EXPECT_FALSE(makeMaterialShadingBinDomain(static_cast<gp::UInt32>(GpuMaterialFlags::HasTransmission), false)
+                     .get<ShadingBinSpecClosureTier>());
+    EXPECT_TRUE(makeFallbackShadingBinDomain().get<ShadingBinSpecClosureTier>());
 }
 
 TEST(ShadingBinsTest, BackgroundPsoCacheServesFallbackThenSwitchesToSpecializedOnVulkan)
