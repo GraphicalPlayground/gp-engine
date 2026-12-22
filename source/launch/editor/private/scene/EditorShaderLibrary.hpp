@@ -60,6 +60,7 @@ public:
     void shutdown() noexcept;
 
     /// @brief Compiles the next pending compiled-material shader, if any, and reports the result to `materials`.
+    ///        With none pending, rebuilds the material switch programs when they miss a shader (P8.6).
     /// @details Builds `VisBufferShadeBin.hlsl` with `GP_COMPILED_MATERIAL=1` and the material's generated HLSL served
     ///          as the virtual file `/Engine/Generated/Material_<hash>.hlsli` (`GP_COMPILED_MATERIAL_HEADER`). The
     ///          compile is tracked for hot reload like every engine shader, so editing the shading-bin source rebuilds
@@ -118,6 +119,10 @@ private:
         /// @brief Registry handle.
         gp::rdg::ShaderAssetHandle asset{};
     };
+
+    /// @brief Compiles the programs that link every `Ready` material shader behind one switch, and reports them.
+    /// @param[in,out] materials Material shaders whose switch is stale.
+    void compileMaterialSwitch(gp::renderer::MaterialShaderManager& materials) noexcept;
 
     /// @brief Compiles one entry point, registers it in the host registry and tracks it for hot reload.
     /// @param[in] fileName File name under the shader directory (e.g. `"deferred/GBuffer.hlsl"`).

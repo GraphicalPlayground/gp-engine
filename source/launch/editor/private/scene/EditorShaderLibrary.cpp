@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "EditorShaderLibrary.hpp"
-#include "containers/strings/FixedString.hpp"
+#include "containers/strings/FixedString.hpp"   // IWYU pragma: keep
 #include "deferred/DeferredRendererShaderManifest.hpp"
 #include "device/DynamicRHI.hpp"
 #include "device/RHIGlobals.hpp"
@@ -299,13 +299,20 @@ void EditorShaderLibrary::compilePendingMaterialShader(gp::renderer::MaterialSha
 {
     const gp::renderer::MaterialShaderId id = materials.getNextPendingShader();
     const gp::renderer::MaterialShaderDesc* const desc = materials.getDesc(id);
-    if (m_host == nullptr || desc == nullptr)
+    if (m_host == nullptr)
     {
         return;
     }
+    if (desc == nullptr)
+    {
+        if (materials.isSwitchStale())
+        {
+            compileMaterialSwitch(materials);
+        }
+        return;
+    }
 
-    gp::FixedString<64> header{};
-    static_cast<void>(gp::log::formatTo(header, "/Engine/Generated/Material_{:016x}.hlsli", desc->key.shaderHash));
+    const gp::renderer::MaterialHeaderPath header = gp::renderer::getMaterialHeaderPath(desc->key.shaderHash);
     if (!m_includeResolver.addVirtualFile(header.view(), desc->hlsl.view()))
     {
         materials.setFailed(id);
@@ -345,6 +352,54 @@ void EditorShaderLibrary::compilePendingMaterialShader(gp::renderer::MaterialSha
     else
     {
         materials.setFailed(id);
+    }
+}
+
+void EditorShaderLibrary::compileMaterialSwitch(gp::renderer::MaterialShaderManager& materials) noexcept
+{
+    // shortcut: the programs of the previous shader set stay registered until shutdown; unregister them once scenes
+    //           stream enough new shader shapes for that to add up.
+    gp::String hlsl{};
+    const gp::UInt64 setHash = materials.buildSwitchHlsl(hlsl);
+    gp::renderer::MaterialHeaderPath header{};
+    static_cast<void>(gp::log::formatTo(header, "/Engine/Generated/MaterialSwitch_{:016x}.hlsli", setHash));
+    if (!m_includeResolver.addVirtualFile(header.view(), hlsl.view()))
+    {
+        materials.setSwitchFailed();
+        return;
+    }
+
+    using gp::rhi::shader::ShaderFrequency;
+    gp::renderer::MaterialSwitchStages stages{};
+    stages.cardCapturePS = compileAndRegister(
+        "gi/surfacecache/SurfaceCacheCardRaster.hlsl",
+        "captureCardPS",
+        ShaderFrequency::Pixel,
+        gp::shaderc::ShaderModel::SM_6_6,
+        gp::StringView{},
+        header.view()
+    );
+    bool isComplete = stages.cardCapturePS.isValid();
+    if (isComplete && gp::renderer::isShaderRequirementMet(gp::renderer::DeferredShaderRequirement::InlineRayTracing))
+    {
+        stages.pathTraceCS = compileAndRegister(
+            "pathtracing/DeferredPathTrace.hlsl",
+            "mainCS",
+            ShaderFrequency::Compute,
+            gp::shaderc::ShaderModel::SM_6_6,
+            gp::StringView{},
+            header.view()
+        );
+        isComplete = stages.pathTraceCS.isValid();
+    }
+    if (isComplete)
+    {
+        materials.setSwitchCompiled(stages);
+        GP_LOG_INFO(LogEditor, "Compiled material switch {:016x} ({} shaders).", setHash, materials.getReadyCount());
+    }
+    else
+    {
+        materials.setSwitchFailed();
     }
 }
 
