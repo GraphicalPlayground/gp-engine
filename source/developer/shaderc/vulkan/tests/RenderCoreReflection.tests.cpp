@@ -714,9 +714,9 @@ TEST(RenderCoreReflectionTest, VirtualGeometryShadersCompileToValidSpirv)
     EXPECT_TRUE(compileEngineShader(
         "visbuffer/VisBufferTileClassify.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_6, nullptr
     ));
-    EXPECT_TRUE(
-        compileEngineShader("lighting/SkyIBL.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_0, nullptr)
-    );
+    EXPECT_TRUE(compileEngineShader(
+        "atmosphere/AtmosphereSkyCapture.hlsl", "mainCS", ShaderFrequency::Compute, ShaderModel::SM_6_0, nullptr
+    ));
     EXPECT_TRUE(compileEngineShader(
         "editor/SelectionOutline.hlsl", "mainPS", ShaderFrequency::Pixel, ShaderModel::SM_6_0, nullptr
     ));
