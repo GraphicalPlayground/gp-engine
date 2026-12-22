@@ -11,13 +11,14 @@ namespace gp::asset
 
 bool readMaterialChunk(const gp::ConstVectorView<UInt8> bytes, MaterialBlobData& outMaterial) noexcept
 {
-    if (bytes.size() != sizeof(MaterialBlobData))
+    if (bytes.size() != sizeof(MaterialBlobData) && bytes.size() != kMaterialBlobDataBaseSize)
     {
         return false;
     }
 
+    // A base-size chunk (cooked before the closure block) keeps the closure defaults: every closure off.
     MaterialBlobData material{};
-    gp::memory::copyMemory(&material, bytes.data(), sizeof(material));
+    gp::memory::copyMemory(&material, bytes.data(), static_cast<USize>(bytes.size()));
     if (material.alphaMode > MaterialAlphaMode::Blend)
     {
         return false;
