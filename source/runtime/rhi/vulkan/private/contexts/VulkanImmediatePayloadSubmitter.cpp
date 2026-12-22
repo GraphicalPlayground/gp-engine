@@ -68,6 +68,11 @@ bool VulkanImmediatePayloadSubmitter::waitForSyncPoint(
             // Waits may be satisfied by payloads blocked on semaphores of another queue; resubmit first.
             static_cast<void>(queue->submitQueuedPayloads(m_signaledSemaphores, m_useSubmit2));
             static_cast<void>(queue->processInterruptQueue(kInterruptPollSliceNs));
+            if (syncPoint.isComplete())
+            {
+                // Do not spend a slice on the next queue's later work.
+                return true;
+            }
         }
 
         if (m_knownQueues.isEmpty() || ((gp::platform::Time::nowNanoseconds() - startNs) >= timeoutNs))

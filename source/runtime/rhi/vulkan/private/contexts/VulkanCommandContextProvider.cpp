@@ -110,7 +110,9 @@ void VulkanCommandContextProvider::addPendingSyncPoint(
     command::CommandListBase& cmdList, const VulkanSyncPointRef& syncPoint
 ) noexcept
 {
-    getVulkanContext(cmdList).addPendingSyncPoint(syncPoint);
+    // The active pipeline's context: a query written on async compute completes with that queue's submission.
+    static_cast<VulkanCommandListContext&>(cmdList.getComputeContext().getLowestLevelContext())
+        .addPendingSyncPoint(syncPoint);
 }
 
 void VulkanCommandContextProvider::addSubmissionEvent(
