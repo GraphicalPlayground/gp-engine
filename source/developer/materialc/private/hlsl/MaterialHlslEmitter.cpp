@@ -534,7 +534,9 @@ private:
         m_out.append(isColor ? "decodeMaterialSrgb(" : "");
         if (m_isDual[uv] != 0u)
         {
-            m_out.append("sampleMaterialTextureGrad(loadMaterialTexture(parameters.parameterOffset, ");
+            m_out.append(
+                "sampleMaterialTextureGrad(loadMaterialTexture(parameters.parameterOffset, " "GP_MATERIAL_PARAMETER_VECTORS, "
+            );
             appendUInt(m_out, instruction.immediate);
             m_out.append("u), ");
             appendMember(uv, "value");
@@ -546,7 +548,9 @@ private:
         }
         else
         {
-            m_out.append("sampleMaterialTextureLevel(loadMaterialTexture(parameters.parameterOffset, ");
+            m_out.append(
+                "sampleMaterialTextureLevel(loadMaterialTexture(parameters.parameterOffset, " "GP_MATERIAL_PARAMETER_VECTORS, "
+            );
             appendUInt(m_out, instruction.immediate);
             m_out.append("u), ");
             appendRef(uv, false);
@@ -601,14 +605,14 @@ void emitMaterialHlsl(
     outHlsl.append("\"\n\n");
 
     outHlsl.append(
-        "void evaluateMaterialVertex(MaterialVertexParameters parameters, inout MaterialVertexOutputs outputs)\n{\n"
+        "void GP_MATERIAL_SYMBOL(evaluateMaterialVertex)(MaterialVertexParameters parameters, " "inout MaterialVertexOutputs outputs)\n{\n"
     );
     FunctionEmitter vertexEmitter(vertexFunction, false, outHlsl);
     vertexEmitter.emitBody();
     outHlsl.append("}\n\n");
 
     outHlsl.append(
-        "void evaluateMaterialPixel(MaterialPixelParameters parameters, inout MaterialPixelOutputs outputs)\n{\n"
+        "void GP_MATERIAL_SYMBOL(evaluateMaterialPixel)(MaterialPixelParameters parameters, " "inout MaterialPixelOutputs outputs)\n{\n"
     );
     FunctionEmitter pixelEmitter(pixelFunction, true, outHlsl);
     pixelEmitter.emitBody();

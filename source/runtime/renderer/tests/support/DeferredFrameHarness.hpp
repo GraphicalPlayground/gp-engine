@@ -53,6 +53,18 @@ public:
     ///        lights, seen by a fixed camera.
     void buildReferenceScene() noexcept;
 
+    /// @brief Adds one box rotated about +Z to the scene; its outline is not its own mirror image.
+    /// @param[in] position World center.
+    /// @param[in] halfExtent Half size before the rotation.
+    /// @param[in] cosAngle Cosine of the rotation about +Z.
+    /// @param[in] sinAngle Sine of the rotation about +Z.
+    void addTiltedBox(
+        const math::Vector3<gp::Float32>& position,
+        const math::Vector3<gp::Float32>& halfExtent,
+        const gp::Float32 cosAngle,
+        const gp::Float32 sinAngle
+    ) noexcept;
+
     /// @brief Renders frames, advancing the scene and the resource manager like `engine::Engine` does.
     /// @param[in] frameCount Frames to render; the temporal passes (TAA, exposure) settle over several.
     /// @return True when every frame compiled and executed.

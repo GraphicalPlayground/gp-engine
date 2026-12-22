@@ -380,6 +380,28 @@ bool DeferredFrameHarness::renderFrames(const gp::UInt32 frameCount) noexcept
     return isOk;
 }
 
+void DeferredFrameHarness::addTiltedBox(
+    const math::Vector3<gp::Float32>& position,
+    const math::Vector3<gp::Float32>& halfExtent,
+    const gp::Float32 cosAngle,
+    const gp::Float32 sinAngle
+) noexcept
+{
+    const MaterialHandle material = createMaterial(m_resources, 0.5f, 0.5f, 0.5f, 0.0f, 0.5f);
+    RenderInstanceDesc desc{};
+    desc.mesh = createBoxMesh(m_resources, { halfExtent.x, halfExtent.y, halfExtent.z });
+    desc.materials = gp::ConstVectorView<MaterialHandle>(&material, 1u);
+    desc.worldFromLocal = math::Matrix3x4F::identity();
+    desc.worldFromLocal.m00 = cosAngle;
+    desc.worldFromLocal.m01 = -sinAngle;
+    desc.worldFromLocal.m10 = sinAngle;
+    desc.worldFromLocal.m11 = cosAngle;
+    desc.worldFromLocal.m03 = position.x;
+    desc.worldFromLocal.m13 = position.y;
+    desc.worldFromLocal.m23 = position.z;
+    EXPECT_TRUE(m_scene.addInstance(desc).isValid());
+}
+
 bool DeferredFrameHarness::readbackColor(gp::Vector<gp::UInt8>& outRgba) noexcept
 {
     gp::rhi::DynamicRHI* const rhi = gp::rhi::getDynamicRHI();

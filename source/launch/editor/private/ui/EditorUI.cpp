@@ -1118,24 +1118,34 @@ void EditorUI::drawScenePanel(
         if (resources != nullptr && ImGui::SectionHeader("Compiled Materials"))
         {
             const gp::renderer::MaterialShaderManager& shaders = resources->getMaterialShaders();
+            const auto getStateName = [](const gp::renderer::MaterialShaderState state) -> const char*
+            {
+                return (state == gp::renderer::MaterialShaderState::Ready)    ? "ready"
+                       : (state == gp::renderer::MaterialShaderState::Failed) ? "FAILED"
+                                                                              : "pending";
+            };
             for (gp::renderer::MaterialShaderId id = 1u; id <= shaders.getShaderCount(); ++id)
             {
                 const gp::renderer::MaterialShaderDesc* const desc = shaders.getDesc(id);
-                const gp::renderer::MaterialShaderState state = shaders.getState(id);
-                const char* const stateName = (state == gp::renderer::MaterialShaderState::Ready)    ? "ready"
-                                              : (state == gp::renderer::MaterialShaderState::Failed) ? "FAILED"
-                                                                                                     : "pending";
                 ImGui::Text(
                     "#%u  %016llx  %s%s",
                     static_cast<unsigned>(id),
                     static_cast<unsigned long long>(desc->key.shaderHash),
-                    stateName,
+                    getStateName(shaders.getState(id)),
                     gp::renderer::needsCompiledRaster(desc->key) ? "  (raster bin)" : ""
                 );
             }
             if (shaders.getShaderCount() == 0u)
             {
                 ImGui::TextDisabled("No compiled material shaders.");
+            }
+            else
+            {
+                ImGui::Text(
+                    "Switch (ray hits, surface cards)  %s  %u cases",
+                    getStateName(shaders.getSwitchState()),
+                    static_cast<unsigned>(shaders.getReadyCount())
+                );
             }
         }
 

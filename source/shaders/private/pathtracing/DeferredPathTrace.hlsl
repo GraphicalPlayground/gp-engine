@@ -9,6 +9,8 @@
 // and applies temporal accumulation (SVGF/ReBLUR or unbiased `r.PathTracing.ReferenceMode` 1/N) into `SceneColorHDR`.
 // Every vertex shades with the layered BSDF the raster passes use (`MaterialLayers.hlsli`): the primary stack comes from
 // the G-buffer + `AovMaterial`, secondary ones from the hit's material entry, and `sampleMaterialLayers` picks bounces.
+// Hits evaluate their material (`MaterialEvaluation.hlsli`) with a texture footprint from a ray cone: the pixel's cone,
+// carried along the path. Bounces do not widen it, so textures are never blurred beyond what the pixel resolves.
 
 #include "/Engine/RenderCore/lighting/SkyLighting.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
@@ -30,7 +32,7 @@ float4 uSunDirection;         // xyz: unit sun direction, w: sky IBL mip count
 uint4 uViewportAndFrame;      // xy: width/height, z: frameIndex, w: accumFrameCount
 uint4 uPathParams;            // x: maxBounces, y: spp, z: tlasIndex, w: flags
 uint4 uLightParams;           // x: emitterCount, y: analyticLightCount, z: instanceCount, w: materialCount
-float4 uRayParams;            // x: raster LOD error in pixels, yzw: unused
+float4 uRayParams;            // x: raster LOD error in pixels, y: pixel cone spread (width / distance), z: time (s), w: unused
 GeometryPoolBda uGeometryPool;
 
 /// Origin offset of rays leaving an exact ray traced hit.
@@ -55,8 +57,37 @@ static const float kLivePtHitOffset = 2e-3f;
 [[vk::binding(17)]] Texture2DArray<float2> gEnergyLut;    // Layered BSDF energy tables (`EnergyConservation.hlsli`).
 [[vk::binding(18)]] Texture2D<uint2> gAovMaterial;        // Primary material index + shading tangent (`MaterialClosures.hlsli`).
 
+[[vk::binding(19)]] SamplerState gMaterialSampler;
+#if GP_COMPILED_MATERIAL
+[[vk::binding(20)]] ByteAddressBuffer gMaterialParameters;
+#endif
+
 [[vk::binding(1, 5)]] Texture2D gBindlessTextures[];
 [[vk::binding(6, 5)]] RaytracingAccelerationStructure gTLAS[] : register(t6, space5);
+
+#include "/Engine/Shaders/private/materials/MaterialEvaluation.hlsli"
+
+/// Evaluates the material of a ray hit whose cone is `coneWidth` world units wide.
+SurfaceMaterial livePtEvaluateHitMaterial(
+    GpuMaterial material, RayHitSurface hit, float3 position, float3 rayDirection, float coneWidth
+)
+{
+    // The cone stretches over a tilted surface; the clamp stops grazing hits from reading the last mip.
+    const float footprint = coneWidth / max(abs(dot(hit.worldNormal, rayDirection)), 0.1f);
+    float3 T;
+    float3 B;
+    ptBuildOnb(hit.worldNormal, T, B);
+
+    SurfaceMaterialInputs inputs;
+    inputs.worldPosition = position;
+    inputs.worldPositionDdx = T * footprint;
+    inputs.worldPositionDdy = B * footprint;
+    inputs.uv = hit.uv;
+    inputs.uvDdx = float2(footprint * hit.uvPerWorldUnit, 0.0f);
+    inputs.uvDdy = float2(0.0f, footprint * hit.uvPerWorldUnit);
+    inputs.time = uRayParams.z;
+    return evaluateSurfaceMaterial(material, inputs);
+}
 
 bool livePtTraceVisibility(uint tlasIdx, float3 origin, float3 dir, float tMax)
 {
@@ -266,6 +297,7 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
         float3 radiance = float3(0.0f, 0.0f, 0.0f);
         float3 throughput = float3(1.0f, 1.0f, 1.0f);
         float rayOffset = primaryRayOffset;
+        float coneWidth = uRayParams.y * length(primaryPos - uCameraPosition.xyz);
 
         for (uint bounce = 0u; bounce < maxBounces; ++bounce)
         {
@@ -354,22 +386,15 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
             pos = secRay.Origin + secRay.Direction * q.CommittedRayT();
             rayOffset = kLivePtHitOffset;
             V = -wi;
-            N = normalize(hitSurf.worldNormal);
-            if (dot(N, V) < 0.0f)
-            {
-                N = -N;
-            }
-            // Sample bindless base-color texture on secondary hits for rich colored GI bounce (e.g. Sponza curtains).
-            const float3 baseTex =
-                decodeSRGB(gBindlessTextures[NonUniformResourceIndex(mat.textures0.x)]
-                               .SampleLevel(gLinearClampSampler, hitSurf.uv, 2.0f)
-                               .rgb);
+            coneWidth += uRayParams.y * q.CommittedRayT();
+            const SurfaceMaterial surface = livePtEvaluateHitMaterial(mat, hitSurf, pos, wi, coneWidth);
+            N = getSurfaceShadingNormal(hitSurf.worldNormal, hitSurf.worldTangent, surface.tangentNormal, V);
             slab = makeMaterialSlabFromTable(
-                mat, baseTex * mat.baseColorFactor.rgb, mat.materialParams.x, clamp(mat.materialParams.y, 0.04f, 1.0f)
+                mat, surface.baseColor, surface.metallic, clamp(surface.roughness, 0.04f, 1.0f)
             );
             const float3 hitTangent = hitSurf.worldTangent.xyz;
             tangent = getMaterialAnisotropyTangent(mat, hitTangent, cross(N, hitTangent) * hitSurf.worldTangent.w);
-            radiance += throughput * mat.emissiveOcclusion.rgb;
+            radiance += throughput * surface.emissive;
         }
 
         accumRadiance += radiance;

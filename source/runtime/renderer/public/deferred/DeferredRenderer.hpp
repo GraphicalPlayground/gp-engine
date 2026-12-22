@@ -371,7 +371,15 @@ struct DeferredRendererShaders
     gp::rdg::ShaderAssetHandle globalSdfComposeCS{};
 
     /// @brief P5.4 Surface Cache card capture compute shader (`SurfaceCacheCapture.hlsl:captureCardCS`, optional).
+    ///        Clears a tile before `surfaceCacheCardPS` rasterizes the owner's mesh into it.
     gp::rdg::ShaderAssetHandle surfaceCacheCaptureCS{};
+
+    /// @brief P8.6 Surface Cache card raster vertex shader (`SurfaceCacheCardRaster.hlsl:captureCardVS`, optional).
+    gp::rdg::ShaderAssetHandle surfaceCacheCardVS{};
+
+    /// @brief P8.6 Surface Cache card raster pixel shader (`SurfaceCacheCardRaster.hlsl:captureCardPS`, optional):
+    ///        the uber material path, used until the material switch is compiled.
+    gp::rdg::ShaderAssetHandle surfaceCacheCardPS{};
 
     /// @brief P5.5 Surface Cache SDF-shadowed direct lighting compute shader
     ///        (`SurfaceCacheDirectLighting.hlsl:directLightingCS`, optional).
@@ -766,6 +774,10 @@ public:
     /// @return Const reference to the latest `GiSceneStats`.
     [[nodiscard]] const GiSceneStats& getGiStats() const noexcept;
 
+    /// @brief Returns the surface cache: its card table, atlases and capture statistics.
+    /// @return The atlas; its textures are null until Dynamic GI has rendered a frame.
+    [[nodiscard]] const SurfaceCacheAtlas& getSurfaceCacheAtlas() const noexcept;
+
     /// @brief Returns the latest hierarchical spatial-hash culling telemetry snapshot.
     /// @return Const reference to the latest `SpatialHashStats`.
     [[nodiscard]] const SpatialHashStats& getSpatialHashStats() const noexcept;
@@ -994,6 +1006,23 @@ private:
         gp::UInt32 fill,
         bool isMesh
     ) noexcept;
+
+    /// @brief A program linking the material switch (P8.6) and the pipeline built from it.
+    struct MaterialSwitchPipeline
+    {
+        gp::rdg::ShaderAssetHandle shader{};   ///< Program the pipeline was built from.
+        gp::rdg::PipelineHandle pipeline{};    ///< Registered pipeline.
+    };
+
+    /// @brief Picks the material switch build of the live path tracer or of the card pixel shader when
+    ///        `r.Material.UseCompiled` is on and it is compiled, else the uber build.
+    /// @details Registers and warms the pipeline when the host rebuilt the switch.
+    /// @note Render thread, while building the graph.
+    /// @param[in] resources Resource manager holding the material shaders.
+    /// @param[in] isPathTrace True for the path tracer, false for the card pixel shader.
+    /// @return Program and pipeline to use.
+    [[nodiscard]] MaterialSwitchPipeline
+        resolveMaterialSwitchPipeline(const GpuResourceManager& resources, bool isPathTrace) noexcept;
 
     /// @brief Releases any extracted cross-frame history resources back to the host pool.
     void releaseHistoryResources() noexcept;
@@ -1379,6 +1408,9 @@ private:
     /// @brief Progressive accumulation counter for `r.PathTracing.ReferenceMode` (resets on camera move).
     gp::UInt32 m_ptAccumFrameCount{ 0u };
 
+    /// @brief Path tracer program of the last frame: another one evaluates materials differently, so it resets.
+    gp::rdg::ShaderAssetHandle m_ptLastShader{};
+
     /// @brief Previous unjittered view-projection matrix used to detect camera motion for Reference Mode resets.
     gp::math::Matrix4x4F m_ptLastViewProj{};
 
@@ -1444,6 +1476,7 @@ private:
     ///        `r.Gi.Method Dynamic|SSGI`).
     gp::rdg::PipelineHandle m_globalSdfComposePipeline{};
     gp::rdg::PipelineHandle m_surfaceCacheCapturePipeline{};
+    gp::rdg::PipelineHandle m_surfaceCacheCardPipeline{};
     gp::rdg::PipelineHandle m_surfaceCacheDirectLightingPipeline{};
     gp::rdg::PipelineHandle m_surfaceCacheRadiosityPipeline{};
     gp::rdg::PipelineHandle m_surfaceCacheCombinePipeline{};
@@ -1469,6 +1502,17 @@ private:
     MeshSdfAtlas m_meshSdfAtlas{};
     GlobalSdfClipmap m_globalSdfClipmap{};
     SurfaceCacheAtlas m_surfaceCacheAtlas{};
+
+    /// @brief Material table revision and card pixel shader the cards were captured with; a change recaptures them.
+    gp::UInt64 m_surfaceCacheMaterialRevision{ 0u };
+    gp::rdg::ShaderAssetHandle m_surfaceCacheCardShader{};
+
+    /// @brief Fixed-function state of the card raster pipelines, uber and switch.
+    gp::rhi::pipeline::GraphicsPipelineStateInitializer m_surfaceCacheCardInitializer{};
+
+    /// @brief Pipelines of the material switch programs.
+    MaterialSwitchPipeline m_pathTraceSwitch{};
+    MaterialSwitchPipeline m_surfaceCacheCardSwitch{};
     StochasticLightingHistory m_stochasticFrontEndHistory{};
     ScreenProbeHistory m_screenProbeHistory{};
     RadianceCache m_radianceCache{};

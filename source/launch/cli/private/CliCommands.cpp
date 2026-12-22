@@ -475,10 +475,12 @@ CommandResult CliApplication::cmdWaitStreaming(const gp::StringView* const args,
         return CommandResult::Usage;
     }
     const engine::RenderAssetStreamingStats& stats = m_engine.getAssets()->getStreamingStats();
-    // Compiled materials count as streaming: until their shader compiles they render through the uber shader.
-    const bool isIdle =
-        stats.loadingCount == 0u && stats.pendingUploadCount == 0u && stats.inFlightUploadCount == 0u &&
-        m_engine.getResources()->getMaterialShaders().getNextPendingShader() == renderer::kInvalidMaterialShaderId;
+    // Compiled materials count as streaming: until their shader compiles they render through the uber shader. So does
+    // the switch that ray hits and surface cache cards evaluate them with.
+    const renderer::MaterialShaderManager& materialShaders = m_engine.getResources()->getMaterialShaders();
+    const bool isIdle = stats.loadingCount == 0u && stats.pendingUploadCount == 0u && stats.inFlightUploadCount == 0u &&
+                        materialShaders.getNextPendingShader() == renderer::kInvalidMaterialShaderId &&
+                        !materialShaders.isSwitchStale();
     LineBuffer message{};
     // At least one frame: a load only queues its requests.
     if (isIdle && m_yieldCount > 0u)
@@ -652,13 +654,15 @@ CommandResult CliApplication::cmdMaterials(const gp::StringView*, const gp::UInt
         return CommandResult::Usage;
     }
     const renderer::MaterialShaderManager& shaders = m_engine.getResources()->getMaterialShaders();
+    const auto getStateName = [](const renderer::MaterialShaderState state) -> gp::StringView
+    {
+        return (state == renderer::MaterialShaderState::Ready)    ? "ready"
+               : (state == renderer::MaterialShaderState::Failed) ? "failed"
+                                                                  : "pending";
+    };
     for (renderer::MaterialShaderId id = 1u; id <= shaders.getShaderCount(); ++id)
     {
         const renderer::MaterialShaderDesc* const desc = shaders.getDesc(id);
-        const renderer::MaterialShaderState state = shaders.getState(id);
-        const gp::StringView stateName = (state == renderer::MaterialShaderState::Ready)    ? "ready"
-                                         : (state == renderer::MaterialShaderState::Failed) ? "failed"
-                                                                                            : "pending";
         LineBuffer line{};
         writeOutput(
             gp::log::formatTo(
@@ -666,12 +670,23 @@ CommandResult CliApplication::cmdMaterials(const gp::StringView*, const gp::UInt
                 "#{} {:016x} {} vectors={} textures={}",
                 id,
                 desc->key.shaderHash,
-                stateName,
+                getStateName(shaders.getState(id)),
                 desc->key.parameterVectorCount,
                 desc->key.textureParameterCount
             )
         );
     }
+    LineBuffer line{};
+    writeOutput(
+        gp::log::formatTo(
+            line,
+            "switch {} cases={} pathtrace={} cards={}",
+            getStateName(shaders.getSwitchState()),
+            shaders.getReadyCount(),
+            shaders.getSwitchStages().pathTraceCS.isValid() ? "yes" : "no",
+            shaders.getSwitchStages().cardCapturePS.isValid() ? "yes" : "no"
+        )
+    );
     return CommandResult::Done;
 }
 

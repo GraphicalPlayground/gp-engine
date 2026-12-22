@@ -199,6 +199,83 @@ bool compileWithDxc(const CompiledMaterial& material, shaderc::dxc::DxcCompileOu
     return shaderc::dxc::DxcCompiler::compile(request, options, &resolver, outOutput) && outOutput.isValid();
 }
 
+/// @brief Compiles both materials into one compute shader, each header under its own symbol names, the way the
+///        renderer's material switch links them.
+/// @param[in] first First material.
+/// @param[in] second Second material; its header must differ.
+/// @param[out] outOutput Receives the SPIR-V and diagnostics.
+/// @return True on a successful compile.
+bool compilePairWithDxc(
+    const CompiledMaterial& first, const CompiledMaterial& second, shaderc::dxc::DxcCompileOutput& outOutput
+)
+{
+    gp::String shaderDirectory{};
+    shaderc::FileSystemIncludeResolver resolver{};
+    if (!findRenderCoreShaderDirectory(shaderDirectory) ||
+        !resolver.mountDirectory("/Engine/RenderCore", shaderDirectory.view()) ||
+        !resolver.addVirtualFile("/Engine/Generated/First.hlsli", first.hlsl.view()) ||
+        !resolver.addVirtualFile("/Engine/Generated/Second.hlsli", second.hlsl.view()))
+    {
+        ADD_FAILURE() << "failed to set up the include resolver";
+        return false;
+    }
+
+    gp::String source{};
+    source.append("Texture2D gBindlessTextures[] : register(t0, space1);\n"
+                  "SamplerState gMaterialSampler : register(s0);\n"
+                  "ByteAddressBuffer gMaterialParameters : register(t0);\n"
+                  "RWStructuredBuffer<float4> gResult : register(u0);\n"
+                  "#define GP_MATERIAL_SWITCH 1\n"
+                  "#define GP_MATERIAL_SYMBOL(name) name##_first\n"
+                  "#include \"/Engine/Generated/First.hlsli\"\n"
+                  "#undef GP_MATERIAL_SYMBOL\n"
+                  "#undef GP_MATERIAL_SHADING_MODEL\n"
+                  "#undef GP_MATERIAL_MASKED\n"
+                  "#undef GP_MATERIAL_WPO\n"
+                  "#undef GP_MATERIAL_TWO_SIDED\n"
+                  "#undef GP_MATERIAL_INTERPOLATOR_COUNT\n"
+                  "#undef GP_MATERIAL_PARAMETER_VECTORS\n"
+                  "#undef GP_MATERIAL_TEXTURE_PARAMETERS\n"
+                  "#define GP_MATERIAL_SYMBOL(name) name##_second\n"
+                  "#include \"/Engine/Generated/Second.hlsli\"\n"
+                  "[numthreads(64, 1, 1)]\n"
+                  "void mainCS(uint3 id : SV_DispatchThreadID)\n"
+                  "{\n"
+                  "    MaterialVertexParameters vertexParameters = (MaterialVertexParameters)0;\n"
+                  "    vertexParameters.worldPosition = float3(id);\n"
+                  "    MaterialVertexOutputs vertexOutputs = getDefaultMaterialVertexOutputs();\n"
+                  "    MaterialPixelParameters pixelParameters = (MaterialPixelParameters)0;\n"
+                  "    pixelParameters.texCoord = makeDual(float2(id.xy), float2(0.01f, 0.0f), float2(0.0f, 0.01f));\n"
+                  "    MaterialPixelOutputs pixelOutputs = getDefaultMaterialPixelOutputs();\n"
+                  "    if ((id.x & 1u) == 0u)\n"
+                  "    {\n"
+                  "        evaluateMaterialVertex_first(vertexParameters, vertexOutputs);\n"
+                  "        evaluateMaterialPixel_first(pixelParameters, pixelOutputs);\n"
+                  "    }\n"
+                  "    else\n"
+                  "    {\n"
+                  "        evaluateMaterialVertex_second(vertexParameters, vertexOutputs);\n"
+                  "        evaluateMaterialPixel_second(pixelParameters, pixelOutputs);\n"
+                  "    }\n"
+                  "    gResult[id.x] = float4(pixelOutputs.baseColor + vertexOutputs.interpolators[0].rgb, 1.0f);\n"
+                  "}\n");
+
+    shaderc::ShaderCompileRequest request{};
+    request.virtualPath = gp::String("/Engine/Tests/MaterialPairProbe.hlsl");
+    request.sourceOverride = std::move(source);
+    request.entryPoint = gp::String("mainCS");
+    request.debugName = gp::String("MaterialPairProbe");
+    request.frequency = rhi::shader::ShaderFrequency::Compute;
+    request.targetFormat = shaderc::ShaderTargetFormat::VulkanSM6;
+
+    shaderc::dxc::DxcCompileOptions options{};
+    options.targetIR = shaderc::dxc::DxcTargetIR::Spirv;
+    options.vulkan.targetEnv = gp::String("vulkan1.2");
+    options.vulkan.useDxLayout = true;
+    options.vulkan.autoShiftBindings = true;
+    return shaderc::dxc::DxcCompiler::compile(request, options, &resolver, outOutput) && outOutput.isValid();
+}
+
 /// @brief Compiles `graph`, failing the test on an error.
 /// @param[in] graph Graph to compile.
 /// @return The compiled material.
@@ -474,6 +551,32 @@ TEST(MaterialCompilerTest, EmptyGraphCompilesWithDxc)
     shaderc::dxc::DxcCompileOutput output{};
     EXPECT_TRUE(compileWithDxc(material, output)) << output.diagnostics.formatAll().cString() << "\n"
                                                   << material.hlsl.cString();
+}
+
+TEST(MaterialCompilerTest, PrefixedSymbolsLinkSeveralMaterialsIntoOneShader)
+{
+    MaterialGraph everyNode{};
+    buildEveryNodeMaterial(everyNode);
+    const CompiledMaterial first = compileOrFail(everyNode);
+
+    // A different parameter block: its texture index sits at another offset than the first material's.
+    MaterialGraph textured{};
+    const MaterialNodeId texture = textured.addTextureParameter("Albedo");
+    const MaterialNodeId sample = textured.addTextureSample(
+        texture, textured.addInput(MaterialNodeKind::TexCoord), MaterialTextureSampleMode::Color
+    );
+    textured.setOutput(MaterialOutput::BaseColor, textured.addSwizzle(sample, "rgb"));
+    const CompiledMaterial second = compileOrFail(textured);
+    ASSERT_NE(first.key.shaderHash, second.key.shaderHash);
+    ASSERT_NE(first.key.parameterVectorCount, second.key.parameterVectorCount);
+
+    // The text holds no name derived from its own hash, so the same graph keeps giving the same bytes.
+    EXPECT_NE(first.hlsl.view().find("GP_MATERIAL_SYMBOL(evaluateMaterialPixel)"), gp::StringView::npos);
+    EXPECT_NE(first.hlsl.view().find("GP_MATERIAL_SYMBOL(evaluateMaterialVertex)"), gp::StringView::npos);
+    EXPECT_EQ(compileOrFail(everyNode).hlsl, first.hlsl);
+
+    shaderc::dxc::DxcCompileOutput output{};
+    EXPECT_TRUE(compilePairWithDxc(first, second, output)) << output.diagnostics.formatAll().cString();
 }
 
 TEST(MaterialCompilerTest, EveryNodeMaterialCompilesWithDxc)

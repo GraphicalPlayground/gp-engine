@@ -4,8 +4,9 @@
 
 #pragma once
 
-#include "containers/arrays/Vector.hpp"    // IWYU pragma: keep
-#include "containers/strings/String.hpp"   // IWYU pragma: keep
+#include "containers/arrays/Vector.hpp"         // IWYU pragma: keep
+#include "containers/strings/FixedString.hpp"   // IWYU pragma: keep
+#include "containers/strings/String.hpp"        // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "material/CompiledMaterialLayout.hpp"
 #include "RDGForward.hpp"
@@ -51,6 +52,21 @@ struct MaterialShaderStages
     rdg::ShaderAssetHandle rasterMeshPS{};   //<! `VisBufferRaster.hlsl:mainPSMesh`.
 };
 
+/// @brief Programs that meet any material, compiled with every `Ready` shader in one switch (P8.6).
+struct MaterialSwitchStages
+{
+    rdg::ShaderAssetHandle pathTraceCS{};     //<! `DeferredPathTrace.hlsl:mainCS`; invalid without inline ray tracing.
+    rdg::ShaderAssetHandle cardCapturePS{};   //<! `SurfaceCacheCardRaster.hlsl:captureCardPS`.
+};
+
+/// @brief Virtual include path of a generated material header.
+using MaterialHeaderPath = gp::FixedString<64>;
+
+/// @brief Returns the virtual path a material shader's generated header is included by.
+/// @param[in] shaderHash `MaterialPermutationKey::shaderHash`.
+/// @return `/Engine/Generated/Material_<hash>.hlsli`.
+[[nodiscard]] GP_RENDERER_API MaterialHeaderPath getMaterialHeaderPath(UInt64 shaderHash) noexcept;
+
 /// @brief Tells whether a material shader rasterizes through its own programs (the `Compiled` raster bin).
 /// @param[in] key Permutation key of the shader.
 /// @return True when it is masked or moves its vertices.
@@ -79,6 +95,10 @@ enum class MaterialShaderState : UInt8
 ///          The renderer never compiles HLSL: the host polls `getNextPendingShader`, compiles
 ///          `VisBufferShadeBin.hlsl` with the HLSL as `GP_COMPILED_MATERIAL_HEADER`, and reports back through
 ///          `setCompiled` or `setFailed`.
+///
+///          Ray hits and surface cache cards meet any material, so their programs link every `Ready` shader behind a
+///          `switch`. The host rebuilds it when `isSwitchStale`, from `buildSwitchHlsl`. The previous switch stays in
+///          use meanwhile: ids never change, and an id it has no case for shades through the uber path.
 /// @note Render thread only.
 class GP_RENDERER_API MaterialShaderManager
 {
@@ -128,6 +148,38 @@ public:
     /// @param[in] id Shader id.
     void setFailed(const MaterialShaderId id) noexcept;
 
+    /// @brief Tells whether the host must build the material switch: nothing is `Pending` and the set of `Ready`
+    ///        shaders changed since the last build.
+    /// @return True when `buildSwitchHlsl` has new content.
+    [[nodiscard]] bool isSwitchStale() const noexcept;
+
+    /// @brief Writes the switch header: every `Ready` shader's header under its own symbol names, then
+    ///        `hasSwitchMaterial`, `evaluateSwitchMaterialVertex` and `evaluateSwitchMaterialPixel`, keyed by id.
+    /// @details Includes the headers at `getMaterialHeaderPath`. The text is a pure function of the `Ready` ids and
+    ///          hashes.
+    /// @param[out] outHlsl Receives the header.
+    /// @return Hash of the shader set, to name the header.
+    UInt64 buildSwitchHlsl(gp::String& outHlsl) const noexcept;
+
+    /// @brief Publishes the switch programs of the current `Ready` set.
+    /// @param[in] stages Registered programs.
+    void setSwitchCompiled(const MaterialSwitchStages& stages) noexcept;
+
+    /// @brief Reports that the switch of the current `Ready` set does not compile; the previous programs stay in use.
+    void setSwitchFailed() noexcept;
+
+    /// @brief Returns the switch's compile state: `Pending` while a shader is missing from it.
+    /// @return The state; `Ready` with no programs when no shader is `Ready`.
+    [[nodiscard]] MaterialShaderState getSwitchState() const noexcept;
+
+    /// @brief Returns the last switch programs that compiled.
+    /// @return The programs, invalid handles before the first build.
+    [[nodiscard]] const MaterialSwitchStages& getSwitchStages() const noexcept;
+
+    /// @brief Returns the number of `Ready` shaders.
+    /// @return Ready count.
+    [[nodiscard]] UInt32 getReadyCount() const noexcept;
+
     /// @brief Returns the number of registered shaders (ids `1..count`).
     /// @return Shader count.
     [[nodiscard]] UInt32 getShaderCount() const noexcept;
@@ -143,7 +195,11 @@ private:
     /// @brief Returns the entry of `id`, or `nullptr`.
     [[nodiscard]] const Entry* findEntry(const MaterialShaderId id) const noexcept;
 
-    gp::Vector<Entry> m_entries{};   //<! `id - 1`; a few dozen parents at most, so lookups are linear.
+    gp::Vector<Entry> m_entries{};           //<! `id - 1`; a few dozen parents at most, so lookups are linear.
+    MaterialSwitchStages m_switchStages{};   //<! Last switch that compiled.
+    MaterialShaderState m_switchState{ MaterialShaderState::Ready };   //<! Outcome of the last switch build.
+    UInt32 m_readyCount{ 0u };         //<! `Ready` entries. Only grows, so it also identifies the set.
+    UInt32 m_switchReadyCount{ 0u };   //<! `m_readyCount` at the last switch build.
 };
 
 }   // namespace gp::renderer

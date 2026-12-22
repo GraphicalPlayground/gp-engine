@@ -18,6 +18,7 @@
 #include "gi/radiancecache/RadianceCache.hpp"
 #include "gi/reflections/GiReflections.hpp"
 #include "gi/sdf/MeshSdfTypes.hpp"
+#include "gi/surfacecache/SurfaceCacheCardPass.hpp"
 #include "gi/translucency/TranslucencyVolume.hpp"
 #include "lighting/stochastic/StochasticLightingFrontEnd.hpp"
 #include "lighting/stochastic/StochasticManyLights.hpp"
@@ -37,7 +38,10 @@ namespace
 {
 
 constexpr gp::UInt32 kSkyIblQuadrantSize = 128u;
-constexpr gp::UInt32 kMaxSurfaceCacheLiveInstances = 16u;
+
+/// @brief Most instances owning cards. The count fits the atlas (6 cards each, 64 pages): more owners than pages would
+///        evict and recapture each other every frame.
+constexpr gp::UInt32 kMaxSurfaceCacheLiveInstances = 10u;
 
 /// @brief `$Globals` of `GlobalSdfCompose.hlsl` (112 bytes).
 struct alignas(16) GlobalSdfComposeGlobals
@@ -456,27 +460,40 @@ void addDynamicGiAndStochasticLightingStage(
                 giSceneData != nullptr)
             {
                 const gp::ConstVectorView<GiInstanceRecord> tracked = giSceneData->getTrackedInstances();
-                gp::UInt32 registeredCount = 0u;
-                for (const GiInstanceRecord& inst: tracked)
+                const gp::ConstVectorView<GpuSceneDirtyBoundsRecord> dirtyBounds = giSceneData->getDirtyBounds();
+                gp::Vector<gp::UInt32> owners{};
+                renderer.m_surfaceCacheAtlas.selectOwners(tracked, cameraPos, kMaxSurfaceCacheLiveInstances, owners);
+                for (const gp::UInt32 owner: owners)
                 {
-                    if (registeredCount >= kMaxSurfaceCacheLiveInstances)
-                    {
-                        break;
-                    }
+                    const GiInstanceRecord& inst = tracked[owner];
                     const gp::UInt32 instKey = inst.handle.index;
-                    if (!renderer.m_surfaceCacheAtlas.hasInstanceCards(instKey) && inst.worldBounds[3] > 0.05f)
+                    bool needsCards = !renderer.m_surfaceCacheAtlas.hasInstanceCards(instKey);
+                    for (const GpuSceneDirtyBoundsRecord& dirty: dirtyBounds)
+                    {
+                        // Moved: its cards follow the new bounds and are captured again.
+                        needsCards = needsCards || (dirty.drawSlot - inst.firstDrawSlot) < inst.drawCount;
+                    }
+                    if (needsCards)
                     {
                         const math::Vector3F center(inst.worldBounds[0], inst.worldBounds[1], inst.worldBounds[2]);
                         static_cast<void>(
                             renderer.m_surfaceCacheAtlas.addInstanceBoxCards(instKey, center, inst.worldBounds[3])
                         );
                     }
-                    ++registeredCount;
                 }
-                for (const GpuSceneDirtyBoundsRecord& dirty: giSceneData->getDirtyBounds())
-                {
-                    renderer.m_surfaceCacheAtlas.invalidateInstanceCards(dirty.drawSlot);
-                }
+            }
+
+            // Cards hold material results: recapture them (within the budget) when a texture streams in, a material is
+            // edited, or the program evaluating them changes.
+            const DeferredRenderer::MaterialSwitchPipeline cardProgram =
+                renderer.resolveMaterialSwitchPipeline(*view.resources, false);
+            const gp::UInt64 materialRevision = view.resources->getMaterialTableRevision();
+            if (materialRevision != renderer.m_surfaceCacheMaterialRevision ||
+                cardProgram.shader != renderer.m_surfaceCacheCardShader)
+            {
+                renderer.m_surfaceCacheMaterialRevision = materialRevision;
+                renderer.m_surfaceCacheCardShader = cardProgram.shader;
+                renderer.m_surfaceCacheAtlas.invalidateAllCards();
             }
 
             gp::Vector<SurfaceCacheCaptureJob> captureJobs{};
@@ -548,8 +565,7 @@ void addDynamicGiAndStochasticLightingStage(
                 if (!captureJobs.isEmpty() && renderer.m_surfaceCacheCapturePipeline.isValid() &&
                     settings.shaders.surfaceCacheCaptureCS.isValid())
                 {
-                    const gp::ConstVectorView<SurfaceCacheCardGpu> cardsCpu =
-                        renderer.m_surfaceCacheAtlas.getCardsGpuData();
+                    // 1. Clear the tiles: a texel no triangle covers stays empty (`albedo.a = 0`, back-face depth).
                     for (const SurfaceCacheCaptureJob& job: captureJobs)
                     {
                         SurfaceCacheCaptureParams capParams{};
@@ -557,54 +573,46 @@ void addDynamicGiAndStochasticLightingStage(
                         capParams.globals.tileRect[1] = job.pageOriginY;
                         capParams.globals.tileRect[2] = job.resolution;
                         capParams.globals.tileRect[3] = job.resolution;
-                        capParams.globals.surfaceAlbedo[0] = 0.55f;
-                        capParams.globals.surfaceAlbedo[1] = 0.55f;
-                        capParams.globals.surfaceAlbedo[2] = 0.55f;
-                        capParams.globals.surfaceAlbedo[3] = 1.0f;
-                        if (job.cardId < static_cast<gp::UInt32>(cardsCpu.size()))
-                        {
-                            const SurfaceCacheCardGpu& card = cardsCpu[job.cardId];
-                            const math::Vector3F ax(
-                                card.worldAxisXAndHalfWidth[0],
-                                card.worldAxisXAndHalfWidth[1],
-                                card.worldAxisXAndHalfWidth[2]
-                            );
-                            const math::Vector3F ay(
-                                card.worldAxisYAndHalfHeight[0],
-                                card.worldAxisYAndHalfHeight[1],
-                                card.worldAxisYAndHalfHeight[2]
-                            );
-                            const math::Vector3F rawN = ax.cross(ay);
-                            const gp::Float32 rawLen = rawN.length();
-                            const math::Vector3F n =
-                                (rawLen > 1.0e-6f) ? (rawN / rawLen) : math::Vector3F(0.0f, 1.0f, 0.0f);
-                            capParams.globals.surfaceNormal[0] = n.x;
-                            capParams.globals.surfaceNormal[1] = n.y;
-                            capParams.globals.surfaceNormal[2] = n.z;
-                        }
-                        else
-                        {
-                            capParams.globals.surfaceNormal[1] = 1.0f;
-                        }
-                        capParams.globals.surfaceNormal[3] = 0.5f;
+                        capParams.globals.surfaceNormal[1] = 1.0f;
+                        capParams.globals.surfaceNormal[3] = 1.0f;
                         capParams.gOutAlbedoAtlas = builder.createUAV(scAlbedo, scTexUavDesc);
                         capParams.gOutNormalAtlas = builder.createUAV(scNormal, scTexUavDesc);
                         capParams.gOutEmissiveAtlas = builder.createUAV(scEmissive, scTexUavDesc);
                         capParams.gOutDepthAtlas = builder.createUAV(scDepth, scTexUavDesc);
-
                         static_cast<void>(gp::rdg::addComputePass(
                             builder,
-                            "SurfaceCacheCapture",
+                            "SurfaceCacheTileClear",
                             capParams,
                             gp::rdg::RDGComputeShader{ passResources.shaders,
                                                        passResources.pipelines,
                                                        settings.shaders.surfaceCacheCaptureCS,
                                                        renderer.m_surfaceCacheCapturePipeline },
                             gp::rdg::RDGGroupCount{
-                              getGroupCount(job.resolution, 8u), getGroupCount(job.resolution, 8u), 1u },
-                            gp::rdg::RDGPassFlags::AsyncCompute
+                              getGroupCount(job.resolution, 8u), getGroupCount(job.resolution, 8u), 1u }
                         ));
                     }
+
+                    // 2. Rasterize each owner's mesh and materials into its tile.
+                    SurfaceCacheCardPassInputs cardInputs{};
+                    cardInputs.jobs =
+                        gp::ConstVectorView<SurfaceCacheCaptureJob>(captureJobs.data(), captureJobs.size());
+                    cardInputs.cards = renderer.m_surfaceCacheAtlas.getCardsGpuData();
+                    if (const GiSceneData* const giSceneData = renderer.m_giSceneExtension.getSceneData();
+                        giSceneData != nullptr)
+                    {
+                        cardInputs.instances = giSceneData->getTrackedInstances();
+                    }
+                    cardInputs.targets[0] = scAlbedo;
+                    cardInputs.targets[1] = scNormal;
+                    cardInputs.targets[2] = scEmissive;
+                    cardInputs.targets[3] = scDepth;
+                    cardInputs.atlasWidth = scDesc.atlasWidth;
+                    cardInputs.atlasHeight = scDesc.atlasHeight;
+                    cardInputs.vertexShader = settings.shaders.surfaceCacheCardVS;
+                    cardInputs.pixelShader = cardProgram.shader;
+                    cardInputs.pipeline = cardProgram.pipeline;
+                    cardInputs.materialSampler = renderer.m_materialSampler.get();
+                    addSurfaceCacheCardPass(builder, viewData, culling, cardInputs);
                 }
 
                 // P5.5: Card direct lighting + multi-bounce radiosity + final combine over all resident cards.

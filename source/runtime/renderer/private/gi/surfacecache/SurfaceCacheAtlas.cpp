@@ -192,13 +192,16 @@ UInt32 SurfaceCacheAtlas::addInstanceCards(
         return 0u;
     }
 
-    if (m_instanceToCards.contains(instanceKey))
+    rendercore::MeshCardsHeader header{};
+    gp::memory::copyMemory(&header, cardsChunk.data(), sizeof(header));
+
+    // A moved instance keeps its card ids and pages: a new set each frame would grow the card table without bound.
+    const gp::Vector<UInt32>* const previousCards = m_instanceToCards.findPtr(instanceKey);
+    const bool isUpdate = previousCards != nullptr && static_cast<UInt32>(previousCards->size()) == header.cardCount;
+    if (previousCards != nullptr && !isUpdate)
     {
         removeInstanceCards(instanceKey);
     }
-
-    rendercore::MeshCardsHeader header{};
-    gp::memory::copyMemory(&header, cardsChunk.data(), sizeof(header));
 
     gp::Vector<UInt32> ownedCards{};
     ownedCards.reserve(header.cardCount);
@@ -246,19 +249,44 @@ UInt32 SurfaceCacheAtlas::addInstanceCards(
         gpuCard.worldAxisYAndHalfHeight[2] = unitUp.z;
         gpuCard.worldAxisYAndHalfHeight[3] = halfH;
 
+        if (isUpdate)
+        {
+            const UInt32 cardId = (*previousCards)[i];
+            gp::memory::copyMemory(
+                gpuCard.atlasUvMinAndScale, m_cardsGpu[cardId].atlasUvMinAndScale, sizeof(gpuCard.atlasUvMinAndScale)
+            );
+            m_cardsGpu[cardId] = gpuCard;
+            m_cards[cardId].surfaceAreaWeight = gp::math::max(localCard.surfaceAreaWeight, 1e-3f);
+            m_cards[cardId].needsCapture = true;
+            continue;
+        }
+
         CardState state{};
         state.instanceKey = instanceKey;
         state.surfaceAreaWeight = gp::math::max(localCard.surfaceAreaWeight, 1e-3f);
         state.isLive = true;
         state.needsCapture = true;
 
-        const UInt32 cardId = static_cast<UInt32>(m_cards.size());
-        m_cards.pushBack(state);
-        m_cardsGpu.pushBack(gpuCard);
+        UInt32 cardId = static_cast<UInt32>(m_cards.size());
+        if (!m_freeCards.isEmpty())
+        {
+            cardId = m_freeCards.back();
+            m_freeCards.popBack();
+            m_cards[cardId] = state;
+            m_cardsGpu[cardId] = gpuCard;
+        }
+        else
+        {
+            m_cards.pushBack(state);
+            m_cardsGpu.pushBack(gpuCard);
+        }
         ownedCards.pushBack(cardId);
     }
 
-    m_instanceToCards.insertOrAssign(instanceKey, std::move(ownedCards));
+    if (!isUpdate)
+    {
+        m_instanceToCards.insertOrAssign(instanceKey, std::move(ownedCards));
+    }
     m_isCardsBufferDirty = true;
     return header.cardCount;
 }
@@ -288,10 +316,72 @@ void SurfaceCacheAtlas::removeInstanceCards(const UInt32 instanceKey) noexcept
         state.isLive = false;
         state.needsCapture = false;
         m_cardsGpu[cardId] = SurfaceCacheCardGpu{};
+        m_freeCards.pushBack(cardId);
     }
 
     static_cast<void>(m_instanceToCards.erase(instanceKey));
     m_isCardsBufferDirty = true;
+}
+
+void SurfaceCacheAtlas::selectOwners(
+    const gp::ConstVectorView<GiInstanceRecord> instances,
+    const math::Vector3F& viewPosition,
+    const UInt32 maxOwners,
+    gp::Vector<UInt32>& outOwners
+) noexcept
+{
+    constexpr Float32 kMinRadius = 0.05f;
+    constexpr Float32 kOwnerBonus = 1.25f;
+
+    outOwners.clear();
+    gp::Vector<Float32> distances{};
+    distances.reserve(maxOwners);
+    for (UInt32 i = 0u; i < static_cast<UInt32>(instances.size()) && maxOwners > 0u; ++i)
+    {
+        const GiInstanceRecord& instance = instances[i];
+        const Float32 radius = instance.worldBounds[3];
+        const math::Vector3F center(instance.worldBounds[0], instance.worldBounds[1], instance.worldBounds[2]);
+        Float32 distance = (center - viewPosition).length() - radius;
+        if (radius <= kMinRadius || distance <= 0.0f)
+        {
+            continue;
+        }
+        distance = hasInstanceCards(instance.handle.index) ? distance / kOwnerBonus : distance;
+
+        // Insertion into a short sorted list: a scene has thousands of instances but only a handful of owners.
+        const bool isFull = static_cast<UInt32>(outOwners.size()) == maxOwners;
+        if (isFull && distance >= distances.back())
+        {
+            continue;
+        }
+        if (!isFull)
+        {
+            outOwners.pushBack(i);
+            distances.pushBack(distance);
+        }
+        USize slot = distances.size() - 1u;
+        for (; slot > 0u && distances[slot - 1u] > distance; --slot)
+        {
+            distances[slot] = distances[slot - 1u];
+            outOwners[slot] = outOwners[slot - 1u];
+        }
+        distances[slot] = distance;
+        outOwners[slot] = i;
+    }
+
+    for (USize cardId = 0u; cardId < m_cards.size(); ++cardId)
+    {
+        const UInt32 instanceKey = m_cards[cardId].instanceKey;
+        bool isOwner = !m_cards[cardId].isLive;
+        for (const UInt32 owner: outOwners)
+        {
+            isOwner = isOwner || instances[owner].handle.index == instanceKey;
+        }
+        if (!isOwner)
+        {
+            removeInstanceCards(instanceKey);
+        }
+    }
 }
 
 void SurfaceCacheAtlas::invalidateInstanceCards(const UInt32 instanceKey) noexcept
@@ -307,6 +397,14 @@ void SurfaceCacheAtlas::invalidateInstanceCards(const UInt32 instanceKey) noexce
         {
             m_cards[cardId].needsCapture = true;
         }
+    }
+}
+
+void SurfaceCacheAtlas::invalidateAllCards() noexcept
+{
+    for (CardState& card: m_cards)
+    {
+        card.needsCapture = card.needsCapture || card.isLive;
     }
 }
 
@@ -540,6 +638,7 @@ void SurfaceCacheAtlas::release() noexcept
     m_pages.clear();
     m_pages.resize(m_maxPages, PageState{});
     m_freePages.clear();
+    m_freeCards.clear();
     m_freePages.reserve(m_maxPages);
     for (UInt32 i = m_maxPages; i > 0u; --i)
     {
