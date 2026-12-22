@@ -71,9 +71,14 @@ public:
     /// @param[in] meshHandle Target mesh handle in `resources`.
     /// @param[in] resources Owner of `GeometryPool` and `GpuMesh` metadata.
     /// @param[in,out] cmdList Immediate command list used to build and transition the BLAS.
+    /// @param[in] useFullDetail True to build LOD 0 instead of the fallback LOD; a cached BLAS of the other LOD is
+    ///            replaced.
     /// @return Pointer to the cached BLAS entry, or `nullptr` if mesh has no triangles or RT is unsupported.
     [[nodiscard]] const CachedMeshBlas* ensureMeshBlas(
-        MeshHandle meshHandle, const GpuResourceManager& resources, rhi::command::CommandListImmediate& cmdList
+        MeshHandle meshHandle,
+        const GpuResourceManager& resources,
+        rhi::command::CommandListImmediate& cmdList,
+        const bool useFullDetail = false
     ) noexcept;
 
     /// @brief Evicts a cached mesh BLAS when the mesh is unloaded or replaced.
@@ -92,6 +97,7 @@ public:
     ///            fallback-LOD BLAS, and its hit records point at the cut's `Index32` range. Null: fallback only.
     /// @param[in] skinning Posed skinned instances: one with a built skinned BLAS traces it before any cut, and keeps
     ///            the TLAS refitting every frame. Null: skinned instances trace their bind-pose BLAS.
+    /// @param[in] useFullDetail True to trace LOD 0 of every mesh instead of its fallback LOD (path tracing reference).
     /// @return True when the TLAS was built or updated cleanly (or 0 live instances).
     [[nodiscard]] bool syncFromScene(
         const RenderScene& scene,
@@ -99,8 +105,16 @@ public:
         const GpuResourceManager& resources,
         rhi::command::CommandListImmediate& cmdList,
         const ClusterRayTracing* const clusterRayTracing = nullptr,
-        const SkinningSceneExtension* const skinning = nullptr
+        const SkinningSceneExtension* const skinning = nullptr,
+        const bool useFullDetail = false
     ) noexcept;
+
+    /// @brief Returns a counter that advances whenever the traced instances or their hit data change.
+    /// @return Revision of the traced scene.
+    [[nodiscard]] UInt64 getRevision() const noexcept
+    {
+        return m_revision;
+    }
 
     /// @brief Releases all GPU acceleration structures, scratch buffers, and cached BLAS entries.
     void release() noexcept;
@@ -192,6 +206,7 @@ private:
     UInt32 m_hitInstanceCapacity{ 0u };
     UInt32 m_tlasCapacity{ 0u };
     UInt64 m_scratchCapacity{ 0u };
+    UInt64 m_revision{ 0u };
     bool m_tlasInBvhRead{ false };
 };
 
