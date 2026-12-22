@@ -50,7 +50,7 @@ struct alignas(16) PathTracerPrimaryHit
     Float32 emissive[3]{ 0.0f, 0.0f, 0.0f };        ///< Linear self-emission radiance.
     Float32 ior{ 1.5f };                            ///< Index of refraction for transmissive dielectrics.
     UInt32 valid{ 0u };                             ///< `1` when pixel hit scene geometry; `0` for sky miss.
-    UInt32 pad0{ 0u };
+    UInt32 materialSlot{ 0u };                      ///< Material table index + 1; `0` = these factors, no closure.
     UInt32 pad1{ 0u };
     UInt32 pad2{ 0u };
 };
