@@ -4,8 +4,9 @@
 
 #pragma once
 
-#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
+#include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
 #include "containers/strings/Name.hpp"
+#include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "core/RDGEnums.hpp"
 #include "core/RDGTypes.hpp"
 #include "CoreMinimal.hpp"
@@ -139,6 +140,24 @@ struct RDGGraphSnapshot
     /// @brief Event scopes in the order they were opened, indexed by `RDGSnapshotPass::eventScope`.
     gp::Vector<RDGSnapshotScope> scopes{};
 };
+
+/// @brief GPU duration and timeline span of one pass of a finished frame.
+struct RDGPassTiming
+{
+    gp::Name name{};
+    gp::Float32 milliseconds{ 0.0f };
+    gp::Float32 beginMilliseconds{ -1.0f };
+    gp::Float32 endMilliseconds{ -1.0f };
+};
+
+/// @brief Copies an earlier frame's pass timings onto the live passes of the same name.
+/// @details The `n`-th live pass called `name` takes the `n`-th timing called `name`: names repeat within a graph (blur
+///          iterations, copies), and the graph may have changed since the timed frame. Passes without a timing keep
+///          their current values.
+/// @param[in,out] snapshot Snapshot whose live pass timings are written.
+/// @param[in] timings Timings in execution order.
+GP_RDG_API void
+    applySnapshotPassTimings(RDGGraphSnapshot& snapshot, gp::ConstVectorView<RDGPassTiming> timings) noexcept;
 
 /// @brief Recomputes every scope's GPU span from the timings of its passes.
 /// @details A pass's span widens its scope and every ancestor scope; a scope with no timed pass is set to negative.
