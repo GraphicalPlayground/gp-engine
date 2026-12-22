@@ -118,6 +118,7 @@ void DeferredRenderer::addCullingPasses(
         // them.
         renderer.m_sceneCullingExtension.setEnabled(isSpatialHashCullingEnabled());
         renderer.m_rayTracingSceneExtension.setEnabled(wantsRayTracing);
+        renderer.m_rayTracingSceneExtension.setFullDetail(viewData.usePathTracing && viewData.isPathTracingReference);
         ClusterRayTracingView rtView{};
         rtView.cameraPosition[0] = viewData.cullCameraPosition[0];
         rtView.cameraPosition[1] = viewData.cullCameraPosition[1];
