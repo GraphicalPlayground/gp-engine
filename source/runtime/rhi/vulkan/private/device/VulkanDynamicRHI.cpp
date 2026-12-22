@@ -54,6 +54,8 @@
 #include "states/VulkanSamplerStateCache.hpp"
 #include "states/VulkanVertexDeclaration.hpp"
 #include "sync/VulkanFence.hpp"
+#include "sync/VulkanSyncPoint.hpp"
+#include "templates/NumericLimits.hpp"
 #include "threading/sync/UniqueLock.hpp"
 #include "views/VulkanTextureViewDesc.hpp"
 #include "views/VulkanView.hpp"
@@ -90,6 +92,20 @@ constexpr const char* kDefaultTextureName = "VulkanDefaultTexture";
     desc.addressV = addressMode;
     desc.addressW = addressMode;
     return desc;
+}
+
+/// @brief Submitter of the live Vulkan RHI, driven by `pumpUntilComplete()`; `nullptr` when none is initialized.
+VulkanImmediatePayloadSubmitter* g_syncPointSubmitter{ nullptr };
+
+/// @brief Submits and retires payloads until `syncPoint` completes; installed as the sync point wait callback.
+/// @note Runs on the waiting thread: the RHI thread, or the render thread while the RHI thread is flushed.
+/// @param[in] syncPoint Sync point being waited on.
+void pumpUntilComplete(const VulkanSyncPoint& syncPoint) noexcept
+{
+    if (g_syncPointSubmitter != nullptr)
+    {
+        static_cast<void>(g_syncPointSubmitter->waitForSyncPoint(syncPoint, gp::NumericLimits<gp::UInt64>::max()));
+    }
 }
 
 }   // namespace
@@ -691,6 +707,9 @@ bool VulkanDynamicRHI::initServices() noexcept
         );
     }
     m_submitter = gp::makeUnique<VulkanImmediatePayloadSubmitter>();
+    // Nothing else retires payloads while a thread blocks on a sync point, so the waiting thread pumps the queues.
+    g_syncPointSubmitter = m_submitter.get();
+    VulkanSyncPoint::setWaitCallback(&pumpUntilComplete);
 
     m_queryPoolManager = gp::makeUnique<VulkanQueryPoolManager>(*m_device);
     m_descriptorPoolsManager = gp::makeUnique<VulkanDescriptorPoolsManager>();
@@ -897,6 +916,11 @@ void VulkanDynamicRHI::releaseAll() noexcept
     m_transferQueue.reset();
     m_computeQueue.reset();
     m_graphicsQueue.reset();
+    if (g_syncPointSubmitter == m_submitter.get())
+    {
+        VulkanSyncPoint::setWaitCallback(nullptr);
+        g_syncPointSubmitter = nullptr;
+    }
     m_submitter.reset();
     VulkanDeferredDeletionQueue::flushRHIDeletionQueue(true);
     if (m_deferredDeletionQueue != nullptr)
