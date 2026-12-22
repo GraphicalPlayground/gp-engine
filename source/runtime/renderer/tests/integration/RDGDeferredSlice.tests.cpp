@@ -114,7 +114,7 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     const gp::rdg::RDGPassHandle shadow1 = findPass(builder, "ShadowCascade1");
     const gp::rdg::RDGPassHandle shadow2 = findPass(builder, "ShadowCascade2");
     const gp::rdg::RDGPassHandle shadow3 = findPass(builder, "ShadowCascade3");
-    const gp::rdg::RDGPassHandle skyIBL = findPass(builder, "SkyIBL");
+    const gp::rdg::RDGPassHandle skyIBL = findPass(builder, "AtmosphereSkyCapture");
     const gp::rdg::RDGPassHandle depthPrePass = findPass(builder, "DepthPrePass");
     const gp::rdg::RDGPassHandle buildHzbPass1 = findPass(builder, "BuildHZBPass1");
     const gp::rdg::RDGPassHandle instanceCullPass2 = findPass(builder, "InstanceCullPass2");
