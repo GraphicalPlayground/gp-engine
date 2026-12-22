@@ -5,6 +5,7 @@
 #include "execution/RDGHost.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
+#include "core/GPUMask.hpp"
 #include "debug/RDGDebugDumper.hpp"
 #include "debug/RDGGraphSnapshot.hpp"
 #include "device/DynamicRHI.hpp"
@@ -14,6 +15,7 @@
 #include "logging/LogMacros.hpp"
 #include "modules/ModuleManager.hpp"
 #include "platforms/base/system/Paths.hpp"
+#include "sync/GPUFence.hpp"
 
 namespace gp::rdg
 {
@@ -83,6 +85,10 @@ void RDGHost::shutdown() noexcept
     }
     m_passTimings.clear();
     m_gpuFrameSpanMs = -1.0f;
+    for (rhi::sync::GPUFenceRef& fence: m_frameFences)
+    {
+        fence.reset();
+    }
     m_passRegistry.reset();
     m_featureSettings.clear();
     m_psoCache.reset();
@@ -107,7 +113,7 @@ RDGBuilder& RDGHost::beginFrame() noexcept
         cmdList.beginDrawingViewport(m_viewport.get(), nullptr);
     }
 
-    // The arena was last used three frames ago; that graph ended long since, so its pages are free to reuse.
+    // The arena was last used three frames ago; `endFrame()` paced that frame out, so its pages are free to reuse.
     gp::memory::PagedLinearAllocator& arena = m_frameArenas[m_frameIndex % kMaxFramesInFlight];
     arena.reset();
     m_resourcePool.beginFrame(m_frameIndex);
@@ -167,7 +173,9 @@ bool RDGHost::endFrame(gp::thread::JobSystem* const jobSystem, const bool presen
     {
         cmdList.endDrawingViewport(m_viewport.get(), present, lockToVsync);
     }
+    signalFrameFence(cmdList);
     cmdList.endFrame();
+    waitForPreviousFrameFence(cmdList);
 
     m_builder.endGraph();
     static_cast<void>(m_resourcePool.endFrame());
@@ -176,6 +184,34 @@ bool RDGHost::endFrame(gp::thread::JobSystem* const jobSystem, const bool presen
     m_isInFrame = false;
     ++m_frameIndex;
     return executed;
+}
+
+void RDGHost::signalFrameFence(rhi::command::CommandListImmediate& cmdList) noexcept
+{
+    rhi::sync::GPUFenceRef& fence = m_frameFences[m_frameIndex % kFrameFenceCount];
+    if (!fence.isValid())
+    {
+        fence = rhi::getDynamicRHI()->createGPUFence("RDGHost.FrameFence");
+    }
+    if (fence.isValid())
+    {
+        fence->clear();
+        cmdList.writeGPUFence(fence.get());
+    }
+}
+
+void RDGHost::waitForPreviousFrameFence(rhi::command::CommandListImmediate& cmdList) noexcept
+{
+    const rhi::sync::GPUFenceRef& previous = m_frameFences[(m_frameIndex + kFrameFenceCount - 1u) % kFrameFenceCount];
+    if (previous.isValid())
+    {
+        cmdList.enqueueLambda(
+            [previous](rhi::command::CommandListImmediate& executingCmdList) noexcept -> void
+        {
+            previous->wait(executingCmdList, rhi::GPUMask::gpu0());
+        }
+        );
+    }
 }
 
 RDGHost::PassTimingFrame* RDGHost::armPassTimings() noexcept
@@ -241,7 +277,7 @@ RDGHost::PassTimingFrame* RDGHost::armPassTimings() noexcept
                 const gp::UInt64 endOffset = endTick > minBeginTick ? endTick - minBeginTick : beginOffset;
                 const gp::UInt64 elapsed = endTick > beginTick ? endTick - beginTick : 0ULL;
                 m_passTimings.pushBack(
-                    PassTiming{
+                    RDGPassTiming{
                       .name = frame.passNames[i],
                       .milliseconds = static_cast<gp::Float32>(static_cast<gp::Float64>(elapsed) * tickToMs),
                       .beginMilliseconds = static_cast<gp::Float32>(static_cast<gp::Float64>(beginOffset) * tickToMs),
@@ -253,20 +289,9 @@ RDGHost::PassTimingFrame* RDGHost::armPassTimings() noexcept
     }
 
     m_graphSnapshot.gpuFrameSpanMilliseconds = m_gpuFrameSpanMs;
-    for (gp::UInt32 i = 0u; i < m_graphSnapshot.livePassCount; ++i)
-    {
-        RDGSnapshotPass& pass = m_graphSnapshot.passes[i];
-        for (const PassTiming& timing: m_passTimings)
-        {
-            if (timing.name == pass.name)
-            {
-                pass.gpuMilliseconds = timing.milliseconds;
-                pass.gpuBeginMilliseconds = timing.beginMilliseconds;
-                pass.gpuEndMilliseconds = timing.endMilliseconds;
-                break;
-            }
-        }
-    }
+    applySnapshotPassTimings(
+        m_graphSnapshot, gp::ConstVectorView<RDGPassTiming>(m_passTimings.data(), m_passTimings.size())
+    );
     resolveSnapshotScopeTimings(m_graphSnapshot);
 
     PassTimingFrame& frame = m_passTimingFrames[m_frameIndex % kMaxFramesInFlight];
