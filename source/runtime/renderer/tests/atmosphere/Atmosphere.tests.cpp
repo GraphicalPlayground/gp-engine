@@ -462,4 +462,79 @@ TEST_F(AtmosphereTest, SwitchSelectsTheSky)
     EXPECT_GT(std::abs(physical - procedural), 0.05f);
 }
 
+/// @brief The path tracer and the raster passes show the same sky, the same sun, and the same light on open ground.
+TEST_F(AtmosphereTest, PathTracerSharesTheSky)
+{
+    const gp::rhi::RHIGlobals& globals = gp::rhi::getRHIGlobals();
+    if (!globals.rayTracing.supported || !globals.rayTracing.supportsInlineRayTracing)
+    {
+        GTEST_SKIP() << "Inline ray tracing unavailable on this device.";
+    }
+    MaterialDesc gray{};
+    gray.metallicFactor = 0.0f;
+    gray.roughnessFactor = 1.0f;
+    m_harness->addBox({ 0.0f, -0.1f, 0.0f }, { 40.0f, 0.1f, 40.0f }, gray);
+    m_harness->getView().ambientIntensity = 1.0f;
+    m_harness->getScene().updateLight(m_sun, makeDirectional(atElevation(20.0f), 1.0f));
+
+    const auto renderBoth = [this](gp::Vector<gp::Float32>& outRaster) -> void
+    {
+        m_harness->getSettings().enablePathTracing = false;
+        ASSERT_TRUE(m_harness->renderFrames(3u));
+        render();
+        outRaster = m_image;
+        m_harness->getSettings().enablePathTracing = true;
+        m_harness->getSettings().pathTracingReferenceMode = true;
+        m_harness->getSettings().pathTracingSpp = 8u;
+        ASSERT_TRUE(m_harness->renderFrames(64u));
+        render();
+    };
+    // Mean of a 16 x 8 block.
+    const auto getBlock =
+        [](const gp::Vector<gp::Float32>& image, const gp::UInt32 row, const gp::UInt32 channel) -> gp::Float32
+    {
+        gp::Float32 sum = 0.0f;
+        for (gp::UInt32 y = row; y < row + 8u; ++y)
+        {
+            for (gp::UInt32 x = 72u; x < 88u; ++x)
+            {
+                sum += image[(y * DeferredFrameHarness::kWidth + x) * 3u + channel];
+            }
+        }
+        return sum / 128.0f;
+    };
+
+    gp::Vector<gp::Float32> raster;
+    look({ 0.0f, 2.0f, 0.0f }, { 0.3f, -0.05f, 1.0f });
+    renderBoth(raster);
+    for (gp::UInt32 c = 0u; c < 3u; ++c)
+    {
+        SCOPED_TRACE(::testing::Message() << "channel " << c);
+        const gp::Float32 sky = getBlock(m_image, 4u, c);
+        EXPECT_NEAR(getBlock(raster, 4u, c), sky, 0.01f * sky);
+        const gp::UInt32 bottom = DeferredFrameHarness::kHeight - 12u;
+        const gp::Float32 ground = getBlock(m_image, bottom, c);
+        GTEST_LOG_(INFO) << "measured ground, raster / traced = " << getBlock(raster, bottom, c) / ground;
+        EXPECT_NEAR(getBlock(raster, bottom, c), ground, 0.1f * ground);
+    }
+
+    // A narrow lens puts the center block inside the sun.
+    m_harness->getView().clipFromView = math::Matrix4x4F::perspectiveReverseZRH(
+        0.02f,
+        static_cast<gp::Float32>(DeferredFrameHarness::kWidth) /
+            static_cast<gp::Float32>(DeferredFrameHarness::kHeight),
+        0.1f,
+        60.0f
+    );
+    look({ 0.0f, 2.0f, 0.0f }, atElevation(20.0f));
+    renderBoth(raster);
+    for (gp::UInt32 c = 0u; c < 3u; ++c)
+    {
+        const gp::UInt32 middle = DeferredFrameHarness::kHeight / 2u - 4u;
+        const gp::Float32 sun = getBlock(m_image, middle, c);
+        EXPECT_GT(sun, 1000.0f);
+        EXPECT_NEAR(getBlock(raster, middle, c), sun, 0.02f * sun) << "channel " << c;
+    }
+}
+
 }   // namespace gp::renderer::tests
