@@ -117,6 +117,22 @@ private:
     /// @param[in] userData The `CliApplication`.
     static void publishSceneView(rdg::RDGBuilder& builder, rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
 
+    /// @brief Pass-registry callback run after the engine's features: copies the armed HDR texture into `m_hdrTarget`.
+    /// @param[in,out] builder Graph of the current frame.
+    /// @param[in] backBuffer Invalid (headless).
+    /// @param[in] userData The `CliApplication`.
+    static void copyHdrCapture(rdg::RDGBuilder& builder, rdg::RDGTextureHandle backBuffer, void* userData) noexcept;
+
+    /// @brief Makes the next frame copy a texture into `m_hdrTarget`, creating the target on first use.
+    /// @param[in] texture RDG name of an `R16G16B16A16_Float` texture of the render size.
+    /// @return False when the RHI refuses the target.
+    [[nodiscard]] bool armHdrCapture(gp::Name texture) noexcept;
+
+    /// @brief Drains the GPU and reads what the armed copy left in `m_hdrTarget`, then disarms it.
+    /// @param[out] outRgb Receives `m_width * m_height` RGB triplets, top row first.
+    /// @return False, with the reason printed, when the last frame copied nothing or the target cannot be locked.
+    [[nodiscard]] bool readHdrCapture(gp::Vector<gp::Float32>& outRgb) noexcept;
+
     /// @brief Returns the command table (`CliCommands.cpp`).
     /// @return Every command, in `help` order.
     [[nodiscard]] static gp::ConstVectorView<CommandEntry> getCommands() noexcept;
@@ -156,6 +172,9 @@ private:
     [[nodiscard]] CommandResult cmdWait(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdWaitStreaming(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdScreenshot(const gp::StringView* args, gp::UInt32 argCount) noexcept;
+    [[nodiscard]] CommandResult cmdCapture(const gp::StringView* args, gp::UInt32 argCount) noexcept;
+    [[nodiscard]] CommandResult cmdConverge(const gp::StringView* args, gp::UInt32 argCount) noexcept;
+    [[nodiscard]] CommandResult cmdAmbient(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdSet(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdSettings(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdView(const gp::StringView* args, gp::UInt32 argCount) noexcept;
@@ -174,6 +193,7 @@ private:
     [[nodiscard]] CommandResult cmdEntityPos(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdEntityRot(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdEntityScale(const gp::StringView* args, gp::UInt32 argCount) noexcept;
+    [[nodiscard]] CommandResult cmdEntityIntensity(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdSelect(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdStats(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     /// @}
@@ -187,6 +207,23 @@ private:
 
     /// @brief Offscreen color target the renderer resolves into; kept in `CopySrc` between frames for readback.
     gp::rhi::resource::TextureRef m_sceneTarget{};
+
+    /// @brief HDR readback target of `capture` and `converge`, created on first use; kept in `CopySrc`.
+    gp::rhi::resource::TextureRef m_hdrTarget{};
+
+    /// @brief Texture the next frame copies into `m_hdrTarget` (none: no copy).
+    gp::Name m_hdrSource{};
+
+    /// @brief True when the last frame copied `m_hdrSource`.
+    bool m_hasHdrCapture{ false };
+
+    /// @brief Image `converge` compares the next check with, and that check's frame.
+    gp::Vector<gp::Float32> m_convergeImage{};
+    gp::UInt32 m_convergeCheckFrame{ 0u };
+    gp::UInt32 m_convergeSampleCount{ 0u };
+
+    /// @brief `RenderView::ambientIntensity` of every frame.
+    gp::Float32 m_ambientIntensity{ 1.0f };
 
     /// @brief Render width in pixels.
     gp::UInt32 m_width{ 1280u };

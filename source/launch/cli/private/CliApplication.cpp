@@ -45,6 +45,9 @@ namespace
 /// @brief Pass-registry feature name of the offscreen target callback.
 constexpr gp::StringView kSceneViewFeature = "CliSceneView";
 
+/// @brief Pass-registry feature name of the HDR capture callback.
+constexpr gp::StringView kHdrCaptureFeature = "CliHdrCapture";
+
 /// @brief Simulated frame time: fixed, so a frame count always means the same temporal state.
 constexpr gp::Float32 kFixedDeltaSeconds = 1.0f / 60.0f;
 
@@ -186,6 +189,8 @@ bool CliApplication::onInitialize() noexcept
     host.getPassRegistry().registerPass(rdg::RDGHost::makeFeatureId(kSceneViewFeature), &publishSceneView, this);
     host.setGraphSnapshotEnabled(true);
     m_engine.initialize(host, &m_shaders.getDeferredShaders(), jobSystem);
+    // Registered behind the engine: the captured texture is in the graph when its callback runs.
+    host.getPassRegistry().registerPass(rdg::RDGHost::makeFeatureId(kHdrCaptureFeature), &copyHdrCapture, this);
     if (m_engine.getResources() == nullptr)
     {
         writeError("The engine could not create its GPU resources.");
@@ -267,6 +272,7 @@ void CliApplication::onRender([[maybe_unused]] const gp::time::FrameTimeStats& t
 
     renderer::RenderView& view = m_engine.getView();
     view.isWireframe = m_isWireframe;
+    view.ambientIntensity = m_ambientIntensity;
     view.visualization = m_visualization;
     view.debugInspectTexture = m_inspectTexture;
     view.debugInspectVersion = m_inspectVersion;
@@ -294,6 +300,7 @@ void CliApplication::onShutdown() noexcept
     if (host.isInitialized())
     {
         static_cast<void>(host.getPassRegistry().unregisterFeature(rdg::RDGHost::makeFeatureId(kSceneViewFeature)));
+        static_cast<void>(host.getPassRegistry().unregisterFeature(rdg::RDGHost::makeFeatureId(kHdrCaptureFeature)));
     }
     const bool isRHIAlive = gp::rhi::hasValidDynamicRHI() && gp::rhi::getRHIGlobals().isRHIInitialized;
     if (isRHIAlive)
@@ -301,6 +308,7 @@ void CliApplication::onShutdown() noexcept
         gp::rhi::command::getImmediateCommandList().blockUntilGPUIdle(true);
     }
     m_sceneTarget = gp::rhi::resource::TextureRef{};
+    m_hdrTarget = gp::rhi::resource::TextureRef{};
     m_engine.shutdown(host);
     m_shaders.shutdown();
     if (isRHIAlive)
