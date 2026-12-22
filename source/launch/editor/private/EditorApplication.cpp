@@ -345,6 +345,17 @@ void EditorApplication::spawnSandboxEntities() noexcept
     sunLight.intensity = 2.0f;
     world.add(sun, sunLight);
 
+    // The second directional light is the moon: full, so opposite the sun, and below the horizon by day.
+    const ecs::Entity moon = world.create();
+    world.add(moon, engine::NameComponent{ gp::Name("Directional Moon") });
+    world.add(moon, engine::makeLookAtTransform(gp::math::Vector3<gp::Float32>::zero(), toSun, worldUp));
+    world.add(moon, engine::WorldTransform{});
+    engine::LightComponent moonLight{};
+    moonLight.type = renderer::GpuLightType::Directional;
+    // Brighter than the real one, 400000 times dimmer than the sun, so that nights show without auto exposure.
+    moonLight.intensity = 0.02f;
+    world.add(moon, moonLight);
+
     // Warm point light, moved by `buildSceneView()` and marked by the gizmo pass.
     m_pointLightEntity = world.create();
     world.add(m_pointLightEntity, engine::NameComponent{ gp::Name("Orbiting Point Light") });

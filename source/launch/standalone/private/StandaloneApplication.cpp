@@ -84,6 +84,23 @@ bool StandaloneApplication::onInitialize() noexcept
     sunLight.intensity = 2.0f;
     world.add(sun, sunLight);
 
+    // The second directional light is the moon: full, so opposite the sun, and below the horizon by day.
+    const ecs::Entity moon = world.create();
+    world.add(
+        moon,
+        engine::makeLookAtTransform(
+            gp::math::Vector3<gp::Float32>::zero(),
+            gp::math::Vector3<gp::Float32>{ 0.40f, 0.80f, 0.45f },
+            gp::math::Vector3<gp::Float32>{ 0.0f, 1.0f, 0.0f }
+        )
+    );
+    world.add(moon, engine::WorldTransform{});
+    engine::LightComponent moonLight{};
+    moonLight.type = renderer::GpuLightType::Directional;
+    // Brighter than the real one, 400000 times dimmer than the sun, so that nights show without auto exposure.
+    moonLight.intensity = 0.02f;
+    world.add(moon, moonLight);
+
     // Cooked data only: the editor cooks the scene and writes the manifest the first time it opens it.
     const gp::StringView sceneUri = CommandLine::getValue("scene", kDefaultSceneUri);
     engine::RenderAssetBridge& assets = *m_engine.getAssets();
