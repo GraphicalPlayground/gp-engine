@@ -6,6 +6,7 @@
 // Uses VNDF GGX sampling (exact mirror reflection below roughness 0.03), marches screen-space
 // Reverse-Z depth against previous-frame HDR scene color, and falls back to sky radiance on miss.
 
+#include "/Engine/RenderCore/lighting/SkyLighting.hlsli"
 #include "/Engine/Shaders/private/gi/reflections/GiReflectionCommon.hlsli"
 #include "/Engine/Shaders/private/gi/sdf/GlobalSdfCommon.hlsli"
 #include "/Engine/Shaders/private/gi/surfacecache/SurfaceCacheCommon.hlsli"
@@ -23,7 +24,9 @@ float4x4 uPrevViewProj;
 float4 uCameraPosAndMaxT;   // xyz = camera world pos, w = maxTraceDistance
 uint4 uDimsAndFrame;        // xy = width/height, z = frameIndex, w = tlasIndex (0xFFFFFFFF if none)
 float4 uSkyAndRoughness;    // xyz = sky radiance, w = maxRoughness
-float4 uSunDirAndIntensity; // xyz = unit sun direction, w = sun intensity
+float4 uSunDirection;       // xyz = unit sun direction, w = unused
+float4 uSunIrradiance;      // rgb = sun illuminance at the camera, w = unused
+float4 uGroundRadiance;     // rgb = radiance of the far ground, w = unused
 uint4 uSceneCounts;         // x = instanceCount, y = materialCount, z = stochasticTileCountX (0=off), w = stochasticTileCountY
 GeometryPoolBda uGeometryPool;
 uint4 uSdfAndScParams;      // x = sdfLevelCount, y = surfaceCacheCardCount, z = sdfMaxSteps, w = reserved
@@ -100,7 +103,7 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
     // Exact mirrors/glass use deterministic march steps so thin window frames do not strobe between SSR and HWRT.
     const float stepJitter = (roughness <= 0.03f) ? 0.0f : (0.5f * randU.x);
 
-    float3 radiance = uSkyAndRoughness.xyz;
+    float3 radiance = (R.y >= 0.0f) ? uSkyAndRoughness.xyz : uGroundRadiance.rgb;
     float hitT = maxDist;
     bool hit = false;
 
@@ -192,12 +195,12 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
                 const float metallic = saturate(mat.materialParams.x);
                 const float3 surfAlbedo = lerp(baseCol, baseCol * 0.35f, metallic);
                 const float3 emissive = mat.emissiveOcclusion.xyz;
-                const float3 sunDir = normalize(uSunDirAndIntensity.xyz);
+                const float3 sunDir = normalize(uSunDirection.xyz);
                 const float ndl = saturate(dot(hitN, sunDir));
                 const float hemi = saturate(hitN.y * 0.5f + 0.5f);
-                const float sunScale = clamp(uSunDirAndIntensity.w * 0.30f, 0.25f, 1.8f);
-                const float3 directSun = float3(1.0f, 0.95f, 0.86f) * (sunScale * ndl);
-                const float3 skyAmbient = lerp(float3(0.10f, 0.09f, 0.08f), uSkyAndRoughness.xyz, hemi) * 0.70f;
+                const float3 directSun = uSunIrradiance.rgb * (ndl / 3.14159265f);
+                const float3 groundAmbient = float3(0.10f, 0.09f, 0.08f) * getRelativeSkyBrightness(uSkyAndRoughness.xyz);
+                const float3 skyAmbient = lerp(groundAmbient, uSkyAndRoughness.xyz, hemi) * 0.70f;
                 float3 multiBounce = float3(0.0f, 0.0f, 0.0f);
                 if (uSdfAndScParams.y > 0u)
                 {
@@ -246,7 +249,8 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
                 );
             }
             const float hemi = saturate(sdfTrace.hitNormal.y * 0.5f + 0.5f);
-            const float3 fallbackAmb = lerp(float3(0.08f, 0.07f, 0.06f), uSkyAndRoughness.xyz, hemi) * 0.55f;
+            const float3 groundAmbient = float3(0.08f, 0.07f, 0.06f) * getRelativeSkyBrightness(uSkyAndRoughness.xyz);
+            const float3 fallbackAmb = lerp(groundAmbient, uSkyAndRoughness.xyz, hemi) * 0.55f;
             radiance = min(max(scRad, fallbackAmb), float3(12.0f, 12.0f, 12.0f));
             hitT = sdfTrace.hitT;
         }
