@@ -24,11 +24,12 @@
 #include "maths/vector/Vector4.hpp"
 #include "memory/Memory.hpp"
 #include "pathtracing/PathTracer.hpp"
-#include "pathtracing/PathTracerDenoiser.hpp"
+#include "pathtracing/PathTracerDenoiser.hpp"   // IWYU pragma: keep
 #include "resources/GeometryPool.hpp"
 #include "resources/GpuResourceManager.hpp"
 #include "resources/RDGResourcePool.hpp"
 #include "resources/RDGResourceResolver.hpp"
+#include "scene/RayTracingSceneManager.hpp"
 #include "scene/RenderScene.hpp"
 #include "shaders/ComputeShader.hpp"
 #include "shaders/RDGShaderBindingTable.hpp"
@@ -209,7 +210,6 @@ GP_TEXTURE(gGBufferA)
 GP_TEXTURE(gGBufferB)
 GP_TEXTURE(gGBufferC)
 GP_TEXTURE(gVelocity)
-GP_TEXTURE(gSkyIBL)
 GP_SAMPLER(gLinearClampSampler)
 GP_TEXTURE(gPrevHistory)
 GP_SRV_BUFFER(gInstanceData)
@@ -224,7 +224,27 @@ GP_TEXTURE(gEnergyLut)
 GP_TEXTURE(gAovMaterial)
 GP_SAMPLER(gMaterialSampler)
 GP_SRV_BUFFER(gMaterialParameters)   // Material switch build only.
+GP_SRV_BUFFER(gRasterLights)
 GP_END_SHADER_PARAMS()
+
+/// @brief FNV-1a offset basis: the value a hash chain starts from.
+constexpr gp::UInt64 kHashSeed = 14695981039346656037ULL;
+
+/// @brief Extends an FNV-1a hash over raw bytes.
+/// @param[in] hash Hash so far, or `kHashSeed`.
+/// @param[in] data Bytes to add; may be null when `byteCount` is 0.
+/// @param[in] byteCount Number of bytes.
+/// @return Extended hash.
+[[nodiscard]] gp::UInt64 hashBytes(gp::UInt64 hash, const void* const data, const gp::USize byteCount) noexcept
+{
+    const gp::UInt8* const bytes = static_cast<const gp::UInt8*>(data);
+    for (gp::USize i = 0u; i < byteCount; ++i)
+    {
+        hash ^= static_cast<gp::UInt64>(bytes[i]);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
 
 /// @brief Arena payload of the Visibility Buffer shading pass.
 struct VisShadePassData
@@ -890,6 +910,7 @@ void DeferredRenderer::addLightingPasses(
         sceneColorHDR
     );
 
+    renderer.m_ptSampleCount = 0u;
     // 6. Optional Live Hybrid Path Tracing + ReSTIR + Spatiotemporal Denoiser / Reference Mode
     // (`DeferredPathTrace.hlsl`).
     const RenderFrameInputs* const frameInputs = builder.getBlackboard().tryGet<RenderFrameInputs>();
@@ -907,26 +928,23 @@ void DeferredRenderer::addLightingPasses(
         gp::rhi::command::CommandListImmediate& immCmd = gp::rhi::command::getImmediateCommandList();
 
         const gp::ConstVectorView<GpuLight> sceneLights = frameInputs->scene->getLights();
-        gp::UInt64 lightsHash = 14695981039346656037ULL;
-        if (!sceneLights.isEmpty())
-        {
-            const gp::UInt8* const raw = reinterpret_cast<const gp::UInt8*>(sceneLights.data());
-            const gp::USize byteCount = sceneLights.size() * sizeof(GpuLight);
-            for (gp::USize b = 0u; b < byteCount; ++b)
-            {
-                lightsHash ^= static_cast<gp::UInt64>(raw[b]);
-                lightsHash *= 1099511628211ULL;
-            }
-        }
-        bool lightsChanged = false;
+        const gp::UInt64 lightsHash =
+            hashBytes(kHashSeed, sceneLights.data(), static_cast<gp::USize>(sceneLights.size()) * sizeof(GpuLight));
         if (renderer.m_ptLastLightsHash != lightsHash || renderer.m_lightTree->getAnalyticLightsBuffer() == nullptr)
         {
             renderer.m_lightTree->clear();
-            renderer.m_lightTree->addAnalyticLightsFromScene(*frameInputs->scene);
+            // Directional lights reach every point: the shader loops over them in the raster's list, so the table's
+            // samples all go to local lights.
+            for (const GpuLight& light: sceneLights)
+            {
+                if (light.type != GpuLightType::Directional)
+                {
+                    renderer.m_lightTree->addAnalyticLight(light);
+                }
+            }
             static_cast<void>(renderer.m_lightTree->build());
             static_cast<void>(renderer.m_lightTree->syncToGpu(immCmd));
             renderer.m_ptLastLightsHash = lightsHash;
-            lightsChanged = true;
         }
 
         if (rayTracingScene.isTlasReady() && renderer.m_lightTree->getAnalyticLightsBuffer() != nullptr &&
@@ -955,18 +973,25 @@ void DeferredRenderer::addLightingPasses(
             const DeferredRenderer::MaterialSwitchPipeline pathTracer =
                 renderer.resolveMaterialSwitchPipeline(*frameInputs->resources, true);
 
-            // Reset progressive accumulation whenever the camera, the scene lights or the material programs change.
-            if (lightsChanged || renderer.m_ptLastViewProj != shadedView->viewProjection ||
-                renderer.m_ptLastShader != pathTracer.shader)
+            // Restart the accumulation whenever the image it converges to changes. Real-time mode ignores scene edits:
+            // its short history follows them.
+            const bool refMode = viewData.isPathTracingReference;
+            const gp::UInt64 modeKey[] = { refMode ? 1u : 0u, settings.pathTracingTerm, settings.pathTracingSpp };
+            gp::UInt64 accumulationKey = hashBytes(lightsHash, modeKey, sizeof(modeKey));
+            accumulationKey =
+                hashBytes(accumulationKey, &shadedView->viewProjection, sizeof(shadedView->viewProjection));
+            accumulationKey = hashBytes(accumulationKey, &pathTracer.shader, sizeof(pathTracer.shader));
+            if (refMode)
             {
-                renderer.m_ptLastViewProj = shadedView->viewProjection;
-                renderer.m_ptLastShader = pathTracer.shader;
-                renderer.m_ptAccumFrameCount = 0u;
+                const gp::UInt64 sceneKey[] = { frameInputs->resources->getMaterialTableRevision(),
+                                                rayTracingScene.getSceneManager()->getRevision() };
+                accumulationKey = hashBytes(accumulationKey, sceneKey, sizeof(sceneKey));
+                accumulationKey =
+                    hashBytes(accumulationKey, &shadedView->ambientIntensity, sizeof(shadedView->ambientIntensity));
             }
-            else
-            {
-                renderer.m_ptAccumFrameCount += 1u;
-            }
+            renderer.m_ptAccumFrameCount =
+                (renderer.m_ptAccumulationKey == accumulationKey) ? renderer.m_ptAccumFrameCount + 1u : 0u;
+            renderer.m_ptAccumulationKey = accumulationKey;
 
             const RDGTextureHandle ptHistoryOut = builder.createTexture(
                 "PathTraceHistory",
@@ -1008,7 +1033,6 @@ void DeferredRenderer::addLightingPasses(
                 ResourceAccess::SRVCompute
             );
 
-            const bool refMode = settings.pathTracingReferenceMode || isPathTracingReferenceModeEnabled();
             gp::UInt32 ptFlags = 0u;
             if (settings.enableRestir)
             {
@@ -1034,10 +1058,10 @@ void DeferredRenderer::addLightingPasses(
             {
                 ptFlags |= (1u << 5u);
             }
+            ptFlags |= gp::math::min(settings.pathTracingTerm, kPathTracingTermCount - 1u) << 8u;
 
             const gp::UInt32 tlasIndex = rayTracingScene.getTlasBindlessIndex();
-            const gp::UInt32 emitterCount = renderer.m_lightTree->getHeader().totalEmitterCount;
-            const gp::UInt32 analyticLightCount = renderer.m_lightTree->getHeader().analyticLightCount;
+            const gp::UInt32 localLightCount = renderer.m_lightTree->getHeader().analyticLightCount;
             const PathTracerGeometryBda poolBda =
                 capturePathTracerGeometryBda(frameInputs->resources->getGeometryPool());
             // Hits resolve against LOD 0 instance data: the GPU scene's copy follows the raster's LOD selection.
@@ -1064,7 +1088,6 @@ void DeferredRenderer::addLightingPasses(
                 gp::memory::copyMemory(
                     globals.sunDirection, shadedView->sunDirection, sizeof(shadedView->sunDirection)
                 );
-                globals.sunDirection[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
                 globals.viewportAndFrame[0] = width;
                 globals.viewportAndFrame[1] = height;
                 globals.viewportAndFrame[2] = shadedView->frameIndex;
@@ -1073,8 +1096,8 @@ void DeferredRenderer::addLightingPasses(
                 globals.pathParams[1] = settings.pathTracingSpp;
                 globals.pathParams[2] = tlasIndex;
                 globals.pathParams[3] = ptFlags;
-                globals.lightParams[0] = emitterCount;
-                globals.lightParams[1] = analyticLightCount;
+                globals.lightParams[0] = localLightCount;
+                globals.lightParams[1] = lightGrid.params.lights[0];
                 globals.lightParams[2] = ptInstCount;
                 globals.lightParams[3] = ptMatCount;
                 // The raster LOD may sit this many pixels off the LOD0 ray tracing mesh.
@@ -1082,13 +1105,13 @@ void DeferredRenderer::addLightingPasses(
                     culling.useClusterDag ? settings.clusterDagMaxPixelsPerEdge : settings.lodErrorThresholdPx;
                 globals.rayParams[1] = 2.0f * shadedView->tanHalfFov / static_cast<gp::Float32>(height);
                 globals.rayParams[2] = shadedView->timeSeconds;
+                globals.rayParams[3] = shadedView->ambientIntensity;
                 globals.geometryPool = poolBda;
                 pathTrace.gSceneDepth = sceneDepth;
                 pathTrace.gGBufferA = gbufferA;
                 pathTrace.gGBufferB = gbufferB;
                 pathTrace.gGBufferC = gbufferC;
                 pathTrace.gVelocity = velocityBuffer;
-                pathTrace.gSkyIBL = skyIBL;
                 pathTrace.gLinearClampSampler = renderer.m_clampLinearSampler.get();
                 // Without a history (flag bit 3 clear) the shader never samples it: the sky atlas keeps the descriptor
                 // valid without reading the scene color the pass writes.
@@ -1114,14 +1137,18 @@ void DeferredRenderer::addLightingPasses(
                 pathTrace.gAnalyticLights = builder.createSRV(
                     ptLightsBuf,
                     makeStructuredBufferSRVDesc(
-                        static_cast<gp::UInt32>(sizeof(GpuLight)), analyticLightCount > 0u ? analyticLightCount : 1u
+                        static_cast<gp::UInt32>(sizeof(GpuLight)), gp::math::max(localLightCount, 1u)
                     )
                 );
                 pathTrace.gAliasTable = builder.createSRV(
                     ptAliasBuf,
                     makeStructuredBufferSRVDesc(
-                        static_cast<gp::UInt32>(sizeof(LightAliasEntry)), emitterCount > 0u ? emitterCount : 1u
+                        static_cast<gp::UInt32>(sizeof(LightAliasEntry)), gp::math::max(localLightCount, 1u)
                     )
+                );
+                pathTrace.gRasterLights = builder.createSRV(
+                    lightGrid.lights,
+                    makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(GpuLight)), lightGrid.lightCapacity)
                 );
                 pathTrace.gOutSceneColorHDR = builder.createUAV(sceneColorHDR, makeTexture2DUAVDesc());
                 pathTrace.gOutHistory = builder.createUAV(ptHistoryOut, makeTexture2DUAVDesc());
@@ -1138,6 +1165,8 @@ void DeferredRenderer::addLightingPasses(
                             .asViewDesc()
                     );
                 }
+                const gp::UInt32 frameSamples = gp::math::clamp(settings.pathTracingSpp, 1u, 8u);
+                renderer.m_ptSampleCount = refMode ? (renderer.m_ptAccumFrameCount + 1u) * frameSamples : frameSamples;
                 static_cast<void>(gp::rdg::addComputePass(
                     builder,
                     "PathTracing",
