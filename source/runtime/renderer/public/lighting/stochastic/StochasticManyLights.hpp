@@ -10,6 +10,7 @@
 #include "maths/matrix/Matrix4x4.hpp"
 #include "maths/vector/Vector3.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
+#include "pipeline/PipelineForward.hpp"
 #include "Renderer.hpp"
 #include "resources/Texture.hpp"
 
@@ -69,11 +70,16 @@ private:
 /// @brief Inputs for the P6.5 stochastic many-lights pipeline (`Sample -> TraceVisibility -> ShadeAndDenoise`).
 struct StochasticManyLightsInputs
 {
-    rdg::RDGTextureHandle sceneDepth{};             ///< Full-res Reverse-Z scene depth.
-    rdg::RDGTextureHandle gbufferAlbedo{};          ///< Full-res linear/encoded base color (`GBufferA`).
-    rdg::RDGTextureHandle gbufferNormal{};          ///< Full-res world normal (`GBufferB`).
-    rdg::RDGTextureHandle gbufferMatParams{};       ///< Full-res metallic/roughness (`GBufferC`).
-    rdg::RDGTextureHandle velocity{};               ///< Full-res motion vectors (`prevUv - currUv`).
+    rdg::RDGTextureHandle sceneDepth{};         ///< Full-res Reverse-Z scene depth.
+    rdg::RDGTextureHandle gbufferAlbedo{};      ///< Full-res linear/encoded base color (`GBufferA`).
+    rdg::RDGTextureHandle gbufferNormal{};      ///< Full-res world normal (`GBufferB`).
+    rdg::RDGTextureHandle gbufferMatParams{};   ///< Full-res metallic/roughness (`GBufferC`).
+    rdg::RDGTextureHandle velocity{};           ///< Full-res motion vectors (`prevUv - currUv`).
+    rdg::RDGTextureHandle materialAov{};        ///< `AovMaterial` (`R32G32_UInt`, `MaterialClosures.hlsli`).
+    rdg::RDGBufferHandle materialTable{};       ///< `StructuredBuffer<GpuMaterial>` the material AOV indexes.
+    UInt32 materialCapacity{ 0u };              ///< Entries in `materialTable`.
+    rdg::RDGTextureHandle energyLut{};          ///< Layered BSDF energy tables (`EnergyConservationLut`).
+    rhi::pipeline::SamplerState* linearClampSampler{ nullptr };   ///< Samples `energyLut`.
     rdg::RDGBufferHandle lightsBuffer{};            ///< `StructuredBuffer<GpuLight>` containing all scene lights.
     UInt32 lightCount{ 0u };                        ///< Total number of active lights in `lightsBuffer`.
     rdg::RDGBufferHandle stochasticTileBitmask{};   ///< Optional P5.8 per-8x8-tile bitmask (`StructuredBuffer<uint>`).

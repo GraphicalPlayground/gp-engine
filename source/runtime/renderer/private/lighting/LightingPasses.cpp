@@ -162,6 +162,8 @@ GP_SRV_BUFFER(gPageResidencyTable)
 GP_SRV_BUFFER(gLightGridIndices)
 GP_SRV_BUFFER(gLights)
 GP_TEXTURE(gVsmShadowMask)
+GP_TEXTURE(gEnergyLut)
+GP_UAV_TEXTURE(gAovMaterial)
 GP_END_SHADER_PARAMS()
 
 /// @brief Shader parameters of `DeferredLighting.hlsl`.
@@ -184,6 +186,9 @@ GP_UAV_TEXTURE(gSceneColor)
 GP_SRV_BUFFER(gLightGridIndices)
 GP_SRV_BUFFER(gLights)
 GP_TEXTURE(gVsmShadowMask)
+GP_TEXTURE(gEnergyLut)
+GP_SRV_BUFFER(gMaterialTable)
+GP_TEXTURE(gAovMaterial)
 GP_END_SHADER_PARAMS()
 
 /// @brief Shader parameters of `VsmProjection.hlsl`.
@@ -215,6 +220,8 @@ GP_SRV_BUFFER(gAliasTable)
 GP_UAV_TEXTURE(gOutSceneColorHDR)
 GP_UAV_TEXTURE(gOutHistory)
 GP_TEXTURE(gPrimaryEmissive)
+GP_TEXTURE(gEnergyLut)
+GP_TEXTURE(gAovMaterial)
 GP_END_SHADER_PARAMS()
 
 /// @brief Arena payload of the Visibility Buffer shading pass.
@@ -575,6 +582,7 @@ void DeferredRenderer::addLightingPasses(
         binInputs.useVsmShadowMask = useVsmShadowMask;
         binInputs.ssaoBlurred = ssaoBlurred;
         binInputs.skyIBL = skyIBL;
+        binInputs.energyLut = viewData.energyLut;
         binInputs.sceneColorHDR = sceneColorHDR;
         binInputs.gbufferA = gbufferA;
         binInputs.gbufferB = gbufferB;
@@ -582,6 +590,7 @@ void DeferredRenderer::addLightingPasses(
         binInputs.linearDepth = linearDepth;
         binInputs.velocityBuffer = velocityBuffer;
         binInputs.primaryEmissive = primaryEmissive;
+        binInputs.materialAov = sceneTextures.materialAov;
         addVisBufferShadingBinPasses(builder, binInputs);
     }
     else if (useVisBufferShading)
@@ -751,6 +760,7 @@ void DeferredRenderer::addLightingPasses(
         shade.gVsmShadowMask = vsmShadowMask.isValid() ? vsmShadowMask : shadowCascades[0];
         shade.gSSAO = ssaoBlurred;
         shade.gSkyIBL = skyIBL;
+        shade.gEnergyLut = viewData.energyLut;
         shade.gMaterialSampler = renderer.m_materialSampler.get();
         shade.gLinearClampSampler = renderer.m_clampLinearSampler.get();
         shade.gSceneColor = builder.createUAV(sceneColorHDR, makeTexture2DUAVDesc());
@@ -760,6 +770,7 @@ void DeferredRenderer::addLightingPasses(
         shade.gAovLinearDepth = builder.createUAV(linearDepth, makeTexture2DUAVDesc());
         shade.gAovMotionVectors = builder.createUAV(velocityBuffer, makeTexture2DUAVDesc());
         shade.gAovEmissive = builder.createUAV(primaryEmissive, makeTexture2DUAVDesc());
+        shade.gAovMaterial = builder.createUAV(sceneTextures.materialAov, makeTexture2DUAVDesc());
         const bool hasPageStreaming = culling.pagePoolBuffer.isValid() && culling.clusterPageFixups.isValid() &&
                                       culling.pageResidencyTable.isValid();
         if (hasPageStreaming)
@@ -840,6 +851,12 @@ void DeferredRenderer::addLightingPasses(
         lighting.gVsmShadowMask = vsmShadowMask.isValid() ? vsmShadowMask : shadowCascades[0];
         lighting.gSSAO = ssaoBlurred;
         lighting.gSkyIBL = skyIBL;
+        lighting.gEnergyLut = viewData.energyLut;
+        lighting.gMaterialTable = builder.createSRV(
+            culling.materialTable,
+            makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(GpuMaterial)), culling.materialTableCapacity)
+        );
+        lighting.gAovMaterial = sceneTextures.materialAov;
         lighting.gLinearClampSampler = renderer.m_clampLinearSampler.get();
         lighting.gSceneColor = builder.createUAV(sceneColorHDR, makeTexture2DUAVDesc());
         static_cast<void>(addClearingComputePass(
@@ -1100,6 +1117,8 @@ void DeferredRenderer::addLightingPasses(
                 pathTrace.gOutSceneColorHDR = builder.createUAV(sceneColorHDR, makeTexture2DUAVDesc());
                 pathTrace.gOutHistory = builder.createUAV(ptHistoryOut, makeTexture2DUAVDesc());
                 pathTrace.gPrimaryEmissive = primaryEmissive;
+                pathTrace.gEnergyLut = viewData.energyLut;
+                pathTrace.gAovMaterial = sceneTextures.materialAov;
                 static_cast<void>(gp::rdg::addComputePass(
                     builder,
                     "PathTracing",
