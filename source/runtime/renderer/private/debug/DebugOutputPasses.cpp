@@ -11,6 +11,7 @@
 ///          `SceneViewOutput::colorTarget`, else the backbuffer, else (headless) a transient `SceneColorLDR` kept alive
 ///          with `NeverCull`. It completes `SceneTextures::sceneColor` for callbacks registered after the renderer.
 
+#include "atmosphere/AtmospherePasses.hpp"
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandList.hpp"   // IWYU pragma: keep
 #include "core/ClearValueBinding.hpp"
@@ -26,6 +27,7 @@
 #include "scene/GpuScene.hpp"
 #include "scene/RenderScene.hpp"
 #include "shaders/RDGShaderParameterMacros.hpp"
+#include "transfer/RDGClearPasses.hpp"
 #include "virtualgeometry/streaming/GeometryPagePool.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
 #include <cmath>
@@ -87,6 +89,10 @@ GP_SRV_BUFFER(gClusterPageFixups)
 GP_SRV_BUFFER(gPageResidencyTable)
 GP_SRV_BUFFER(gMaterialTable)
 GP_TEXTURE(gVsmMarkedPages)
+GP_TEXTURE(gAtmosphereTransmittance)
+GP_TEXTURE(gAtmosphereMultiScattering)
+GP_TEXTURE(gAtmosphereSkyView)
+GP_TEXTURE(gAtmosphereAerialPerspective)
 GP_END_SHADER_PARAMS()
 
 /// @brief Shader parameters of `Tonemap.hlsl`.
@@ -428,6 +434,34 @@ void DeferredRenderer::addOutputPasses(
         const VsmFrameData* const vsmFrame = builder.getBlackboard().tryGet<VsmFrameData>();
         visualization.gVsmMarkedPages =
             (vsmFrame != nullptr && vsmFrame->markedPagesVis.isValid()) ? vsmFrame->markedPagesVis : visBufferInput;
+        const AtmosphereFrameData* const atmosphere = builder.getBlackboard().tryGet<AtmosphereFrameData>();
+        if (atmosphere != nullptr && atmosphere->hasTables())
+        {
+            visualization.gAtmosphereTransmittance = atmosphere->transmittance;
+            visualization.gAtmosphereMultiScattering = atmosphere->multiScattering;
+            visualization.gAtmosphereSkyView = atmosphere->skyView;
+            visualization.gAtmosphereAerialPerspective = atmosphere->aerialPerspective;
+        }
+        else
+        {
+            // The procedural sky has no tables, but the shader declares them: black ones stand in.
+            constexpr gp::rhi::PixelFormat kFormat = gp::rhi::PixelFormat::R16G16B16A16_Float;
+            const RDGTextureHandle table = builder.createTexture(
+                "NoAtmosphereTable", makeTargetDesc("NoAtmosphereTable", 1u, 1u, kFormat, kStorage)
+            );
+            const RDGTextureHandle volume = builder.createTexture(
+                "NoAtmosphereVolume",
+                gp::rhi::resource::TextureCreateDesc::create3D("NoAtmosphereVolume", 1, 1, 1, kFormat)
+                    .setFlags(kStorage)
+            );
+            const gp::math::Vector4<gp::Float32> black(0.0f, 0.0f, 0.0f, 0.0f);
+            static_cast<void>(gp::rdg::addClearUavPass(builder, table, black));
+            static_cast<void>(gp::rdg::addClearUavPass(builder, volume, black));
+            visualization.gAtmosphereTransmittance = table;
+            visualization.gAtmosphereMultiScattering = table;
+            visualization.gAtmosphereSkyView = table;
+            visualization.gAtmosphereAerialPerspective = volume;
+        }
         FullscreenDraw visualizationDraw = outputDraw;
         visualizationDraw.pixelShader = settings.shaders.bufferVisualizationPS;
         // Without page streaming or material table, optional views stay unbound.
