@@ -61,10 +61,12 @@ public:
 
     /// @brief Populates `RadianceCacheParamsGpu` for shader upload.
     /// @param[in] skyRadiance Fallback sky radiance RGB.
+    /// @param[in] groundRadiance Radiance RGB of the far ground, seen by downward rays.
     /// @param[in] temporalBlend Blend alpha for temporal probe updates.
     /// @return Populated GPU parameter block.
-    [[nodiscard]] RadianceCacheParamsGpu
-        buildGpuParams(const Float32 skyRadiance[3], Float32 temporalBlend = 0.25f) const noexcept;
+    [[nodiscard]] RadianceCacheParamsGpu buildGpuParams(
+        const Float32 skyRadiance[3], const Float32 groundRadiance[3], Float32 temporalBlend = 0.25f
+    ) const noexcept;
 
     /// @brief Computes the atlas probe grid width (`atlasProbesX`) and height (`atlasProbesY`).
     void getAtlasProbeGrid(UInt32& outProbesX, UInt32& outProbesY) const noexcept;
@@ -86,9 +88,10 @@ private:
 /// @brief Inputs for `addRadianceCacheUpdatePass()`.
 struct RadianceCacheUpdateInputs
 {
-    Float32 skyRadiance[3]{ 0.25f, 0.40f, 0.65f };   ///< Fallback sky radiance on miss.
-    Float32 temporalBlend{ 0.25f };                  ///< Temporal blend factor for active probes.
-    rdg::RDGComputeShader traceShader{};             ///< `RadianceCacheTrace.hlsl:traceWorldProbesCS`.
+    Float32 skyRadiance[3]{ 0.25f, 0.40f, 0.65f };      ///< Fallback sky radiance on miss.
+    Float32 groundRadiance[3]{ 0.28f, 0.22f, 0.18f };   ///< Radiance of the far ground.
+    Float32 temporalBlend{ 0.25f };                     ///< Temporal blend factor for active probes.
+    rdg::RDGComputeShader traceShader{};                ///< `RadianceCacheTrace.hlsl:traceWorldProbesCS`.
 };
 
 /// @brief Imports the persistent world radiance cache atlas into RDG, dispatches `RadianceCacheTrace` for

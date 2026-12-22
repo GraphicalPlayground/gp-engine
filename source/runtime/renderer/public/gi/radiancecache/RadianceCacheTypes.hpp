@@ -39,10 +39,11 @@ struct alignas(16) RadianceCacheParamsGpu
 {
     Clipmap3DLevelGpuData levels[kRadianceCacheMaxLevels]{};   ///< Toroidal clipmap levels (256 bytes).
     UInt32 gridAndFrame[4]{};   ///< `x`=gridRes, `y`=levelCount, `z`=atlasProbesX, `w`=frameIndex.
-    Float32 skyAndBlend[4]{ 0.25f, 0.40f, 0.65f, 0.25f };   ///< `xyz`=sky radiance, `w`=temporal hysteresis alpha.
+    Float32 skyAndBlend[4]{ 0.25f, 0.40f, 0.65f, 0.25f };     ///< `xyz`=sky radiance, `w`=temporal hysteresis alpha.
+    Float32 groundRadiance[4]{ 0.28f, 0.22f, 0.18f, 0.0f };   ///< `xyz`=radiance of the far ground, `w`=unused.
 };
 
-static_assert(sizeof(RadianceCacheParamsGpu) == 288u, "RadianceCacheParamsGpu must be 288 bytes.");
+static_assert(sizeof(RadianceCacheParamsGpu) == 304u, "RadianceCacheParamsGpu must be 304 bytes.");
 static_assert(std::is_trivially_copyable_v<RadianceCacheParamsGpu>, "RadianceCacheParamsGpu is uploaded raw.");
 
 /// @brief GPU-visible world ray query input for `RadianceCacheQuery.hlsl` (32 bytes).

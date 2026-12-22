@@ -90,8 +90,9 @@ rhi::resource::Texture* RadianceCache::getProbeRadianceAtlas() const noexcept
     return m_probeRadianceAtlas.get();
 }
 
-RadianceCacheParamsGpu
-    RadianceCache::buildGpuParams(const Float32 skyRadiance[3], const Float32 temporalBlend) const noexcept
+RadianceCacheParamsGpu RadianceCache::buildGpuParams(
+    const Float32 skyRadiance[3], const Float32 groundRadiance[3], const Float32 temporalBlend
+) const noexcept
 {
     RadianceCacheParamsGpu params{};
     const gp::ConstVectorView<Clipmap3DLevelGpuData> levels = m_clipmap.getAllLevelGpuData();
@@ -108,6 +109,9 @@ RadianceCacheParamsGpu
     params.skyAndBlend[1] = skyRadiance[1];
     params.skyAndBlend[2] = skyRadiance[2];
     params.skyAndBlend[3] = temporalBlend;
+    params.groundRadiance[0] = groundRadiance[0];
+    params.groundRadiance[1] = groundRadiance[1];
+    params.groundRadiance[2] = groundRadiance[2];
     return params;
 }
 
@@ -168,7 +172,8 @@ RadianceCacheFrameData addRadianceCacheUpdatePass(
         rhi::sync::ResourceAccess::SRVCompute
     );
 
-    const RadianceCacheParamsGpu gpuParams = cache.buildGpuParams(inputs.skyRadiance, inputs.temporalBlend);
+    const RadianceCacheParamsGpu gpuParams =
+        cache.buildGpuParams(inputs.skyRadiance, inputs.groundRadiance, inputs.temporalBlend);
 
     RadianceCacheTraceParams traceParams{};
     traceParams.globals = gpuParams;
