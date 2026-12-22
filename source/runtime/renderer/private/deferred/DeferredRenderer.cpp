@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "deferred/DeferredRenderer.hpp"
+#include "atmosphere/AtmosphereLighting.hpp"
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandListExecutor.hpp"    // IWYU pragma: keep
 #include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
@@ -80,6 +81,21 @@ gp::console::AutoConsoleVariable<gp::Int32> g_cvarShadowVirtualMaxPhysicalPages(
     "Maximum physical 128x128 pages in the Virtual Shadow Map Texture2DArray pool (clamped to [16, 4096])."
 );
 
+/// @brief Toggle the physical atmosphere (0 = procedural sky).
+gp::console::AutoConsoleVariable<bool> g_cvarAtmosphereEnable(
+    "r.Atmosphere.Enable",
+    true,
+    "Render the physical atmosphere: sky, sun and moon color, aerial perspective (0 = procedural sky)."
+);
+
+/// @brief The atmosphere's shaders, in the order of `m_atmospherePipelines`.
+constexpr gp::rdg::ShaderAssetHandle DeferredRendererShaders::* kAtmosphereShaders[] = {
+    &DeferredRendererShaders::atmosphereTransmittanceCS,   &DeferredRendererShaders::atmosphereMultiScatteringCS,
+    &DeferredRendererShaders::atmosphereDistantSkyLightCS, &DeferredRendererShaders::atmosphereSkyViewCS,
+    &DeferredRendererShaders::atmosphereAerialBuildCS,     &DeferredRendererShaders::atmosphereAerialApplyCS,
+    &DeferredRendererShaders::atmosphereSkyCaptureCS,
+};
+
 /// @brief Evaluates the 1-based Halton radical-inverse sequence for `base` (`2` or `3`).
 [[nodiscard]] gp::Float32 computeHalton(gp::UInt32 index, const gp::UInt32 base) noexcept
 {
@@ -98,9 +114,15 @@ gp::console::AutoConsoleVariable<gp::Int32> g_cvarShadowVirtualMaxPhysicalPages(
 /// @brief Resolves the host's frame inputs into the view the passes shade.
 /// @details The sun is the scene's first directional light (the one `LightGrid` packs first and shadows).
 /// @param[in] inputs Host inputs with a scene and resources.
+/// @param[in] lights Lights to shade with: the scene's, or what the atmosphere leaves of them.
 /// @param[in] gpuScene The renderer's GPU Scene.
 /// @param[out] outView View to fill.
-void resolveShadedView(const RenderFrameInputs& inputs, const GpuScene& gpuScene, ShadedView& outView) noexcept
+void resolveShadedView(
+    const RenderFrameInputs& inputs,
+    const gp::ConstVectorView<GpuLight> lights,
+    const GpuScene& gpuScene,
+    ShadedView& outView
+) noexcept
 {
     const RenderView& view = inputs.view;
     outView.viewProjection = view.clipFromView * view.viewFromWorld;
@@ -124,9 +146,9 @@ void resolveShadedView(const RenderFrameInputs& inputs, const GpuScene& gpuScene
     outView.debugInspectVersion = view.debugInspectVersion;
     outView.selectedInstance = view.selectedInstance;
 
-    // Raster shading reads every light (with the sun's full RGB) from the light buffer; the view keeps only the sun
-    // direction and its brightest channel for the procedural sky and the path tracer's sun term.
-    outView.analyticLights = inputs.scene->getLights();
+    // Direct lighting reads every light from the light buffer; the view keeps a copy of the first directional one for
+    // the shadow maps, global illumination and the procedural sky.
+    outView.analyticLights = lights;
     for (const GpuLight& light: outView.analyticLights)
     {
         if (light.type == GpuLightType::Directional)
@@ -134,8 +156,8 @@ void resolveShadedView(const RenderFrameInputs& inputs, const GpuScene& gpuScene
             for (gp::UInt32 axis = 0u; axis < 3u; ++axis)
             {
                 outView.sunDirection[axis] = -light.direction[axis];
+                outView.sunIrradiance[axis] = light.color[axis];
             }
-            outView.sunIntensity = gp::math::max(light.color[0], light.color[1], light.color[2]);
             break;
         }
     }
@@ -600,7 +622,10 @@ bool DeferredRenderer::ensurePipelines() noexcept
         m_clusterDagSeedCullPipeline = cache.registerComputePipeline(m_settings.shaders.clusterDagSeedCullCS);
     }
     m_buildHzbPipeline = cache.registerComputePipeline(m_settings.shaders.buildHzbCS);
-    m_skyIBLPipeline = cache.registerComputePipeline(m_settings.shaders.skyIBLCS);
+    for (gp::USize i = 0u; i < m_atmospherePipelines.size(); ++i)
+    {
+        m_atmospherePipelines[i] = cache.registerComputePipeline(m_settings.shaders.*kAtmosphereShaders[i]);
+    }
     m_buildEnergyLutPipeline = cache.registerComputePipeline(m_settings.shaders.buildEnergyLutCS);
     m_lightGridCountPipeline = cache.registerComputePipeline(m_settings.shaders.lightGridCountCS);
     m_lightGridPrefixSumPipeline = cache.registerComputePipeline(m_settings.shaders.lightGridPrefixSumCS);
@@ -864,6 +889,10 @@ bool DeferredRenderer::ensurePipelines() noexcept
         static_cast<void>(cache.resolveGraphicsPipeline(m_meshVisBufferOpaquePipelines[fill]));
         static_cast<void>(cache.resolveGraphicsPipeline(m_meshVisBufferOpaqueLoadPipelines[fill]));
     }
+    for (const PipelineHandle atmospherePipe: m_atmospherePipelines)
+    {
+        static_cast<void>(cache.resolveComputePipeline(atmospherePipe));
+    }
     for (const PipelineHandle computePipe: { m_sceneScatterUploadPipeline,
                                              m_gpuTlsfCopyPipeline,
                                              m_clusterStreamOutPipeline,
@@ -873,7 +902,6 @@ bool DeferredRenderer::ensurePipelines() noexcept
                                              m_clusterDagSeedPipeline,
                                              m_clusterDagSeedCullPipeline,
                                              m_buildHzbPipeline,
-                                             m_skyIBLPipeline,
                                              m_lightGridCountPipeline,
                                              m_lightGridPrefixSumPipeline,
                                              m_lightGridScatterPipeline,
@@ -1104,7 +1132,10 @@ void DeferredRenderer::releasePipelines() noexcept
             }
         }
         static_cast<void>(cache.unregisterPipeline(m_buildHzbPipeline));
-        static_cast<void>(cache.unregisterPipeline(m_skyIBLPipeline));
+        for (const PipelineHandle pipe: m_atmospherePipelines)
+        {
+            static_cast<void>(cache.unregisterPipeline(pipe));
+        }
         static_cast<void>(cache.unregisterPipeline(m_buildEnergyLutPipeline));
         static_cast<void>(cache.unregisterPipeline(m_lightGridCountPipeline));
         static_cast<void>(cache.unregisterPipeline(m_lightGridPrefixSumPipeline));
@@ -1217,7 +1248,10 @@ void DeferredRenderer::releasePipelines() noexcept
         pipe = PipelineHandle{};
     }
     m_buildHzbPipeline = PipelineHandle{};
-    m_skyIBLPipeline = PipelineHandle{};
+    for (PipelineHandle& pipe: m_atmospherePipelines)
+    {
+        pipe = PipelineHandle{};
+    }
     m_buildEnergyLutPipeline = PipelineHandle{};
     m_lightGridCountPipeline = PipelineHandle{};
     m_lightGridPrefixSumPipeline = PipelineHandle{};
@@ -1319,6 +1353,9 @@ void DeferredRenderer::releasePipelines() noexcept
     m_screenProbeHistory.release();
     m_radianceCache.release();
     m_energyLut.release();
+    m_atmosphere.release();
+    m_distantSkyReadback.release();
+    m_distantSkyLight = DistantSkyLight{};
     m_giReflectionsHistory.release();
     m_stochasticManyLightsHistory.release();
     if (m_host != nullptr)
@@ -1363,7 +1400,25 @@ void DeferredRenderer::addFrameSetup(
         viewData.resources.shaders = &renderer.m_host->getShaderRegistry();
         viewData.resources.pipelines = &renderer.m_host->getPSOCache();
         view = &builder.getBlackboard().create<ShadedView>();
-        resolveShadedView(*inputs, *renderer.m_gpuScene, *view);
+        gp::ConstVectorView<GpuLight> lights = inputs->scene->getLights();
+        if (settings.enableAtmosphere && g_cvarAtmosphereEnable.getValueOnRenderThread())
+        {
+            viewData.sky.atmosphere = resolveAtmosphere(
+                rendercore::AtmosphereMediumParams{},
+                lights,
+                inputs->view.cameraPosition[1],
+                renderer.m_atmosphereLights
+            );
+            lights =
+                gp::ConstVectorView<GpuLight>(renderer.m_atmosphereLights.data(), renderer.m_atmosphereLights.size());
+        }
+        resolveShadedView(*inputs, lights, *renderer.m_gpuScene, *view);
+        if (viewData.sky.atmosphere.isEnabled == 0u)
+        {
+            gp::memory::copyMemory(viewData.sky.proceduralSun, view->sunDirection, sizeof(view->sunDirection));
+            viewData.sky.proceduralSun[3] =
+                gp::math::max(view->sunIrradiance[0], view->sunIrradiance[1], view->sunIrradiance[2]);
+        }
         if (settings.freezeCulling)
         {
             if (!renderer.m_hasFrozenCullCamera)

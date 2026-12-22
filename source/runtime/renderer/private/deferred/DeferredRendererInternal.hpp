@@ -131,9 +131,9 @@ struct ShadedView
     gp::UInt32 frameIndex{ 0u };                       ///< Monotonic frame counter (TAA jitter sequence).
     gp::Float32 cameraPosition[3]{};                   ///< World-space camera position.
     gp::Float32 sunDirection[3]{ 0.0f, 1.0f, 0.0f };   ///< Unit direction toward the first directional light.
-    gp::Float32 sunIntensity{ 0.0f };       ///< Its brightest channel, for the sky and path tracer (0: none).
-    gp::Float32 ambientIntensity{ 1.0f };   ///< Hemispherical ambient scale.
-    bool isWireframe{ false };              ///< Wireframe geometry passes.
+    gp::Float32 sunIrradiance[3]{};                    ///< Its RGB illuminance at the camera (0: none).
+    gp::Float32 ambientIntensity{ 1.0f };              ///< Hemispherical ambient scale.
+    bool isWireframe{ false };                         ///< Wireframe geometry passes.
     BufferVisualization visualization{ BufferVisualization::Off };   ///< Buffer shown instead of the lit image.
     gp::Float32 visualizationDepthRange{ 15.0f };   ///< Eye distance the depth visualization maps to black.
     gp::Name debugInspectTexture{};                 ///< RDG texture shown fullscreen (none: disabled).
@@ -322,6 +322,9 @@ struct DeferredViewData
     /// @brief This frame's shader print buffer (`ShaderPrint.hlsli`); invalid unless `settings.enableShaderPrint` and
     ///        the shader print shaders are set.
     RDGBufferHandle shaderPrint{};
+
+    /// @brief The sky: physical atmosphere, or the procedural sky and its sun.
+    SkyCaptureInputs sky{};
 
     /// @brief The layered BSDF energy LUT (`EnergyConservation.hlsli`), read by every shading pass; invalid when the
     ///        frame cannot shade.

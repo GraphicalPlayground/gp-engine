@@ -5,6 +5,7 @@
 #pragma once
 
 #include "../Renderer.hpp"
+#include "atmosphere/AtmospherePasses.hpp"
 #include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "core/RDGHandle.hpp"
@@ -107,7 +108,13 @@ public:
 ///          | `depthPrePassVS / PS`          | `DepthPrePass.hlsl`       | `mainVS` / `mainPS`       |
 ///          | `gbufferVS / PS`               | `GBuffer.hlsl`            | `mainVS` / `mainPS`       |
 ///          | `velocityVS / PS`              | `Velocity.hlsl`           | `mainVS` / `mainPS`       |
-///          | `skyIBLCS`                     | `SkyIBL.hlsl`             | `mainCS`                  |
+///          | `atmosphereTransmittanceCS`    | `AtmosphereTransmittance.hlsl` | `mainCS`             |
+///          | `atmosphereMultiScatteringCS`  | `AtmosphereMultiScattering.hlsl` | `mainCS`           |
+///          | `atmosphereDistantSkyLightCS`  | `AtmosphereDistantSkyLight.hlsl` | `mainCS`           |
+///          | `atmosphereSkyViewCS`          | `AtmosphereSkyView.hlsl`  | `mainCS`                  |
+///          | `atmosphereAerialBuildCS`      | `AtmosphereAerialPerspective.hlsl` | `buildCS`        |
+///          | `atmosphereAerialApplyCS`      | `AtmosphereAerialPerspective.hlsl` | `applyCS`        |
+///          | `atmosphereSkyCaptureCS`       | `AtmosphereSkyCapture.hlsl` | `mainCS`                |
 ///          | `buildEnergyLutCS`             | `BuildEnergyLut.hlsl`     | `mainCS`                  |
 ///          | `lightGridCountCS`             | `LightGridBuild.hlsl`     | `countCS`                 |
 ///          | `lightGridPrefixSumCS`         | `LightGridBuild.hlsl`     | `prefixSumCS`             |
@@ -140,7 +147,13 @@ struct DeferredRendererShaders
     gp::rdg::ShaderAssetHandle velocityPS{};
 
     /// @brief Procedural atmospheric sky and prefiltered IBL atlas compute shader.
-    gp::rdg::ShaderAssetHandle skyIBLCS{};
+    gp::rdg::ShaderAssetHandle atmosphereTransmittanceCS{};
+    gp::rdg::ShaderAssetHandle atmosphereMultiScatteringCS{};
+    gp::rdg::ShaderAssetHandle atmosphereDistantSkyLightCS{};
+    gp::rdg::ShaderAssetHandle atmosphereSkyViewCS{};
+    gp::rdg::ShaderAssetHandle atmosphereAerialBuildCS{};
+    gp::rdg::ShaderAssetHandle atmosphereAerialApplyCS{};
+    gp::rdg::ShaderAssetHandle atmosphereSkyCaptureCS{};
 
     /// @brief Layered BSDF multi-scatter energy LUT build compute shader (runs once, the first shaded frame).
     gp::rdg::ShaderAssetHandle buildEnergyLutCS{};
@@ -454,7 +467,10 @@ struct DeferredRendererShaders
     [[nodiscard]] bool isComplete() const noexcept
     {
         return depthPrePassVS.isValid() && depthPrePassPS.isValid() && gbufferVS.isValid() && gbufferPS.isValid() &&
-               velocityVS.isValid() && velocityPS.isValid() && skyIBLCS.isValid() && buildEnergyLutCS.isValid() &&
+               velocityVS.isValid() && velocityPS.isValid() && atmosphereTransmittanceCS.isValid() &&
+               atmosphereMultiScatteringCS.isValid() && atmosphereDistantSkyLightCS.isValid() &&
+               atmosphereSkyViewCS.isValid() && atmosphereAerialBuildCS.isValid() &&
+               atmosphereAerialApplyCS.isValid() && atmosphereSkyCaptureCS.isValid() && buildEnergyLutCS.isValid() &&
                lightGridCountCS.isValid() && lightGridPrefixSumCS.isValid() && lightGridScatterCS.isValid() &&
                bentNormalAoCS.isValid() && lightingCS.isValid() && taaCS.isValid() && histogramCS.isValid() &&
                autoExposureCS.isValid() && bloomDownsampleCS.isValid() && bloomUpsampleCS.isValid() &&
@@ -503,6 +519,12 @@ struct DeferredRendererSettings
 
     /// @brief Temporal eye-adaptation rate (higher values adapt faster).
     gp::Float32 autoExposureSpeed{ 2.5f };
+
+    /// @brief True to render the physical atmosphere; both it and `r.Atmosphere.Enable` must be on.
+    /// @details The first two directional lights are then the sun and the moon: their intensity is the illuminance
+    /// above
+    ///          the air, which filters it on the way down. Off: the procedural sky, and lights arrive as authored.
+    bool enableAtmosphere{ true };
 
     /// @brief True to evaluate directional cascaded shadow maps in lighting.
     bool enableShadows{ true };
@@ -687,7 +709,7 @@ struct DeferredRendererSettings
 ///          | Shadow (`passes/Shadow`)         | `ShadowCascade0..3`                            | `ShadowData`       |
 ///          | Geometry (`passes/Geometry`)     | `DepthPrePass`, `GBuffer`, `Velocity`          | `SceneTextures`    |
 ///          | Hi-Z (`culling/HzbPasses`)       | `BuildHZB` (next frame's occlusion)            |                    |
-///          | Lighting (`passes/Lighting`)     | `SkyIBL`, `RasterLights`, `LightGrid*`, `SSAO`, `SSAOBlur`,
+///          | Lighting (`passes/Lighting`)     | `Atmosphere*`, `RasterLights`, `LightGrid*`, `SSAO`, `SSAOBlur`,
 ///          `DeferredLighting` | `LightingData` | | Post (`passes/PostProcess`)      | `TAA`, luminance histogram,
 ///          `AutoExposure`, bloom | `PostProcessData` | | Output (`passes/DebugOutput`)    | `Tonemap`,
 ///          `BufferVisualization`, or `DebugTextureInspect` | `SceneTextures::sceneColor` |
@@ -727,7 +749,7 @@ class GP_RENDERER_API DeferredRenderer final : public gp::rdg::IRenderFeatureMod
 {
 public:
     /// @brief Layout version of `DeferredRendererSettings`; bump it whenever the struct changes.
-    static constexpr gp::UInt32 kSettingsVersion = 21u;
+    static constexpr gp::UInt32 kSettingsVersion = 22u;
 
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
@@ -736,7 +758,7 @@ public:
     static constexpr gp::UInt32 kMaxHzbMipCount = gp::renderer::kMaxHzbMipCount;
 
     /// @brief Number of passes added per frame (`SceneUpload + SceneScatterUpload + InstanceCull + ClusterCull +
-    ///        SkyIBL + 4 CSM + DepthPrePass + BuildHZBPass1 + InstanceCullPass2 + ClusterCullPass2 +
+    ///        AtmosphereSkyCapture + 4 CSM + DepthPrePass + BuildHZBPass1 + InstanceCullPass2 + ClusterCullPass2 +
     ///        DepthPrePassPass2 + BuildHZB + GBuffer + Velocity + RasterLights + 3 LightGrid + BentNormalAO +
     ///        Lighting + TAA + 3 AutoExposure + 2 Bloom + Tonemap`).
     static constexpr gp::UInt32 kPassCount = 30u;
@@ -949,7 +971,8 @@ private:
         return m_shadingBinPipelines.getStats();
     }
 
-    /// @brief Stage 6 (`passes/LightingPasses.cpp`): adds `SkyIBL`, `RasterLights`, the `LightGrid*` build, `SSAO`,
+    /// @brief Stage 6 (`passes/LightingPasses.cpp`): adds `Atmosphere*`, `RasterLights`, the `LightGrid*` build,
+    /// `SSAO`,
     ///        `SSAOBlur`, and `DeferredLighting`.
     /// @copydetails addFrameSetup()
     static void
@@ -1214,8 +1237,8 @@ private:
     /// @brief Single-pass full-chain conservative Hi-Z pyramid builder compute pipeline.
     gp::rdg::PipelineHandle m_buildHzbPipeline{};
 
-    /// @brief Procedural sky and prefiltered IBL compute pipeline.
-    gp::rdg::PipelineHandle m_skyIBLPipeline{};
+    /// @brief Pipelines of the atmosphere shaders, in the order of `kAtmosphereShaders` (`DeferredRenderer.cpp`).
+    gp::Array<gp::rdg::PipelineHandle, 7u> m_atmospherePipelines{};
 
     /// @brief `BuildEnergyLut.hlsl` pipeline.
     gp::rdg::PipelineHandle m_buildEnergyLutPipeline{};
@@ -1535,6 +1558,19 @@ private:
 
     /// @brief Layered BSDF multi-scatter energy tables, built on the first shaded frame.
     EnergyConservationLut m_energyLut{};
+
+    /// @brief Medium tables and captured sky atlases.
+    AtmosphereResources m_atmosphere{};
+
+    /// @brief This frame's lights as they arrive through the atmosphere (`ShadedView::analyticLights` views it).
+    gp::Vector<GpuLight> m_atmosphereLights{};
+
+    /// @brief Readback of the sky and ground radiance, for the global illumination passes that take the sky as
+    /// constants.
+    gp::rdg::RDGReadbackRing<DistantSkyLight> m_distantSkyReadback{};
+
+    /// @brief Last sky and ground radiance read back; black until the first one arrives.
+    DistantSkyLight m_distantSkyLight{};
     GiReflectionsHistory m_giReflectionsHistory{};
     StochasticManyLightsHistory m_stochasticManyLightsHistory{};
 
