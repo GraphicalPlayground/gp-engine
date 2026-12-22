@@ -11,10 +11,12 @@
 #include "geometry/ClusterPageFeedback.hpp"    // IWYU pragma: export
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "RDGBase.hpp"
+#include "RDGForward.hpp"
 #include "Renderer.hpp"
 #include "resources/Buffer.hpp"   // `BufferRef` needs the complete type.
 #include "resources/GpuUploader.hpp"
 #include "threading/sync/Mutex.hpp"
+#include "transfer/RDGStagingReadback.hpp"
 #include "virtualgeometry/streaming/GeometryPagePool.hpp"
 #include "virtualgeometry/streaming/PageDependencyTracker.hpp"
 #include <cstddef>       // IWYU pragma: keep
@@ -181,6 +183,13 @@ public:
     /// @brief Marks the active feedback ring slot as having GPU-written feedback entries pending deferred readback.
     void markFeedbackSlotActive() noexcept;
 
+    /// @brief Adds the pass copying the active feedback slot to host-readable memory, behind the passes writing it.
+    /// @details `update()` then reads the slot without stalling once its frame has retired. A slot marked active
+    ///          without this copy is read through a blocking lock instead.
+    /// @param[in,out] builder Graph builder with an active graph.
+    /// @param[in] feedback Active slot buffer (`getActiveFeedbackBuffer()`) imported into the graph.
+    void enqueueFeedbackReadback(gp::rdg::RDGBuilder& builder, gp::rdg::RDGBufferHandle feedback) noexcept;
+
     /// @brief Drives one frame of the async feedback loop on the render thread:
     ///        1. Reads back the completed feedback ring slot (`kMaxFramesInFlight` frames behind, zero stall).
     ///        2. Dispatches deduplicated missing-page fetches up to `maxConcurrentFetches`.
@@ -197,13 +206,18 @@ public:
     [[nodiscard]] PageStreamingStats getStats() const noexcept;
 
 private:
+    /// @brief Feedback slots: one is written while the last `kMaxFramesInFlight` are still in flight.
+    static constexpr UInt32 kFeedbackSlotCount = rdg::kMaxFramesInFlight + 1u;
+
     /// @brief One GPU feedback ring buffer slot.
     struct FeedbackSlot
     {
         rhi::resource::BufferRef buffer{};
+        rdg::RDGStagingReadback readback{};   ///< Host-readable copy of the header and entries.
         gp::Vector<rendercore::PageFeedbackEntry> cpuMirror{};
         bool hasPendingData{ false };
         bool hasCpuMirror{ false };
+        bool hasStagingCopy{ false };   ///< `readback` holds this slot's data (`enqueueFeedbackReadback()` ran).
     };
 
     /// @brief One decoded page waiting in the thread-safe queue for render-thread GPU upload.
@@ -233,10 +247,17 @@ private:
     /// @brief Static trampoline invoked by `GpuUploader::advanceFrame()` when a page transfer retires.
     static void onUploadTicketComplete(UploadTicket ticket, void* userData) noexcept;
 
+    /// @brief Returns the bytes of a feedback slot the CPU reads: the header and every entry, not the dedup mask.
+    /// @return Byte count.
+    [[nodiscard]] UInt32 getFeedbackReadbackBytes() const noexcept;
+
     /// @brief Reads back `slotIdx` from the GPU feedback ring and resets its header.
     /// @param[in] slotIdx Ring slot to read.
+    /// @param[in] isImmediate True to read the slot buffer now, draining the GPU; false to read its staging copy.
     /// @param[out] outRequests Receives the feedback entries.
-    void readFeedbackSlot(UInt32 slotIdx, gp::Vector<rendercore::PageFeedbackEntry>& outRequests) noexcept;
+    void readFeedbackSlot(
+        UInt32 slotIdx, bool isImmediate, gp::Vector<rendercore::PageFeedbackEntry>& outRequests
+    ) noexcept;
 
     /// @brief Propagates request priorities to dependencies, refreshes LRU order, and dispatches fetches (new requests
     ///        and due retries) in descending priority up to `maxConcurrentFetches`.
@@ -279,7 +300,8 @@ private:
     PageFetchBatchFn m_fetchBatchCallback{ nullptr };
     void* m_fetchUserData{ nullptr };
 
-    FeedbackSlot m_feedbackRing[rdg::kMaxFramesInFlight]{};
+    FeedbackSlot m_feedbackRing[kFeedbackSlotCount]{};
+    gp::Vector<UInt8> m_feedbackScratch{};   ///< CPU copy of the slot being parsed, reused across frames.
     UInt64 m_frameIndex{ 0u };
 
     gp::Map<UInt32, PageKey> m_virtualPageKeys{};
