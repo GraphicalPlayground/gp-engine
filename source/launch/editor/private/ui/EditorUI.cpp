@@ -74,7 +74,8 @@ constexpr const char* kBufferVisualizationNames[] = { "Off",
                                                       "Page Residency",
                                                       "Raster Bin",
                                                       "Shading Bin",
-                                                      "VSM Marked Pages" };
+                                                      "VSM Marked Pages",
+                                                      "Atmosphere" };
 
 /// @brief Returns the display name of a buffer visualization mode.
 /// @param[in] mode Visualization mode.
@@ -1218,6 +1219,8 @@ void EditorUI::drawScenePanel(
         {
             if (ImGui::BeginPropertyGrid("##shadowsao"))
             {
+                ImGui::PropertyRow("Atmosphere");
+                ImGui::ToggleSwitch("##atmosphere", &rendererSettings->enableAtmosphere);
                 ImGui::PropertyRow("Shadows (CSM)");
                 ImGui::ToggleSwitch("##shadows", &rendererSettings->enableShadows);
                 ImGui::PropertyRow("Shadow Dist.");
