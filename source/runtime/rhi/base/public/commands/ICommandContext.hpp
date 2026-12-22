@@ -71,10 +71,6 @@ public:
     /// @param[in] renderQuery Target query object.
     virtual void beginRenderQuery(sync::RenderQuery* renderQuery) noexcept = 0;
 
-    /// @brief Ends recording a hardware render query.
-    /// @param[in] renderQuery Target query object.
-    virtual void endRenderQuery(sync::RenderQuery* renderQuery) noexcept = 0;
-
     /// @brief Binds a vertex buffer to input assembly stream slot `streamIndex` starting at byte `offset`.
     /// @param[in] streamIndex Zero-based vertex stream slot.
     /// @param[in] vertexBuffer Vertex buffer resource pointer (may be `nullptr` to unbind).

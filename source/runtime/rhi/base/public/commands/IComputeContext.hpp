@@ -342,6 +342,12 @@ public:
     /// @param[in] fence Target GPU fence to signal.
     virtual void writeGPUFence(sync::GPUFence* fence) noexcept = 0;
 
+    /// @brief Ends recording a hardware render query.
+    /// @details Lives on the compute interface because a timestamp query is an "end" alone, and must be written on the
+    ///          queue running the measured work: async compute passes are timed on the async compute queue.
+    /// @param[in] renderQuery Target query object (occlusion queries only end on a graphics context).
+    virtual void endRenderQuery(sync::RenderQuery* renderQuery) noexcept = 0;
+
     /// @brief Selects which GPU nodes execute subsequent commands recorded on this context.
     /// @param[in] gpuMask Target multi-GPU node mask.
     virtual void setGPUMask(const GPUMask gpuMask) noexcept
