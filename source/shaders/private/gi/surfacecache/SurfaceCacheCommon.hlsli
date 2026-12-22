@@ -184,7 +184,7 @@ float3 evaluateSurfaceCacheRadianceAtWorldPos(
         if (score > bestScore)
         {
             bestScore = score;
-            bestRadiance = lightingSample.rgb;
+            bestRadiance = lightingSample.rgb / lightingSample.a;   // Empty neighbor texels (a = 0) must not darken it.
         }
     }
 
@@ -240,7 +240,7 @@ float3 evaluateSurfaceCacheHitAtWorldPos(
         if (alignment > bestScore)
         {
             bestScore = alignment;
-            bestRadiance = lightingSample.rgb;
+            bestRadiance = lightingSample.rgb / lightingSample.a;   // Empty neighbor texels (a = 0) must not darken it.
             outCardNormal = cardNormal;
         }
     }
