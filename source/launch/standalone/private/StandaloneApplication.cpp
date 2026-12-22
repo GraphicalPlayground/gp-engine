@@ -115,6 +115,7 @@ void StandaloneApplication::onRender(const gp::time::FrameTimeStats& timeStats) 
     {
         return;
     }
+    m_shaders.compilePendingMaterialShader(m_engine.getResources()->getMaterialShaders());
     if (const gp::hal::IWindow* const window = getMainWindow())
     {
         const gp::hal::Extent2D size = window->getFramebufferSize();

@@ -433,6 +433,23 @@ public:
     /// @return The buffer, or null before `initialize`.
     [[nodiscard]] gp::rhi::resource::Buffer* getMaterialTableBuffer() const noexcept;
 
+    /// @brief Returns the persistent material parameter buffer (`ByteAddressBuffer gMaterialParameters`): the
+    ///        parameter collection, then each compiled material's block (`GpuResourceManager::packMaterialParameters`).
+    /// @return The buffer, or null before `initialize`.
+    [[nodiscard]] gp::rhi::resource::Buffer* getMaterialParameterBuffer() const noexcept;
+
+    /// @brief Returns the bytes `writeMaterialParameters` writes; uploaded together with the material table.
+    /// @return Byte count (at least the parameter collection).
+    [[nodiscard]] UInt32 getMaterialParameterByteCount() const noexcept;
+
+    /// @brief Copies the packed material parameters into `outBytes`.
+    /// @param[out] outBytes Receives `getMaterialParameterByteCount()` bytes.
+    void writeMaterialParameters(void* const outBytes) const noexcept;
+
+    /// @brief Returns true once after the material parameter buffer is (re)allocated, then false.
+    /// @return True when the buffer has no valid contents yet.
+    [[nodiscard]] bool consumeIsMaterialParameterBufferNew() noexcept;
+
     /// @brief Returns the debug name of one GPU Scene buffer.
     /// @param[in] buffer Which buffer.
     /// @return Static string.
@@ -513,6 +530,11 @@ private:
     /// @param[in] capacity Target material capacity.
     /// @return True if the material table buffer was created.
     [[nodiscard]] bool allocateMaterialTableBuffer(const UInt32 capacity) noexcept;
+
+    /// @brief Allocates (or reallocates) the material parameter buffer for `byteCapacity` bytes.
+    /// @param[in] byteCapacity Target size in bytes.
+    /// @return True if the buffer was created.
+    [[nodiscard]] bool allocateMaterialParameterBuffer(const UInt32 byteCapacity) noexcept;
 
     /// @brief Allocates (or reallocates) the Cluster DAG instance record buffer for `capacity` entries.
     /// @param[in] capacity Target DAG instance capacity.
@@ -631,6 +653,10 @@ private:
     bool m_hasDirtyDagInstances{ false };
     bool m_isNew{ false };
     bool m_isMaterialTableNew{ false };
+    bool m_isMaterialParameterBufferNew{ false };
+    gp::Vector<UInt32> m_materialParameterWords{};
+    UInt32 m_materialParameterCapacity{ 64u * 1024u };   //<! Bytes; doubles on demand.
+    gp::rhi::resource::BufferRef m_materialParameterBuffer{};
     bool m_isDagInstanceBufferNew{ false };
     gp::rhi::resource::BufferRef m_buffers[static_cast<UInt32>(GpuSceneBuffer::Count)]{};
     gp::rhi::resource::BufferRef m_uploadBuffer{};

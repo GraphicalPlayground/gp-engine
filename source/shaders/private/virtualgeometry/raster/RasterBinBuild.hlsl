@@ -18,6 +18,7 @@
 #include "/Engine/Shaders/private/virtualgeometry/raster/RasterBinCommon.hlsli"
 
 uint4 uParams;   // x: maxClustersPerBin, y: hwCountSlot, z: swArgsRecordOffset, w: unused.
+uint4 uCompiledShaders[kMaxCompiledRasterShaders / 4u];   // Ready compiled masked / WPO `MaterialShaderId`s; 0 ends.
 
 #if defined(GP_RASTER_BIN_ENTRY_PREPARE)
 
@@ -63,6 +64,8 @@ void prepareCS()
 [[vk::binding(5)]] RWStructuredBuffer<uint> gOutSwFixedIndices;
 [[vk::binding(6)]] RWStructuredBuffer<uint> gOutSwMaskedIndices;
 [[vk::binding(7)]] RWStructuredBuffer<uint> gOutSwBinArgs;
+[[vk::binding(8)]] RWStructuredBuffer<DrawIndirectArgs> gOutHwCompiledArgs;
+[[vk::binding(9)]] RWStructuredBuffer<uint> gOutHwBinCounts;
 
 [numthreads(kRasterBinBuildGroupSize, 1, 1)]
 void binSwCS(uint3 dtid : SV_DispatchThreadID)
@@ -76,7 +79,24 @@ void binSwCS(uint3 dtid : SV_DispatchThreadID)
 
     const uint clusterSlot = gInSwClusterIndices[dtid.x];
     const VisibleCluster vc = gVisibleClusters[clusterSlot];
-    const uint bin = classifyClusterRasterBin(vc, gMaterialTable);
+    const uint bin = classifyClusterRasterBin(vc, gMaterialTable, uCompiledShaders);
+    if (bin == kRasterBinCompiled)
+    {
+        // The SW rasterizer has no compiled material: draw the cluster in HW. The compiled vertex shader culls the
+        // triangles past the meshlet's own count.
+        uint hwSlot = 0u;
+        InterlockedAdd(gOutHwBinCounts[kRasterBinCompiled * kHwRasterBinCountStride], 1u, hwSlot);
+        if (hwSlot < maxClusters)
+        {
+            DrawIndirectArgs args;
+            args.vertexCountPerInstance = GP_MAX_MESHLET_TRIANGLES * 3u;
+            args.instanceCount = 1u;
+            args.startVertexLocation = 0u;
+            args.startInstanceLocation = clusterSlot;
+            gOutHwCompiledArgs[hwSlot] = args;
+        }
+        return;
+    }
     const uint outSlot = appendSwRasterCluster(gOutSwBinArgs, bin * kSwRasterArgsUintsPerPass, maxClusters);
     if (outSlot < maxClusters)
     {
@@ -100,6 +120,7 @@ void binSwCS(uint3 dtid : SV_DispatchThreadID)
 [[vk::binding(5)]] RWStructuredBuffer<DrawIndirectArgs> gOutHwFixedArgs;
 [[vk::binding(6)]] RWStructuredBuffer<DrawIndirectArgs> gOutHwMaskedArgs;
 [[vk::binding(7)]] RWStructuredBuffer<uint> gOutHwBinCounts;
+[[vk::binding(8)]] RWStructuredBuffer<DrawIndirectArgs> gOutHwCompiledArgs;
 
 [numthreads(kRasterBinBuildGroupSize, 1, 1)]
 void binHwCS(uint3 dtid : SV_DispatchThreadID)
@@ -113,12 +134,16 @@ void binHwCS(uint3 dtid : SV_DispatchThreadID)
 
     const DrawIndirectArgs args = gInHwClusterArgs[dtid.x];
     const VisibleCluster vc = gVisibleClusters[args.startInstanceLocation];
-    const uint bin = classifyClusterRasterBin(vc, gMaterialTable);
+    const uint bin = classifyClusterRasterBin(vc, gMaterialTable, uCompiledShaders);
     uint outSlot = 0u;
     InterlockedAdd(gOutHwBinCounts[bin * kHwRasterBinCountStride], 1u, outSlot);
     if (outSlot < maxClusters)
     {
-        if (bin == kRasterBinMasked)
+        if (bin == kRasterBinCompiled)
+        {
+            gOutHwCompiledArgs[outSlot] = args;
+        }
+        else if (bin == kRasterBinMasked)
         {
             gOutHwMaskedArgs[outSlot] = args;
         }

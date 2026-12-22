@@ -143,6 +143,12 @@ struct RenderView
     /// @brief Frame delta time in seconds (eye-adaptation speed).
     gp::Float32 deltaTime{ 1.0f / 60.0f };
 
+    /// @brief Seconds since the engine started: the compiled materials' `Time` input.
+    gp::Float32 timeSeconds{ 0.0f };
+
+    /// @brief `log2` scale of compiled-material texture gradients; an upscaler sets it negative (P10.1).
+    gp::Float32 materialTextureMipBias{ 0.0f };
+
     /// @brief Monotonic frame counter.
     gp::UInt32 frameIndex{ 0u };
 

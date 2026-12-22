@@ -15,6 +15,7 @@
 #include "deferred/FullscreenDraw.hpp"   // IWYU pragma: keep
 #include "device/RHIGlobals.hpp"
 #include "dispatch/RDGComputePass.hpp"
+#include "materials/MaterialShaderManager.hpp"
 #include "memory/Memory.hpp"            // IWYU pragma: keep
 #include "pipeline/PipelineEnums.hpp"   // IWYU pragma: keep
 #include "resources/GpuResourceManager.hpp"
@@ -30,6 +31,7 @@
 #include "virtualgeometry/raster/RasterBinPasses.hpp"
 #include "visbuffer/VisBufferDepthExportPasses.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
+#include <bit>
 
 namespace gp::renderer::deferred
 {
@@ -50,6 +52,28 @@ struct VelocityViewGlobals
     gp::Float32 currUnjitteredViewProj[16];
     gp::Float32 prevUnjitteredViewProj[16];
     gp::UInt32 sceneParams[4];   ///< x: GPU Scene frame (stale payload transforms read as no motion).
+};
+
+/// @brief `$Globals` of the compiled-material `VisBufferRaster.hlsl` vertex / mesh stage (P8.1).
+struct CompiledRasterGlobals
+{
+    gp::Float32 viewProj[16];
+    gp::UInt32
+        targetSize[4];   ///< `uTargetSize`: z: `MaterialShaderId` drawn, w: time in seconds (bits); xy unused here.
+};
+
+/// @brief Vertex-stage constants of a compiled-material raster draw.
+GP_BEGIN_SHADER_PARAMS(CompiledRasterConstants)
+GP_CONSTANTS(CompiledRasterGlobals, globals)
+GP_END_SHADER_PARAMS()
+
+/// @brief Pass data of a `Compiled` raster bin pass: the bin drawn once per compiled masked / WPO shader.
+struct CompiledRasterPassData
+{
+    GeometryPassData draws[kMaxCompiledRasterShaders]{};   ///< One per shader; each culls the others' clusters.
+    gp::UInt32 shaderIds[kMaxCompiledRasterShaders]{};     ///< `MaterialShaderId` of each draw.
+    gp::UInt32 drawCount{ 0u };                            ///< Draws used.
+    gp::Float32 timeSeconds{ 0.0f };                       ///< Material time.
 };
 
 /// @brief Vertex-stage constants of the scene geometry passes.
@@ -471,6 +495,15 @@ SceneGeometryViews createSceneGeometryViews(
     views.vertex.gVertexPositions = builder.createSRV(culling.positions, rawDesc);
     views.vertex.gVertexTangentFrames = builder.createSRV(culling.tangentFrames, rawDesc);
     views.vertex.gVertexUV0 = builder.createSRV(culling.uv0, rawDesc);
+
+    // Compiled masked / WPO materials evaluate their graph in the vertex stage too (`VisBufferRaster.hlsl`).
+    views.vertex.gMaterialTable = views.material.gMaterialTable;
+    views.vertex.gMaterialSampler = materialSampler;
+    if (culling.materialParameters.isValid())
+    {
+        views.material.gMaterialParameters = builder.createSRV(culling.materialParameters, rawDesc);
+        views.vertex.gMaterialParameters = views.material.gMaterialParameters;
+    }
     return views;
 }
 
@@ -541,6 +574,94 @@ void declareSceneGeometry(RDGPassBuilder& passBuilder, const GeometryPassData& d
     static_cast<void>(passBuilder.declareShaderParameters(data.geometry.vertex, vertexBindings, nullPolicy));
     static_cast<void>(passBuilder.declareShaderParameters(data.geometry.material, pixelBindings, nullPolicy));
 }
+
+namespace
+{
+
+/// @brief Records one `Compiled` raster bin pass (P8.1): every compiled masked / WPO shader draws the bin's clusters
+///        into the visibility buffer and depth, and keeps only its own.
+/// @details shortcut: each shader re-walks the whole bin, so the cost grows with shaders x clusters; compact the bin
+///          per shader (or dispatch from the GPU, P15) when scenes carry more than a few masked / WPO shapes.
+/// @param[in,out] builder Active render graph builder.
+/// @param[in] compiled Draws with pipeline and programs set; this fills their bin and cluster views.
+/// @param[in] base Pass data the draws copy (view, targets size, scene views, mesh path).
+/// @param[in] culling Culling outputs (cluster views).
+/// @param[in] bins Raster bins of this cull pass.
+/// @param[in] sceneDepth Scene depth (loaded, written).
+/// @param[in] visibilityBuffer Visibility buffer (loaded, written).
+/// @param[in] name Pass name.
+void addCompiledRasterPass(
+    gp::rdg::RDGBuilder& builder,
+    const CompiledRasterPassData& compiled,
+    const GeometryPassData& base,
+    const CullingData& culling,
+    const RasterBinOutputs& bins,
+    const RDGTextureHandle sceneDepth,
+    const RDGTextureHandle visibilityBuffer,
+    const char* const name
+) noexcept
+{
+    if (compiled.drawCount == 0u)
+    {
+        return;
+    }
+    CompiledRasterPassData passTemplate = compiled;
+    for (gp::UInt32 i = 0u; i < compiled.drawCount; ++i)
+    {
+        GeometryPassData& draw = passTemplate.draws[i];
+        draw = base;
+        draw.pipeline = compiled.draws[i].pipeline;
+        draw.vertexShader = compiled.draws[i].vertexShader;
+        draw.pixelShader = compiled.draws[i].pixelShader;
+        draw.indirectArgs = bins.hwCompiledArgs;
+        draw.indirectCounts = bins.hwBinCounts;
+        draw.countSlot = static_cast<gp::UInt32>(RasterBinKind::Compiled) * kHwRasterBinCountStride;
+        createClusterGeometryViews(builder, culling, bins.hwCompiledArgs, base.useMeshShader, draw.geometry);
+    }
+    static_cast<void>(builder.addPass<CompiledRasterPassData>(
+        name,
+        RDGPassFlags::Raster,
+        [sceneDepth, visibilityBuffer, &bins, &passTemplate](
+            RDGPassBuilder& passBuilder, CompiledRasterPassData& passData
+        ) -> void
+    {
+        if (!passTemplate.draws[0].useMeshShader)
+        {
+            static_cast<void>(passBuilder.useIndirectArgsBuffer(bins.hwCompiledArgs));
+        }
+        static_cast<void>(passBuilder.useIndirectArgsBuffer(bins.hwBinCounts));
+        static_cast<void>(passBuilder.writeRenderTarget(
+            0u, visibilityBuffer, RenderTargetLoadAction::Load, RenderTargetStoreAction::Store
+        ));
+        static_cast<void>(passBuilder.writeDepthStencil(
+            sceneDepth,
+            RenderTargetLoadAction::Load,
+            RenderTargetStoreAction::Store,
+            RenderTargetLoadAction::NoAction,
+            RenderTargetStoreAction::NoAction,
+            gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop
+        ));
+        passData = passTemplate;
+        for (gp::UInt32 i = 0u; i < passData.drawCount; ++i)
+        {
+            declareSceneGeometry(passBuilder, passData.draws[i]);
+        }
+    },
+        [](const RDGPassExecutionContext& ctx, const CompiledRasterPassData& passData) -> void
+    {
+        for (gp::UInt32 i = 0u; i < passData.drawCount; ++i)
+        {
+            CompiledRasterConstants constants{};
+            rendercore::toGpuColumnMajor(passData.draws[i].viewProjection, constants.globals.viewProj);
+            constants.globals.targetSize[2] = passData.shaderIds[i];
+            constants.globals.targetSize[3] = std::bit_cast<gp::UInt32>(passData.timeSeconds);
+            drawSceneRaster(ctx, passData.draws[i], CompiledRasterConstants::getShaderParameterTable(), &constants);
+        }
+    }
+    ));
+}
+
+}   // namespace
 
 }   // namespace gp::renderer::deferred
 
@@ -688,10 +809,44 @@ void DeferredRenderer::addGeometryPasses(
 
     // Optional P3.7 raster binning for Pass 1: partitions HW and SW clusters into fixed-function opaque and
     // programmable alpha-masked bins so opaque clusters skip alpha-test / UV sampling and keep full Early-Z.
+    // P8.1: ready compiled masked / WPO shaders rasterize their own clusters through the `Compiled` bin; the others
+    // (and every material while `r.Material.UseCompiled` is off) keep the fixed / masked uber bins.
+    CompiledRasterPassData compiledRaster{};
+    if (useRasterBins && isCompiledMaterialEnabled() && shadedView != nullptr && shadedView->resources != nullptr)
+    {
+        const MaterialShaderManager& materialShaders = shadedView->resources->getMaterialShaders();
+        compiledRaster.timeSeconds = shadedView->timeSeconds;
+        for (MaterialShaderId id = 1u;
+             id <= materialShaders.getShaderCount() && compiledRaster.drawCount < kMaxCompiledRasterShaders;
+             ++id)
+        {
+            const MaterialShaderDesc* const desc = materialShaders.getDesc(id);
+            const MaterialShaderStages* const stages = materialShaders.getStages(id);
+            if (desc == nullptr || stages == nullptr || !needsCompiledRaster(desc->key))
+            {
+                continue;
+            }
+            GeometryPassData& draw = compiledRaster.draws[compiledRaster.drawCount];
+            draw.vertexShader = useVisBufferMeshShader ? stages->rasterMS : stages->rasterVS;
+            draw.pixelShader = useVisBufferMeshShader ? stages->rasterMeshPS : stages->rasterPS;
+            draw.pipeline = renderer.getCompiledRasterPipeline(
+                id, draw.vertexShader, draw.pixelShader, fill, useVisBufferMeshShader
+            );
+            if (draw.pipeline.isValid())
+            {
+                compiledRaster.shaderIds[compiledRaster.drawCount++] = id;
+            }
+        }
+    }
+
     RasterBinOutputs pass1Bins{};
     if (useRasterBins)
     {
         RasterBinPassInputs binInputs{};
+        for (gp::UInt32 i = 0u; i < compiledRaster.drawCount; ++i)
+        {
+            binInputs.compiledShaders[i] = compiledRaster.shaderIds[i];
+        }
         binInputs.viewData = &viewData;
         binInputs.culling = &culling;
         binInputs.inHwClusterArgs = mainIndirectArgs;
@@ -847,6 +1002,16 @@ void DeferredRenderer::addGeometryPasses(
             drawSceneGeometry(ctx, passData);
         }
         ));
+        addCompiledRasterPass(
+            builder,
+            compiledRaster,
+            pass1MaskedData,
+            culling,
+            pass1Bins,
+            sceneDepth,
+            visibilityBuffer,
+            "VisBufferPass1Compiled"
+        );
     }
 
     // Two-Pass Hi-Z Occlusion Loop:
@@ -949,6 +1114,10 @@ void DeferredRenderer::addGeometryPasses(
     if (useRasterBins)
     {
         RasterBinPassInputs binInputs{};
+        for (gp::UInt32 i = 0u; i < compiledRaster.drawCount; ++i)
+        {
+            binInputs.compiledShaders[i] = compiledRaster.shaderIds[i];
+        }
         binInputs.viewData = &viewData;
         binInputs.culling = &culling;
         binInputs.inHwClusterArgs = pass2IndirectArgs;
@@ -1084,6 +1253,16 @@ void DeferredRenderer::addGeometryPasses(
             drawSceneGeometry(ctx, passData);
         }
         ));
+        addCompiledRasterPass(
+            builder,
+            compiledRaster,
+            pass2MaskedData,
+            culling,
+            pass2Bins,
+            sceneDepth,
+            visibilityBuffer,
+            "VisBufferPass2Compiled"
+        );
     }
 
     if (useSwRaster)

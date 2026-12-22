@@ -52,5 +52,5 @@ struct GpuMaterial
     uint4 textures0;                // Bindless SRVs: x: baseColor, y: metallicRoughness, z: normal, w: occlusion.
     uint4 textures1;                // Bindless SRVs: x: emissive, y: transmission, z: clearcoat, w: clearcoatRoughness.
     uint4 textures2AndFlags;        // x: clearcoatNormal SRV, y: GP_MATERIAL_FLAG_* bitmask, zw: reserved.
-    uint4 reserved;                 // Padding to 128 bytes (future path-tracing fields).
+    uint4 reserved;                 // x: gMaterialParameters byte offset (compiled materials), y: MaterialShaderId (0 = none), zw: 0.
 };

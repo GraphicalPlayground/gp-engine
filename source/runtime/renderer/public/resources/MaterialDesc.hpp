@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "resources/RenderResourceHandles.hpp"
 #include "templates/Enums.hpp"
@@ -11,6 +12,13 @@
 
 namespace gp::renderer
 {
+
+/// @brief Id of a compiled material shader in `MaterialShaderManager`; `kInvalidMaterialShaderId` means the material
+///        shades through the fixed-function uber path.
+using MaterialShaderId = UInt32;
+
+/// @brief The "no compiled shader" id.
+inline constexpr MaterialShaderId kInvalidMaterialShaderId = 0u;
 
 /// @brief Bitmask flags packed into `GpuMaterial::textures2AndFlags[1]`.
 /// @note Must match `GP_MATERIAL_FLAG_*` constants in `GpuScene.hlsli`.
@@ -93,6 +101,16 @@ struct MaterialDesc
 
     /// @brief True to render both faces.
     bool isDoubleSided{ false };
+
+    /// @brief Compiled material shader (the parent), or `kInvalidMaterialShaderId` for fixed-function shading.
+    /// @details The fields above stay filled either way: the uber path shades with them until the shader is ready.
+    MaterialShaderId compiledShader{ kInvalidMaterialShaderId };
+
+    /// @brief This instance's parameter vectors: four floats per vector slot of the shader's layout.
+    gp::Vector<Float32> compiledVectors{};
+
+    /// @brief This instance's texture parameters, by texture index; an invalid handle reads the layout's fallback.
+    gp::Vector<TextureHandle> compiledTextures{};
 };
 
 /// @brief One entry in the global GPU material table (AoS, 128 bytes = 2 cache lines).
@@ -114,7 +132,7 @@ struct GpuMaterial
     UInt32 textures0[4]{};           //<! Bindless SRVs: baseColor, metallicRoughness, normal, occlusion.
     UInt32 textures1[4]{};           //<! Bindless SRVs: emissive, transmission, clearcoat, clearcoatRoughness.
     UInt32 textures2AndFlags[4]{};   //<! x: clearcoatNormal SRV, y: GpuMaterialFlags, zw: reserved.
-    UInt32 reserved[4]{};            //<! Padding to 128 bytes (future path-tracing fields).
+    UInt32 reserved[4]{};   //<! x: `gMaterialParameters` byte offset, y: `MaterialShaderId` (`0` = none), zw: 0.
 };
 
 static_assert(sizeof(GpuMaterial) == 128u, "GpuMaterial must be 128 bytes to match GpuScene.hlsli.");

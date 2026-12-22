@@ -9,6 +9,7 @@
 #include "format/MaterialBlob.hpp"
 #include "format/SceneBlob.hpp"
 #include "geometry/VertexPacking.hpp"
+#include "GltfMaterialShader.hpp"
 #include "hashing/XxHash.hpp"
 #include "ImageDescription.hpp"
 #include "logging/LogMacros.hpp"
@@ -471,6 +472,7 @@ template <typename InBuild>
         );
     }
 
+    // The graph is a pure function of `data` (and `kGltfImporterVersion`), so `data` alone keys the cache.
     const UInt64 sourceHash = import.context->makeSourceHash(
         gp::ConstVectorView<UInt8>(reinterpret_cast<const UInt8*>(&data), sizeof(data)), {}
     );
@@ -488,6 +490,14 @@ template <typename InBuild>
             writer.addDependency(texture);
         }
         writer.addChunkOf(asset::ChunkType::Material, gp::ConstVectorView<asset::MaterialBlobData>(&data, 1u));
+        // Without its shader chunk the material still renders through the fixed-function path.
+        gp::Vector<UInt8> shaderChunk;
+        if (buildGltfMaterialShaderChunk(data, shaderChunk))
+        {
+            writer.addChunk(
+                asset::ChunkType::MaterialShader, gp::ConstVectorView<UInt8>(shaderChunk.data(), shaderChunk.size())
+            );
+        }
         outBlob = writer.finish();
         return true;
     }

@@ -12,6 +12,7 @@
 #include "hotreload/IShaderReloadBridge.hpp"
 #include "hotreload/PollingShaderFileWatcher.hpp"
 #include "hotreload/ShaderHotReloadManager.hpp"
+#include "materials/MaterialShaderManager.hpp"
 #include "modules/ModuleForward.hpp"
 #include "RDGForward.hpp"
 #include "ShaderCache.hpp"
@@ -57,6 +58,17 @@ public:
 
     /// @brief Uninstalls the bridge and unregisters every shader. Safe to call repeatedly.
     void shutdown() noexcept;
+
+    /// @brief Compiles the next pending compiled-material shader, if any, and reports the result to `materials`.
+    /// @details Builds `VisBufferShadeBin.hlsl` with `GP_COMPILED_MATERIAL=1` and the material's generated HLSL served
+    ///          as the virtual file `/Engine/Generated/Material_<hash>.hlsli` (`GP_COMPILED_MATERIAL_HEADER`). The
+    ///          compile is tracked for hot reload like every engine shader, so editing the shading-bin source rebuilds
+    ///          compiled materials too.
+    /// @note Call once per frame on the render thread, between frames.
+    ///       shortcut: one synchronous DXC compile per call (about a second for the shading-bin shader); move to the
+    ///       compiler manager's async queue once scenes carry more than a few dozen material shapes.
+    /// @param[in,out] materials Material shaders of the engine's `GpuResourceManager`.
+    void compilePendingMaterialShader(gp::renderer::MaterialShaderManager& materials) noexcept;
 
     /// @brief Checks whether `initialize()` succeeded.
     /// @return True when every handle below is valid.
@@ -113,13 +125,16 @@ private:
     /// @param[in] frequency Pipeline stage.
     /// @param[in] shaderModel Optional shader model override (`SM_6_6` for mesh/BDA shaders; default `SM_6_0`).
     /// @param[in] defineName Optional preprocessor macro name defined as `"1"` for multi-entry compute files.
+    /// @param[in] materialHeader Optional virtual path of a compiled-material header: defines `GP_COMPILED_MATERIAL`
+    ///            and `GP_COMPILED_MATERIAL_HEADER`.
     /// @return Registry handle, or an invalid handle on failure (logged).
     [[nodiscard]] gp::rdg::ShaderAssetHandle compileAndRegister(
         gp::StringView fileName,
         gp::StringView entryPoint,
         gp::rhi::shader::ShaderFrequency frequency,
         gp::shaderc::ShaderModel shaderModel = gp::shaderc::ShaderModel::SM_6_0,
-        gp::StringView defineName = gp::StringView{}
+        gp::StringView defineName = gp::StringView{},
+        gp::StringView materialHeader = gp::StringView{}
     ) noexcept;
 
     /// @brief Returns the registry handle fed by a tracked compile.
