@@ -233,9 +233,7 @@ void addVsmPageMarkingPasses(
 
     if (!statsReadback.isValid())
     {
-        static_cast<void>(
-            statsReadback.initialize(gp::rhi::command::getImmediateCommandList(), gp::Name("VsmMarkStatsReadback"))
-        );
+        static_cast<void>(statsReadback.initialize(gp::Name("VsmMarkStatsReadback")));
     }
     if (statsReadback.isValid())
     {
