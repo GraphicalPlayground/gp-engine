@@ -311,6 +311,7 @@
       "materials": "moon",
       "materialc": "moon",
       "graph": "gh-workflows",
+      "atmosphere": "cue",
       "ir": "generator",
       "sdf": "molecule",
       "clipmaps": "video",
