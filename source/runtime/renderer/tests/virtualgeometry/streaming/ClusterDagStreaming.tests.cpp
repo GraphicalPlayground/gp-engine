@@ -402,7 +402,8 @@ TEST(ClusterDagStreamingTest, RequestsArePageRangesDeduplicatedPerSlotAndCleared
     EXPECT_EQ(header.requestCount, 2u);
 
     // 3. Cycle back to slot 0 without letting the pages land: the recycled mask is clear, so they append again.
-    for (UInt32 f = 0u; f < rdg::kMaxFramesInFlight; ++f)
+    //    One slot is written while `kMaxFramesInFlight` are in flight.
+    for (UInt32 f = 0u; f <= rdg::kMaxFramesInFlight; ++f)
     {
         scene.getStreaming().update(true);
     }
