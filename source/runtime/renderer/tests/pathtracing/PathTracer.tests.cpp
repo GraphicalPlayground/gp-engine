@@ -3,7 +3,9 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "pathtracing/PathTracer.hpp"
+#include "../support/EnergyLutTestBuilder.hpp"
 #include "../support/RendererTestRHI.hpp"
+#include "../support/ShaderProbe.hpp"
 #include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "CoreMinimal.hpp"
@@ -16,6 +18,7 @@
 #include "maths/matrix/Matrix3x4.hpp"
 #include "memory/Memory.hpp"
 #include "pipeline/ComputePipelineState.hpp"   // IWYU pragma: keep
+#include "pipeline/SamplerStateDesc.hpp"
 #include "resources/Buffer.hpp"                // IWYU pragma: keep
 #include "resources/BufferCreateDesc.hpp"
 #include "resources/GpuResourceManager.hpp"
@@ -40,6 +43,19 @@ namespace gp::renderer::tests
 
 namespace
 {
+
+/// @brief Samples per hit of the layered BSDF done gate.
+constexpr UInt32 kLayeredGateSamples = 2048u;
+
+/// @brief Relative raster vs path tracer gap the layered BSDF done gate allows.
+/// @details Most cells agree within 1%. The split-sum residuals: the anisotropic lobe's projected-roughness LUT lookup
+///          (about 5% dim at normal incidence) and the 32x32 table's interpolation of the steep grazing Fresnel term
+///          (about 0.04 extra dielectric specular at N.V = 0.25). A wiring bug, such as a wrong material entry, misses
+///          by 0.1 to 0.5.
+constexpr Float32 kLayeredGateTolerance = 0.07f;
+
+/// @brief Absolute slack of the done gate on dark channels.
+constexpr Float32 kLayeredGateFloor = 0.02f;
 
 [[nodiscard]] MeshHandle createQuadMesh(
     GpuResourceManager& resources,
@@ -114,6 +130,68 @@ namespace
     desc.metallicFactor = 0.0f;
     desc.roughnessFactor = 0.9f;
     return resources.createMaterial(desc);
+}
+
+/// @brief Creates the bilinear clamp sampler the layered BSDF reads its energy tables with.
+/// @return The sampler; invalid when creation failed.
+[[nodiscard]] rhi::pipeline::SamplerStateRef createLinearClampSampler()
+{
+    return rhi::getDynamicRHI()->createSamplerState(
+        rhi::pipeline::SamplerStateDesc(
+            rhi::pipeline::SamplerFilter::Bilinear,
+            rhi::pipeline::SamplerAddressMode::Clamp,
+            rhi::pipeline::SamplerAddressMode::Clamp,
+            rhi::pipeline::SamplerAddressMode::Clamp
+        )
+    );
+}
+
+/// @brief Creates a CPU-written structured buffer holding `bytes` of `data`.
+/// @param[in,out] cmdList Immediate command list.
+/// @param[in] name Debug name.
+/// @param[in] data Initial contents.
+/// @param[in] bytes Size of `data` in bytes.
+/// @param[in] stride Element stride in bytes.
+/// @return The buffer in `SRVCompute`.
+[[nodiscard]] rhi::resource::BufferRef createUploadedStructuredBuffer(
+    rhi::command::CommandListImmediate& cmdList,
+    const char* const name,
+    const void* const data,
+    const UInt32 bytes,
+    const UInt32 stride
+)
+{
+    rhi::resource::BufferCreateDesc desc = rhi::resource::BufferCreateDesc::createStructured(name, bytes, stride);
+    desc.usage |= rhi::resource::BufferUsageFlags::KeepCPUAccessible;
+    desc.initialState = rhi::sync::ResourceAccess::SRVCompute;
+    const rhi::resource::BufferRef buffer = cmdList.createBuffer(desc);
+    void* const mapped = cmdList.lockBuffer(buffer.get(), 0u, bytes, rhi::resource::ResourceLockMode::WriteOnly);
+    gp::memory::copyMemory(mapped, data, bytes);
+    cmdList.unlockBuffer(buffer.get());
+    return buffer;
+}
+
+/// @brief Creates a structured SRV over `count` elements of `buffer`.
+/// @param[in,out] cmdList Immediate command list.
+/// @param[in] buffer Buffer to view.
+/// @param[in] stride Element stride in bytes.
+/// @param[in] count Element count.
+/// @return The view.
+[[nodiscard]] rhi::view::ShaderResourceViewRef createStructuredSrv(
+    rhi::command::CommandListImmediate& cmdList,
+    rhi::resource::Buffer* const buffer,
+    const UInt32 stride,
+    const UInt32 count
+)
+{
+    return cmdList.createShaderResourceView(
+        buffer,
+        rhi::view::ViewDesc::createBufferSRV()
+            .setType(rhi::view::BufferViewType::Structured)
+            .setStride(stride)
+            .setNumElements(count)
+            .asViewDesc()
+    );
 }
 
 }   // namespace
@@ -403,6 +481,10 @@ TEST(PathTracerTest, MultiBounceCornellBoxRendersColorBleedingReflectionsAndShad
     ASSERT_TRUE(ptCS.isValid());
     const rhi::pipeline::ComputePipelineStateRef ptPSO = rhi->createComputePipelineState(ptCS.get());
     ASSERT_TRUE(ptPSO.isValid());
+    EnergyLutTestBuilder energyLut{};
+    ASSERT_TRUE(energyLut.build());
+    const rhi::pipeline::SamplerStateRef linearClamp = createLinearClampSampler();
+    ASSERT_TRUE(linearClamp.isValid());
 
     const auto runPathTracer = [&](const UInt32 maxBounces, const UInt32 spp, Float32 outRgba[kPixelCount][4])
     {
@@ -433,6 +515,8 @@ TEST(PathTracerTest, MultiBounceCornellBoxRendersColorBleedingReflectionsAndShad
         batched.setShaderResourceViewParameter(6u, emissiveSrv.get());
         batched.setShaderResourceViewParameter(7u, aliasSrv.get());
         batched.setUAVParameter(8u, outUav.get());
+        batched.setShaderTexture(9u, energyLut.getLut().getTexture());
+        batched.setShaderSampler(10u, linearClamp.get());
         cmdList.setBatchedShaderParameters(ptCS.get(), batched);
         cmdList.dispatchComputeShader(1u, 1u, 1u);
 
@@ -481,6 +565,263 @@ TEST(PathTracerTest, MultiBounceCornellBoxRendersColorBleedingReflectionsAndShad
     // Pixel 3 (mirror facing RED wall): sharp specular reflection is strongly RED!
     EXPECT_GT(gi[3][0], 0.2f);
     EXPECT_GT(gi[3][0], gi[3][1] * 4.0f);
+
+    lightTree.releaseGpuBuffers();
+    rtScene.release();
+    gpuScene.release();
+    EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
+}
+
+/// @brief Done gate of the layered BSDF: under a uniform unit sky, the path tracer and the raster passes return the
+///        same light from every closure type at grazing, mid and normal view angles.
+/// @details The raster response is the split-sum environment term (`debug/MaterialEnvironmentProbe.hlsl`); the path
+///          tracer integrates `evaluateMaterialLayers` over the hemisphere with `sampleMaterialLayers`. Every hit faces
+///          `+Z` toward an empty sky (the scene's only quad sits far behind it), so one bounce sees the sky alone.
+TEST(PathTracerTest, LayeredMaterialGridMatchesRasterEnvironmentResponse)
+{
+    ValidationRHIScope rhiScope{};
+    if (!rhiScope.initialize(kVulkanRHIModuleName))
+    {
+        GTEST_SKIP() << "Vulkan RHI unavailable on this host.";
+    }
+    if (!rhi::getRHIGlobals().rayTracing.supported || !rhi::getRHIGlobals().rayTracing.supportsInlineRayTracing)
+    {
+        GTEST_SKIP() << "Vulkan hardware ray tracing / VK_KHR_ray_query unavailable on this GPU.";
+    }
+    rhi::DynamicRHI* const rhi = rhi::getDynamicRHI();
+    rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+
+    // 1. One closure type per row: base, metal, coat, sheen, anisotropy, dual specular, thin film.
+    constexpr UInt32 kMaterialCount = 7u;
+    MaterialDesc descs[kMaterialCount]{};
+    for (MaterialDesc& desc: descs)
+    {
+        desc.baseColorFactor[0] = 0.8f;
+        desc.baseColorFactor[1] = 0.35f;
+        desc.baseColorFactor[2] = 0.2f;
+        desc.metallicFactor = 0.0f;
+        desc.roughnessFactor = 0.5f;
+    }
+    descs[1].metallicFactor = 1.0f;
+    descs[1].roughnessFactor = 0.3f;
+    descs[2].clearcoatFactor = 1.0f;
+    descs[2].clearcoatRoughnessFactor = 0.15f;
+    descs[3].sheenColorFactor[0] = 0.6f;
+    descs[3].sheenColorFactor[1] = 0.8f;
+    descs[3].sheenColorFactor[2] = 1.0f;
+    descs[3].sheenRoughnessFactor = 0.5f;
+    descs[4].metallicFactor = 1.0f;
+    descs[4].roughnessFactor = 0.4f;
+    descs[4].anisotropyStrength = 0.8f;
+    descs[5].roughnessFactor = 0.2f;
+    descs[5].secondSpecularRoughness = 0.8f;
+    descs[5].secondSpecularWeight = 0.5f;
+    descs[6].roughnessFactor = 0.3f;
+    descs[6].thinFilmFactor = 1.0f;
+    descs[6].thinFilmThickness = 450.0f;
+    descs[6].thinFilmIor = 1.33f;
+
+    GpuResourceManager resources{};
+    GpuMaterial materials[kMaterialCount]{};
+    for (UInt32 m = 0u; m < kMaterialCount; ++m)
+    {
+        materials[m] = resources.packMaterial(descs[m]);
+    }
+
+    // 2. The ray tracing scene: one small quad far behind every hit, so the sky is all a bounce sees.
+    RenderScene renderScene{};
+    GpuScene gpuScene{};
+    ASSERT_TRUE(gpuScene.initialize());
+    RayTracingSceneManager rtScene{};
+    LightTreeManager lightTree{};
+    const MaterialHandle quadMat = createDiffuseMaterial(resources, 0.5f, 0.5f, 0.5f);
+    RenderInstanceDesc quad{};
+    quad.mesh = createQuadMesh(
+        resources, { -1, -1, -100 }, { 1, -1, -100 }, { 1, 1, -100 }, { -1, 1, -100 }, { 0, 0, 1 }, { 1, 0, 0 }
+    );
+    quad.materials = gp::ConstVectorView<MaterialHandle>(&quadMat, 1u);
+    quad.worldFromLocal = math::Matrix3x4F::identity();
+    ASSERT_TRUE(renderScene.addInstance(quad).isValid());
+    GpuLight light{};   // Keeps the light tree buffers valid; `emitterCount = 0` turns next event estimation off.
+    light.type = GpuLightType::Point;
+    light.range = 1.0f;
+    static_cast<void>(renderScene.addLight(light));
+    gpuScene.sync(renderScene, resources);
+    ASSERT_TRUE(rtScene.syncFromScene(renderScene, gpuScene, resources, cmdList));
+    lightTree.addAnalyticLightsFromScene(renderScene);
+    ASSERT_TRUE(lightTree.build());
+    ASSERT_TRUE(lightTree.syncToGpu(cmdList));
+
+    // 3. Hits on `N = +Z`, placed so the camera sees each at its row's N.V.
+    constexpr Float32 kNoV[] = { 0.95f, 0.6f, 0.25f };
+    constexpr UInt32 kNoVCount = sizeof(kNoV) / sizeof(kNoV[0]);
+    constexpr UInt32 kCaseCount = kMaterialCount * kNoVCount;
+    constexpr Float32 kCameraDistance = 2.0f;
+    PathTracerPrimaryHit hits[kCaseCount]{};
+    gp::Vector<Float32> probeInputs{};
+    for (UInt32 m = 0u; m < kMaterialCount; ++m)
+    {
+        for (UInt32 v = 0u; v < kNoVCount; ++v)
+        {
+            const Float32 sinTheta = std::sqrt(1.0f - kNoV[v] * kNoV[v]);
+            PathTracerPrimaryHit& hit = hits[m * kNoVCount + v];
+            hit.worldPosition[0] = -kCameraDistance * sinTheta;
+            hit.worldPosition[2] = kCameraDistance * (1.0f - kNoV[v]);
+            hit.worldNormal[1] = 0.0f;
+            hit.worldNormal[2] = 1.0f;
+            gp::memory::copyMemory(hit.albedo, descs[m].baseColorFactor, sizeof(hit.albedo));
+            hit.metallic = descs[m].metallicFactor;
+            hit.roughness = descs[m].roughnessFactor;
+            hit.valid = 1u;
+            hit.materialSlot = m + 1u;
+
+            const Float32* const packed = reinterpret_cast<const Float32*>(&materials[m]);
+            for (UInt32 f = 0u; f < sizeof(GpuMaterial) / sizeof(Float32); ++f)
+            {
+                probeInputs.pushBack(packed[f]);
+            }
+            appendFloat4(probeInputs, kNoV[v]);
+        }
+    }
+
+    // 4. Raster response.
+    EnergyLutTestBuilder energyLut{};
+    ASSERT_TRUE(energyLut.build());
+    const rhi::pipeline::SamplerStateRef linearClamp = createLinearClampSampler();
+    ASSERT_TRUE(linearClamp.isValid());
+    rhi::resource::Texture* const probeTextures[1] = { energyLut.getLut().getTexture() };
+    ShaderProbeDesc probe{};
+    probe.path = "debug/MaterialEnvironmentProbe.hlsl";
+    probe.caseCount = kCaseCount;
+    probe.inputsPerCase = sizeof(GpuMaterial) / 16u + 1u;
+    probe.resultsPerCase = 1u;
+    probe.textures = gp::ConstVectorView<rhi::resource::Texture*>(probeTextures, 1u);
+    probe.sampler = linearClamp.get();
+    gp::Vector<Float32> raster{};
+    ASSERT_TRUE(runShaderProbe(probe, probeInputs, raster));
+
+    // 5. Path traced response: one sky bounce per sample, no direct light.
+    const UInt32 instCount = gpuScene.getInstanceCount();
+    gp::Vector<GpuSceneInstanceData> instMirror(instCount);
+    gp::Vector<rendercore::PackedTransform3x4> xformMirror(instCount);
+    for (UInt32 i = 0u; i < instCount; ++i)
+    {
+        instMirror[i] = gpuScene.getInstance(i).instanceData;
+        xformMirror[i] = gpuScene.getInstance(i).worldFromLocal;
+    }
+    const rhi::resource::BufferRef hitBuf =
+        createUploadedStructuredBuffer(cmdList, "PtLayeredHits", hits, sizeof(hits), sizeof(PathTracerPrimaryHit));
+    const rhi::resource::BufferRef instBuf = createUploadedStructuredBuffer(
+        cmdList,
+        "PtLayeredInst",
+        instMirror.data(),
+        instCount * sizeof(GpuSceneInstanceData),
+        sizeof(GpuSceneInstanceData)
+    );
+    const rhi::resource::BufferRef worldBuf = createUploadedStructuredBuffer(
+        cmdList,
+        "PtLayeredWorld",
+        xformMirror.data(),
+        instCount * sizeof(rendercore::PackedTransform3x4),
+        sizeof(rendercore::PackedTransform3x4)
+    );
+    // Hit `m` reads entry `m` (`materialSlot = m + 1`); the never-hit quad indexes the same table.
+    const rhi::resource::BufferRef matBuf =
+        createUploadedStructuredBuffer(cmdList, "PtLayeredMats", materials, sizeof(materials), sizeof(GpuMaterial));
+    rhi::resource::BufferCreateDesc outDesc =
+        rhi::resource::BufferCreateDesc::createStructured("PtLayeredRadiance", kCaseCount * 16u, 16u);
+    outDesc.usage |=
+        rhi::resource::BufferUsageFlags::UnorderedAccess | rhi::resource::BufferUsageFlags::KeepCPUAccessible;
+    outDesc.initialState = rhi::sync::ResourceAccess::UAVCompute;
+    const rhi::resource::BufferRef outBuf = cmdList.createBuffer(outDesc);
+
+    const rhi::view::ShaderResourceViewRef hitSrv =
+        createStructuredSrv(cmdList, hitBuf.get(), sizeof(PathTracerPrimaryHit), kCaseCount);
+    const rhi::view::ShaderResourceViewRef instSrv =
+        createStructuredSrv(cmdList, instBuf.get(), sizeof(GpuSceneInstanceData), instCount);
+    const rhi::view::ShaderResourceViewRef worldSrv =
+        createStructuredSrv(cmdList, worldBuf.get(), sizeof(rendercore::PackedTransform3x4), instCount);
+    const rhi::view::ShaderResourceViewRef matSrv =
+        createStructuredSrv(cmdList, matBuf.get(), sizeof(GpuMaterial), kMaterialCount);
+    const rhi::view::ShaderResourceViewRef lightSrv =
+        createStructuredSrv(cmdList, lightTree.getAnalyticLightsBuffer(), sizeof(GpuLight), 1u);
+    const rhi::view::ShaderResourceViewRef emissiveSrv =
+        createStructuredSrv(cmdList, lightTree.getEmissiveTrianglesBuffer(), sizeof(EmissiveTriangle), 1u);
+    const rhi::view::ShaderResourceViewRef aliasSrv =
+        createStructuredSrv(cmdList, lightTree.getAliasTableBuffer(), sizeof(LightAliasEntry), 1u);
+    const rhi::view::UnorderedAccessViewRef outUav = cmdList.createUnorderedAccessView(
+        outBuf.get(),
+        rhi::view::ViewDesc::createBufferUAV()
+            .setType(rhi::view::BufferViewType::Structured)
+            .setStride(16u)
+            .setNumElements(kCaseCount)
+            .asViewDesc()
+    );
+
+    const rhi::shader::ShaderHash hash{};
+    const rhi::shader::ComputeShaderRef ptCS = rhi->createComputeShader(
+        compileTestShader(
+            "pathtracing/PathTracer.hlsl", "mainCS", rhi::shader::ShaderFrequency::Compute, shaderc::ShaderModel::SM_6_6
+        ),
+        hash
+    );
+    ASSERT_TRUE(ptCS.isValid());
+    const rhi::pipeline::ComputePipelineStateRef ptPSO = rhi->createComputePipelineState(ptCS.get());
+    ASSERT_TRUE(ptPSO.isValid());
+
+    PathTracerParams params{};
+    params.poolBda = capturePathTracerGeometryBda(resources.getGeometryPool());
+    params.cameraPosition[2] = kCameraDistance;
+    params.pixelCount = kCaseCount;
+    params.skyRadiance[0] = 1.0f;
+    params.skyRadiance[1] = 1.0f;
+    params.skyRadiance[2] = 1.0f;
+    params.maxBounces = 2u;
+    params.samplesPerPixel = kLayeredGateSamples;
+    params.tlasIndex = rtScene.getTlasBindlessIndex();
+    params.flags = static_cast<UInt32>(PathTracerFlags::Default);
+    params.width = kCaseCount;
+    params.height = 1u;
+
+    cmdList.setComputePipelineState(ptPSO.get());
+    rhi::shader::BatchedShaderParameters& batched = cmdList.getScratchShaderParameters();
+    batched.setShaderParameter(0u, 0u, sizeof(params), &params);
+    batched.setShaderResourceViewParameter(1u, hitSrv.get());
+    batched.setShaderResourceViewParameter(2u, instSrv.get());
+    batched.setShaderResourceViewParameter(3u, worldSrv.get());
+    batched.setShaderResourceViewParameter(4u, matSrv.get());
+    batched.setShaderResourceViewParameter(5u, lightSrv.get());
+    batched.setShaderResourceViewParameter(6u, emissiveSrv.get());
+    batched.setShaderResourceViewParameter(7u, aliasSrv.get());
+    batched.setUAVParameter(8u, outUav.get());
+    batched.setShaderTexture(9u, energyLut.getLut().getTexture());
+    batched.setShaderSampler(10u, linearClamp.get());
+    cmdList.setBatchedShaderParameters(ptCS.get(), batched);
+    cmdList.dispatchComputeShader(1u, 1u, 1u);
+    cmdList.transition(
+        rhi::sync::TransitionInfo(
+            outBuf.get(), rhi::sync::ResourceAccess::UAVCompute, rhi::sync::ResourceAccess::CopySrc
+        )
+    );
+    cmdList.immediateFlush(rhi::command::ImmediateFlushType::FlushRHIThreadFlushResources);
+
+    Float32 traced[kCaseCount][4]{};
+    void* const mapped =
+        cmdList.lockBuffer(outBuf.get(), 0u, kCaseCount * 16u, rhi::resource::ResourceLockMode::ReadOnly);
+    ASSERT_NE(mapped, nullptr);
+    gp::memory::copyMemory(traced, mapped, kCaseCount * 16u);
+    cmdList.unlockBuffer(outBuf.get());
+
+    // 6. Compare: the split-sum approximations and the Monte Carlo noise both stay inside the gate.
+    for (UInt32 caseIndex = 0u; caseIndex < kCaseCount; ++caseIndex)
+    {
+        for (UInt32 c = 0u; c < 3u; ++c)
+        {
+            const Float32 expected = raster[caseIndex * 4u + c];
+            EXPECT_NEAR(traced[caseIndex][c], expected, kLayeredGateTolerance * expected + kLayeredGateFloor)
+                << "material " << caseIndex / kNoVCount << " NoV " << kNoV[caseIndex % kNoVCount] << " ch " << c;
+        }
+    }
 
     lightTree.releaseGpuBuffers();
     rtScene.release();
