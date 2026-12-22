@@ -3,11 +3,13 @@
 // mailto:support AT graphical-playground DOT com
 
 /// @file LightingPasses.cpp
-/// @brief Lighting stage: procedural sky + IBL bake, tiled light culling, SSAO + bilateral blur (all async compute),
+/// @brief Lighting stage: atmosphere tables + sky capture, tiled light culling, SSAO + bilateral blur (all async
+/// compute),
 ///        then the deferred PBR resolve that joins them. Publishes `LightingData`.
 /// @details Reads only blackboard contracts: the G-buffer and depth (`SceneTextures`), the cascades (`ShadowData`), and
 ///          the camera / cascade matrices (`DeferredViewData`).
 
+#include "atmosphere/AtmospherePasses.hpp"
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandList.hpp"
 #include "commands/CommandListExecutor.hpp"
@@ -49,16 +51,6 @@ namespace gp::renderer::deferred
 
 namespace
 {
-
-/// @brief Resolution of each quadrant of the 2x2 octahedral SkyIBL atlas (`256x256` total).
-constexpr gp::UInt32 kIBLQuadrantSize = 128u;
-
-/// @brief `$Globals` of `SkyIBL.hlsl`.
-struct SkyIBLGlobals
-{
-    gp::Float32 sunDirection[4];
-    gp::Float32 skyParams[4];
-};
 
 /// @brief `$Globals` of `DeferredLighting.hlsl`.
 struct LightingGlobals
@@ -106,15 +98,10 @@ struct LivePathTraceGlobals
     gp::UInt32 lightParams[4];
     gp::Float32 rayParams[4];
     PathTracerGeometryBda geometryPool;
+    rendercore::AtmosphereViewParams atmosphere;
 };
 
 static_assert(DeferredRenderer::kShadowCascadeCount == 4u, "The lighting shaders declare four cascade textures.");
-
-/// @brief Shader parameters of `SkyIBL.hlsl`.
-GP_BEGIN_SHADER_PARAMS(SkyIBLParams)
-GP_CONSTANTS(SkyIBLGlobals, globals)
-GP_UAV_TEXTURE(gSkyIBL)
-GP_END_SHADER_PARAMS()
 
 /// @brief Shader parameters of `VisBufferTileClassify.hlsl` `clearCS`.
 GP_BEGIN_SHADER_PARAMS(VisTileClearParams)
@@ -225,6 +212,8 @@ GP_TEXTURE(gAovMaterial)
 GP_SAMPLER(gMaterialSampler)
 GP_SRV_BUFFER(gMaterialParameters)   // Material switch build only.
 GP_SRV_BUFFER(gRasterLights)
+GP_TEXTURE(gAtmosphereTransmittance)
+GP_TEXTURE(gAtmosphereSkyView)
 GP_END_SHADER_PARAMS()
 
 /// @brief FNV-1a offset basis: the value a hash chain starts from.
@@ -475,12 +464,6 @@ void DeferredRenderer::addLightingPasses(
         }
     }
 
-    const gp::UInt32 iblAtlasSize = kIBLQuadrantSize * 2u;
-    const RDGTextureHandle skyIBL = builder.createTexture(
-        "SkyIBL",
-        makeTargetDesc("SkyIBL", iblAtlasSize, iblAtlasSize, gp::rhi::PixelFormat::R16G16B16A16_Float, kStorage)
-    );
-
     // Wave 0-3: raster light upload + froxel light grid (async, independent of depth).
     LightGridShaders gridShaders{};
     gridShaders.countPipeline = renderer.m_lightGridCountPipeline;
@@ -506,28 +489,52 @@ void DeferredRenderer::addLightingPasses(
     // Every pass below dispatches nothing without a view, but still declares its edges for the passes that read it.
     const bool hasView = shadedView != nullptr;
 
-    // Wave 0: SkyIBL (Async).
-    SkyIBLParams skyParams{};
+    // Wave 0: atmosphere tables and sky capture (async).
+    const auto makeAtmosphereShader = [&renderer, &passResources](
+                                          const ShaderAssetHandle shader, const gp::USize pipelineIndex
+                                      ) -> gp::rdg::RDGComputeShader
+    {
+        return gp::rdg::RDGComputeShader{
+            passResources.shaders, passResources.pipelines, shader, renderer.m_atmospherePipelines[pipelineIndex]
+        };
+    };
+    AtmosphereShaders atmosphereShaders{};
+    atmosphereShaders.transmittance = makeAtmosphereShader(settings.shaders.atmosphereTransmittanceCS, 0u);
+    atmosphereShaders.multiScattering = makeAtmosphereShader(settings.shaders.atmosphereMultiScatteringCS, 1u);
+    atmosphereShaders.distantSkyLight = makeAtmosphereShader(settings.shaders.atmosphereDistantSkyLightCS, 2u);
+    atmosphereShaders.skyView = makeAtmosphereShader(settings.shaders.atmosphereSkyViewCS, 3u);
+    atmosphereShaders.aerialBuild = makeAtmosphereShader(settings.shaders.atmosphereAerialBuildCS, 4u);
+    atmosphereShaders.aerialApply = makeAtmosphereShader(settings.shaders.atmosphereAerialApplyCS, 5u);
+    atmosphereShaders.skyCapture = makeAtmosphereShader(settings.shaders.atmosphereSkyCaptureCS, 6u);
+    AtmosphereInputs atmosphereInputs{};
+    atmosphereInputs.sky = viewData.sky;
+    atmosphereInputs.invViewProj = invJitteredVP;
+    atmosphereInputs.linearClampSampler = renderer.m_clampLinearSampler.get();
+    atmosphereInputs.hasView = hasView;
     if (hasView)
     {
         gp::memory::copyMemory(
-            skyParams.globals.sunDirection, shadedView->sunDirection, sizeof(shadedView->sunDirection)
+            atmosphereInputs.cameraPosition, shadedView->cameraPosition, sizeof(atmosphereInputs.cameraPosition)
         );
-        skyParams.globals.sunDirection[3] = shadedView->sunIntensity;
-        skyParams.globals.skyParams[0] = shadedView->ambientIntensity;
-        skyParams.globals.skyParams[1] = static_cast<gp::Float32>(kIBLQuadrantSize);
     }
-    skyParams.gSkyIBL = builder.createUAV(skyIBL, makeTexture2DUAVDesc());
-    const gp::UInt32 skyGroups = hasView ? getGroupCount(iblAtlasSize, 8u) : 0u;
-    static_cast<void>(gp::rdg::addComputePass(
-        builder,
-        "SkyIBL",
-        skyParams,
-        gp::rdg::RDGComputeShader{
-          passResources.shaders, passResources.pipelines, settings.shaders.skyIBLCS, renderer.m_skyIBLPipeline },
-        gp::rdg::RDGGroupCount{ skyGroups, skyGroups, 1u },
-        RDGPassFlags::AsyncCompute
-    ));
+    AtmosphereFrameData& atmosphere = builder.getBlackboard().create<AtmosphereFrameData>();
+    atmosphere = addAtmospherePasses(builder, renderer.m_atmosphere, atmosphereShaders, atmosphereInputs);
+    const RDGTextureHandle skyIBL = atmosphere.skyCapture;
+    if (atmosphere.hasTables())
+    {
+        // Global illumination takes the sky as constants, so it lights with the sky of a few frames ago.
+        if (!renderer.m_distantSkyReadback.isValid())
+        {
+            static_cast<void>(renderer.m_distantSkyReadback.initialize(gp::Name("AtmosphereDistantSkyReadback")));
+        }
+        if (renderer.m_distantSkyReadback.isValid())
+        {
+            static_cast<void>(
+                renderer.m_distantSkyReadback.tryRead(builder.getFrameIndex(), renderer.m_distantSkyLight)
+            );
+            static_cast<void>(renderer.m_distantSkyReadback.enqueue(builder, atmosphere.distantSkyLight));
+        }
+    }
 
     // 4. Wave 2: Short-range screen-space bent-normal AO (P6.1, replaces SSAO + SSAOBlur).
     BentNormalAoInputs aoInputs{};
@@ -710,7 +717,7 @@ void DeferredRenderer::addLightingPasses(
         shadeGlobals.shadowParams[0] = settings.enableShadows ? (1.0f / static_cast<gp::Float32>(shadowMapSize)) : 0.0f;
         shadeGlobals.shadowParams[1] = 0.015f;
         shadeGlobals.shadowParams[2] = 0.0005f;
-        shadeGlobals.shadowParams[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
+        shadeGlobals.shadowParams[3] = static_cast<gp::Float32>(kSkyCaptureQuadrantSize);
         shadeGlobals.targetSize[0] = width;
         shadeGlobals.targetSize[1] = height;
         shadeGlobals.targetSize[2] = useVsmShadowMask ? 1u : 0u;
@@ -836,7 +843,7 @@ void DeferredRenderer::addLightingPasses(
         globals.shadowParams[0] = settings.enableShadows ? (1.0f / static_cast<gp::Float32>(shadowMapSize)) : 0.0f;
         globals.shadowParams[1] = 0.015f;
         globals.shadowParams[2] = 0.0005f;
-        globals.shadowParams[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
+        globals.shadowParams[3] = static_cast<gp::Float32>(kSkyCaptureQuadrantSize);
         if (hasView)
         {
             gp::memory::copyMemory(
@@ -911,6 +918,7 @@ void DeferredRenderer::addLightingPasses(
     );
 
     renderer.m_ptSampleCount = 0u;
+    bool isPathTraced = false;
     // 6. Optional Live Hybrid Path Tracing + ReSTIR + Spatiotemporal Denoiser / Reference Mode
     // (`DeferredPathTrace.hlsl`).
     const RenderFrameInputs* const frameInputs = builder.getBlackboard().tryGet<RenderFrameInputs>();
@@ -988,6 +996,7 @@ void DeferredRenderer::addLightingPasses(
                 accumulationKey = hashBytes(accumulationKey, sceneKey, sizeof(sceneKey));
                 accumulationKey =
                     hashBytes(accumulationKey, &shadedView->ambientIntensity, sizeof(shadedView->ambientIntensity));
+                accumulationKey = hashBytes(accumulationKey, &viewData.sky, sizeof(viewData.sky));
             }
             renderer.m_ptAccumFrameCount =
                 (renderer.m_ptAccumulationKey == accumulationKey) ? renderer.m_ptAccumFrameCount + 1u : 0u;
@@ -1084,10 +1093,8 @@ void DeferredRenderer::addLightingPasses(
                 gp::memory::copyMemory(
                     globals.cameraPosition, shadedView->cameraPosition, sizeof(shadedView->cameraPosition)
                 );
-                globals.cameraPosition[3] = shadedView->sunIntensity;
-                gp::memory::copyMemory(
-                    globals.sunDirection, shadedView->sunDirection, sizeof(shadedView->sunDirection)
-                );
+                gp::memory::copyMemory(globals.sunDirection, viewData.sky.proceduralSun, sizeof(globals.sunDirection));
+                globals.atmosphere = atmosphere.params;
                 globals.viewportAndFrame[0] = width;
                 globals.viewportAndFrame[1] = height;
                 globals.viewportAndFrame[2] = shadedView->frameIndex;
@@ -1116,6 +1123,9 @@ void DeferredRenderer::addLightingPasses(
                 // Without a history (flag bit 3 clear) the shader never samples it: the sky atlas keeps the descriptor
                 // valid without reading the scene color the pass writes.
                 pathTrace.gPrevHistory = hasValidPtHistory ? ptHistoryPrev : skyIBL;
+                // The procedural sky reads no table: the atlas keeps both descriptors valid.
+                pathTrace.gAtmosphereTransmittance = atmosphere.hasTables() ? atmosphere.transmittance : skyIBL;
+                pathTrace.gAtmosphereSkyView = atmosphere.hasTables() ? atmosphere.skyView : skyIBL;
                 pathTrace.gInstanceData = builder.createSRV(
                     ptInstBuf,
                     makeStructuredBufferSRVDesc(
@@ -1166,6 +1176,7 @@ void DeferredRenderer::addLightingPasses(
                     );
                 }
                 const gp::UInt32 frameSamples = gp::math::clamp(settings.pathTracingSpp, 1u, 8u);
+                isPathTraced = true;
                 renderer.m_ptSampleCount = refMode ? (renderer.m_ptAccumFrameCount + 1u) * frameSamples : frameSamples;
                 static_cast<void>(gp::rdg::addComputePass(
                     builder,
@@ -1177,6 +1188,24 @@ void DeferredRenderer::addLightingPasses(
                 ));
             }
         }
+    }
+
+    // 7. Air in front of everything lit so far, sky behind it. A path traced image has its sky, and a single lighting
+    // term is compared without air.
+    const bool isSingleTerm = isPathTraced && settings.pathTracingTerm != static_cast<gp::UInt32>(PathTracingTerm::All);
+    if (atmosphere.hasTables() && !isSingleTerm)
+    {
+        addAtmosphereApplyPass(
+            builder,
+            atmosphereShaders,
+            atmosphereInputs,
+            atmosphere,
+            sceneDepth,
+            sceneColorHDR,
+            width,
+            height,
+            !isPathTraced
+        );
     }
 
     LightingData& lighting = builder.getBlackboard().create<LightingData>();
