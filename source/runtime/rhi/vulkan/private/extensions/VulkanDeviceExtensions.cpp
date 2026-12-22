@@ -447,6 +447,40 @@ void VulkanKHRMaintenance7Extension::preCreateDevice(VkDeviceCreateInfo& deviceC
     }
 }
 
+VulkanEXTDeviceFaultExtension::VulkanEXTDeviceFaultExtension(VulkanDevice* const inDevice) noexcept
+    : VulkanDeviceExtension(inDevice, VK_EXT_DEVICE_FAULT_EXTENSION_NAME, kVulkanExtensionEnabled)
+    , m_features(
+          zeroVulkanStruct<VkPhysicalDeviceFaultFeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT)
+      )
+{}
+
+void VulkanEXTDeviceFaultExtension::prePhysicalDeviceFeatures(
+    VkPhysicalDeviceFeatures2& physicalDeviceFeatures2
+) noexcept
+{
+    m_features =
+        zeroVulkanStruct<VkPhysicalDeviceFaultFeaturesEXT>(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT);
+    addToPNext(physicalDeviceFeatures2, m_features);
+}
+
+void VulkanEXTDeviceFaultExtension::postPhysicalDeviceFeatures(OptionalVulkanDeviceExtensions& extensionFlags) noexcept
+{
+    m_requirementsPassed = (m_features.deviceFault == VK_TRUE);
+    m_features.deviceFaultVendorBinary = VK_FALSE;   // Nothing reads the vendor dump.
+    if (m_requirementsPassed)
+    {
+        extensionFlags.hasEXTDeviceFault = 1u;
+    }
+}
+
+void VulkanEXTDeviceFaultExtension::preCreateDevice(VkDeviceCreateInfo& deviceCreateInfo) noexcept
+{
+    if (m_requirementsPassed)
+    {
+        addToPNext(deviceCreateInfo, m_features);
+    }
+}
+
 VulkanKHRMaintenance9Extension::VulkanKHRMaintenance9Extension(VulkanDevice* const inDevice) noexcept
     : VulkanDeviceExtension(inDevice, VK_KHR_MAINTENANCE_9_EXTENSION_NAME, kVulkanExtensionEnabled)
     , m_features(

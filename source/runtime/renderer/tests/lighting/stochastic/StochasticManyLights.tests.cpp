@@ -3,12 +3,14 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "lighting/stochastic/StochasticManyLights.hpp"
+#include "../../support/EnergyLutTestBuilder.hpp"
 #include "../../support/RendererTestRHI.hpp"
 #include "../../support/TestShaderCompiler.hpp"
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "device/DynamicRHI.hpp"
 #include "execution/RDGHost.hpp"
 #include "hotreload/RDGPassRegistry.hpp"
 #include "lighting/stochastic/StochasticManyLightsTypes.hpp"
@@ -16,9 +18,11 @@
 #include "maths/vector/Vector3.hpp"
 #include "maths/vector/Vector4.hpp"
 #include "memory/Memory.hpp"
+#include "pipeline/SamplerStateDesc.hpp"
 #include "reflection/ShaderReflectionBridge.hpp"
 #include "resources/Buffer.hpp"
 #include "resources/BufferCreateDesc.hpp"
+#include "resources/MaterialDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "RHIPixelFormat.hpp"
 #include "scene/GpuLight.hpp"
@@ -95,6 +99,20 @@ TEST(StochasticManyLightsGpuTest, OneThousandShadowedLightsEvaluateAtFixedPerPix
     const rdg::PipelineHandle tracePipe = host.getPSOCache().registerComputePipeline(traceShader);
     const rdg::PipelineHandle denoisePipe = host.getPSOCache().registerComputePipeline(denoiseShader);
 
+    // The denoise pass shades with the layered closures: energy LUT + sampler + one material. The material AOV stays
+    // cleared (no surface), so every pixel takes the plain slab.
+    EnergyLutTestBuilder lutBuilder{};
+    ASSERT_TRUE(lutBuilder.build());
+    const rhi::pipeline::SamplerStateRef linearClampSampler = rhi::getDynamicRHI()->createSamplerState(
+        rhi::pipeline::SamplerStateDesc(
+            rhi::pipeline::SamplerFilter::Bilinear,
+            rhi::pipeline::SamplerAddressMode::Clamp,
+            rhi::pipeline::SamplerAddressMode::Clamp,
+            rhi::pipeline::SamplerAddressMode::Clamp
+        )
+    );
+    ASSERT_TRUE(linearClampSampler.isValid());
+
     // Upload 1,024 point lights into a structured GPU buffer.
     constexpr UInt32 kLightCount = 1024u;
     gp::Vector<GpuLight> lights{};
@@ -122,6 +140,14 @@ TEST(StochasticManyLightsGpuTest, OneThousandShadowedLightsEvaluateAtFixedPerPix
     lightBufDesc.initialState = rhi::sync::ResourceAccess::SRVCompute;
     const rhi::resource::BufferRef lightsBuf = cmdList.createBuffer(lightBufDesc);
     ASSERT_TRUE(lightsBuf.isValid());
+    rhi::resource::BufferCreateDesc materialBufDesc = rhi::resource::BufferCreateDesc::createStructured(
+        "StochasticManyLightsTest.Materials",
+        static_cast<UInt32>(sizeof(GpuMaterial)),
+        static_cast<UInt32>(sizeof(GpuMaterial))
+    );
+    materialBufDesc.initialState = rhi::sync::ResourceAccess::SRVCompute;
+    const rhi::resource::BufferRef materialBuf = cmdList.createBuffer(materialBufDesc);
+    ASSERT_TRUE(materialBuf.isValid());
     {
         void* const ptr = cmdList.lockBuffer(
             lightsBuf.get(),
@@ -151,6 +177,9 @@ TEST(StochasticManyLightsGpuTest, OneThousandShadowedLightsEvaluateAtFixedPerPix
         rdg::RDGHost* host{ nullptr };
         StochasticManyLightsHistory* history{ nullptr };
         rhi::resource::Buffer* lightsBuf{ nullptr };
+        rhi::resource::Buffer* materialBuf{ nullptr };
+        EnergyConservationLut* lut{ nullptr };
+        rhi::pipeline::SamplerState* linearClampSampler{ nullptr };
         UInt32* frameCounter{ nullptr };
         bool* sawHistory{ nullptr };
         math::Matrix4x4F vp{};
@@ -163,8 +192,22 @@ TEST(StochasticManyLightsGpuTest, OneThousandShadowedLightsEvaluateAtFixedPerPix
         rdg::PipelineHandle denoisePipe{};
     };
 
-    State state{ &host,        &history,    lightsBuf.get(), &frameCounter, &sawHistory, vp,         invVp,
-                 sampleShader, traceShader, denoiseShader,   samplePipe,    tracePipe,   denoisePipe };
+    State state{ &host,
+                 &history,
+                 lightsBuf.get(),
+                 materialBuf.get(),
+                 &lutBuilder.getLut(),
+                 linearClampSampler.get(),
+                 &frameCounter,
+                 &sawHistory,
+                 vp,
+                 invVp,
+                 sampleShader,
+                 traceShader,
+                 denoiseShader,
+                 samplePipe,
+                 tracePipe,
+                 denoisePipe };
 
     const rdg::RDGFeatureId featureId = rdg::RDGHost::makeFeatureId("tests/stochastic-many-lights-1024");
     host.getPassRegistry().registerPass(
@@ -204,6 +247,14 @@ TEST(StochasticManyLightsGpuTest, OneThousandShadowedLightsEvaluateAtFixedPerPix
         static_cast<void>(rdg::addClearUavPass(builder, normalTex, math::Vector4<Float32>(0.5f, 1.0f, 0.5f, 1.0f)));
         static_cast<void>(rdg::addClearUavPass(builder, matTex, math::Vector4<Float32>(0.0f, 0.5f, 1.0f, 1.0f)));
         static_cast<void>(rdg::addClearUavPass(builder, velTex, math::Vector4<Float32>(0.0f, 0.0f, 0.0f, 0.0f)));
+        const rdg::RDGTextureHandle materialAovTex = builder.createTexture(
+            "MLMaterialAov",
+            rhi::resource::TextureCreateDesc::create2D("MLMaterialAov", 64, 64, rhi::PixelFormat::R32G32_UInt)
+                .setFlags(kFlags)
+        );
+        static_cast<void>(
+            rdg::addClearUavPass(builder, materialAovTex, math::Vector4<Float32>(0.0f, 0.0f, 0.0f, 0.0f))
+        );
 
         const rdg::RDGBufferHandle lightsHandle = builder.importExternalBuffer(
             "Lights1024", st.lightsBuf, rhi::sync::ResourceAccess::SRVCompute, rhi::sync::ResourceAccess::SRVCompute
@@ -215,6 +266,18 @@ TEST(StochasticManyLightsGpuTest, OneThousandShadowedLightsEvaluateAtFixedPerPix
         inputs.gbufferNormal = normalTex;
         inputs.gbufferMatParams = matTex;
         inputs.velocity = velTex;
+        inputs.materialAov = materialAovTex;
+        inputs.materialTable = builder.importExternalBuffer(
+            "Materials", st.materialBuf, rhi::sync::ResourceAccess::SRVCompute, rhi::sync::ResourceAccess::SRVCompute
+        );
+        inputs.materialCapacity = 1u;
+        inputs.energyLut = builder.importExternalTexture(
+            "EnergyLut",
+            st.lut->getTexture(),
+            rhi::sync::ResourceAccess::SRVCompute,
+            rhi::sync::ResourceAccess::SRVCompute
+        );
+        inputs.linearClampSampler = st.linearClampSampler;
         inputs.lightsBuffer = lightsHandle;
         inputs.lightCount = 1024u;
         inputs.viewProj = st.vp;

@@ -36,8 +36,9 @@ uint2 unpackVisTileCoord(uint packedTile)
 
 uint classifyVisMaterialModel(uint materialFlags)
 {
-    // Mirrors `GpuMaterialFlags` (`GP_MATERIAL_FLAG_HAS_EMISSIVE = 4`, `TRANSMISSION = 8`, `CLEARCOAT = 16`).
-    if ((materialFlags & 24u) != 0u)
+    // Mirrors `GpuMaterialFlags`: transmission (8) or any layered closure (`0x3F0`, clear coat .. subsurface) takes the
+    // multi-closure tier; emissive (4) alone keeps a single slab.
+    if ((materialFlags & (8u | 0x3F0u)) != 0u)
     {
         return GP_VIS_SHADING_MODEL_EXTENDED;
     }

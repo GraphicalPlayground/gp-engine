@@ -66,6 +66,9 @@ public:
 
     virtual void writeGPUFence(GPUFence*) noexcept override
     {}
+
+    virtual void endRenderQuery(RenderQuery*) noexcept override
+    {}
 };
 
 class DummyBuffer final : public resource::Buffer

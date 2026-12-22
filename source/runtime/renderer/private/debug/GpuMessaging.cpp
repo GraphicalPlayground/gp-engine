@@ -4,8 +4,6 @@
 
 #include "debug/GpuMessaging.hpp"
 #include "builder/RDGBuilder.hpp"
-#include "commands/CommandListExecutor.hpp"
-#include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
 #include "resources/BufferCreateDesc.hpp"
 #include "transfer/RDGClearPasses.hpp"
 
@@ -33,10 +31,7 @@ bool GpuMessaging::endFrame(gp::rdg::RDGBuilder& builder, const gp::rdg::RDGBuff
     {
         return false;
     }
-    if (!m_readback.isValid() &&
-        !m_readback.initialize(
-            gp::rhi::command::getImmediateCommandList(), "GpuMessagesReadback", kGpuMessageBufferBytes
-        ))
+    if (!m_readback.isValid() && !m_readback.initialize("GpuMessagesReadback", kGpuMessageBufferBytes))
     {
         return false;
     }

@@ -367,7 +367,7 @@ public:
     /// @copydoc command::ICommandContext::beginRenderQuery()
     virtual void beginRenderQuery(sync::RenderQuery* renderQuery) noexcept override;
 
-    /// @copydoc command::ICommandContext::endRenderQuery()
+    /// @copydoc command::IComputeContext::endRenderQuery()
     virtual void endRenderQuery(sync::RenderQuery* renderQuery) noexcept override;
 
     /// @copydoc command::ICommandContext::setStreamSource()

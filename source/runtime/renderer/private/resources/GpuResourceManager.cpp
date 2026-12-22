@@ -6,6 +6,7 @@
 #include "commands/CommandEnums.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "memory/Memory.hpp"
 #include "RDGBase.hpp"
 #include "resources/MeshUploadValidation.hpp"
@@ -859,6 +860,41 @@ GpuMaterial GpuResourceManager::packMaterial(const MaterialDesc& desc) const noe
     if (desc.clearcoatFactor > 0.0f)
     {
         flags = flags | GpuMaterialFlags::HasClearcoat;
+    }
+
+    // Layered BSDF closures (cache line 2): each sets the flag that moves the material to the multi-closure tier.
+    gp::memory::copyMemory(gpu.closureSheen, desc.sheenColorFactor, sizeof(desc.sheenColorFactor));
+    gpu.closureSheen[3] = desc.sheenRoughnessFactor;
+    gpu.closureSpecular[0] = gp::math::clamp(desc.anisotropyStrength, -1.0f, 1.0f);
+    gpu.closureSpecular[1] = desc.anisotropyRotation;
+    gpu.closureSpecular[2] = desc.secondSpecularRoughness;
+    gpu.closureSpecular[3] = gp::math::clamp(desc.secondSpecularWeight, 0.0f, 1.0f);
+    gpu.closureThinFilm[0] = gp::math::clamp(desc.thinFilmFactor, 0.0f, 1.0f);
+    gpu.closureThinFilm[1] = desc.thinFilmThickness;
+    gpu.closureThinFilm[2] = desc.thinFilmIor;
+    gpu.closureThinFilm[3] = 0.0f;
+    gp::memory::copyMemory(gpu.closureSubsurface, desc.subsurfaceMeanFreePath, sizeof(desc.subsurfaceMeanFreePath));
+    gpu.closureSubsurface[3] = static_cast<Float32>(desc.subsurfaceProfileId);
+    if (desc.sheenColorFactor[0] > 0.0f || desc.sheenColorFactor[1] > 0.0f || desc.sheenColorFactor[2] > 0.0f)
+    {
+        flags = flags | GpuMaterialFlags::HasSheen;
+    }
+    if (gpu.closureSpecular[0] != 0.0f)
+    {
+        flags = flags | GpuMaterialFlags::HasAnisotropy;
+    }
+    if (gpu.closureThinFilm[0] > 0.0f && desc.thinFilmThickness > 0.0f)
+    {
+        flags = flags | GpuMaterialFlags::HasThinFilm;
+    }
+    if (gpu.closureSpecular[3] > 0.0f)
+    {
+        flags = flags | GpuMaterialFlags::HasDualSpecular;
+    }
+    if (desc.subsurfaceMeanFreePath[0] > 0.0f || desc.subsurfaceMeanFreePath[1] > 0.0f ||
+        desc.subsurfaceMeanFreePath[2] > 0.0f)
+    {
+        flags = flags | GpuMaterialFlags::HasSubsurface;
     }
 
     gpu.textures2AndFlags[0] =

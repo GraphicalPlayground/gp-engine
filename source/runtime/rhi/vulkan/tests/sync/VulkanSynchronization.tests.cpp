@@ -23,6 +23,7 @@
 #include "sync/VulkanSemaphore.hpp"
 #include "sync/VulkanSyncEnums.hpp"
 #include "sync/VulkanSyncPoint.hpp"
+#include "utils/VulkanResult.hpp"
 #include "VulkanThirdParty.hpp"   // IWYU pragma: keep
 #include <gtest/gtest.h>
 
@@ -38,6 +39,24 @@ void testSyncPointPumpCallback(const VulkanSyncPoint& syncPoint) noexcept
 {
     ++g_syncPointPumpCallCount;
     const_cast<VulkanSyncPoint&>(syncPoint).signal();
+}
+
+gp::UInt32 g_deviceLostReportCount{ 0u };
+
+void countDeviceLost(const VulkanResultErrorContext& context) noexcept
+{
+    g_deviceLostReportCount += context.isGPUCrashed ? 1u : 0u;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL returnDeviceLost(VkDevice, VkSemaphore, uint64_t*) noexcept
+{
+    return VK_ERROR_DEVICE_LOST;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL returnMaxCounter(VkDevice, VkSemaphore, uint64_t* const outValue) noexcept
+{
+    *outValue = ~0ULL;
+    return VK_SUCCESS;
 }
 
 }   // namespace
@@ -328,6 +347,21 @@ TEST(VulkanSynchronizationLiveTest, FenceManagerSemaphoreAndGPUFenceOnLiveDevice
                 EXPECT_TRUE(timelineSem->signalTimelineSemaphoreValue(15u));
                 EXPECT_TRUE(timelineSem->getTimelineSemaphoreValue(counter));
                 EXPECT_EQ(counter, 15u);
+
+                // A lost device goes to the fatal handler: a caller polling the counter would otherwise never stop.
+                const PFN_vkGetSemaphoreCounterValueKHR realFn = dynamic_api::vkGetSemaphoreCounterValueKHR;
+                const VulkanResultErrorHandler previousHandler = getVulkanResultErrorHandler();
+                setVulkanResultErrorHandler(&countDeviceLost);
+                g_deviceLostReportCount = 0u;
+                dynamic_api::vkGetSemaphoreCounterValueKHR = &returnDeviceLost;
+                EXPECT_FALSE(timelineSem->getTimelineSemaphoreValue(counter));
+                EXPECT_EQ(g_deviceLostReportCount, 1u);
+                dynamic_api::vkGetSemaphoreCounterValueKHR = &returnMaxCounter;
+                EXPECT_FALSE(timelineSem->getTimelineSemaphoreValue(counter));
+                EXPECT_EQ(g_deviceLostReportCount, 2u);
+                EXPECT_EQ(counter, 15u);
+                dynamic_api::vkGetSemaphoreCounterValueKHR = realFn;
+                setVulkanResultErrorHandler(previousHandler);
                 EXPECT_TRUE(timelineSem->waitForTimelineSemaphoreValue(15u, 0u));
             }
         }

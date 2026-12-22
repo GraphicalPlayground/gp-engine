@@ -72,6 +72,9 @@ public:
 
     virtual void writeGPUFence(sync::GPUFence*) noexcept override
     {}
+
+    virtual void endRenderQuery(sync::RenderQuery*) noexcept override
+    {}
 };
 
 // Minimal Buffer subclass; constructed from a descriptor for use in tracking and resolver mapping.

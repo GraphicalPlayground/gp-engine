@@ -103,6 +103,7 @@ GP_TEXTURE(gShadowCascade2)
 GP_TEXTURE(gShadowCascade3)
 GP_TEXTURE(gSSAO)
 GP_TEXTURE(gSkyIBL)
+GP_TEXTURE(gEnergyLut)
 GP_SAMPLER(gMaterialSampler)
 GP_SAMPLER(gLinearClampSampler)
 GP_UAV_TEXTURE(gSceneColor)
@@ -111,6 +112,7 @@ GP_UAV_TEXTURE(gAovWorldNormal)
 GP_UAV_TEXTURE(gAovRoughnessMetallic)
 GP_UAV_TEXTURE(gAovLinearDepth)
 GP_UAV_TEXTURE(gAovMotionVectors)
+GP_UAV_TEXTURE(gAovMaterial)
 GP_SRV_BUFFER(gGeometryPagePool)
 GP_SRV_BUFFER(gClusterPageFixups)
 GP_SRV_BUFFER(gPageResidencyTable)
@@ -349,6 +351,7 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
     shade.gVsmShadowMask = inputs.vsmShadowMask.isValid() ? inputs.vsmShadowMask : inputs.shadowCascades[0];
     shade.gSSAO = inputs.ssaoBlurred;
     shade.gSkyIBL = inputs.skyIBL;
+    shade.gEnergyLut = inputs.energyLut;
     shade.gMaterialSampler = inputs.materialSampler;
     shade.gLinearClampSampler = inputs.linearClampSampler;
     shade.gSceneColor = builder.createUAV(inputs.sceneColorHDR, makeTexture2DUAVDesc());
@@ -358,6 +361,7 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
     shade.gAovLinearDepth = builder.createUAV(inputs.linearDepth, makeTexture2DUAVDesc());
     shade.gAovMotionVectors = builder.createUAV(inputs.velocityBuffer, makeTexture2DUAVDesc());
     shade.gAovEmissive = builder.createUAV(inputs.primaryEmissive, makeTexture2DUAVDesc());
+    shade.gAovMaterial = builder.createUAV(inputs.materialAov, makeTexture2DUAVDesc());
 
     const bool hasPageStreaming =
         culling.pagePoolBuffer.isValid() && culling.clusterPageFixups.isValid() && culling.pageResidencyTable.isValid();

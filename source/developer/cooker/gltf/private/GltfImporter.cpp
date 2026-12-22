@@ -415,6 +415,33 @@ template <typename InBuild>
                                                                         : asset::MaterialAlphaMode::Opaque;
     data.isDoubleSided = material.doubleSided ? 1u : 0u;
 
+    // Layered BSDF closures: factors only (shortcut: closure textures are dropped, cook them when a scene needs them).
+    if (material.clearcoat.has_value())
+    {
+        data.clearcoatFactor = static_cast<Float32>(material.clearcoat->clearcoatFactor);
+        data.clearcoatRoughnessFactor = static_cast<Float32>(material.clearcoat->clearcoatRoughnessFactor);
+    }
+    if (material.sheen.has_value())
+    {
+        for (UInt32 channel = 0u; channel < 3u; ++channel)
+        {
+            data.sheenColorFactor[channel] = static_cast<Float32>(material.sheen->sheenColorFactor[channel]);
+        }
+        data.sheenRoughnessFactor = static_cast<Float32>(material.sheen->sheenRoughnessFactor);
+    }
+    if (material.anisotropy.has_value())
+    {
+        data.anisotropyStrength = static_cast<Float32>(material.anisotropy->anisotropyStrength);
+        data.anisotropyRotation = static_cast<Float32>(material.anisotropy->anisotropyRotation);
+    }
+    if (material.iridescence.has_value())
+    {
+        // Without the thickness texture the film sits at the range maximum (the extension's untextured value).
+        data.iridescenceFactor = static_cast<Float32>(material.iridescence->iridescenceFactor);
+        data.iridescenceIor = static_cast<Float32>(material.iridescence->iridescenceIor);
+        data.iridescenceThickness = static_cast<Float32>(material.iridescence->iridescenceThicknessMaximum);
+    }
+
     constexpr UInt32 kBaseColor = static_cast<UInt32>(asset::MaterialTextureSlot::BaseColor);
     constexpr UInt32 kOrm = static_cast<UInt32>(asset::MaterialTextureSlot::OcclusionRoughnessMetallic);
     constexpr UInt32 kNormal = static_cast<UInt32>(asset::MaterialTextureSlot::Normal);
@@ -952,7 +979,9 @@ asset::AssetId importGltf(const gp::StringView sourceUri, CookContext& context, 
     // No loading options: fastgltf only parses, and every file access goes through the VFS.
     fastgltf::Parser parser(
         fastgltf::Extensions::KHR_texture_transform | fastgltf::Extensions::KHR_materials_emissive_strength |
-        fastgltf::Extensions::KHR_lights_punctual
+        fastgltf::Extensions::KHR_lights_punctual | fastgltf::Extensions::KHR_materials_clearcoat |
+        fastgltf::Extensions::KHR_materials_sheen | fastgltf::Extensions::KHR_materials_anisotropy |
+        fastgltf::Extensions::KHR_materials_iridescence
     );
     fastgltf::Expected<fastgltf::Asset> parsed =
         parser.loadGltf(dataBuffer.get(), std::filesystem::path{}, fastgltf::Options::DecomposeNodeMatrices);

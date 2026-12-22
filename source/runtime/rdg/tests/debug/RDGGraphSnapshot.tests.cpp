@@ -106,6 +106,36 @@ protected:
 
 }   // namespace
 
+TEST(RDGGraphSnapshotTest, PassTimingsMatchRepeatedNamesByOccurrence)
+{
+    RDGGraphSnapshot snapshot{};
+    for (const char* const name: { "Blur", "Copy", "Blur", "Blur", "Culled" })
+    {
+        RDGSnapshotPass pass{};
+        pass.name = gp::Name(name);
+        snapshot.passes.pushBack(pass);
+    }
+    snapshot.livePassCount = 4u;
+
+    // The timed frame had one blur less and a pass that is gone now.
+    const RDGPassTiming timings[] = {
+        { .name = "Gone", .milliseconds = 9.0f },
+        { .name = "Blur", .milliseconds = 1.0f, .beginMilliseconds = 0.5f, .endMilliseconds = 1.5f },
+        { .name = "Blur", .milliseconds = 2.0f },
+        { .name = "Copy", .milliseconds = 3.0f },
+        { .name = "Culled", .milliseconds = 4.0f },
+    };
+    applySnapshotPassTimings(snapshot, gp::ConstVectorView<RDGPassTiming>(timings, 5u));
+
+    EXPECT_FLOAT_EQ(snapshot.passes[0].gpuMilliseconds, 1.0f);
+    EXPECT_FLOAT_EQ(snapshot.passes[0].gpuBeginMilliseconds, 0.5f);
+    EXPECT_FLOAT_EQ(snapshot.passes[0].gpuEndMilliseconds, 1.5f);
+    EXPECT_FLOAT_EQ(snapshot.passes[1].gpuMilliseconds, 3.0f);
+    EXPECT_FLOAT_EQ(snapshot.passes[2].gpuMilliseconds, 2.0f);
+    EXPECT_LT(snapshot.passes[3].gpuMilliseconds, 0.0f);
+    EXPECT_LT(snapshot.passes[4].gpuMilliseconds, 0.0f);
+}
+
 TEST(RDGGraphSnapshotTest, ScopeTimingSpansItsPassesAndItsChildren)
 {
     RDGGraphSnapshot snapshot{};

@@ -318,7 +318,9 @@ void populateRHIGlobalsFromDevice(
     outGlobals.supportsSplitBarriers = (extFlags.hasKHRSynchronization2 != 0u);
     outGlobals.supportsTransientResourceAliasing = true;
 
-    outGlobals.supportsTimestampQueries = (limits.timestampPeriod > 0.0f);
+    // Passes are timed on the queue they run on, so graphics and compute queues must both write timestamps.
+    outGlobals.supportsTimestampQueries =
+        (limits.timestampPeriod > 0.0f) && (limits.timestampComputeAndGraphics == VK_TRUE);
     outGlobals.supportsOcclusionQueries = true;
 
     const bool hasAsyncCompute = (queueIndices.asyncComputeFamily >= 0);

@@ -226,8 +226,8 @@ groupshared uint sQueueStored;                          // Queue appends stored 
 struct DagWalkContext
 {
     uint dagInstanceIndex;   // Index into `gDagInstances`.
-    uint instanceIndex;      // GPU Scene slot of section 0.
-    uint materialIndex;      // Material of section 0.
+    uint instanceIndex;      // GPU Scene slot of section 0; section `s` is slot `+ s`, with its own material (sections
+                             // share materials in any order, so `material + s` is not the section's material).
     uint sectionCount;       // At least 1.
     uint rootNodeIndex;      // BVH root, start of the root-group walk.
     PackedTransform3x4 worldFromLocal;
@@ -299,7 +299,6 @@ DagWalkContext loadDagWalkContext(ClusterDagQueueItem item)
     ctx.canTestHzb = isDagCullEnabled(kSpecCullHzb, packedView.cullFlags, kCullFlagHZB) && hasPackedViewHzb(packedView);
     ctx.canRouteSwRaster = (packedView.viewFlags & GP_PACKED_VIEW_FLAG_SW_RASTER) != 0u;
     ctx.instanceIndex = record.instanceIndex;
-    ctx.materialIndex = record.materialIndex;
     ctx.sectionCount = max(record.reserved & kInstanceSectionCountMask, 1u);
     ctx.rootNodeIndex = record.rootNodeIndex;
     ctx.worldFromLocal = gWorldFromLocal[record.instanceIndex];
@@ -512,7 +511,7 @@ void retestOccludedClustersCS(uint3 dispatchThreadId : SV_DispatchThreadID)
             ctx,
             ctx.instanceIndex + sectionOffset,
             rec.clusterIndex,
-            ctx.materialIndex + sectionOffset,
+            gInstanceData[ctx.instanceIndex + sectionOffset].materialIndex,
             emitFlags,
             lodLevel,
             triCount,
@@ -599,7 +598,7 @@ void cullAndEmitCluster(DagWalkContext ctx, uint clusterIdx, uint lodLevel)
         ctx,
         ctx.instanceIndex + sectionOffset,
         clusterIdx,
-        ctx.materialIndex + sectionOffset,
+        gInstanceData[ctx.instanceIndex + sectionOffset].materialIndex,
         emitFlags,
         lodLevel,
         triCount,

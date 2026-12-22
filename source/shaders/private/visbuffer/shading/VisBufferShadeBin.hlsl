@@ -5,8 +5,8 @@
 // Per-material pixel-binned Visibility Buffer compute shading pass (P3.6):
 // Dispatched indirectly once per active material bin (bin 0 = sky, bin `1 + materialIndex` = material) using the
 // compacted pixel list (`gShadingBinMeta` + `gShadingBinPixels`) produced by `ShadingBinBuild.hlsl`.
-// Feature toggles are specialized via Vulkan `[[vk::constant_id(0..4)]]` (`ShadingBinFeatureDomain`), eliminating
-// sky/emissive/paged runtime branches per material permutation while keeping a single compiled SPIR-V module.
+// Feature toggles are specialized via Vulkan `[[vk::constant_id(0..5)]]` (`ShadingBinFeatureDomain`), eliminating
+// sky/emissive/paged/closure-tier branches per material permutation while keeping a single compiled SPIR-V module.
 //
 // Compiled materials (P8.1): the host builds this file again per material shader with `GP_COMPILED_MATERIAL=1` and
 // `GP_COMPILED_MATERIAL_HEADER` naming the header `materialc` generated. That build replaces the fixed-function
@@ -18,9 +18,11 @@
 
 #include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
 #include "/Engine/RenderCore/lighting/BRDF.hlsli"
+#include "/Engine/RenderCore/material/MaterialLayers.hlsli"
 #include "/Engine/RenderCore/lighting/SkyLighting.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/Shaders/private/lighting/LightGridCommon.hlsli"
+#include "/Engine/Shaders/private/materials/MaterialClosures.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisBufferResolve.hlsli"
 #include "/Engine/Shaders/private/visbuffer/shading/ShadingBinCommon.hlsli"
 
@@ -31,6 +33,7 @@
 [[vk::constant_id(2)]] const uint kSpecHasExtendedPbr = 1u;
 [[vk::constant_id(3)]] const uint kSpecHasPagedGeometry = 1u;
 [[vk::constant_id(4)]] const uint kSpecFallbackMaterial = 0u;
+[[vk::constant_id(5)]] const uint kSpecClosureTier = 1u;   // 0: 1-slab fast bin, 1: layered closures.
 
 float4x4 uViewProj;
 float4x4 uInvViewProj;
@@ -75,6 +78,8 @@ LightGridParams uLightGrid;
 [[vk::binding(28)]] StructuredBuffer<GpuLight> gLights;
 [[vk::binding(29)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gAovEmissive;
 [[vk::binding(30)]] Texture2D<float> gVsmShadowMask;
+[[vk::binding(32)]] Texture2DArray<float2> gEnergyLut;   // Layered BSDF energy tables.
+[[vk::binding(33)]] [[vk::image_format("rg32ui")]] RWTexture2D<uint2> gAovMaterial;   // `MaterialClosures.hlsli`.
 [[vk::binding(1, 5)]] Texture2D gBindlessTextures[];
 
 #if GP_COMPILED_MATERIAL
@@ -182,6 +187,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
         gAovLinearDepth[pixel] = 0.0f;
         gAovMotionVectors[pixel] = float2(0.0f, 0.0f);
         gAovEmissive[pixel] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        gAovMaterial[pixel] = uint2(0u, 0u);
         return;
     }
 
@@ -278,11 +284,13 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
     float3 N = geomN;
     const float3 rawT = surf.worldTangent.xyz - geomN * dot(surf.worldTangent.xyz, geomN);
     const float tangentLength = length(rawT);
+    float3 shadingTangent = float3(0.0f, 0.0f, 0.0f);   // Zero: `prepareMaterialLayers` builds one from `N`.
     if (tangentLength > 0.0001f)
     {
         const float3 T = rawT / tangentLength;
         const float tangentSign = (surf.worldTangent.w < 0.0f) ? -1.0f : 1.0f;
         const float3 B = cross(geomN, T) * tangentSign;
+        shadingTangent = getMaterialAnisotropyTangent(material, T, B);
 
 #if GP_COMPILED_MATERIAL
         float3 tsNormal = materialOutputs.normal;
@@ -309,6 +317,14 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
     const float cameraDist = length(toEye);
     const float3 V = toEye / max(cameraDist, 0.0001f);
 
+    // The 1-slab fast bin never reads the closure cache line.
+    MaterialSlab slab = makeMaterialSlab(albedo, metallic, roughness);
+    if (kSpecClosureTier != 0u)
+    {
+        slab = makeMaterialSlabFromTable(material, albedo, metallic, roughness);
+    }
+    const MaterialLayersContext layers =
+        prepareMaterialLayers(slab, N, V, shadingTangent, gEnergyLut, gLinearClampSampler);
     float3 color = float3(0.0f, 0.0f, 0.0f);
     for (uint lightIndex = 0u; lightIndex < uLightGrid.lights.x; ++lightIndex)
     {
@@ -346,7 +362,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
                 );
             }
         }
-        color += evaluateBRDF(N, V, lightSample.L, albedo, metallic, roughness, lightSample.irradiance * shadow);
+        color += evaluateMaterialLayers(layers, V, lightSample.L, gEnergyLut, gLinearClampSampler) * lightSample.irradiance * shadow;
     }
 
     const uint2 cellRange = gLightGridCells[computeLightGridCellIndexAtPixel(uLightGrid, pixel, worldPos)];
@@ -355,22 +371,30 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
         const LightRadiance lightSample = evaluateLightRadiance(gLights[gLightGridIndices[cellRange.x + slot]], worldPos);
         if (any(lightSample.irradiance > 0.0f))
         {
-            color += evaluateBRDF(N, V, lightSample.L, albedo, metallic, roughness, lightSample.irradiance);
+            color += evaluateMaterialLayers(layers, V, lightSample.L, gEnergyLut, gLinearClampSampler) * lightSample.irradiance;
         }
     }
 
-    const float NoV = max(dot(N, V), 0.0001f);
+    const float NoV = layers.NoV;
     const float3 R = reflect(-V, N);
-    const float3 f0 = lerp(float3(kDielectricF0, kDielectricF0, kDielectricF0), albedo, metallic);
-    const float3 envBRDF = envBRDFApprox(f0, roughness, NoV);
-    const float3 kD = (1.0f - envBRDF) * (1.0f - metallic);
+    const MaterialEnvironmentResponse environment = evaluateMaterialEnvironment(layers);
 
     const float2 diffUV = getIBLAtlasUV(octahedralEncode(N), 3u, uCascadeShadow.params.w);
     const float3 diffuseIrradiance = gSkyIBL.SampleLevel(gLinearClampSampler, diffUV, 0.0f).rgb;
-    const float3 specularRadiance = samplePrefilteredIBL(gSkyIBL, gLinearClampSampler, uCascadeShadow.params.w, R, roughness);
+    const float3 specularRadiance = samplePrefilteredIBL(
+        gSkyIBL, gLinearClampSampler, uCascadeShadow.params.w, R, environment.specularRoughness
+    );
+    float3 coatRadiance = float3(0.0f, 0.0f, 0.0f);
+    if (environment.coat > 0.0f)
+    {
+        coatRadiance = environment.coat *
+                       samplePrefilteredIBL(gSkyIBL, gLinearClampSampler, uCascadeShadow.params.w, R, environment.coatRoughness);
+    }
     const float specAO = computeSpecularAO(NoV, ao, roughness);
 
-    const float3 ambient = (kD * albedo * diffuseIrradiance * ao + envBRDF * specularRadiance * specAO) * uCameraPosition.w;
+    const float3 ambient =
+        (environment.diffuse * diffuseIrradiance * ao + (environment.specular * specularRadiance + coatRadiance) * specAO) *
+        uCameraPosition.w;
     color += ambient + emissive;
 #if GP_COMPILED_MATERIAL && GP_MATERIAL_SHADING_MODEL == GP_MATERIAL_SHADING_MODEL_UNLIT
     color = emissive;   // Unlit: the emissive output is the color; the compiler drops the lighting above.
@@ -395,4 +419,5 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
     gAovLinearDepth[pixel] = cameraDist;
     gAovMotionVectors[pixel] = motionVector;
     gAovEmissive[pixel] = float4(emissive, 1.0f);
+    gAovMaterial[pixel] = packMaterialAov(vc.materialIndex, layers.T);
 }

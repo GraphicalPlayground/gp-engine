@@ -34,7 +34,7 @@ PageStreamingManager::PageStreamingManager(const PageStreamingManagerDesc& desc)
     const UInt32 ringSlotBytes = rendercore::getPageFeedbackSlotBytes(m_maxRequestsPerFrame, m_dedupMaskWordCount);
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
 
-    for (UInt32 i = 0u; i < rdg::kMaxFramesInFlight; ++i)
+    for (UInt32 i = 0u; i < kFeedbackSlotCount; ++i)
     {
         m_feedbackRing[i].buffer = cmdList.createBuffer(
             rhi::resource::BufferCreateDesc::createByteAddress("PageStreaming.FeedbackRing", ringSlotBytes, 4u)
@@ -44,6 +44,7 @@ PageStreamingManager::PageStreamingManager(const PageStreamingManagerDesc& desc)
                 )
                 .setInitialState(rhi::sync::ResourceAccess::UAVCompute)
         );
+        static_cast<void>(m_feedbackRing[i].readback.initialize("PageStreaming.FeedbackReadback"));
         m_feedbackRing[i].hasPendingData = false;
         if (m_feedbackRing[i].buffer.isValid())
         {
@@ -65,7 +66,7 @@ bool PageStreamingManager::isValid() const noexcept
     {
         return false;
     }
-    for (UInt32 i = 0u; i < rdg::kMaxFramesInFlight; ++i)
+    for (UInt32 i = 0u; i < kFeedbackSlotCount; ++i)
     {
         if (!m_feedbackRing[i].buffer.isValid())
         {
@@ -155,7 +156,7 @@ rhi::resource::Buffer* PageStreamingManager::getActiveFeedbackBuffer() const noe
 
 UInt32 PageStreamingManager::getActiveFeedbackSlot() const noexcept
 {
-    return static_cast<UInt32>(m_frameIndex % rdg::kMaxFramesInFlight);
+    return static_cast<UInt32>(m_frameIndex % kFeedbackSlotCount);
 }
 
 void PageStreamingManager::markFeedbackSlotActive() noexcept
@@ -167,6 +168,24 @@ void PageStreamingManager::markFeedbackSlotActive() noexcept
     const UInt32 slotIdx = getActiveFeedbackSlot();
     m_feedbackRing[slotIdx].hasCpuMirror = false;
     m_feedbackRing[slotIdx].hasPendingData = true;
+}
+
+void PageStreamingManager::enqueueFeedbackReadback(
+    gp::rdg::RDGBuilder& builder, const gp::rdg::RDGBufferHandle feedback
+) noexcept
+{
+    if (!isValid())
+    {
+        return;
+    }
+    FeedbackSlot& slot = m_feedbackRing[getActiveFeedbackSlot()];
+    slot.hasStagingCopy = slot.readback.enqueue(builder, feedback, 0u, getFeedbackReadbackBytes()).isValid();
+}
+
+UInt32 PageStreamingManager::getFeedbackReadbackBytes() const noexcept
+{
+    return static_cast<UInt32>(sizeof(rendercore::PageFeedbackHeader)) +
+           m_maxRequestsPerFrame * static_cast<UInt32>(sizeof(rendercore::PageFeedbackEntry));
 }
 
 bool PageStreamingManager::submitFeedbackEntries(
@@ -261,16 +280,15 @@ void PageStreamingManager::update(const bool readbackImmediate, const bool flush
         const UInt32 activeSlot = getActiveFeedbackSlot();
         if (m_feedbackRing[activeSlot].hasPendingData)
         {
-            readFeedbackSlot(activeSlot, requests);
+            readFeedbackSlot(activeSlot, true, requests);
         }
     }
     else if (m_frameIndex >= rdg::kMaxFramesInFlight)
     {
-        const UInt32 completedSlot =
-            static_cast<UInt32>((m_frameIndex - rdg::kMaxFramesInFlight) % rdg::kMaxFramesInFlight);
+        const UInt32 completedSlot = static_cast<UInt32>((m_frameIndex - rdg::kMaxFramesInFlight) % kFeedbackSlotCount);
         if (m_feedbackRing[completedSlot].hasPendingData)
         {
-            readFeedbackSlot(completedSlot, requests);
+            readFeedbackSlot(completedSlot, false, requests);
         }
     }
     dispatchFetches(gp::ConstVectorView<rendercore::PageFeedbackEntry>(requests.data(), requests.size()));
@@ -332,7 +350,7 @@ void PageStreamingManager::onUploadTicketComplete(const UploadTicket ticket, voi
 }
 
 void PageStreamingManager::readFeedbackSlot(
-    const UInt32 slotIdx, gp::Vector<rendercore::PageFeedbackEntry>& outRequests
+    const UInt32 slotIdx, const bool isImmediate, gp::Vector<rendercore::PageFeedbackEntry>& outRequests
 ) noexcept
 {
     outRequests.clear();
@@ -350,30 +368,46 @@ void PageStreamingManager::readFeedbackSlot(
     }
     else
     {
-        rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
-        const UInt32 totalBytes = static_cast<UInt32>(sizeof(rendercore::PageFeedbackHeader)) +
-                                  m_maxRequestsPerFrame * static_cast<UInt32>(sizeof(rendercore::PageFeedbackEntry));
-        void* const mapped = cmdList.lockBuffer(buf, 0u, totalBytes, rhi::resource::ResourceLockMode::ReadOnly);
-        if (mapped == nullptr)
+        m_feedbackScratch.resize(getFeedbackReadbackBytes());
+        const gp::VectorView<UInt8> bytes(m_feedbackScratch.data(), m_feedbackScratch.size());
+        bool isRead = false;
+        if (m_feedbackRing[slotIdx].hasStagingCopy && !isImmediate)
         {
-            return;
+            isRead = m_feedbackRing[slotIdx].readback.read(bytes);
+        }
+        else
+        {
+            // Blocks until the GPU is idle: tests and tools only.
+            rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+            const void* const mapped = cmdList.lockBuffer(
+                buf, 0u, static_cast<UInt32>(bytes.size()), rhi::resource::ResourceLockMode::ReadOnly
+            );
+            if (mapped != nullptr)
+            {
+                gp::memory::copyMemory(bytes.data(), mapped, bytes.size());
+                cmdList.unlockBuffer(buf);
+                isRead = true;
+            }
         }
 
-        rendercore::PageFeedbackHeader hdr{};
-        gp::memory::copyMemory(&hdr, mapped, sizeof(hdr));
-        const UInt32 count = (hdr.requestCount <= m_maxRequestsPerFrame) ? hdr.requestCount : m_maxRequestsPerFrame;
-        outRequests.resize(count);
-        if (count > 0u)
+        if (isRead)
         {
-            gp::memory::copyMemory(
-                outRequests.data(),
-                static_cast<const UInt8*>(mapped) + sizeof(rendercore::PageFeedbackHeader),
-                count * sizeof(rendercore::PageFeedbackEntry)
-            );
+            rendercore::PageFeedbackHeader hdr{};
+            gp::memory::copyMemory(&hdr, bytes.data(), sizeof(hdr));
+            const UInt32 count = (hdr.requestCount <= m_maxRequestsPerFrame) ? hdr.requestCount : m_maxRequestsPerFrame;
+            outRequests.resize(count);
+            if (count > 0u)
+            {
+                gp::memory::copyMemory(
+                    outRequests.data(),
+                    bytes.data() + sizeof(rendercore::PageFeedbackHeader),
+                    count * sizeof(rendercore::PageFeedbackEntry)
+                );
+            }
         }
-        cmdList.unlockBuffer(buf);
     }
 
+    m_feedbackRing[slotIdx].hasStagingCopy = false;
     m_feedbackRing[slotIdx].hasPendingData = false;
     resetFeedbackSlot(slotIdx);
     m_totalFeedbackRequests += outRequests.size();

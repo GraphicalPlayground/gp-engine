@@ -5,6 +5,7 @@
 #pragma once
 
 #include "builder/RDGBuilder.hpp"
+#include "commands/CommandForward.hpp"
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "debug/RDGGraphSnapshot.hpp"
@@ -19,6 +20,7 @@
 #include "resources/Texture.hpp"   // IWYU pragma: keep
 #include "shaders/RuntimePSOCache.hpp"
 #include "shaders/RuntimeShaderRegistry.hpp"
+#include "sync/GPUFence.hpp"   // IWYU pragma: keep
 #include "sync/RenderQuery.hpp"
 #include "threading/jobs/JobSystemForward.hpp"
 
@@ -62,6 +64,9 @@ struct RDGHostDesc
 ///
 ///          The arena a frame used is reset three frames later, never sooner, so nothing built in frame `N` can be
 ///          overwritten while frame `N + 1` or `N + 2` is still being recorded or replayed.
+///
+///          `endFrame()` also paces the CPU against the GPU: while frame `N` is recorded, the GPU has finished every
+///          frame up to `N - kMaxFramesInFlight`. Everything retired "`kMaxFramesInFlight` frames later" relies on it.
 /// @note Render-thread only; not thread-safe.
 class GP_RDG_API RDGHost final
 {
@@ -249,6 +254,22 @@ public:
     [[nodiscard]] gp::UInt32 getLeasedArenaPageCount() const noexcept;
 
 private:
+    /// @brief Frame fences: one more than the frames in flight, so a fence is never reset while the RHI thread may
+    /// still
+    ///        be waiting on it.
+    static constexpr gp::UInt32 kFrameFenceCount = kMaxFramesInFlight + 1u;
+
+    /// @brief Signals the open frame's fence behind all of its GPU work; call before the RHI frame ends.
+    /// @param[in,out] cmdList Immediate command list.
+    void signalFrameFence(rhi::command::CommandListImmediate& cmdList) noexcept;
+
+    /// @brief Makes the RHI thread wait for the previous frame's fence before it translates the next frame.
+    /// @details Call after the open frame was submitted: the GPU then still has that frame to run during the wait. The
+    ///          render thread is held one frame ahead of the RHI thread, which gives the pacing documented on the
+    ///          class.
+    /// @param[in,out] cmdList Immediate command list.
+    void waitForPreviousFrameFence(rhi::command::CommandListImmediate& cmdList) noexcept;
+
     /// @brief Timestamp queries of one frame's live passes, waiting for the GPU to finish that frame.
     struct PassTimingFrame
     {
@@ -263,15 +284,6 @@ private:
 
         /// @brief True from submission until the results were read.
         bool isPending{ false };
-    };
-
-    /// @brief GPU duration and timeline span of one pass of the last resolved frame.
-    struct PassTiming
-    {
-        gp::Name name{};
-        gp::Float32 milliseconds{ 0.0f };
-        gp::Float32 beginMilliseconds{ -1.0f };
-        gp::Float32 endMilliseconds{ -1.0f };
     };
 
     /// @brief Reads every finished frame's timestamps, then arms this frame's queries on the builder.
@@ -314,7 +326,8 @@ private:
     RDGTextureHandle m_backBufferHandle{};
     RDGGraphSnapshot m_graphSnapshot{};
     PassTimingFrame m_passTimingFrames[kMaxFramesInFlight]{};
-    gp::Vector<PassTiming> m_passTimings{};
+    gp::Vector<RDGPassTiming> m_passTimings{};
+    rhi::sync::GPUFenceRef m_frameFences[kFrameFenceCount]{};
     gp::Float32 m_gpuFrameSpanMs{ -1.0f };
     gp::UInt64 m_frameIndex{ 0ULL };
     bool m_isGraphSnapshotEnabled{ false };

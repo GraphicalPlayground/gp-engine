@@ -10,6 +10,7 @@
 #include "device/DynamicRHI.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "resources/BufferDesc.hpp"
+#include "resources/MaterialDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "RHIPixelFormat.hpp"
 #include "scene/GpuLight.hpp"
@@ -75,6 +76,10 @@ GP_SRV_BUFFER(gLights)
 GP_SRV_BUFFER(gLightSamples)
 GP_TEXTURE(gPrevDirectLighting)
 GP_UAV_TEXTURE(gOutDirectLighting)
+GP_TEXTURE(gEnergyLut)
+GP_SAMPLER(gLinearClampSampler)
+GP_SRV_BUFFER(gMaterialTable)
+GP_TEXTURE(gAovMaterial)
 GP_END_SHADER_PARAMS()
 
 }   // namespace
@@ -157,8 +162,9 @@ StochasticManyLightsFrameData addStochasticManyLightsPasses(
 {
     StochasticManyLightsFrameData frameData{};
     if (!inputs.sceneDepth.isValid() || !inputs.gbufferAlbedo.isValid() || !inputs.gbufferNormal.isValid() ||
-        !inputs.gbufferMatParams.isValid() || !inputs.lightsBuffer.isValid() || inputs.width == 0u ||
-        inputs.height == 0u)
+        !inputs.gbufferMatParams.isValid() || !inputs.lightsBuffer.isValid() || !inputs.materialAov.isValid() ||
+        !inputs.materialTable.isValid() || inputs.materialCapacity == 0u || !inputs.energyLut.isValid() ||
+        inputs.linearClampSampler == nullptr || inputs.width == 0u || inputs.height == 0u)
     {
         return frameData;
     }
@@ -310,6 +316,17 @@ StochasticManyLightsFrameData addStochasticManyLightsPasses(
     denoiseParams.gLights = builder.createSRV(inputs.lightsBuffer, lightsSrvDesc);
     denoiseParams.gLightSamples = builder.createSRV(sampleBuffer, samplesSrvDesc);
     denoiseParams.gPrevDirectLighting = prevDirect;
+    denoiseParams.gEnergyLut = inputs.energyLut;
+    denoiseParams.gLinearClampSampler = inputs.linearClampSampler;
+    denoiseParams.gMaterialTable = builder.createSRV(
+        inputs.materialTable,
+        rhi::view::ViewDesc::createBufferSRV()
+            .setType(rhi::view::BufferViewType::Structured)
+            .setStride(static_cast<UInt32>(sizeof(GpuMaterial)))
+            .setNumElements(inputs.materialCapacity)
+            .asViewDesc()
+    );
+    denoiseParams.gAovMaterial = inputs.materialAov;
     denoiseParams.gOutDirectLighting = builder.createUAV(
         outDirect,
         rhi::view::ViewDesc::createTextureUAV()

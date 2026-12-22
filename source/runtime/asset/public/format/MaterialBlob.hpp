@@ -54,16 +54,32 @@ public:
     MaterialAlphaMode alphaMode{ MaterialAlphaMode::Opaque };   //<! Alpha usage.
     UInt8 isDoubleSided{ 0u };                                  //<! 1 disables back-face culling.
     UInt8 reserved[6]{};                                        //<! Padding to 88 bytes; always 0.
+
+    // Layered BSDF closures (P8.2), appended so an 88-byte chunk still reads (closures off).
+    Float32 clearcoatFactor{ 0.0f };                   //<! `KHR_materials_clearcoat` coverage; 0 disables.
+    Float32 clearcoatRoughnessFactor{ 0.0f };          //<! Clear coat perceptual roughness.
+    Float32 sheenColorFactor[3]{ 0.0f, 0.0f, 0.0f };   //<! `KHR_materials_sheen` linear color; black disables.
+    Float32 sheenRoughnessFactor{ 0.0f };              //<! Sheen perceptual roughness.
+    Float32 anisotropyStrength{ 0.0f };                //<! `KHR_materials_anisotropy` strength in `[-1, 1]`.
+    Float32 anisotropyRotation{ 0.0f };                //<! Anisotropy direction from the tangent, radians.
+    Float32 iridescenceFactor{ 0.0f };                 //<! `KHR_materials_iridescence` thin-film coverage.
+    Float32 iridescenceIor{ 1.3f };                    //<! Thin-film index of refraction.
+    Float32 iridescenceThickness{ 400.0f };            //<! Thin-film thickness in nanometers.
+    Float32 closureReserved{ 0.0f };                   //<! Padding to 136 bytes; always 0.
 };
 
-static_assert(sizeof(MaterialBlobData) == 88, "MaterialBlobData must be 88 bytes.");
+/// @brief Size of the `Material` chunk before the closure block: still accepted, with every closure off.
+inline constexpr UInt64 kMaterialBlobDataBaseSize = 88u;
+
+static_assert(sizeof(MaterialBlobData) == 136, "MaterialBlobData must be 136 bytes.");
 static_assert(offsetof(MaterialBlobData, alphaMode) == 80, "Small fields must follow the factors.");
+static_assert(offsetof(MaterialBlobData, clearcoatFactor) == kMaterialBlobDataBaseSize, "Closures follow the base.");
 static_assert(std::is_trivially_copyable_v<MaterialBlobData>);
 
 /// @brief Validates and copies the `Material` chunk payload.
 /// @param[in] bytes Uncompressed chunk bytes.
 /// @param[out] outMaterial Receives the material when valid.
-/// @return False if the size or the alpha mode is wrong.
+/// @return False if the size (neither the base nor the full chunk) or the alpha mode is wrong.
 [[nodiscard]] GP_ASSET_API bool
     readMaterialChunk(const gp::ConstVectorView<UInt8> bytes, MaterialBlobData& outMaterial) noexcept;
 

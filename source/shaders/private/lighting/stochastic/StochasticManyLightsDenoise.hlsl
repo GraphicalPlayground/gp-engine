@@ -7,6 +7,7 @@
 #include "/Engine/RenderCore/lighting/BRDF.hlsli"
 #include "/Engine/RenderCore/lighting/LightEvaluation.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
+#include "/Engine/Shaders/private/materials/MaterialClosures.hlsli"
 
 #define GP_STOCHASTIC_LIGHTS_SPP 2u
 
@@ -32,6 +33,10 @@ float4 uClampParams;         // x = depthTol, y = normalMinDot, z = clampK
 [[vk::binding(7)]] StructuredBuffer<StochasticLightSampleGpu> gLightSamples;
 [[vk::binding(8)]] Texture2D<float4> gPrevDirectLighting;
 [[vk::binding(9)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutDirectLighting;
+[[vk::binding(10)]] Texture2DArray<float2> gEnergyLut;   // Layered BSDF energy tables.
+[[vk::binding(11)]] SamplerState gLinearClampSampler;
+[[vk::binding(12)]] StructuredBuffer<GpuMaterial> gMaterialTable;
+[[vk::binding(13)]] Texture2D<uint2> gAovMaterial;   // `MaterialClosures.hlsli`.
 
 [numthreads(8, 8, 1)]
 void shadeAndDenoiseCS(uint3 dispatchId : SV_DispatchThreadID)
@@ -56,6 +61,13 @@ void shadeAndDenoiseCS(uint3 dispatchId : SV_DispatchThreadID)
     const float3 N = normalize(gGBufferB.Load(int3(pixel, 0)).xyz * 2.0f - 1.0f);
     const float2 mr = gGBufferC.Load(int3(pixel, 0)).xy;
     const float3 V = normalize(uCameraPosAndAlpha.xyz - worldPos);
+    // The same closure stack the shading passes light with, so stochastic and grid lights match on layered materials.
+    float3 shadingTangent;
+    const MaterialSlab slab = makeMaterialSlabFromAov(
+        gMaterialTable, gAovMaterial.Load(int3(pixel, 0)), albedo, mr.x, mr.y, shadingTangent
+    );
+    const MaterialLayersContext layers =
+        prepareMaterialLayers(slab, N, V, shadingTangent, gEnergyLut, gLinearClampSampler);
 
     const uint baseSlot = (pixel.y * uDimsAndHistory.x + pixel.x) * GP_STOCHASTIC_LIGHTS_SPP;
     float3 directRadiance = float3(0.0f, 0.0f, 0.0f);
@@ -69,7 +81,8 @@ void shadeAndDenoiseCS(uint3 dispatchId : SV_DispatchThreadID)
             continue;
         }
         const LightRadiance lr = evaluateLightRadiance(gLights[samp.lightIndex], worldPos);
-        const float3 brdfEval = evaluateBRDF(N, V, lr.L, albedo, mr.x, mr.y, lr.irradiance);
+        const float3 brdfEval =
+            evaluateMaterialLayers(layers, V, lr.L, gEnergyLut, gLinearClampSampler) * lr.irradiance;
         directRadiance += brdfEval * samp.weight * samp.visibility;
     }
     directRadiance /= float(GP_STOCHASTIC_LIGHTS_SPP);

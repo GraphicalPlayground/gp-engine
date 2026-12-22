@@ -2,6 +2,7 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "../support/EnergyLutTestBuilder.hpp"
 #include "../support/RendererTestRHI.hpp"
 #include "../support/TestShaderCompiler.hpp"
 #include "builder/RDGBuilder.hpp"
@@ -831,6 +832,10 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
         GTEST_SKIP() << "Bindless or Buffer Device Address unavailable on this GPU.";
     }
 
+    // The shade pass reads the layered BSDF energy tables (binding 30).
+    EnergyLutTestBuilder energyLut{};
+    ASSERT_TRUE(energyLut.build());
+
     rhi::DynamicRHI* const rhi = rhi::getDynamicRHI();
     rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
 
@@ -1430,6 +1435,7 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
         cp.setUAVParameter(22u, aovMotionUav.get());
         cp.setShaderResourceViewParameter(26u, lightIndicesSrv.get());
         cp.setShaderResourceViewParameter(27u, lightsSrv.get());
+        cp.setShaderTexture(30u, energyLut.getLut().getTexture());
         cmdList.setBatchedShaderParameters(shadeCS.get(), cp);
         cmdList.dispatchIndirectComputeShader(tileIndirectBuf.get(), bin * 12u);
     }

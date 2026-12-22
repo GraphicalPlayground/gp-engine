@@ -7,10 +7,13 @@
 // primary hits, traces multi-bounce `VK_KHR_ray_query` secondary & shadow rays against `RayTracingSceneManager`'s
 // bindless TLAS (`Set 5, Binding 6`) + `RayHitFetch.hlsli` + `LightTree` Alias Table + directional sun + `SkyIBL`,
 // and applies temporal accumulation (SVGF/ReBLUR or unbiased `r.PathTracing.ReferenceMode` 1/N) into `SceneColorHDR`.
+// Every vertex shades with the layered BSDF the raster passes use (`MaterialLayers.hlsli`): the primary stack comes from
+// the G-buffer + `AovMaterial`, secondary ones from the hit's material entry, and `sampleMaterialLayers` picks bounces.
 
 #include "/Engine/RenderCore/lighting/SkyLighting.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/Shaders/private/lighting/LightTree.hlsli"
+#include "/Engine/Shaders/private/materials/MaterialClosures.hlsli"
 #include "/Engine/Shaders/private/pathtracing/PathTracerCommon.hlsli"
 #include "/Engine/Shaders/private/pathtracing/RayHitFetch.hlsli"
 
@@ -49,6 +52,8 @@ static const float kLivePtHitOffset = 2e-3f;
 [[vk::binding(14)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutSceneColorHDR;
 [[vk::binding(15)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> gOutHistory;
 [[vk::binding(16)]] Texture2D<float4> gPrimaryEmissive;   // Linear HDR emissive of the primary surface.
+[[vk::binding(17)]] Texture2DArray<float2> gEnergyLut;    // Layered BSDF energy tables (`EnergyConservation.hlsli`).
+[[vk::binding(18)]] Texture2D<uint2> gAovMaterial;        // Primary material index + shading tangent (`MaterialClosures.hlsli`).
 
 [[vk::binding(1, 5)]] Texture2D gBindlessTextures[];
 [[vk::binding(6, 5)]] RaytracingAccelerationStructure gTLAS[] : register(t6, space5);
@@ -77,9 +82,7 @@ float3 livePtEvaluateDirect(
     float3 pos,
     float3 N,
     float3 V,
-    float3 albedo,
-    float metallic,
-    float roughness,
+    MaterialLayersContext layers,
     uint tlasIdx,
     bool useRestir,
     float rayOffset,
@@ -103,10 +106,8 @@ float3 livePtEvaluateDirect(
         const float NoL = dot(N, L);
         if (NoL > 0.0f && livePtTraceVisibility(tlasIdx, pos + N * rayOffset, L, 1e4f))
         {
-            float3 brdf;
-            float pdf;
-            ptEvalStandardBsdf(N, V, L, albedo, metallic, roughness, brdf, pdf);
-            direct += brdf * NoL * float3(1.0f, 0.96f, 0.90f) * sunIntensity;
+            direct += evaluateMaterialLayers(layers, V, L, gEnergyLut, gLinearClampSampler) *
+                      float3(1.0f, 0.96f, 0.90f) * sunIntensity;
         }
     }
 
@@ -163,10 +164,7 @@ float3 livePtEvaluateDirect(
             {
                 continue;
             }
-            float3 brdf;
-            float bsdfPdf;
-            ptEvalStandardBsdf(N, V, L, albedo, metallic, roughness, brdf, bsdfPdf);
-            const float3 contrib = Li * brdf * NoL;
+            const float3 contrib = Li * evaluateMaterialLayers(layers, V, L, gEnergyLut, gLinearClampSampler);
             const float pHat = dot(contrib, float3(0.2126f, 0.7152f, 0.0722f));
             const float w = pHat / ls.pdf;
             chosenWeightSum += w;
@@ -225,6 +223,10 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
     const float4 mr = gGBufferC.Load(loc);
     const float primaryMetallic = saturate(mr.x);
     const float primaryRoughness = clamp(mr.y, 0.04f, 1.0f);
+    float3 primaryTangent;
+    const MaterialSlab primarySlab = makeMaterialSlabFromAov(
+        gMaterialTable, gAovMaterial.Load(loc), primaryAlbedo, primaryMetallic, primaryRoughness, primaryTangent
+    );
 
     // The raster draws a LOD up to `uRayParams.x` pixels off the LOD0 ray tracing mesh: rays leaving the primary
     // surface clear that error, else they start under the traced surface and hit it (self-shadowing, no bounce light).
@@ -258,9 +260,8 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
         {
             N = -N;
         }
-        float3 albedo = primaryAlbedo;
-        float metallic = primaryMetallic;
-        float roughness = primaryRoughness;
+        MaterialSlab slab = primarySlab;
+        float3 tangent = primaryTangent;
 
         float3 radiance = float3(0.0f, 0.0f, 0.0f);
         float3 throughput = float3(1.0f, 1.0f, 1.0f);
@@ -268,8 +269,10 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
 
         for (uint bounce = 0u; bounce < maxBounces; ++bounce)
         {
+            const MaterialLayersContext layers =
+                prepareMaterialLayers(slab, N, V, tangent, gEnergyLut, gLinearClampSampler);
             const float3 directLight =
-                throughput * livePtEvaluateDirect(pos, N, V, albedo, metallic, roughness, tlasIdx, useRestir, rayOffset, rng);
+                throughput * livePtEvaluateDirect(pos, N, V, layers, tlasIdx, useRestir, rayOffset, rng);
             radiance += directLight;
             if (bounce == 0u)
             {
@@ -292,37 +295,14 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
                 throughput /= pSurvive;
             }
 
-            float3 T;
-            float3 B;
-            ptBuildOnb(N, T, B);
-
-            float3 wi = float3(0.0f, 1.0f, 0.0f);
-            const float specProb = clamp(lerp(0.15f, 0.95f, metallic), 0.05f, 0.95f);
-            if (ptNextRand(rng) < specProb)
-            {
-                const float alpha = max(roughness * roughness, 0.002f);
-                const float3 Hlocal = ptSampleGgxVndf(ptWorldToLocal(V, T, B, N), alpha, ptNextRand2D(rng));
-                const float3 H = ptLocalToWorld(Hlocal, T, B, N);
-                wi = reflect(-V, H);
-                if (dot(N, wi) <= 0.0f)
-                {
-                    break;
-                }
-            }
-            else
-            {
-                float cosPdf;
-                wi = ptLocalToWorld(ptSampleCosineHemisphere(ptNextRand2D(rng), cosPdf), T, B, N);
-            }
-
-            float3 brdf;
+            const float lobeU = ptNextRand(rng);
             float bsdfPdf;
-            ptEvalStandardBsdf(N, V, wi, albedo, metallic, roughness, brdf, bsdfPdf);
+            const float3 wi = sampleMaterialLayers(layers, V, float3(lobeU, ptNextRand2D(rng)), bsdfPdf);
             if (bsdfPdf <= 1e-7f)
             {
                 break;
             }
-            throughput *= (brdf * max(dot(N, wi), 0.0f)) / bsdfPdf;
+            throughput *= evaluateMaterialLayers(layers, V, wi, gEnergyLut, gLinearClampSampler) / bsdfPdf;
             // Clamp extreme firefly spikes in real-time mode (never clamp in ReferenceMode!).
             if (!refMode)
             {
@@ -384,9 +364,11 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
                 decodeSRGB(gBindlessTextures[NonUniformResourceIndex(mat.textures0.x)]
                                .SampleLevel(gLinearClampSampler, hitSurf.uv, 2.0f)
                                .rgb);
-            albedo = baseTex * mat.baseColorFactor.rgb;
-            metallic = mat.materialParams.x;
-            roughness = clamp(mat.materialParams.y, 0.04f, 1.0f);
+            slab = makeMaterialSlabFromTable(
+                mat, baseTex * mat.baseColorFactor.rgb, mat.materialParams.x, clamp(mat.materialParams.y, 0.04f, 1.0f)
+            );
+            const float3 hitTangent = hitSurf.worldTangent.xyz;
+            tangent = getMaterialAnisotropyTangent(mat, hitTangent, cross(N, hitTangent) * hitSurf.worldTangent.w);
             radiance += throughput * mat.emissiveOcclusion.rgb;
         }
 

@@ -24,6 +24,7 @@ constexpr DeferredRendererShaderEntry kManifest[] = {
     { &Shaders::velocityVS, "deferred/Velocity.hlsl", "mainVS", ShaderFrequency::Vertex },
     { &Shaders::velocityPS, "deferred/Velocity.hlsl", "mainPS", ShaderFrequency::Pixel },
     { &Shaders::skyIBLCS, "lighting/SkyIBL.hlsl", "mainCS", ShaderFrequency::Compute },
+    { &Shaders::buildEnergyLutCS, "materials/BuildEnergyLut.hlsl", "mainCS", ShaderFrequency::Compute },
     { &Shaders::lightGridCountCS, "lighting/LightGridBuild.hlsl", "countCS", ShaderFrequency::Compute },
     { &Shaders::lightGridPrefixSumCS, "lighting/LightGridBuild.hlsl", "prefixSumCS", ShaderFrequency::Compute },
     { &Shaders::lightGridScatterCS, "lighting/LightGridBuild.hlsl", "scatterCS", ShaderFrequency::Compute },

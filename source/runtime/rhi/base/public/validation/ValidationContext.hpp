@@ -140,6 +140,9 @@ public:
     /// @copydoc command::IComputeContext::writeGPUFence()
     virtual void writeGPUFence(sync::GPUFence* fence) noexcept override;
 
+    /// @copydoc command::IComputeContext::endRenderQuery()
+    virtual void endRenderQuery(sync::RenderQuery* renderQuery) noexcept override;
+
     /// @copydoc command::IComputeContext::setGPUMask()
     virtual void setGPUMask(GPUMask gpuMask) noexcept override;
 
@@ -431,7 +434,7 @@ public:
     /// @copydoc command::ICommandContext::beginRenderQuery()
     virtual void beginRenderQuery(sync::RenderQuery* renderQuery) noexcept override;
 
-    /// @copydoc command::ICommandContext::endRenderQuery()
+    /// @copydoc command::IComputeContext::endRenderQuery()
     virtual void endRenderQuery(sync::RenderQuery* renderQuery) noexcept override;
 
     /// @copydoc command::ICommandContext::setStreamSource()

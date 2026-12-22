@@ -8,8 +8,10 @@
 //     * Next Event Estimation (NEE) via Phase 14.1 `LightTree` Alias Table + `VK_KHR_ray_query` shadow rays + MIS.
 //     * Secondary ray intersection via `VK_KHR_ray_query` + Phase 13 `RayHitFetch.hlsli` BDA attribute reconstruction.
 //     * Russian Roulette termination (`bounce >= 2`) and Owen-scrambled Sobol low-discrepancy RNG.
+//   - Reflection is the layered BSDF of the raster passes (`MaterialLayers.hlsli`), sampled by `sampleMaterialLayers`.
 
 #include "/Engine/Shaders/private/lighting/LightTree.hlsli"
+#include "/Engine/Shaders/private/materials/MaterialClosures.hlsli"
 #include "/Engine/Shaders/private/pathtracing/PathTracerCommon.hlsli"
 #include "/Engine/Shaders/private/pathtracing/RayHitFetch.hlsli"
 
@@ -25,7 +27,7 @@ struct PrimaryHitSurface
     float3 emissive;
     float  ior;
     uint   valid;
-    uint   pad0;
+    uint   materialSlot;   // Material table index + 1; `0` shades the factors above with no closure.
     uint   pad1;
     uint   pad2;
 };
@@ -58,6 +60,8 @@ PathTracerParams gParams;
 [[vk::binding(6, 0)]] StructuredBuffer<EmissiveTriangle> gEmissiveTriangles : register(t5);
 [[vk::binding(7, 0)]] StructuredBuffer<LightAliasEntry> gAliasTable : register(t6);
 [[vk::binding(8, 0)]] RWStructuredBuffer<float4> gOutRadiance : register(u0);
+[[vk::binding(9, 0)]] Texture2DArray<float2> gEnergyLut;
+[[vk::binding(10, 0)]] SamplerState gLinearClampSampler;
 
 [[vk::binding(6, 5)]] RaytracingAccelerationStructure gTLAS[] : register(t6, space5);
 
@@ -81,9 +85,7 @@ float3 ptEvaluateNee(
     float3 pos,
     float3 N,
     float3 V,
-    float3 albedo,
-    float metallic,
-    float roughness,
+    MaterialLayersContext layers,
     inout PtRngState rng
 )
 {
@@ -183,10 +185,6 @@ float3 ptEvaluateNee(
         return float3(0.0f, 0.0f, 0.0f);
     }
 
-    float3 brdf;
-    float bsdfPdf;
-    ptEvalStandardBsdf(N, V, L, albedo, metallic, roughness, brdf, bsdfPdf);
-
     if (!ptTraceVisibility(gParams.tlasIndex, pos + N * 1e-3f, L, dist))
     {
         return float3(0.0f, 0.0f, 0.0f);
@@ -195,10 +193,11 @@ float3 ptEvaluateNee(
     float misWeight = 1.0f;
     if ((gParams.flags & kPtFlagEnableMis) != 0u && (ls.isEmissive != 0u))
     {
-        misWeight = ptPowerHeuristic(lightSolidAnglePdf, bsdfPdf);
+        misWeight = ptPowerHeuristic(lightSolidAnglePdf, getMaterialLayersPdf(layers, V, L));
     }
 
-    return (Li * brdf * NoL * misWeight) / lightSolidAnglePdf;
+    return (Li * evaluateMaterialLayers(layers, V, L, gEnergyLut, gLinearClampSampler) * misWeight) /
+           lightSolidAnglePdf;
 }
 
 [numthreads(64, 1, 1)]
@@ -236,6 +235,14 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
         float roughness = clamp(primary.roughness, 0.04f, 1.0f);
         float transmission = primary.transmission;
         float ior = max(primary.ior, 1.01f);
+        // shortcut: the primary hit carries no tangent, so anisotropy follows a frame built from `N`; add one to
+        // `PrimaryHitSurface` when a caller needs oriented brushed metal on primary hits.
+        float3 tangent = float3(0.0f, 0.0f, 0.0f);
+        MaterialSlab slab = makeMaterialSlab(albedo, metallic, roughness);
+        if (primary.materialSlot != 0u)
+        {
+            slab = makeMaterialSlabFromTable(gMaterialTable[primary.materialSlot - 1u], albedo, metallic, roughness);
+        }
 
         float3 radiance = primary.emissive;
         float3 throughput = float3(1.0f, 1.0f, 1.0f);
@@ -243,7 +250,9 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
         for (uint bounce = 0u; bounce < gParams.maxBounces; ++bounce)
         {
             // 1. Direct lighting (NEE + MIS) at current surface vertex.
-            radiance += throughput * ptEvaluateNee(pos, N, V, albedo, metallic, roughness, rng);
+            const MaterialLayersContext layers =
+                prepareMaterialLayers(slab, N, V, tangent, gEnergyLut, gLinearClampSampler);
+            radiance += throughput * ptEvaluateNee(pos, N, V, layers, rng);
 
             if (bounce + 1u >= gParams.maxBounces)
             {
@@ -262,15 +271,10 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
                 throughput /= pSurvive;
             }
 
-            // 3. BSDF Importance Sampling (dielectric transmission / GGX VNDF specular / cosine diffuse).
-            float3 T;
-            float3 B;
-            ptBuildOnb(N, T, B);
-
+            // 3. BSDF Importance Sampling (dielectric transmission, else the layered closure stack).
             float3 wi = float3(0.0f, 1.0f, 0.0f);
             float3 rayOffsetN = N;
             const float lobeRand = ptNextRand(rng);
-            const float specProb = clamp(lerp(0.15f, 0.95f, metallic), 0.05f, 0.95f);
             const float transProb =
                 ((gParams.flags & kPtFlagEnableTransmission) != 0u) ? (transmission * (1.0f - metallic) * 0.8f) : 0.0f;
 
@@ -291,43 +295,16 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
                     throughput *= albedo / max(transProb, 1e-4f);
                 }
             }
-            else if (lobeRand < transProb + (1.0f - transProb) * specProb)
-            {
-                // GGX VNDF specular reflection.
-                const float alpha = max(roughness * roughness, 0.002f);
-                const float3 Ve = ptWorldToLocal(V, T, B, N);
-                const float3 Hlocal = ptSampleGgxVndf(Ve, alpha, ptNextRand2D(rng));
-                const float3 H = ptLocalToWorld(Hlocal, T, B, N);
-                wi = reflect(-V, H);
-                if (dot(N, wi) <= 0.0f)
-                {
-                    break;
-                }
-
-                float3 brdf;
-                float bsdfPdf;
-                ptEvalStandardBsdf(N, V, wi, albedo, metallic, roughness, brdf, bsdfPdf);
-                if (bsdfPdf <= 1e-7f)
-                {
-                    break;
-                }
-                throughput *= (brdf * max(dot(N, wi), 0.0f)) / (bsdfPdf * max(1.0f - transProb, 1e-4f));
-            }
             else
             {
-                // Cosine-weighted hemisphere diffuse bounce.
-                float cosPdf;
-                const float3 localWi = ptSampleCosineHemisphere(ptNextRand2D(rng), cosPdf);
-                wi = ptLocalToWorld(localWi, T, B, N);
-
-                float3 brdf;
                 float bsdfPdf;
-                ptEvalStandardBsdf(N, V, wi, albedo, metallic, roughness, brdf, bsdfPdf);
+                wi = sampleMaterialLayers(layers, V, float3(ptNextRand(rng), ptNextRand2D(rng)), bsdfPdf);
                 if (bsdfPdf <= 1e-7f)
                 {
                     break;
                 }
-                throughput *= (brdf * max(dot(N, wi), 0.0f)) / (bsdfPdf * max(1.0f - transProb, 1e-4f));
+                throughput *= evaluateMaterialLayers(layers, V, wi, gEnergyLut, gLinearClampSampler) /
+                              (bsdfPdf * max(1.0f - transProb, 1e-4f));
             }
 
             // 4. Trace secondary ray via VK_KHR_ray_query against bindless TLAS!
@@ -371,6 +348,10 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
             roughness = clamp(mat.materialParams.y, 0.04f, 1.0f);
             transmission = mat.transmissionClearcoat.x;
             ior = max(mat.transmissionClearcoat.y, 1.01f);
+            slab = makeMaterialSlabFromTable(mat, albedo, metallic, roughness);
+            tangent = getMaterialAnisotropyTangent(
+                mat, hitSurf.worldTangent.xyz, cross(N, hitSurf.worldTangent.xyz) * hitSurf.worldTangent.w
+            );
 
             // Add self-emission on indirect hit when NEE is disabled (or damped by MIS when enabled).
             if ((gParams.flags & kPtFlagEnableNee) == 0u)

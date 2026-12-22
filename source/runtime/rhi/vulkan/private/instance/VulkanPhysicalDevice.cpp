@@ -558,8 +558,9 @@ void applySelectedPhysicalDeviceToRHIGlobals(const VulkanPhysicalDeviceInfo& inf
     populateRHIGlobalsGpuInfo(info, globals.gpuInfo);
 
     const bool cvarAllowsTimestamps = g_cvarVulkanSupportsTimestampQueries.getValueOnAnyThread(true);
-    globals.supportsTimestampQueries =
-        cvarAllowsTimestamps && (info.properties2.properties.limits.timestampPeriod > 0.0f);
+    globals.supportsTimestampQueries = cvarAllowsTimestamps &&
+                                       (info.properties2.properties.limits.timestampPeriod > 0.0f) &&
+                                       (info.properties2.properties.limits.timestampComputeAndGraphics == VK_TRUE);
 }
 
 }   // namespace gp::rhi::vulkan

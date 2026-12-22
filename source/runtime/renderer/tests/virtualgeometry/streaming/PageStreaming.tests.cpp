@@ -159,6 +159,17 @@ TEST(PageStreamingTest, DeferredFeedbackRingAvoidsStallAndDeduplicatesRequests)
     EXPECT_EQ(fetchCalls, 2u);
     EXPECT_EQ(streaming.getStats().pendingFetchCount, 2u);
 
+    // The latency holds once the ring has wrapped: a slot is never read while its frame may still be on the GPU.
+    const UInt64 requestsBefore = streaming.getStats().totalFeedbackRequests;
+    ASSERT_TRUE(streaming.submitFeedbackEntries(gp::ConstVectorView<rendercore::PageFeedbackEntry>(dupEntries, 1u)));
+    for (UInt32 f = 0u; f < rdg::kMaxFramesInFlight; ++f)
+    {
+        streaming.update(false);
+        EXPECT_EQ(streaming.getStats().totalFeedbackRequests, requestsBefore) << "frame " << f;
+    }
+    streaming.update(false);
+    EXPECT_EQ(streaming.getStats().totalFeedbackRequests, requestsBefore + 1u);
+
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
         << rhi::validation::getLastValidationFailureMessage().data();
 }

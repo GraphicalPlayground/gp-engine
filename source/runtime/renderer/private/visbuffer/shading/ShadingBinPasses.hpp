@@ -45,6 +45,7 @@ public:
     bool useVsmShadowMask{ false };
     RDGTextureHandle ssaoBlurred{};
     RDGTextureHandle skyIBL{};
+    RDGTextureHandle energyLut{};   ///< Layered BSDF energy tables (`EnergyConservationLut`).
     RDGTextureHandle sceneColorHDR{};
     RDGTextureHandle gbufferA{};
     RDGTextureHandle gbufferB{};
@@ -52,6 +53,7 @@ public:
     RDGTextureHandle linearDepth{};
     RDGTextureHandle velocityBuffer{};
     RDGTextureHandle primaryEmissive{};
+    RDGTextureHandle materialAov{};   ///< `AovMaterial`: material index + shading tangent (`MaterialClosures.hlsli`).
 };
 
 /// @brief Records the 4-pass per-material pixel shading-bin pipeline (`ShadingBinClear` -> `ShadingBinCount` ->

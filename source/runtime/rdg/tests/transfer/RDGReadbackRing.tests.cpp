@@ -78,19 +78,19 @@ TEST_F(RDGReadbackRingNullTest, InitializeAndReleaseDriveTheRingState)
     EXPECT_EQ(ring.getSlotBytes(), 0u);
     EXPECT_EQ(ring.getPendingCount(), 0u);
 
-    EXPECT_FALSE(ring.initialize(rhi::command::getImmediateCommandList(), "Ring", 0u));
+    EXPECT_FALSE(ring.initialize("Ring", 0u));
     EXPECT_FALSE(ring.isValid());
 
-    ASSERT_TRUE(ring.initialize(rhi::command::getImmediateCommandList(), "Ring", 16u));
+    ASSERT_TRUE(ring.initialize("Ring", 16u));
     EXPECT_TRUE(ring.isValid());
     EXPECT_EQ(ring.getSlotBytes(), 16u);
     EXPECT_EQ(ring.getPendingCount(), 0u);
 
-    ASSERT_TRUE(ring.importNextSlot(m_builder).isValid());
+    ASSERT_TRUE(ring.enqueue(m_builder, createClearedSource(1u)).isValid());
     EXPECT_EQ(ring.getPendingCount(), 1u);
 
     // Re-initializing resizes the slots and forgets what was pending.
-    ASSERT_TRUE(ring.initialize(rhi::command::getImmediateCommandList(), "Ring", 32u));
+    ASSERT_TRUE(ring.initialize("Ring", 32u));
     EXPECT_EQ(ring.getSlotBytes(), 32u);
     EXPECT_EQ(ring.getPendingCount(), 0u);
 
@@ -100,36 +100,12 @@ TEST_F(RDGReadbackRingNullTest, InitializeAndReleaseDriveTheRingState)
     EXPECT_EQ(ring.getPendingCount(), 0u);
 }
 
-TEST_F(RDGReadbackRingNullTest, ImportNextSlotImportsAnExternalCopyDestination)
-{
-    RDGReadbackBufferRing ring{};
-    ASSERT_TRUE(ring.initialize(rhi::command::getImmediateCommandList(), "Ring", 16u));
-
-    const RDGBufferHandle slot = ring.importNextSlot(m_builder);
-
-    const RDGBufferNode* const node = m_builder.getBufferNode(slot);
-    ASSERT_NE(node, nullptr);
-    EXPECT_EQ(node->name, gp::Name("Ring"));
-    EXPECT_EQ(node->lifetime, RDGResourceLifetime::External);
-    EXPECT_NE(node->physicalBuffer, nullptr);
-    EXPECT_EQ(node->initialAccess, ResourceAccess::CopyDest);
-    EXPECT_EQ(node->finalAccess, ResourceAccess::CopyDest);
-    EXPECT_EQ(ring.getPendingCount(), 1u);
-
-    // Every claim of one frame gets its own slot.
-    const RDGBufferHandle nextSlot = ring.importNextSlot(m_builder);
-    const RDGBufferNode* const nextNode = m_builder.getBufferNode(nextSlot);
-    ASSERT_NE(nextNode, nullptr);
-    EXPECT_NE(nextNode->physicalBuffer, node->physicalBuffer);
-}
-
 TEST_F(RDGReadbackRingNullTest, ReleasedRingClaimsNoSlot)
 {
     RDGReadbackBufferRing ring{};
     const gp::UInt32 bufferCount = m_builder.getBufferCount();
     const RDGBufferHandle source = createClearedSource(1u);
 
-    EXPECT_FALSE(ring.importNextSlot(m_builder).isValid());
     EXPECT_FALSE(ring.enqueue(m_builder, source).isValid());
     EXPECT_FALSE(ring.tryRead(100u, bytesView()));
     EXPECT_EQ(ring.getPendingCount(), 0u);
@@ -139,29 +115,26 @@ TEST_F(RDGReadbackRingNullTest, ReleasedRingClaimsNoSlot)
 TEST_F(RDGReadbackRingNullTest, EnqueueCopiesOneSlotFromTheSource)
 {
     RDGReadbackBufferRing ring{};
-    ASSERT_TRUE(ring.initialize(rhi::command::getImmediateCommandList(), "Ring", 8u));
+    ASSERT_TRUE(ring.initialize("Ring", 8u));
     const RDGBufferHandle source = createClearedSource(1u);
 
     const RDGPassHandle pass = ring.enqueue(m_builder, source, 8u);
 
     const RDGPassNode* const node = m_builder.getPassNode(pass);
     ASSERT_NE(node, nullptr);
-    EXPECT_EQ(node->flags, RDGPassFlags::Copy);
+    EXPECT_EQ(node->flags, RDGPassFlags::Copy | RDGPassFlags::Readback);
     ASSERT_EQ(node->reads.size(), 1u);
     EXPECT_EQ(node->reads[0].resourceIndex, source.getIndex());
     EXPECT_EQ(node->reads[0].access, ResourceAccess::CopySrc);
-    ASSERT_EQ(node->writes.size(), 1u);
-    const RDGBufferNode* const slotNode =
-        m_builder.getBufferNode(RDGBufferHandle::make(node->writes[0].resourceIndex, m_builder.getGraphEpoch()));
-    ASSERT_NE(slotNode, nullptr);
-    EXPECT_EQ(slotNode->lifetime, RDGResourceLifetime::External);
+    // The staging buffer lives outside the graph: only the `Readback` flag keeps the pass alive.
+    EXPECT_EQ(node->writes.size(), 0u);
     EXPECT_EQ(ring.getPendingCount(), 1u);
 }
 
 TEST_F(RDGReadbackRingNullTest, EnqueueRejectsASourceShorterThanOneSlot)
 {
     RDGReadbackBufferRing ring{};
-    ASSERT_TRUE(ring.initialize(rhi::command::getImmediateCommandList(), "Ring", 16u));
+    ASSERT_TRUE(ring.initialize("Ring", 16u));
     const RDGBufferHandle source = createClearedSource(1u);
     const gp::UInt32 passCount = m_builder.getPassCount();
 
@@ -174,8 +147,9 @@ TEST_F(RDGReadbackRingNullTest, EnqueueRejectsASourceShorterThanOneSlot)
 TEST_F(RDGReadbackRingNullTest, SlotBecomesReadableAfterTheLatency)
 {
     RDGReadbackBufferRing ring{};
-    ASSERT_TRUE(ring.initialize(rhi::command::getImmediateCommandList(), "Ring", 16u));
+    ASSERT_TRUE(ring.initialize("Ring", 16u));
     ASSERT_TRUE(ring.enqueue(m_builder, createClearedSource(1u)).isValid());
+    ASSERT_TRUE(executeGraph());
 
     for (gp::UInt64 frame = 0u; frame < kLatency; ++frame)
     {
@@ -190,8 +164,8 @@ TEST_F(RDGReadbackRingNullTest, SlotBecomesReadableAfterTheLatency)
 TEST_F(RDGReadbackRingNullTest, TooSmallDestinationLeavesTheSlotPending)
 {
     RDGReadbackBufferRing ring{};
-    ASSERT_TRUE(ring.initialize(rhi::command::getImmediateCommandList(), "Ring", 16u));
-    ASSERT_TRUE(ring.importNextSlot(m_builder).isValid());
+    ASSERT_TRUE(ring.initialize("Ring", 16u));
+    ASSERT_TRUE(ring.enqueue(m_builder, createClearedSource(1u)).isValid());
 
     EXPECT_FALSE(ring.tryRead(kLatency, gp::VectorView<gp::UInt8>(m_bytes, 15u)));
     EXPECT_EQ(ring.getPendingCount(), 1u);
@@ -201,17 +175,19 @@ TEST_F(RDGReadbackRingNullTest, SteadyStateReadsOneSlotPerFrameInEitherOrder)
 {
     RDGReadbackBufferRing readFirst{};
     RDGReadbackBufferRing enqueueFirst{};
-    ASSERT_TRUE(readFirst.initialize(rhi::command::getImmediateCommandList(), "ReadFirst", 16u));
-    ASSERT_TRUE(enqueueFirst.initialize(rhi::command::getImmediateCommandList(), "EnqueueFirst", 16u));
+    ASSERT_TRUE(readFirst.initialize("ReadFirst", 16u));
+    ASSERT_TRUE(enqueueFirst.initialize("EnqueueFirst", 16u));
 
     for (gp::UInt64 frame = 0u; frame < 12u; ++frame)
     {
         stepToFrame(frame);
         const bool isReadable = frame >= kLatency;
         EXPECT_EQ(readFirst.tryRead(frame, bytesView()), isReadable) << "frame " << frame;
-        ASSERT_TRUE(readFirst.importNextSlot(m_builder).isValid());
-        ASSERT_TRUE(enqueueFirst.importNextSlot(m_builder).isValid());
+        const RDGBufferHandle source = createClearedSource(1u);
+        ASSERT_TRUE(readFirst.enqueue(m_builder, source).isValid());
+        ASSERT_TRUE(enqueueFirst.enqueue(m_builder, source).isValid());
         EXPECT_EQ(enqueueFirst.tryRead(frame, bytesView()), isReadable) << "frame " << frame;
+        ASSERT_TRUE(executeGraph()) << "frame " << frame;
     }
     // Neither order ever overwrites an unread slot.
     EXPECT_EQ(readFirst.getPendingCount(), static_cast<gp::UInt32>(kLatency));
@@ -221,12 +197,13 @@ TEST_F(RDGReadbackRingNullTest, SteadyStateReadsOneSlotPerFrameInEitherOrder)
 TEST_F(RDGReadbackRingNullTest, FullRingOverwritesItsOldestUnreadSlot)
 {
     RDGReadbackBufferRing ring{};
-    ASSERT_TRUE(ring.initialize(rhi::command::getImmediateCommandList(), "Ring", 16u));
+    ASSERT_TRUE(ring.initialize("Ring", 16u));
 
     for (gp::UInt64 frame = 0u; frame <= RDGReadbackBufferRing::kSlotCount; ++frame)
     {
         stepToFrame(frame);
-        ASSERT_TRUE(ring.importNextSlot(m_builder).isValid());
+        ASSERT_TRUE(ring.enqueue(m_builder, createClearedSource(1u)).isValid());
+        ASSERT_TRUE(executeGraph());
     }
     EXPECT_EQ(ring.getPendingCount(), RDGReadbackBufferRing::kSlotCount);
 
@@ -240,15 +217,13 @@ TEST_F(RDGReadbackRingNullTest, TypedRingForwardsToTheByteRing)
 {
     RDGReadbackRing<FourWords> ring{};
     EXPECT_FALSE(ring.isValid());
-    ASSERT_TRUE(ring.initialize(rhi::command::getImmediateCommandList(), "TypedRing"));
+    ASSERT_TRUE(ring.initialize("TypedRing"));
     EXPECT_TRUE(ring.isValid());
 
-    const RDGBufferHandle slot = ring.importNextSlot(m_builder);
-    const RDGBufferNode* const node = m_builder.getBufferNode(slot);
-    ASSERT_NE(node, nullptr);
-    EXPECT_EQ(node->desc.size, sizeof(FourWords));
+    ASSERT_TRUE(ring.enqueue(m_builder, createClearedSource(2u)).isValid());
     ASSERT_TRUE(ring.enqueue(m_builder, createClearedSource(3u)).isValid());
     EXPECT_EQ(ring.getPendingCount(), 2u);
+    ASSERT_TRUE(executeGraph());
 
     FourWords payload{};
     EXPECT_FALSE(ring.tryRead(kLatency - 1u, payload));
@@ -263,7 +238,7 @@ TEST_F(RDGReadbackRingNullTest, TypedRingForwardsToTheByteRing)
 TEST_F(RDGReadbackRingNullTest, RecordsRingCopiesAcrossFramesWithoutValidationErrors)
 {
     RDGReadbackRing<FourWords> ring{};
-    ASSERT_TRUE(ring.initialize(rhi::command::getImmediateCommandList(), "Ring"));
+    ASSERT_TRUE(ring.initialize("Ring"));
 
     for (gp::UInt64 frame = 0u; frame < 6u; ++frame)
     {
@@ -276,10 +251,40 @@ TEST_F(RDGReadbackRingNullTest, RecordsRingCopiesAcrossFramesWithoutValidationEr
     EXPECT_EQ(getReportedErrorCount(), 0u) << rhi::validation::getLastValidationFailureMessage().data();
 }
 
+TEST_F(RDGReadbackRingVulkanTest, SlotOfANeverExecutedGraphIsDropped)
+{
+    RDGReadbackBufferRing ring{};
+    ASSERT_TRUE(ring.initialize("Ring", 16u));
+    ASSERT_TRUE(ring.enqueue(m_builder, createClearedSource(1u)).isValid());
+
+    EXPECT_FALSE(ring.tryRead(kLatency, bytesView()));
+    EXPECT_EQ(ring.getPendingCount(), 0u);
+}
+
+TEST_F(RDGReadbackRingVulkanTest, ReadWaitsForACopyTheGpuHasNotFinished)
+{
+    RDGStagingReadback readback{};
+    ASSERT_TRUE(readback.initialize("Readback"));
+    for (gp::UInt32 round = 1u; round <= 3u; ++round)
+    {
+        stepToFrame(round);
+        ASSERT_TRUE(readback.enqueue(m_builder, createClearedSource(round), 0u, 16u).isValid());
+        // No `executeGraph()`: it drains the GPU, and nothing has submitted this copy yet.
+        rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+        ASSERT_EQ(m_builder.compile(m_pool, cmdList).status, RDGCompileStatus::Success);
+        ASSERT_TRUE(m_builder.execute(cmdList));
+
+        ASSERT_TRUE(readback.read(bytesView()));
+        EXPECT_EQ(m_bytes[0], static_cast<gp::UInt8>(round));
+        EXPECT_EQ(m_bytes[12], static_cast<gp::UInt8>(round));
+    }
+    EXPECT_EQ(getReportedErrorCount(), 0u) << m_vulkanErrors.m_lastMessage.data();
+}
+
 TEST_F(RDGReadbackRingVulkanTest, ReturnsFrameNDataAtFrameNPlusLatency)
 {
     RDGReadbackRing<FourWords> ring{};
-    ASSERT_TRUE(ring.initialize(rhi::command::getImmediateCommandList(), "Ring"));
+    ASSERT_TRUE(ring.initialize("Ring"));
     constexpr gp::UInt64 kFrameCount = 10u;
 
     for (gp::UInt64 frame = 0u; frame < kFrameCount; ++frame)

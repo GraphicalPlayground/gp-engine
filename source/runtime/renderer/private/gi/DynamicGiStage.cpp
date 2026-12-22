@@ -8,6 +8,7 @@
 #include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
 #include "deferred/DeferredRenderer.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
+#include "deferred/SceneTextures.hpp"
 #include "device/DynamicRHI.hpp"
 #include "dispatch/RDGComputePass.hpp"
 #include "execution/RDGHost.hpp"
@@ -23,6 +24,7 @@
 #include "maths/vector/Vector3.hpp"
 #include "resources/BufferDesc.hpp"
 #include "resources/GpuResourceManager.hpp"
+#include "resources/MaterialDesc.hpp"
 #include "resources/RDGResourcePool.hpp"
 #include "scene/GpuMatrixPacking.hpp"
 #include "shaders/RDGShaderParameterMacros.hpp"
@@ -103,6 +105,8 @@ GP_TEXTURE(gGlobalSdfVolume)
 GP_SAMPLER(gLinearWrapSampler)
 GP_UAV_TEXTURE(gOutDirectLighting)
 GP_UAV_TEXTURE(gOutFinalLighting)
+GP_TEXTURE(gEnergyLut)
+GP_SAMPLER(gLinearClampSampler)
 GP_END_SHADER_PARAMS()
 
 /// @brief `$Globals` of `SurfaceCacheRadiosity.hlsl` (576 bytes).
@@ -172,6 +176,9 @@ GP_TEXTURE(gScreenProbeDiffuseGI)
 GP_TEXTURE(gGiReflections)
 GP_TEXTURE(gStochasticDirectLighting)
 GP_UAV_TEXTURE(gSceneColorHDR)
+GP_TEXTURE(gEnergyLut)
+GP_SRV_BUFFER(gMaterialTable)
+GP_TEXTURE(gAovMaterial)
 GP_END_SHADER_PARAMS()
 
 }   // namespace
@@ -689,6 +696,8 @@ void addDynamicGiAndStochasticLightingStage(
                     dlParams.gLinearWrapSampler = renderer.m_materialSampler.get();
                     dlParams.gOutDirectLighting = builder.createUAV(scDirect, scTexUavDesc);
                     dlParams.gOutFinalLighting = builder.createUAV(surfaceCacheFinalTex, scTexUavDesc);
+                    dlParams.gEnergyLut = viewData.energyLut;
+                    dlParams.gLinearClampSampler = renderer.m_clampLinearSampler.get();
 
                     static_cast<void>(gp::rdg::addComputePass(
                         builder,
@@ -884,9 +893,10 @@ void addDynamicGiAndStochasticLightingStage(
 
     // 6. P6.5: Stochastic shadowed many-lights (fixed per-pixel cost for 1,000+ lights).
     StochasticManyLightsFrameData manyLightsData{};
-    if (settings.enableStochasticManyLights && lightsBuffer.isValid() && totalLightCount > 0u &&
-        settings.shaders.stochasticLightsSampleCS.isValid() && settings.shaders.stochasticLightsTraceCS.isValid() &&
-        settings.shaders.stochasticLightsDenoiseCS.isValid())
+    // A zero blend discards the result in the composite, so the passes would be pure cost.
+    if (settings.enableStochasticManyLights && settings.stochasticManyLightsBlend > 0.0f && lightsBuffer.isValid() &&
+        totalLightCount > 0u && settings.shaders.stochasticLightsSampleCS.isValid() &&
+        settings.shaders.stochasticLightsTraceCS.isValid() && settings.shaders.stochasticLightsDenoiseCS.isValid())
     {
         const bool useLightsHwrt = useHwrt && settings.shaders.stochasticLightsTraceHwrtCS.isValid();
         StochasticManyLightsInputs mlInputs{};
@@ -895,6 +905,11 @@ void addDynamicGiAndStochasticLightingStage(
         mlInputs.gbufferNormal = gbufferB;
         mlInputs.gbufferMatParams = gbufferC;
         mlInputs.velocity = velocityBuffer;
+        mlInputs.materialAov = builder.getBlackboard().get<SceneTextures>().materialAov;
+        mlInputs.materialTable = culling.materialTable;
+        mlInputs.materialCapacity = culling.materialTableCapacity;
+        mlInputs.energyLut = viewData.energyLut;
+        mlInputs.linearClampSampler = renderer.m_clampLinearSampler.get();
         mlInputs.lightsBuffer = lightsBuffer;
         mlInputs.lightCount = totalLightCount;
         mlInputs.stochasticTileBitmask = feData.isValid() ? feData.tileBitmask : gp::rdg::RDGBufferHandle{};
@@ -951,6 +966,12 @@ void addDynamicGiAndStochasticLightingStage(
         comp.gGBufferC = gbufferC;
         comp.gBentNormalAO = bentNormalAo;
         comp.gSkyIBL = skyIBL;
+        comp.gEnergyLut = viewData.energyLut;
+        comp.gMaterialTable = builder.createSRV(
+            culling.materialTable,
+            makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(GpuMaterial)), culling.materialTableCapacity)
+        );
+        comp.gAovMaterial = builder.getBlackboard().get<SceneTextures>().materialAov;
         comp.gLinearClampSampler = renderer.m_clampLinearSampler.get();
         comp.gScreenProbeDiffuseGI = probeData.indirectDiffuse;
         comp.gGiReflections = reflData.isValid() ? reflData.denoisedReflections : probeData.indirectDiffuse;

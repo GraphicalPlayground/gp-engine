@@ -163,6 +163,9 @@ public:
 
     virtual void writeGPUFence(sync::GPUFence*) noexcept override
     {}
+
+    virtual void endRenderQuery(sync::RenderQuery*) noexcept override
+    {}
 };
 
 class ValMockBackendRHI final

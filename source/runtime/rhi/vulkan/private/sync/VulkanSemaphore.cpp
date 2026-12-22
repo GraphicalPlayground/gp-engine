@@ -4,14 +4,13 @@
 
 #include "sync/VulkanSemaphore.hpp"
 #include "CoreMinimal.hpp"
+#include "debug/VulkanDeviceFault.hpp"
 #include "device/VulkanDevice.hpp"
 #include "loader/VulkanCommandWrappers.hpp"
 #include "loader/VulkanLoader.hpp"
 #include "logging/LogMacros.hpp"
-#include "memory/MemoryOrder.hpp"
 #include "memory/pointers/SharedPtr.hpp"
 #include "templates/NumericLimits.hpp"
-#include "threading/atomics/Atomic.hpp"
 #include "utils/VulkanResult.hpp"
 #include "VulkanCommon.hpp"
 #include "VulkanConfiguration.hpp"
@@ -70,6 +69,25 @@ namespace
         return reinterpret_cast<PFN_vkSignalSemaphore>(VulkanLoader::getDeviceProcAddr(device, "vkSignalSemaphore"));
     }
     return nullptr;
+}
+
+/// @brief Reports a failed timeline operation: fatal on device loss, logged otherwise.
+/// @details No timeline value ever completes on a lost device, so callers polling for one would spin forever.
+/// @param[in] device Device the call ran on.
+/// @param[in] result Failing result code.
+/// @param[in] vkFunction Name of the failing Vulkan function.
+/// @param[in] line Source line of the call.
+void reportTimelineFailure(
+    const VulkanDevice& device, const VkResult result, const char* const vkFunction, const gp::UInt32 line
+) noexcept
+{
+    if (isVulkanDeviceLostResult(result))
+    {
+        reportVulkanDeviceFault(device);
+        verifyVulkanResult(result, vkFunction, __FILE__, line);
+        return;
+    }
+    GP_LOG_ERROR(LogVulkanRHI, "{} failed with {}.", vkFunction, vulkanResultToString(result));
 }
 
 }   // namespace
@@ -163,19 +181,14 @@ bool VulkanSemaphore::getTimelineSemaphoreValue(gp::UInt64& outValue) const noex
     const VkResult result = getCounterFn(m_device.getHandle(), m_handle, &tempValue);
     if (result != VK_SUCCESS)
     {
-        GP_LOG_ERROR(LogVulkanRHI, "vkGetSemaphoreCounterValue failed with {}.", vulkanResultToString(result));
+        reportTimelineFailure(m_device, result, "vkGetSemaphoreCounterValue", __LINE__);
         return false;
     }
 
     if (tempValue == gp::NumericLimits<gp::UInt64>::max())
     {
-        static gp::thread::Atomic<gp::Int32> warningCount{ 0 };
-        if (warningCount.fetchAdd(1, gp::memory::MemoryOrder::Relaxed) < 10)
-        {
-            GP_LOG_WARNING(
-                LogVulkanRHI, "Timeline semaphore counter returned UINT64_MAX (possible Vulkan device lost)."
-            );
-        }
+        // Drivers report a lost device this way while still returning VK_SUCCESS.
+        reportTimelineFailure(m_device, VK_ERROR_DEVICE_LOST, "vkGetSemaphoreCounterValue", __LINE__);
         return false;
     }
 
@@ -214,7 +227,7 @@ bool VulkanSemaphore::waitForTimelineSemaphoreValue(
         return false;
 
     default:
-        GP_LOG_ERROR(LogVulkanRHI, "vkWaitSemaphores failed with {}.", vulkanResultToString(result));
+        reportTimelineFailure(m_device, result, "vkWaitSemaphores", __LINE__);
         return false;
     }
 }
@@ -240,7 +253,7 @@ bool VulkanSemaphore::signalTimelineSemaphoreValue(const gp::UInt64 value) const
     const VkResult result = signalFn(m_device.getHandle(), &signalInfo);
     if (result != VK_SUCCESS)
     {
-        GP_LOG_ERROR(LogVulkanRHI, "vkSignalSemaphore failed with {}.", vulkanResultToString(result));
+        reportTimelineFailure(m_device, result, "vkSignalSemaphore", __LINE__);
         return false;
     }
 

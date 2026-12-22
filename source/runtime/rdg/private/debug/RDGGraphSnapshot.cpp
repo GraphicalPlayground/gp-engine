@@ -8,6 +8,34 @@
 namespace gp::rdg
 {
 
+void applySnapshotPassTimings(RDGGraphSnapshot& snapshot, const gp::ConstVectorView<RDGPassTiming> timings) noexcept
+{
+    for (gp::UInt32 i = 0u; i < snapshot.livePassCount; ++i)
+    {
+        RDGSnapshotPass& pass = snapshot.passes[i];
+        gp::UInt32 earlierSameName = 0u;
+        for (gp::UInt32 j = 0u; j < i; ++j)
+        {
+            earlierSameName += (snapshot.passes[j].name == pass.name) ? 1u : 0u;
+        }
+        for (const RDGPassTiming& timing: timings)
+        {
+            if (timing.name != pass.name)
+            {
+                continue;
+            }
+            if (earlierSameName == 0u)
+            {
+                pass.gpuMilliseconds = timing.milliseconds;
+                pass.gpuBeginMilliseconds = timing.beginMilliseconds;
+                pass.gpuEndMilliseconds = timing.endMilliseconds;
+                break;
+            }
+            --earlierSameName;
+        }
+    }
+}
+
 void resolveSnapshotScopeTimings(RDGGraphSnapshot& snapshot) noexcept
 {
     for (RDGSnapshotScope& scope: snapshot.scopes)

@@ -11,8 +11,10 @@
 // | GBufferB | R10G10B10A2_UNorm  | normal-mapped world normal * 0.5 + 0.5| unused |
 // | GBufferC | R8G8B8A8_UNorm     | metallic, roughness, baked AO         | unused |
 // | GBufferD | R16G16B16A16_Float | linear HDR emissive radiance          | unused |
+// | GBufferE | R32G32_UInt        | material index + 1, octahedral tangent (`MaterialClosures.hlsli`)  |
 
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
+#include "/Engine/Shaders/private/materials/MaterialClosures.hlsli"
 #include "/Engine/Shaders/private/scene/SceneGeometry.hlsli"
 
 struct GBufferOutput
@@ -21,6 +23,7 @@ struct GBufferOutput
     float4 gbufferB : SV_Target1;
     float4 gbufferC : SV_Target2;
     float4 gbufferD : SV_Target3;
+    uint2 gbufferE : SV_Target4;
 };
 
 GBufferOutput mainPS(VSOutput input)
@@ -50,6 +53,7 @@ GBufferOutput mainPS(VSOutput input)
     const float normalLength = length(input.worldNormal);
     const float3 geomN = (normalLength > 0.0001f) ? (input.worldNormal / normalLength) : float3(0.0f, 1.0f, 0.0f);
     float3 N = geomN;
+    float3 shadingTangent = float3(0.0f, 0.0f, 0.0f);
 
     const float3 rawT = input.worldTangent.xyz - geomN * dot(input.worldTangent.xyz, geomN);
     const float tangentLength = length(rawT);
@@ -58,6 +62,7 @@ GBufferOutput mainPS(VSOutput input)
         const float3 T = rawT / tangentLength;
         const float tangentSign = (input.worldTangent.w < 0.0f) ? -1.0f : 1.0f;
         const float3 B = cross(geomN, T) * tangentSign;
+        shadingTangent = getMaterialAnisotropyTangent(material, T, B);
 
         // Cooked normal maps are two-channel (BC5 or RG of RGBA8): Z is rebuilt from the unit-length constraint.
         float3 tsNormal;
@@ -78,5 +83,11 @@ GBufferOutput mainPS(VSOutput input)
     output.gbufferB = float4(N * 0.5f + 0.5f, 1.0f);
     output.gbufferC = float4(metallic, roughness, bakedAO, 1.0f);
     output.gbufferD = float4(emissive, 1.0f);
+    // The tangent is re-projected onto the normal-mapped `N` here so the lighting pass decodes a usable frame.
+    const float3 projectedTangent = shadingTangent - N * dot(shadingTangent, N);
+    const float projectedLength = length(projectedTangent);
+    output.gbufferE = packMaterialAov(
+        input.materialIndex, (projectedLength > 0.0001f) ? projectedTangent / projectedLength : float3(0.0f, 1.0f, 0.0f)
+    );
     return output;
 }

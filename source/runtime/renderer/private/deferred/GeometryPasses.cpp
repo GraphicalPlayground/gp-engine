@@ -758,6 +758,7 @@ void DeferredRenderer::addGeometryPasses(
     RDGTextureHandle gbufferB{};
     RDGTextureHandle gbufferC{};
     RDGTextureHandle gbufferD{};
+    RDGTextureHandle materialAov{};
     RDGTextureHandle linearDepth{};
     RDGTextureHandle velocityBuffer{};
     if (!retireGBuffer)
@@ -773,6 +774,9 @@ void DeferredRenderer::addGeometryPasses(
         );
         gbufferD = builder.createTexture(
             "GBufferD", makeTargetDesc("GBufferD", width, height, kGBufferFormats[3], kRenderTarget)
+        );
+        materialAov = builder.createTexture(
+            "GBufferE", makeTargetDesc("GBufferE", width, height, kGBufferFormats[4], kRenderTarget)
         );
         velocityBuffer = builder.createTexture(
             "VelocityBuffer",
@@ -794,6 +798,9 @@ void DeferredRenderer::addGeometryPasses(
         gbufferC = builder.createTexture(
             "AovRoughnessMetallic",
             makeTargetDesc("AovRoughnessMetallic", width, height, gp::rhi::PixelFormat::R8G8B8A8_UNorm, kStorage)
+        );
+        materialAov = builder.createTexture(
+            "AovMaterial", makeTargetDesc("AovMaterial", width, height, kGBufferFormats[4], kStorage)
         );
         linearDepth = builder.createTexture(
             "AovLinearDepth", makeTargetDesc("AovLinearDepth", width, height, gp::rhi::PixelFormat::R32_Float, kStorage)
@@ -1350,6 +1357,7 @@ void DeferredRenderer::addGeometryPasses(
              gbufferB,
              gbufferC,
              gbufferD,
+             materialAov,
              mainIndirectArgs,
              mainIndirectCounts,
              useMeshShader,
@@ -1371,6 +1379,9 @@ void DeferredRenderer::addGeometryPasses(
             ));
             static_cast<void>(passBuilder.writeRenderTarget(
                 3u, gbufferD, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store
+            ));
+            static_cast<void>(passBuilder.writeRenderTarget(
+                4u, materialAov, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store
             ));
             static_cast<void>(passBuilder.writeDepthStencil(
                 sceneDepth,
@@ -1464,6 +1475,7 @@ void DeferredRenderer::addGeometryPasses(
     sceneTextures.gbuffers[1] = gbufferB;
     sceneTextures.gbuffers[2] = gbufferC;
     sceneTextures.gbuffers[3] = gbufferD;
+    sceneTextures.materialAov = materialAov;
     sceneTextures.velocity = velocityBuffer;
     sceneTextures.linearDepth = linearDepth;
 }

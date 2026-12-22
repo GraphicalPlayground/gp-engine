@@ -11,9 +11,11 @@
 
 #include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
 #include "/Engine/RenderCore/lighting/BRDF.hlsli"
+#include "/Engine/RenderCore/material/MaterialLayers.hlsli"
 #include "/Engine/RenderCore/lighting/SkyLighting.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/Shaders/private/lighting/LightGridCommon.hlsli"
+#include "/Engine/Shaders/private/materials/MaterialClosures.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisBufferResolve.hlsli"
 
 float4x4 uViewProj;
@@ -56,6 +58,8 @@ LightGridParams uLightGrid;
 [[vk::binding(27)]] StructuredBuffer<GpuLight> gLights;
 [[vk::binding(28)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gAovEmissive;   // Read by the path tracer.
 [[vk::binding(29)]] Texture2D<float> gVsmShadowMask;
+[[vk::binding(30)]] Texture2DArray<float2> gEnergyLut;   // Layered BSDF energy tables.
+[[vk::binding(31)]] [[vk::image_format("rg32ui")]] RWTexture2D<uint2> gAovMaterial;   // `MaterialClosures.hlsli`.
 [[vk::binding(1, 5)]] Texture2D gBindlessTextures[];
 
 float4 sampleBindlessGrad(uint slot, float2 uv, float2 ddxUv, float2 ddyUv)
@@ -97,6 +101,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         gAovRoughnessMetallic[pixel] = float4(0.0f, 0.0f, 1.0f, 0.0f);
         gAovLinearDepth[pixel] = 0.0f;
         gAovMotionVectors[pixel] = float2(0.0f, 0.0f);
+        gAovMaterial[pixel] = uint2(0u, 0u);
         return;
     }
 
@@ -166,11 +171,13 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float3 N = geomN;
     const float3 rawT = surf.worldTangent.xyz - geomN * dot(surf.worldTangent.xyz, geomN);
     const float tangentLength = length(rawT);
+    float3 shadingTangent = float3(0.0f, 0.0f, 0.0f);   // Zero: `prepareMaterialLayers` builds one from `N`.
     if (tangentLength > 0.0001f)
     {
         const float3 T = rawT / tangentLength;
         const float tangentSign = (surf.worldTangent.w < 0.0f) ? -1.0f : 1.0f;
         const float3 B = cross(geomN, T) * tangentSign;
+        shadingTangent = getMaterialAnisotropyTangent(material, T, B);
 
         float3 tsNormal;
         tsNormal.xy = sampleBindlessGrad(material.textures0.z, surf.uv, surf.uvDdx, surf.uvDdy).xy * (255.0f / 127.0f) -
@@ -192,6 +199,15 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const float3 toEye = uCameraPosition.xyz - worldPos;
     const float cameraDist = length(toEye);
     const float3 V = toEye / max(cameraDist, 0.0001f);
+
+    // Only the `ExtendedPbr` tile bin holds layered closures; the other bins never read the closure cache line.
+    MaterialSlab slab = makeMaterialSlab(albedo, metallic, roughness);
+    if (activeBin == GP_VIS_SHADING_MODEL_EXTENDED)
+    {
+        slab = makeMaterialSlabFromTable(material, albedo, metallic, roughness);
+    }
+    const MaterialLayersContext layers =
+        prepareMaterialLayers(slab, N, V, shadingTangent, gEnergyLut, gLinearClampSampler);
 
     // Directional lights light every pixel; the first one is the sun and the only one with shadow maps.
     float3 color = float3(0.0f, 0.0f, 0.0f);
@@ -231,7 +247,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                 );
             }
         }
-        color += evaluateBRDF(N, V, lightSample.L, albedo, metallic, roughness, lightSample.irradiance * shadow);
+        color += evaluateMaterialLayers(layers, V, lightSample.L, gEnergyLut, gLinearClampSampler) * lightSample.irradiance * shadow;
     }
 
     // Point and spot lights listed by the froxel holding this pixel.
@@ -241,23 +257,31 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         const LightRadiance lightSample = evaluateLightRadiance(gLights[gLightGridIndices[cellRange.x + slot]], worldPos);
         if (any(lightSample.irradiance > 0.0f))
         {
-            color += evaluateBRDF(N, V, lightSample.L, albedo, metallic, roughness, lightSample.irradiance);
+            color += evaluateMaterialLayers(layers, V, lightSample.L, gEnergyLut, gLinearClampSampler) * lightSample.irradiance;
         }
     }
 
     // Image-based lighting (diffuse irradiance + split-sum prefiltered specular) modulated by SSAO.
-    const float NoV = max(dot(N, V), 0.0001f);
+    const float NoV = layers.NoV;
     const float3 R = reflect(-V, N);
-    const float3 f0 = lerp(float3(kDielectricF0, kDielectricF0, kDielectricF0), albedo, metallic);
-    const float3 envBRDF = envBRDFApprox(f0, roughness, NoV);
-    const float3 kD = (1.0f - envBRDF) * (1.0f - metallic);
+    const MaterialEnvironmentResponse environment = evaluateMaterialEnvironment(layers);
 
     const float2 diffUV = getIBLAtlasUV(octahedralEncode(N), 3u, uCascadeShadow.params.w);
     const float3 diffuseIrradiance = gSkyIBL.SampleLevel(gLinearClampSampler, diffUV, 0.0f).rgb;
-    const float3 specularRadiance = samplePrefilteredIBL(gSkyIBL, gLinearClampSampler, uCascadeShadow.params.w, R, roughness);
+    const float3 specularRadiance = samplePrefilteredIBL(
+        gSkyIBL, gLinearClampSampler, uCascadeShadow.params.w, R, environment.specularRoughness
+    );
+    float3 coatRadiance = float3(0.0f, 0.0f, 0.0f);
+    if (environment.coat > 0.0f)
+    {
+        coatRadiance = environment.coat *
+                       samplePrefilteredIBL(gSkyIBL, gLinearClampSampler, uCascadeShadow.params.w, R, environment.coatRoughness);
+    }
     const float specAO = computeSpecularAO(NoV, ao, roughness);
 
-    const float3 ambient = (kD * albedo * diffuseIrradiance * ao + envBRDF * specularRadiance * specAO) * uCameraPosition.w;
+    const float3 ambient =
+        (environment.diffuse * diffuseIrradiance * ao + (environment.specular * specularRadiance + coatRadiance) * specAO) *
+        uCameraPosition.w;
     color += ambient + emissive;
 
     // Analytic screen-space motion vectors (matches `Velocity.hlsl:mainPS` unjittered UV delta).
@@ -277,4 +301,5 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     gAovLinearDepth[pixel] = cameraDist;
     gAovMotionVectors[pixel] = motionVector;
     gAovEmissive[pixel] = float4(emissive, 1.0f);
+    gAovMaterial[pixel] = packMaterialAov(inst.materialIndex, layers.T);
 }

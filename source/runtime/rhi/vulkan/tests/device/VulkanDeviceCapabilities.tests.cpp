@@ -227,6 +227,7 @@ TEST(VulkanDeviceCapabilitiesTest, PopulateRHIGlobalsFromDeviceSetsLimitsWaveOps
     coreProps.limits.maxComputeWorkGroupCount[1] = 65535u;
     coreProps.limits.maxComputeWorkGroupCount[2] = 65535u;
     coreProps.limits.timestampPeriod = 1.0f;
+    coreProps.limits.timestampComputeAndGraphics = VK_TRUE;
     coreProps.sparseProperties.residencyNonResidentStrict = VK_TRUE;
 
     VkPhysicalDeviceSubgroupProperties& subgroup = props.getSubgroupMutable();
