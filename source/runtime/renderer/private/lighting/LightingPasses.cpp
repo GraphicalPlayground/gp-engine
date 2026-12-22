@@ -222,6 +222,8 @@ GP_UAV_TEXTURE(gOutHistory)
 GP_TEXTURE(gPrimaryEmissive)
 GP_TEXTURE(gEnergyLut)
 GP_TEXTURE(gAovMaterial)
+GP_SAMPLER(gMaterialSampler)
+GP_SRV_BUFFER(gMaterialParameters)   // Material switch build only.
 GP_END_SHADER_PARAMS()
 
 /// @brief Arena payload of the Visibility Buffer shading pass.
@@ -950,10 +952,15 @@ void DeferredRenderer::addLightingPasses(
                 }
             }
 
-            // Reset progressive accumulation whenever camera view-projection or scene lights change.
-            if (lightsChanged || renderer.m_ptLastViewProj != shadedView->viewProjection)
+            const DeferredRenderer::MaterialSwitchPipeline pathTracer =
+                renderer.resolveMaterialSwitchPipeline(*frameInputs->resources, true);
+
+            // Reset progressive accumulation whenever the camera, the scene lights or the material programs change.
+            if (lightsChanged || renderer.m_ptLastViewProj != shadedView->viewProjection ||
+                renderer.m_ptLastShader != pathTracer.shader)
             {
                 renderer.m_ptLastViewProj = shadedView->viewProjection;
+                renderer.m_ptLastShader = pathTracer.shader;
                 renderer.m_ptAccumFrameCount = 0u;
             }
             else
@@ -1073,6 +1080,8 @@ void DeferredRenderer::addLightingPasses(
                 // The raster LOD may sit this many pixels off the LOD0 ray tracing mesh.
                 globals.rayParams[0] =
                     culling.useClusterDag ? settings.clusterDagMaxPixelsPerEdge : settings.lodErrorThresholdPx;
+                globals.rayParams[1] = 2.0f * shadedView->tanHalfFov / static_cast<gp::Float32>(height);
+                globals.rayParams[2] = shadedView->timeSeconds;
                 globals.geometryPool = poolBda;
                 pathTrace.gSceneDepth = sceneDepth;
                 pathTrace.gGBufferA = gbufferA;
@@ -1119,14 +1128,22 @@ void DeferredRenderer::addLightingPasses(
                 pathTrace.gPrimaryEmissive = primaryEmissive;
                 pathTrace.gEnergyLut = viewData.energyLut;
                 pathTrace.gAovMaterial = sceneTextures.materialAov;
+                pathTrace.gMaterialSampler = renderer.m_materialSampler.get();
+                if (culling.materialParameters.isValid())
+                {
+                    pathTrace.gMaterialParameters = builder.createSRV(
+                        culling.materialParameters,
+                        gp::rhi::view::ViewDesc::createBufferSRV()
+                            .setType(gp::rhi::view::BufferViewType::Raw)
+                            .asViewDesc()
+                    );
+                }
                 static_cast<void>(gp::rdg::addComputePass(
                     builder,
                     "PathTracing",
                     pathTrace,
-                    gp::rdg::RDGComputeShader{ passResources.shaders,
-                                               passResources.pipelines,
-                                               settings.shaders.pathTraceLiveCS,
-                                               renderer.m_pathTraceLivePipeline },
+                    gp::rdg::RDGComputeShader{
+                      passResources.shaders, passResources.pipelines, pathTracer.shader, pathTracer.pipeline },
                     gp::rdg::RDGGroupCount{ getGroupCount(width, 8u), getGroupCount(height, 8u), 1u }
                 ));
             }
