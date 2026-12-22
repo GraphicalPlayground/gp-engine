@@ -111,6 +111,8 @@ void sampleLightsCS(uint3 dispatchId : SV_DispatchThreadID)
             const uint candIdx = min(uint(rand01(rng) * float(lightCount)), lightCount - 1u);
             const GpuLight light = gLights[candIdx];
             const LightRadiance lr = evaluateLightRadiance(light, worldPos);
+            // RIS target only: a single-slab approximation of the layered stack the denoise pass shades with. Any
+            // target positive wherever that stack is keeps the estimate unbiased; a closer one only lowers variance.
             const float3 contrib = evaluateBRDF(N, V, lr.L, albedo, mr.x, mr.y, lr.irradiance);
             const float targetPdf = dot(max(contrib, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
             const float risWeight = targetPdf / max(sourcePdf, 1e-7f);
