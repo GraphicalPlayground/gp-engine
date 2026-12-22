@@ -58,6 +58,7 @@ using DRS = renderer::DeferredRendererSettings;
 constexpr SettingField<bool> kBoolSettings[] = {
     {              "enableShadows",              &DRS::enableShadows, false, true },
     {    "enableVirtualShadowMaps",    &DRS::enableVirtualShadowMaps, false, true },
+    {           "enableAtmosphere",           &DRS::enableAtmosphere, false, true },
     {                  "enableTAA",                  &DRS::enableTAA, false, true },
     {                 "enableSSAO",                 &DRS::enableSSAO, false, true },
     {                "enableBloom",                &DRS::enableBloom, false, true },
@@ -147,6 +148,7 @@ constexpr ViewMode kViewModes[] = {
     {         "rasterbin",         renderer::BufferVisualization::RasterBin },
     {        "shadingbin",        renderer::BufferVisualization::ShadingBin },
     {    "vsmmarkedpages",    renderer::BufferVisualization::VsmMarkedPages },
+    {        "atmosphere",        renderer::BufferVisualization::Atmosphere },
 };
 
 /// @brief Parses a whole token as a number.
