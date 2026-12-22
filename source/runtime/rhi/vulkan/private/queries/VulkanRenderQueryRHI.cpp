@@ -145,7 +145,7 @@ void endVulkanRenderQueryTopOfPipe(
     // Record the end of the query on the context.
     if (cmdList.isBottomOfPipe())
     {
-        cmdList.getContext().endRenderQuery(renderQuery);
+        cmdList.getComputeContext().endRenderQuery(renderQuery);
         return;
     }
     cmdList.emplaceCommand<command::CommandEndRenderQuery>(renderQuery);
