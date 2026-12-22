@@ -816,6 +816,18 @@ bool RenderAssetBridge::onMaterialLoaded(
     desc.occlusionStrength = data.occlusionStrength;
     desc.alphaCutoff = (data.alphaMode == asset::MaterialAlphaMode::Mask) ? data.alphaCutoff : 0.0f;
     desc.isDoubleSided = (data.isDoubleSided != 0u);
+    desc.clearcoatFactor = data.clearcoatFactor;
+    desc.clearcoatRoughnessFactor = data.clearcoatRoughnessFactor;
+    for (UInt32 i = 0u; i < 3u; ++i)
+    {
+        desc.sheenColorFactor[i] = data.sheenColorFactor[i];
+    }
+    desc.sheenRoughnessFactor = data.sheenRoughnessFactor;
+    desc.anisotropyStrength = data.anisotropyStrength;
+    desc.anisotropyRotation = data.anisotropyRotation;
+    desc.thinFilmFactor = data.iridescenceFactor;
+    desc.thinFilmIor = data.iridescenceIor;
+    desc.thinFilmThickness = data.iridescenceThickness;
 
     // A compiled material registers its parent shader (deduplicated by HLSL hash) and keeps only its own values.
     const gp::ConstVectorView<UInt8> shaderBytes = view.getRawChunkBytes(asset::ChunkType::MaterialShader);
