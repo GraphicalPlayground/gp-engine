@@ -12,6 +12,10 @@
 // `getDefaultMaterial*Outputs()` and calls the two functions. The generated code writes only the outputs the graph
 // connects, so an unconnected output keeps the default below.
 //
+// Several materials in one shader (`MaterialShaderManager::buildSwitchHlsl`): the generated functions are declared
+// through `GP_MATERIAL_SYMBOL`, so a shader that defines it as `name##_<hash>` before each header gets one pair of
+// functions per material. It also defines `GP_MATERIAL_SWITCH`, because the structs below are then shared by all of them.
+//
 // The including shader declares the resources the material reads, before the include:
 //
 //   Texture2D gBindlessTextures[];        // Bindless heap the texture parameters index.
@@ -52,10 +56,16 @@
 #endif
 
 // HLSL has no zero-length arrays: a material without interpolators still declares one unused slot.
-#if GP_MATERIAL_INTERPOLATOR_COUNT > 0
+#if defined(GP_MATERIAL_SWITCH)
+    #define GP_MATERIAL_INTERPOLATOR_ARRAY_SIZE GP_MAX_MATERIAL_CUSTOM_INTERPOLATORS
+#elif GP_MATERIAL_INTERPOLATOR_COUNT > 0
     #define GP_MATERIAL_INTERPOLATOR_ARRAY_SIZE GP_MATERIAL_INTERPOLATOR_COUNT
 #else
     #define GP_MATERIAL_INTERPOLATOR_ARRAY_SIZE 1
+#endif
+
+#if !defined(GP_MATERIAL_SYMBOL)
+    #define GP_MATERIAL_SYMBOL(name) name
 #endif
 
 /// Inputs of `evaluateMaterialVertex`, at one vertex.
@@ -148,10 +158,11 @@ float4 loadMaterialCollectionVector(uint slot)
     return asfloat(gMaterialParameters.Load4(slot * GP_MATERIAL_PARAMETER_VECTOR_BYTES));
 }
 
-uint loadMaterialTexture(uint parameterOffset, uint textureIndex)
+/// `vectorCount` is the calling material's `GP_MATERIAL_PARAMETER_VECTORS`: in a switch every material has its own.
+uint loadMaterialTexture(uint parameterOffset, uint vectorCount, uint textureIndex)
 {
     return gMaterialParameters.Load(
-        parameterOffset + GP_MATERIAL_PARAMETER_VECTORS * GP_MATERIAL_PARAMETER_VECTOR_BYTES + textureIndex * 4u
+        parameterOffset + vectorCount * GP_MATERIAL_PARAMETER_VECTOR_BYTES + textureIndex * 4u
     );
 }
 
