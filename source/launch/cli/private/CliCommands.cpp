@@ -107,9 +107,10 @@ constexpr SettingField<gp::Float32> kFloatSettings[] = {
 };
 
 constexpr SettingField<gp::UInt32> kUIntSettings[] = {
-    {         "shadowMapSize",         &DRS::shadowMapSize, 64u, 8192u },
-    { "pathTracingMaxBounces", &DRS::pathTracingMaxBounces,  1u,    6u },
-    {        "pathTracingSpp",        &DRS::pathTracingSpp,  1u,    8u },
+    {         "shadowMapSize",         &DRS::shadowMapSize, 64u,                                8192u },
+    { "pathTracingMaxBounces", &DRS::pathTracingMaxBounces,  1u,                                   6u },
+    {        "pathTracingSpp",        &DRS::pathTracingSpp,  1u,                                   8u },
+    {       "pathTracingTerm",       &DRS::pathTracingTerm,  0u, renderer::kPathTracingTermCount - 1u },
 };
 
 constexpr SettingField<gp::Int32> kIntSettings[] = {
@@ -344,68 +345,84 @@ gp::StringView formatEntityRow(const ecs::World& world, const ecs::Entity entity
 gp::ConstVectorView<CliApplication::CommandEntry> CliApplication::getCommands() noexcept
 {
     static const CommandEntry kCommands[] = {
-        {          "help",         "",                                                                "Lists the commands.",&CliApplication::cmdHelp,false                                                                                                                                                                                        },
-        {          "quit",                                   "",                                      "Stops here (the end of the script quits too).",         &CliApplication::cmdQuit, false },
-        {          "load",
+        {             "help",   "",                                                                "Lists the commands.",&CliApplication::cmdHelp,false                                                                                                                                                                                        },
+        {             "quit",                                "",                                      "Stops here (the end of the script quits too).",         &CliApplication::cmdQuit, false },
+        {             "load",
          "<vfs uri of a .gltf>",                           "Cooks (when changed) and loads a scene; one per process.",
          &CliApplication::cmdLoad,
          true                                                                                                                                                                                 },
-        {          "wait",                           "<frames>",                                                          "Renders that many frames.",         &CliApplication::cmdWait, false },
-        { "waitstreaming",
+        {             "wait",                        "<frames>",                                                          "Renders that many frames.",         &CliApplication::cmdWait, false },
+        {    "waitstreaming",
          "[maxFrames=600]",                  "Renders until no asset is loading or uploading; fails on timeout.",
          &CliApplication::cmdWaitStreaming,
          false                                                                                                                                                                                },
-        {    "screenshot",
+        {       "screenshot",
          "<name>", "Writes the last frame to <out>/<name>.png (renders one first if anything changed).",
          &CliApplication::cmdScreenshot,
          false                                                                                                                                                                                },
-        {           "set",                  "<setting> <value>",                                          "Sets a renderer setting (see 'settings').",          &CliApplication::cmdSet,  true },
-        {      "settings",                           "[filter]",                                                      "Prints the renderer settings.",     &CliApplication::cmdSettings, false },
-        {          "view",
+        {          "capture",
+         "<name> [texture=SceneColorHDR]",             "Renders one frame and writes a linear HDR texture to <out>/<name>.pfm.",
+         &CliApplication::cmdCapture,
+         false                                                                                                                                                                                },
+        {         "converge",
+         "[threshold=0.01] [maxFrames=4096]",                    "Accumulates the path tracing reference until it stops changing.",
+         &CliApplication::cmdConverge,
+         false                                                                                                                                                                                },
+        {          "ambient",
+         "<scale>",    "Scales the sky light on surfaces (1: physical, 0: none); the visible sky stays.",
+         &CliApplication::cmdAmbient,
+         true                                                                                                                                                                                 },
+        {              "set",               "<setting> <value>",                                          "Sets a renderer setting (see 'settings').",          &CliApplication::cmdSet,  true },
+        {         "settings",                        "[filter]",                                                      "Prints the renderer settings.",     &CliApplication::cmdSettings, false },
+        {             "view",
          "[mode]",              "Shows a buffer instead of the lit image; no argument lists the modes.",
          &CliApplication::cmdView,
          true                                                                                                                                                                                 },
-        {       "inspect",
+        {          "inspect",
          "<texture>[@version] | off",                                 "Shows any RDG texture fullscreen (see 'textures').",
          &CliApplication::cmdInspect,
          true                                                                                                                                                                                 },
-        {      "textures",                           "[filter]",                                          "Lists the RDG textures of the last frame.",     &CliApplication::cmdTextures, false },
-        {     "materials",
+        {         "textures",                        "[filter]",                                          "Lists the RDG textures of the last frame.",     &CliApplication::cmdTextures, false },
+        {        "materials",
          "",                               "Lists the compiled material shaders and their state.",
          &CliApplication::cmdMaterials,
          false                                                                                                                                                                                },
-        {     "wireframe",                              "<0|1>",                                              "Rasterizes the geometry as wireframe.",    &CliApplication::cmdWireframe,  true },
-        {        "camera",                                   "",                                     "Prints the camera as commands that restore it.",       &CliApplication::cmdCamera, false },
-        {    "camera.pos",                        "<x> <y> <z>",                                                                  "Moves the camera.",    &CliApplication::cmdCameraPos,  true },
-        {    "camera.rot",
+        {        "wireframe",                           "<0|1>",                                              "Rasterizes the geometry as wireframe.",    &CliApplication::cmdWireframe,  true },
+        {           "camera",                                "",                                     "Prints the camera as commands that restore it.",       &CliApplication::cmdCamera, false },
+        {       "camera.pos",                     "<x> <y> <z>",                                                                  "Moves the camera.",    &CliApplication::cmdCameraPos,  true },
+        {       "camera.rot",
          "<pitch> <yaw>",                                     "Turns the camera (degrees, editor convention).",
          &CliApplication::cmdCameraRot,
          true                                                                                                                                                                                 },
-        { "camera.lookat",                        "<x> <y> <z>",                                                   "Turns the camera toward a point.", &CliApplication::cmdCameraLookAt,  true },
-        {    "camera.fov",                          "<degrees>",                                                   "Sets the vertical field of view.",    &CliApplication::cmdCameraFov,  true },
-        {  "camera.frame",                                   "",                                                "Frames the whole scene, as on load.",  &CliApplication::cmdCameraFrame,  true },
-        {      "outliner",
+        {    "camera.lookat",                     "<x> <y> <z>",                                                   "Turns the camera toward a point.", &CliApplication::cmdCameraLookAt,  true },
+        {       "camera.fov",                       "<degrees>",                                                   "Sets the vertical field of view.",    &CliApplication::cmdCameraFov,  true },
+        {     "camera.frame",                                "",                                                "Frames the whole scene, as on load.",  &CliApplication::cmdCameraFrame,  true },
+        {         "outliner",
          "[filter]",                                 "Lists the entities whose name contains the filter.",
          &CliApplication::cmdOutliner,
          false                                                                                                                                                                                },
-        {        "entity",                      "<#index|name>",                                                                 "Prints one entity.",       &CliApplication::cmdEntity, false },
-        {    "entity.pos",
+        {           "entity",                   "<#index|name>",                                                                 "Prints one entity.",       &CliApplication::cmdEntity, false },
+        {       "entity.pos",
          "<#index|name> <x> <y> <z>",                                          "Moves an entity (relative to its parent).",
          &CliApplication::cmdEntityPos,
          true                                                                                                                                                                                 },
-        {    "entity.rot",
+        {       "entity.rot",
          "<#index|name> <pitch> <yaw> <roll>",                               "Rotates an entity (degrees, relative to its parent).",
          &CliApplication::cmdEntityRot,
          true                                                                                                                                                                                 },
-        {  "entity.scale",
+        {     "entity.scale",
          "<#index|name> <s> | <x> <y> <z>",                                                                  "Scales an entity.",
          &CliApplication::cmdEntityScale,
          true                                                                                                                                                                                 },
-        {        "select",
+        { "entity.intensity",
+         "<#index|name> <value>",                         "Sets a light's intensity (candela or lux; 0 turns it off).",
+         &CliApplication::cmdEntityIntensity,
+         true                                                                                                                                                                                 },
+        {           "select",
          "<#index|name> | none",                                    "Outlines an entity (needs useVisibilityBuffer).",
          &CliApplication::cmdSelect,
          true                                                                                                                                                                                 },
-        {         "stats",
+        {            "stats",
          "[rdg|ecs|vfs|streaming|dag|vsm|culling|gpuscene|app]",                                         "Prints statistics; no argument prints all.",
          &CliApplication::cmdStats,
          false                                                                                                                                                                                },
@@ -885,6 +902,28 @@ CommandResult CliApplication::cmdEntityScale(const gp::StringView* const args, c
     }
     engine::LocalTransform* const local = m_engine.getScene().getWorld().getMutable<engine::LocalTransform>(entity);
     local->transform.scale = simd::vectorSet(scale.x, scale.y, scale.z, 0.0f);
+    return CommandResult::Done;
+}
+
+CommandResult CliApplication::cmdEntityIntensity(const gp::StringView* const args, const gp::UInt32 argCount) noexcept
+{
+    gp::Float32 intensity = 0.0f;
+    if (argCount != 3u || !parseValue(args[2], intensity) || !(intensity >= 0.0f))
+    {
+        return CommandResult::Usage;
+    }
+    ecs::Entity entity{};
+    if (!findEntity(args[1], entity))
+    {
+        return CommandResult::Failed;
+    }
+    engine::LightComponent* const light = m_engine.getScene().getWorld().getMutable<engine::LightComponent>(entity);
+    if (light == nullptr)
+    {
+        writeError("That entity is not a light.");
+        return CommandResult::Failed;
+    }
+    light->intensity = intensity;
     return CommandResult::Done;
 }
 
