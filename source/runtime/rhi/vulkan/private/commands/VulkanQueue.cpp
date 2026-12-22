@@ -9,6 +9,7 @@
 #include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "debug/VulkanDeviceFault.hpp"
 #include "device/VulkanDevice.hpp"
 #include "device/VulkanDeviceCapabilities.hpp"   // IWYU pragma: keep
 #include "loader/VulkanCommandWrappers.hpp"
@@ -793,6 +794,11 @@ gp::Int32 VulkanQueue::submitQueuedPayloads(
 
         if (submitResult != VK_SUCCESS)
         {
+            if (isVulkanDeviceLostResult(submitResult))
+            {
+                reportVulkanDeviceFault(m_device);
+                verifyVulkanResult(submitResult, "vkQueueSubmit", __FILE__, static_cast<gp::UInt32>(__LINE__));
+            }
             GP_LOG_ERROR(
                 LogVulkanRHI,
                 "Payload submission failed on {} queue ({}); completing payload immediately.",
