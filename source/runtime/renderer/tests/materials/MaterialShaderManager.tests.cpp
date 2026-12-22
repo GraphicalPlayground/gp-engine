@@ -85,6 +85,50 @@ TEST(MaterialShaderManagerTest, CompilesPendingShadersInOrderAndExposesReadyOnes
     EXPECT_EQ(manager.getNextPendingShader(), kInvalidMaterialShaderId);
 }
 
+TEST(MaterialShaderManagerTest, SwitchHasOneCasePerReadyShaderAndGoesStaleWithTheSet)
+{
+    MaterialShaderManager manager{};
+    EXPECT_FALSE(manager.isSwitchStale());
+    const MaterialShaderId first = manager.registerShader(makeShaderDesc(0x1234u));
+    const MaterialShaderId failed = manager.registerShader(makeShaderDesc(0x5678u));
+    const MaterialShaderId last = manager.registerShader(makeShaderDesc(0x9abcu));
+
+    manager.setCompiled(first, MaterialShaderStages{});
+    EXPECT_FALSE(manager.isSwitchStale()) << "The host must not rebuild the switch while shaders are still pending.";
+    EXPECT_EQ(manager.getSwitchState(), MaterialShaderState::Pending);
+    manager.setFailed(failed);
+    manager.setCompiled(last, MaterialShaderStages{});
+    ASSERT_TRUE(manager.isSwitchStale());
+
+    gp::String hlsl{};
+    const gp::UInt64 hash = manager.buildSwitchHlsl(hlsl);
+    const gp::StringView text = hlsl.view();
+    EXPECT_NE(text.find("#define GP_MATERIAL_SYMBOL(name) name##_0000000000001234"), gp::StringView::npos);
+    EXPECT_NE(text.find("#include \"/Engine/Generated/Material_0000000000001234.hlsli\""), gp::StringView::npos);
+    EXPECT_NE(text.find("case 1u:\n        evaluateMaterialPixel_0000000000001234("), gp::StringView::npos);
+    EXPECT_NE(text.find("case 3u:\n        evaluateMaterialPixel_0000000000009abc("), gp::StringView::npos);
+    EXPECT_EQ(text.find("5678"), gp::StringView::npos) << "A shader that failed to compile must stay on the uber path.";
+    gp::String again{};
+    EXPECT_EQ(manager.buildSwitchHlsl(again), hash);
+    EXPECT_EQ(again, hlsl);
+
+    MaterialSwitchStages stages{};
+    stages.cardCapturePS = rdg::ShaderAssetHandle{ 7u, 1u };
+    manager.setSwitchCompiled(stages);
+    EXPECT_FALSE(manager.isSwitchStale());
+    EXPECT_EQ(manager.getSwitchState(), MaterialShaderState::Ready);
+
+    // A new shader: the old programs stay usable, also when the rebuild fails.
+    const MaterialShaderId added = manager.registerShader(makeShaderDesc(0xdef0u));
+    manager.setCompiled(added, MaterialShaderStages{});
+    EXPECT_TRUE(manager.isSwitchStale());
+    EXPECT_NE(manager.buildSwitchHlsl(again), hash);
+    manager.setSwitchFailed();
+    EXPECT_FALSE(manager.isSwitchStale()) << "A failed build must not be retried every frame.";
+    EXPECT_EQ(manager.getSwitchState(), MaterialShaderState::Failed);
+    EXPECT_EQ(manager.getSwitchStages().cardCapturePS, stages.cardCapturePS);
+}
+
 TEST(MaterialShaderManagerTest, OnlyMaskedOrWpoShadersNeedCompiledRaster)
 {
     rendercore::MaterialPermutationKey key{};
