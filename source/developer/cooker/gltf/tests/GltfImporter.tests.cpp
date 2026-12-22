@@ -28,9 +28,12 @@ namespace
 constexpr gp::StringView kSourceUri = "game://models/tiny/Tiny.gltf";
 
 // Node 0 is a translated root; node 1, its child, draws mesh 0; node 2 is a camera. Mesh 0 has two triangle
-// primitives, so two sections. Material 0 uses images 0 (base color), 1 (normal) and 2 (metallic-roughness only).
+// primitives, so two sections. Material 0 uses images 0 (base color), 1 (normal) and 2 (metallic-roughness only);
+// material 1 carries the layered BSDF closure extensions.
 constexpr gp::StringView kGltf = R"({
   "asset": { "version": "2.0" },
+  "extensionsUsed": [ "KHR_materials_clearcoat", "KHR_materials_sheen", "KHR_materials_anisotropy",
+                      "KHR_materials_iridescence" ],
   "scene": 0,
   "scenes": [ { "nodes": [ 0, 2 ] } ],
   "nodes": [
@@ -47,7 +50,13 @@ constexpr gp::StringView kGltf = R"({
     { "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 }, "metallicRoughnessTexture": { "index": 2 },
                                 "roughnessFactor": 0.25 },
       "normalTexture": { "index": 1 } },
-    { "pbrMetallicRoughness": { "baseColorFactor": [ 1.0, 0.5, 0.25, 1.0 ] } }
+    { "pbrMetallicRoughness": { "baseColorFactor": [ 1.0, 0.5, 0.25, 1.0 ] },
+      "extensions": {
+        "KHR_materials_clearcoat": { "clearcoatFactor": 0.75, "clearcoatRoughnessFactor": 0.1 },
+        "KHR_materials_sheen": { "sheenColorFactor": [ 0.5, 0.25, 0.125 ], "sheenRoughnessFactor": 0.4 },
+        "KHR_materials_anisotropy": { "anisotropyStrength": 0.6, "anisotropyRotation": 1.5 },
+        "KHR_materials_iridescence": { "iridescenceFactor": 1.0, "iridescenceIor": 1.4,
+                                       "iridescenceThicknessMaximum": 450.0 } } }
   ],
   "textures": [ { "source": 0 }, { "source": 1 }, { "source": 2 } ],
   "images": [ { "uri": "color.tga" }, { "uri": "normal.tga" }, { "uri": "mr.tga" } ],
@@ -320,6 +329,35 @@ TEST_F(GltfImporterTest, TextureUsageComesFromTheMaterialSlot)
     EXPECT_EQ(tail[0], 255u);
     EXPECT_EQ(tail[1], 64u);
     EXPECT_EQ(tail[2], 192u);
+}
+
+TEST_F(GltfImporterTest, ClosureExtensionsReachTheMaterialChunk)
+{
+    ManifestWriter manifest{};
+    ASSERT_NE(import(manifest), asset::kInvalidAssetId);
+
+    gp::Vector<UInt8> bytes{};
+    asset::AssetBlobView blob{};
+    readBlob(subAssetId("#material1"), asset::AssetType::Material, bytes, blob);
+    asset::MaterialBlobData material{};
+    ASSERT_TRUE(asset::readMaterialChunk(blob.getRawChunkBytes(asset::ChunkType::Material), material));
+    EXPECT_FLOAT_EQ(material.clearcoatFactor, 0.75f);
+    EXPECT_FLOAT_EQ(material.clearcoatRoughnessFactor, 0.1f);
+    EXPECT_FLOAT_EQ(material.sheenColorFactor[0], 0.5f);
+    EXPECT_FLOAT_EQ(material.sheenColorFactor[2], 0.125f);
+    EXPECT_FLOAT_EQ(material.sheenRoughnessFactor, 0.4f);
+    EXPECT_FLOAT_EQ(material.anisotropyStrength, 0.6f);
+    EXPECT_FLOAT_EQ(material.anisotropyRotation, 1.5f);
+    EXPECT_FLOAT_EQ(material.iridescenceFactor, 1.0f);
+    EXPECT_FLOAT_EQ(material.iridescenceIor, 1.4f);
+    EXPECT_FLOAT_EQ(material.iridescenceThickness, 450.0f);
+
+    // A material without the extensions keeps every closure off.
+    readBlob(subAssetId("#material0"), asset::AssetType::Material, bytes, blob);
+    ASSERT_TRUE(asset::readMaterialChunk(blob.getRawChunkBytes(asset::ChunkType::Material), material));
+    EXPECT_FLOAT_EQ(material.clearcoatFactor, 0.0f);
+    EXPECT_FLOAT_EQ(material.sheenColorFactor[0], 0.0f);
+    EXPECT_FLOAT_EQ(material.iridescenceFactor, 0.0f);
 }
 
 TEST_F(GltfImporterTest, MaterialsShareOneCompiledShaderAndKeepTheirValues)
