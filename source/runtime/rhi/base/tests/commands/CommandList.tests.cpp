@@ -291,6 +291,11 @@ public:
         ++m_log.copyToStagingCalls;
     }
 
+    virtual void endRenderQuery(sync::RenderQuery*) noexcept override
+    {
+        ++m_log.endRenderQueryCalls;
+    }
+
     virtual void writeGPUFence(sync::GPUFence* const fence) noexcept override
     {
         ++m_log.writeGPUFenceCalls;
@@ -1264,11 +1269,13 @@ TEST_F(CommandListFixture, PipelineSwitchingMultiPipeTransitionsAndScopes)
     const resource::BufferCreateDesc bufDesc =
         resource::BufferCreateDesc::create("MultiPipeBuf", 64u, 4u, resource::BufferUsageFlags::UnorderedAccess);
     resource::BufferRef buf = cmdList.createBuffer(bufDesc);
+    const sync::RenderQueryRef timestamp = m_rhi->createRenderQuery(sync::RenderQueryType::AbsoluteTime);
 
     {
         CommandListScopedPipeline asyncScope(cmdList, sync::PipelineStage::AsyncCompute);
         EXPECT_EQ(cmdList.getPipeline(), sync::PipelineStage::AsyncCompute);
         cmdList.dispatchComputeShader(8u, 1u, 1u);
+        cmdList.endRenderQuery(timestamp.get());
     }
     EXPECT_EQ(cmdList.getPipeline(), sync::PipelineStage::Graphics);
 
@@ -1314,6 +1321,9 @@ TEST_F(CommandListFixture, PipelineSwitchingMultiPipeTransitionsAndScopes)
     EXPECT_FALSE(cmdList.isExecuting());
     EXPECT_EQ(m_rhi->asyncComputeLog.dispatches, 1u);
     EXPECT_EQ(m_rhi->asyncComputeLog.lastDispatchX, 8u);
+    // A timestamp belongs to the queue running the work it measures.
+    EXPECT_EQ(m_rhi->asyncComputeLog.endRenderQueryCalls, 1u);
+    EXPECT_EQ(m_rhi->graphicsLog.endRenderQueryCalls, 0u);
     EXPECT_EQ(m_rhi->graphicsLog.beginTransitionsCalls, 1u);
     EXPECT_EQ(m_rhi->asyncComputeLog.endTransitionsCalls, 1u);
 }
