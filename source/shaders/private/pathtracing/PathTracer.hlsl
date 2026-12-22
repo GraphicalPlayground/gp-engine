@@ -128,55 +128,10 @@ float3 ptEvaluateNee(
     }
     else
     {
-        const GpuLight light = gAnalyticLights[ls.emitterIndex];
-        if (light.type == kLightTypeDirectional)
-        {
-            L = normalize(-light.direction);
-            dist = 1e4f;
-            Li = light.color;
-            lightSolidAnglePdf = ls.pdf;
-        }
-        else if (light.type == kLightTypeArea)
-        {
-            float3 lT;
-            float3 lB;
-            const float3 lN = normalize(light.direction);
-            ptBuildOnb(lN, lT, lB);
-            const float2 u = ptNextRand2D(rng) - 0.5f;
-            const float w = max(light.range, 1e-3f);
-            const float h = max(light.spotCosOuter, 1e-3f);
-            const float3 lightPos = light.position + lT * (u.x * w) + lB * (u.y * h);
-
-            const float3 toLight = lightPos - pos;
-            const float distSq = max(dot(toLight, toLight), 1e-6f);
-            dist = sqrt(distSq);
-            L = toLight / dist;
-
-            const float cosLight = abs(dot(lN, -L));
-            if (cosLight <= 1e-5f)
-            {
-                return float3(0.0f, 0.0f, 0.0f);
-            }
-            const float areaPdf = rcp(w * h);
-            lightSolidAnglePdf = (ls.pdf * areaPdf * distSq) / cosLight;
-            Li = light.color;
-        }
-        else
-        {
-            const float3 toLight = light.position - pos;
-            const float rawDistSq = max(dot(toLight, toLight), 1e-4f);
-            dist = sqrt(rawDistSq);
-            L = toLight / dist;
-            // Soft finite-radius denominator prevents 1/r^2 point-light singularities on adjacent walls/ceilings.
-            Li = light.color / max(rawDistSq, 0.16f);
-            if (light.type == kLightTypeSpot)
-            {
-                Li *= computeSpotConeFalloff(
-                    dot(-L, normalize(light.direction)), light.spotCosOuter, light.spotCosInner
-                );
-            }
-            lightSolidAnglePdf = ls.pdf;
-        }
+        const LightRadiance lightSample =
+            sampleLightRadiance(gAnalyticLights[ls.emitterIndex], pos, ptNextRand2D(rng), dist);
+        L = lightSample.L;
+        Li = lightSample.irradiance;
     }
 
     const float NoL = dot(N, L);

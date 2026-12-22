@@ -11,7 +11,12 @@
 // the G-buffer + `AovMaterial`, secondary ones from the hit's material entry, and `sampleMaterialLayers` picks bounces.
 // Hits evaluate their material (`MaterialEvaluation.hlsli`) with a texture footprint from a ray cone: the pixel's cone,
 // carried along the path. Bounces do not widen it, so textures are never blurred beyond what the pixel resolves.
+//
+// Reference mode is the unbiased estimator everything else is judged by: it traces its own jittered primary rays against
+// the full-detail meshes (no G-buffer, no raster LOD), tests alpha masks, reads the sharpest mip, never clamps, picks
+// lights without resampling and ends paths by Russian roulette only.
 
+#include "/Engine/RenderCore/lighting/ProceduralSky.hlsli"
 #include "/Engine/RenderCore/lighting/SkyLighting.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/Shaders/private/lighting/LightTree.hlsli"
@@ -26,30 +31,43 @@ static const uint kLivePtFlagHasHistory     = (1u << 3u);
 static const uint kLivePtFlagDebugBounce    = (1u << 4u);
 static const uint kLivePtFlagDebugIndirect  = (1u << 5u);
 
+// Lighting term kept in the output, in bits 8..11 of the flags (`PathTracingTerm`).
+static const uint kLivePtTermShift            = 8u;
+static const uint kLivePtTermAll              = 0u;
+static const uint kLivePtTermDirect           = 1u;
+static const uint kLivePtTermIndirectDiffuse  = 2u;
+static const uint kLivePtTermIndirectSpecular = 3u;
+static const uint kLivePtTermDirectUnshadowed = 4u;
+
+/// Path length limit of reference mode; Russian roulette ends almost every path long before it.
+static const uint kLivePtReferenceMaxBounces = 64u;
+
 float4x4 uInvViewProj;
 float4 uCameraPosition;       // xyz: camera position, w: sun intensity
-float4 uSunDirection;         // xyz: unit sun direction, w: sky IBL mip count
+float4 uSunDirection;         // xyz: unit sun direction, w: unused
 uint4 uViewportAndFrame;      // xy: width/height, z: frameIndex, w: accumFrameCount
 uint4 uPathParams;            // x: maxBounces, y: spp, z: tlasIndex, w: flags
-uint4 uLightParams;           // x: emitterCount, y: analyticLightCount, z: instanceCount, w: materialCount
-float4 uRayParams;            // x: raster LOD error in pixels, y: pixel cone spread (width / distance), z: time (s), w: unused
+uint4 uLightParams;           // x: local light count, y: directional light count, z: instanceCount, w: materialCount
+float4 uRayParams;            // x: raster LOD error in pixels, y: pixel cone spread (width / distance), z: time (s), w: ambient intensity
 GeometryPoolBda uGeometryPool;
 
 /// Origin offset of rays leaving an exact ray traced hit.
 static const float kLivePtHitOffset = 2e-3f;
+
+/// Length of a ray that may leave the scene.
+static const float kLivePtMaxRayDistance = 1e5f;
 
 [[vk::binding(1)]] Texture2D<float> gSceneDepth;
 [[vk::binding(2)]] Texture2D<float4> gGBufferA;       // sqrt(albedo)
 [[vk::binding(3)]] Texture2D<float4> gGBufferB;       // worldNormal * 0.5 + 0.5
 [[vk::binding(4)]] Texture2D<float4> gGBufferC;       // metallic, roughness, ao
 [[vk::binding(5)]] Texture2D<float2> gVelocity;       // motion vectors (prevUv - currUv)
-[[vk::binding(6)]] Texture2D<float4> gSkyIBL;
 [[vk::binding(7)]] SamplerState gLinearClampSampler;
 [[vk::binding(8)]] Texture2D<float4> gPrevHistory;    // rgb: accumulated HDR, a: historyLength
 [[vk::binding(9)]] StructuredBuffer<SceneInstanceData> gInstanceData;
 [[vk::binding(10)]] StructuredBuffer<PackedTransform3x4> gWorldFromLocal;
 [[vk::binding(11)]] StructuredBuffer<GpuMaterial> gMaterialTable;
-[[vk::binding(12)]] StructuredBuffer<GpuLight> gAnalyticLights;
+[[vk::binding(12)]] StructuredBuffer<GpuLight> gAnalyticLights;   // Point, spot and area lights, indexed by `gAliasTable`.
 [[vk::binding(13)]] StructuredBuffer<LightAliasEntry> gAliasTable;
 [[vk::binding(14)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutSceneColorHDR;
 [[vk::binding(15)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> gOutHistory;
@@ -61,6 +79,8 @@ static const float kLivePtHitOffset = 2e-3f;
 #if GP_COMPILED_MATERIAL
 [[vk::binding(20)]] ByteAddressBuffer gMaterialParameters;
 #endif
+
+[[vk::binding(21)]] StructuredBuffer<GpuLight> gRasterLights;   // The raster's list: directional lights come first.
 
 [[vk::binding(1, 5)]] Texture2D gBindlessTextures[];
 [[vk::binding(6, 5)]] RaytracingAccelerationStructure gTLAS[] : register(t6, space5);
@@ -89,7 +109,107 @@ SurfaceMaterial livePtEvaluateHitMaterial(
     return evaluateSurfaceMaterial(material, inputs);
 }
 
-bool livePtTraceVisibility(uint tlasIdx, float3 origin, float3 dir, float tMax)
+/// One committed ray hit.
+struct LivePtHit
+{
+    bool   isHit;
+    uint   instanceIndex;    // Draw slot: the BLAS holds one geometry per section, and each section owns the next slot.
+    uint   primitiveIndex;
+    float2 barycentrics;
+    float  distance;
+};
+
+/// Surface state at one path vertex.
+struct LivePtVertex
+{
+    float3 position;
+    float3 N;           // Shading normal, facing `V`.
+    float3 offsetN;     // Side rays leave from, facing `V`.
+    float3 V;
+    float3 tangent;
+    float3 emissive;
+    float  rayOffset;
+    MaterialSlab slab;
+};
+
+/// Reconstructs the surface of a hit on a known instance.
+RayHitSurface livePtReconstructSurface(uint instanceIndex, uint primitiveIndex, float2 barycentrics)
+{
+    return reconstructRayHitSurfaceBda(
+        uGeometryPool, gInstanceData[instanceIndex], gWorldFromLocal[instanceIndex], primitiveIndex, barycentrics, false
+    );
+}
+
+/// Material table index of a surface, `0` when it is out of range.
+uint livePtGetMaterialIndex(RayHitSurface surface)
+{
+    return (surface.materialIndex < uLightParams.w) ? surface.materialIndex : 0u;
+}
+
+/// True when the alpha mask keeps the candidate triangle hit. Materials without a mask are opaque.
+bool livePtPassesAlphaTest(uint instanceIndex, uint primitiveIndex, float2 barycentrics, RayDesc ray)
+{
+    if (instanceIndex >= uLightParams.z)
+    {
+        return true;
+    }
+    const uint tableIndex = min(gInstanceData[instanceIndex].materialIndex, uLightParams.w - 1u);
+    const GpuMaterial material = gMaterialTable[tableIndex];
+    if ((material.textures2AndFlags.y & GP_MATERIAL_FLAG_ALPHA_MASKED) == 0u)
+    {
+        return true;
+    }
+    const RayHitSurface surface = livePtReconstructSurface(instanceIndex, primitiveIndex, barycentrics);
+    return livePtEvaluateHitMaterial(material, surface, surface.worldPosition, ray.Direction, 0.0f).opacity >=
+           material.materialParams.z;
+}
+
+LivePtHit livePtTraceClosest(uint tlasIdx, RayDesc ray, bool isReference)
+{
+    LivePtHit hit = (LivePtHit)0;
+    if (isReference)
+    {
+        // Reference mode never traces cluster cuts, so the primitive index needs no cluster remap.
+        RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> q;
+        q.TraceRayInline(gTLAS[NonUniformResourceIndex(tlasIdx)], RAY_FLAG_NONE, 0xFFu, ray);
+        while (q.Proceed())
+        {
+            if (livePtPassesAlphaTest(
+                    q.CandidateInstanceID() + q.CandidateGeometryIndex(),
+                    q.CandidatePrimitiveIndex(),
+                    q.CandidateTriangleBarycentrics(),
+                    ray
+                ))
+            {
+                q.CommitNonOpaqueTriangleHit();
+            }
+        }
+        if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+        {
+            hit.isHit = true;
+            hit.instanceIndex = q.CommittedInstanceID() + q.CommittedGeometryIndex();
+            hit.primitiveIndex = q.CommittedPrimitiveIndex();
+            hit.barycentrics = q.CommittedTriangleBarycentrics();
+            hit.distance = q.CommittedRayT();
+        }
+        return hit;
+    }
+
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+    q.TraceRayInline(gTLAS[NonUniformResourceIndex(tlasIdx)], RAY_FLAG_NONE, 0xFFu, ray);
+    q.Proceed();
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+    {
+        hit.isHit = true;
+        hit.instanceIndex = q.CommittedInstanceID() + q.CommittedGeometryIndex();
+        hit.primitiveIndex = getCommittedRayHitPrimitiveIndex(q);
+        hit.barycentrics = q.CommittedTriangleBarycentrics();
+        hit.distance = q.CommittedRayT();
+    }
+    return hit;
+}
+
+bool livePtTraceVisibility(uint tlasIdx, float3 origin, float3 dir, float tMax, bool isReference)
 {
     RayDesc ray;
     ray.Origin    = origin;
@@ -97,129 +217,155 @@ bool livePtTraceVisibility(uint tlasIdx, float3 origin, float3 dir, float tMax)
     ray.TMin      = 1e-3f;
     ray.TMax      = max(tMax - 2e-3f, 1e-3f);
 
+    if (isReference)
+    {
+        RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> q;
+        q.TraceRayInline(gTLAS[NonUniformResourceIndex(tlasIdx)], RAY_FLAG_NONE, 0xFFu, ray);
+        while (q.Proceed())
+        {
+            if (livePtPassesAlphaTest(
+                    q.CandidateInstanceID() + q.CandidateGeometryIndex(),
+                    q.CandidatePrimitiveIndex(),
+                    q.CandidateTriangleBarycentrics(),
+                    ray
+                ))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(gTLAS[NonUniformResourceIndex(tlasIdx)], RAY_FLAG_NONE, 0xFFu, ray);
     q.Proceed();
     return (q.CommittedStatus() == COMMITTED_NOTHING);
 }
 
+/// Sky seen by a bounce ray. The sun disk is left out: every vertex samples the sun as a light already.
 float3 livePtSampleSky(float3 dir)
 {
-    const float2 skyUV = getIBLAtlasUV(octahedralEncode(normalize(dir)), 0u, uSunDirection.w);
-    return gSkyIBL.SampleLevel(gLinearClampSampler, skyUV, 0.0f).rgb;
+    return evaluateProceduralSky(dir, normalize(uSunDirection.xyz), uCameraPosition.w, false) * uRayParams.w;
 }
 
+/// Sky seen by the camera, with the sun disk.
+float3 livePtSampleBackground(float3 dir)
+{
+    return evaluateProceduralSky(normalize(dir), normalize(uSunDirection.xyz), uCameraPosition.w, true);
+}
+
+/// Light reaching `vertex` straight from the lights, reflected toward `vertex.V`.
 float3 livePtEvaluateDirect(
-    float3 pos,
-    float3 N,
-    float3 V,
+    LivePtVertex vertex,
     MaterialLayersContext layers,
     uint tlasIdx,
     bool useRestir,
-    float rayOffset,
+    bool isReference,
+    bool traceShadows,
     inout PtRngState rng
 )
 {
     float3 direct = float3(0.0f, 0.0f, 0.0f);
+    const float3 origin = vertex.position + vertex.offsetN * vertex.rayOffset;
 
-    // 1. Directional sun with subtle soft-disk jitter + VK_KHR_ray_query shadow ray.
-    const float sunIntensity = uCameraPosition.w;
-    if (sunIntensity > 1e-4f)
+    // 1. Every directional light, over the disk of the sun.
+    for (uint directionalIndex = 0u; directionalIndex < uLightParams.y; ++directionalIndex)
     {
-        float3 sT;
-        float3 sB;
-        const float3 sunDir = normalize(uSunDirection.xyz);
-        ptBuildOnb(sunDir, sT, sB);
-        const float2 diskU = ptNextRand2D(rng);
-        const float r = sqrt(diskU.x) * 0.012f;
-        const float a = kPtTwoPi * diskU.y;
-        const float3 L = normalize(sunDir + sT * (r * cos(a)) + sB * (r * sin(a)));
-        const float NoL = dot(N, L);
-        if (NoL > 0.0f && livePtTraceVisibility(tlasIdx, pos + N * rayOffset, L, 1e4f))
+        const LightRadiance light = evaluateLightRadiance(gRasterLights[directionalIndex], vertex.position);
+        float3 T;
+        float3 B;
+        ptBuildOnb(light.L, T, B);
+        const float2 u = ptNextRand2D(rng);
+        const float radius = sqrt(u.x) * kSunAngularRadius;
+        const float angle = kPtTwoPi * u.y;
+        const float3 L = normalize(light.L + T * (radius * cos(angle)) + B * (radius * sin(angle)));
+        const float3 contribution =
+            light.irradiance * evaluateMaterialLayers(layers, vertex.V, L, gEnergyLut, gLinearClampSampler);
+        if (any(contribution > 0.0f) &&
+            (!traceShadows || livePtTraceVisibility(tlasIdx, origin, L, kDirectionalLightDistance, isReference)))
         {
-            direct += evaluateMaterialLayers(layers, V, L, gEnergyLut, gLinearClampSampler) *
-                      float3(1.0f, 0.96f, 0.90f) * sunIntensity;
+            direct += contribution;
         }
     }
 
-    // 2. Analytic scene lights via LightTree Alias Table (with M=8 ReSTIR RIS when enabled).
-    const uint emitterCount = uLightParams.x;
-    const uint analyticCount = uLightParams.y;
-    if (emitterCount > 0u && analyticCount > 0u)
+    // 2. One local light from the alias table, resampled among 8 candidates (RIS) when enabled.
+    const uint localLightCount = uLightParams.x;
+    if (localLightCount == 0u)
     {
-        const uint candidates = useRestir ? min(8u, emitterCount) : 1u;
-        uint chosenIdx = 0xFFFFFFFFu;
-        float chosenWeightSum = 0.0f;
-        float chosenPHat = 0.0f;
-        float3 chosenContrib = float3(0.0f, 0.0f, 0.0f);
-        float3 chosenL = float3(0.0f, 1.0f, 0.0f);
-        float chosenDist = 0.0f;
-
-        for (uint c = 0u; c < candidates; ++c)
+        return direct;
+    }
+    const uint candidates = useRestir ? min(8u, localLightCount) : 1u;
+    float weightSum = 0.0f;
+    float chosenPHat = 0.0f;
+    float3 chosenContribution = float3(0.0f, 0.0f, 0.0f);
+    float3 chosenL = float3(0.0f, 1.0f, 0.0f);
+    float chosenDistance = 0.0f;
+    for (uint c = 0u; c < candidates; ++c)
+    {
+        const LightSample picked = sampleLightAliasTable(gAliasTable, localLightCount, ptNextRand(rng));
+        const float2 u = ptNextRand2D(rng);
+        const float resampleU = ptNextRand(rng);
+        if (picked.pdf <= 1e-12f)
         {
-            const LightSample ls = sampleLightAliasTable(gAliasTable, emitterCount, ptNextRand(rng));
-            if (ls.isEmissive != 0u || ls.emitterIndex >= analyticCount || ls.pdf <= 1e-12f)
-            {
-                continue;
-            }
-            const GpuLight light = gAnalyticLights[ls.emitterIndex];
-            // Directional sun is already evaluated with soft-disk shadows via `uSunDirection` above.
-            if (light.type == kLightTypeDirectional && sunIntensity > 1e-4f)
-            {
-                continue;
-            }
-            float3 L = float3(0.0f, 1.0f, 0.0f);
-            float dist = 1e4f;
-            float3 Li = float3(0.0f, 0.0f, 0.0f);
-            if (light.type == kLightTypeDirectional)
-            {
-                L = normalize(-light.direction);
-                Li = light.color;
-            }
-            else
-            {
-                const float3 toLight = light.position - pos;
-                const float rawDistSq = max(dot(toLight, toLight), 1e-4f);
-                dist = sqrt(rawDistSq);
-                L = toLight / dist;
-                Li = light.color / max(rawDistSq, 0.16f);
-                if (light.type == kLightTypeSpot)
-                {
-                    Li *= computeSpotConeFalloff(
-                        dot(-L, normalize(light.direction)), light.spotCosOuter, light.spotCosInner
-                    );
-                }
-            }
-            const float NoL = dot(N, L);
-            if (NoL <= 0.0f)
-            {
-                continue;
-            }
-            const float3 contrib = Li * evaluateMaterialLayers(layers, V, L, gEnergyLut, gLinearClampSampler);
-            const float pHat = dot(contrib, float3(0.2126f, 0.7152f, 0.0722f));
-            const float w = pHat / ls.pdf;
-            chosenWeightSum += w;
-            if (w > 0.0f && ptNextRand(rng) * chosenWeightSum < w)
-            {
-                chosenIdx     = ls.emitterIndex;
-                chosenPHat    = pHat;
-                chosenContrib = contrib;
-                chosenL       = L;
-                chosenDist    = dist;
-            }
+            continue;
         }
-
-        if (chosenIdx != 0xFFFFFFFFu && chosenPHat > 1e-12f)
+        float lightDistance;
+        const LightRadiance light =
+            sampleLightRadiance(gAnalyticLights[picked.emitterIndex], vertex.position, u, lightDistance);
+        const float3 contribution =
+            light.irradiance * evaluateMaterialLayers(layers, vertex.V, light.L, gEnergyLut, gLinearClampSampler);
+        const float pHat = dot(contribution, float3(0.2126f, 0.7152f, 0.0722f));
+        const float w = pHat / picked.pdf;
+        weightSum += w;
+        if (w > 0.0f && resampleU * weightSum < w)
         {
-            const float W = chosenWeightSum / (float(candidates) * chosenPHat);
-            if (livePtTraceVisibility(tlasIdx, pos + N * rayOffset, chosenL, chosenDist))
-            {
-                direct += chosenContrib * W;
-            }
+            chosenPHat         = pHat;
+            chosenContribution = contribution;
+            chosenL            = light.L;
+            chosenDistance     = lightDistance;
         }
     }
-
+    if (chosenPHat > 1e-12f &&
+        (!traceShadows || livePtTraceVisibility(tlasIdx, origin, chosenL, chosenDistance, isReference)))
+    {
+        direct += chosenContribution * (weightSum / (float(candidates) * chosenPHat));
+    }
     return direct;
+}
+
+/// The stack without its specular lobes: what the raster composite lights with diffuse irradiance.
+MaterialLayersContext livePtRemoveSpecular(MaterialLayersContext layers)
+{
+    layers.primaryCompensation = float3(0.0f, 0.0f, 0.0f);
+    layers.secondCompensation = float3(0.0f, 0.0f, 0.0f);
+    layers.coatCompensation = 0.0f;
+    return layers;
+}
+
+/// Builds the path vertex of a hit. `coneWidth` is `0` in reference mode: the sharpest mip.
+LivePtVertex livePtMakeHitVertex(LivePtHit hit, RayDesc ray, float coneWidth)
+{
+    const RayHitSurface hitSurface = livePtReconstructSurface(hit.instanceIndex, hit.primitiveIndex, hit.barycentrics);
+    const GpuMaterial material = gMaterialTable[livePtGetMaterialIndex(hitSurface)];
+
+    LivePtVertex vertex;
+    // Exact world-space hit point from the hardware distance (immune to LOD drift).
+    vertex.position = ray.Origin + ray.Direction * hit.distance;
+    vertex.V = -ray.Direction;
+    vertex.rayOffset = kLivePtHitOffset;
+    vertex.offsetN = (dot(hitSurface.geometricNormal, vertex.V) < 0.0f) ? -hitSurface.geometricNormal
+                                                                      : hitSurface.geometricNormal;
+    const SurfaceMaterial surface =
+        livePtEvaluateHitMaterial(material, hitSurface, vertex.position, ray.Direction, coneWidth);
+    vertex.N = getSurfaceShadingNormal(hitSurface.worldNormal, hitSurface.worldTangent, surface.tangentNormal, vertex.V);
+    vertex.slab = makeMaterialSlabFromTable(
+        material, surface.baseColor, surface.metallic, clamp(surface.roughness, 0.04f, 1.0f)
+    );
+    const float3 hitTangent = hitSurface.worldTangent.xyz;
+    vertex.tangent =
+        getMaterialAnisotropyTangent(material, hitTangent, cross(vertex.N, hitTangent) * hitSurface.worldTangent.w);
+    vertex.emissive = surface.emissive;
+    return vertex;
 }
 
 [numthreads(8, 8, 1)]
@@ -236,44 +382,60 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
     const float depth = gSceneDepth.Load(loc);
     const float2 targetSize = float2(width, height);
 
-    // Sky pixel: sample procedural sky IBL directly.
-    if (depth <= 1e-6f)
+    const uint spp = clamp(uPathParams.y, 1u, 8u);
+    const uint tlasIdx = uPathParams.z;
+    const uint flags = uPathParams.w;
+    const uint term = (flags >> kLivePtTermShift) & 0xFu;
+    const bool refMode = (flags & kLivePtFlagReferenceMode) != 0u;
+    const bool useRestir = (flags & kLivePtFlagEnableRestir) != 0u && !refMode;
+    const bool useDenoiser = (flags & kLivePtFlagEnableDenoiser) != 0u;
+    const bool hasHistory = (flags & kLivePtFlagHasHistory) != 0u;
+    const uint maxBounces = refMode ? kLivePtReferenceMaxBounces : clamp(uPathParams.x, 1u, 6u);
+    const uint pixelIdx = tid.y * width + tid.x;
+    const bool keepsDirect = term == kLivePtTermAll || term == kLivePtTermDirect || term == kLivePtTermDirectUnshadowed;
+    const bool keepsIndirect =
+        term == kLivePtTermAll || term == kLivePtTermIndirectDiffuse || term == kLivePtTermIndirectSpecular;
+
+    // Sky pixel: no jitter to resolve outside reference mode.
+    if (depth <= 1e-6f && !refMode)
     {
         const float3 farPoint = reconstructWorldPosition(tid.xy, targetSize, 0.0f, uInvViewProj);
-        const float3 sky = livePtSampleSky(farPoint - uCameraPosition.xyz);
+        const float3 sky =
+            keepsDirect ? livePtSampleBackground(farPoint - uCameraPosition.xyz) : float3(0.0f, 0.0f, 0.0f);
         gOutSceneColorHDR[tid.xy] = float4(sky, 1.0f);
         gOutHistory[tid.xy]       = float4(sky, 1.0f);
         return;
     }
 
-    // Reconstruct primary hit from Phase 9 Visibility Buffer / GBuffer AOVs (zero primary rays!).
-    const float3 primaryPos = reconstructWorldPosition(tid.xy, targetSize, depth, uInvViewProj);
-    const float3 sqrtAlbedo = gGBufferA.Load(loc).rgb;
-    const float3 primaryAlbedo = sqrtAlbedo * sqrtAlbedo;
-    const float3 primaryN = normalize(gGBufferB.Load(loc).xyz * 2.0f - 1.0f);
-    const float4 mr = gGBufferC.Load(loc);
-    const float primaryMetallic = saturate(mr.x);
-    const float primaryRoughness = clamp(mr.y, 0.04f, 1.0f);
-    float3 primaryTangent;
-    const MaterialSlab primarySlab = makeMaterialSlabFromAov(
-        gMaterialTable, gAovMaterial.Load(loc), primaryAlbedo, primaryMetallic, primaryRoughness, primaryTangent
-    );
+    LivePtVertex primary = (LivePtVertex)0;
+    float primaryConeWidth = 0.0f;
+    if (!refMode)
+    {
+        // Reconstruct primary hit from Phase 9 Visibility Buffer / GBuffer AOVs (zero primary rays!).
+        primary.position = reconstructWorldPosition(tid.xy, targetSize, depth, uInvViewProj);
+        const float3 sqrtAlbedo = gGBufferA.Load(loc).rgb;
+        const float4 mr = gGBufferC.Load(loc);
+        primary.slab = makeMaterialSlabFromAov(
+            gMaterialTable,
+            gAovMaterial.Load(loc),
+            sqrtAlbedo * sqrtAlbedo,
+            saturate(mr.x),
+            clamp(mr.y, 0.04f, 1.0f),
+            primary.tangent
+        );
+        primary.V = normalize(uCameraPosition.xyz - primary.position);
+        primary.N = normalize(gGBufferB.Load(loc).xyz * 2.0f - 1.0f);
+        primary.N = (dot(primary.N, primary.V) < 0.0f) ? -primary.N : primary.N;
+        primary.offsetN = primary.N;
+        primary.emissive = gPrimaryEmissive.Load(loc).rgb;
 
-    // The raster draws a LOD up to `uRayParams.x` pixels off the LOD0 ray tracing mesh: rays leaving the primary
-    // surface clear that error, else they start under the traced surface and hit it (self-shadowing, no bounce light).
-    const float3 neighborPos = reconstructWorldPosition(tid.xy + uint2(1u, 0u), targetSize, depth, uInvViewProj);
-    const float pixelWorldSize = length(neighborPos - primaryPos);
-    const float primaryRayOffset = max(kLivePtHitOffset, pixelWorldSize * uRayParams.x);
-
-    const uint maxBounces = clamp(uPathParams.x, 1u, 6u);
-    const uint spp = clamp(uPathParams.y, 1u, 8u);
-    const uint tlasIdx = uPathParams.z;
-    const uint flags = uPathParams.w;
-    const bool useRestir = (flags & kLivePtFlagEnableRestir) != 0u;
-    const bool useDenoiser = (flags & kLivePtFlagEnableDenoiser) != 0u;
-    const bool refMode = (flags & kLivePtFlagReferenceMode) != 0u;
-    const bool hasHistory = (flags & kLivePtFlagHasHistory) != 0u;
-    const uint pixelIdx = tid.y * width + tid.x;
+        // The raster draws a LOD up to `uRayParams.x` pixels off the LOD0 ray tracing mesh: rays leaving the primary
+        // surface clear that error, else they start under the traced surface and hit it (self-shadowing, no bounce
+        // light).
+        const float3 neighborPos = reconstructWorldPosition(tid.xy + uint2(1u, 0u), targetSize, depth, uInvViewProj);
+        primary.rayOffset = max(kLivePtHitOffset, length(neighborPos - primary.position) * uRayParams.x);
+        primaryConeWidth = uRayParams.y * length(primary.position - uCameraPosition.xyz);
+    }
 
     float3 accumRadiance = float3(0.0f, 0.0f, 0.0f);
     // First bounce outcome of sample 0 for the debug view; yellow until a bounce ray is traced.
@@ -283,35 +445,48 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
     for (uint s = 0u; s < spp; ++s)
     {
         PtRngState rng = ptInitRng(pixelIdx, uViewportAndFrame.z, s, spp);
+        LivePtVertex vertex = primary;
+        float coneWidth = primaryConeWidth;
 
-        float3 pos = primaryPos;
-        float3 N = primaryN;
-        float3 V = normalize(uCameraPosition.xyz - pos);
-        if (dot(N, V) < 0.0f)
+        if (refMode)
         {
-            N = -N;
+            // A box filter over the pixel: the average of rays through uniform points of it.
+            const float2 framebufferPos = float2(tid.xy) + ptNextRand2D(rng);
+            const float3 farPoint = reconstructWorldPositionAt(framebufferPos, targetSize, 0.0f, uInvViewProj);
+            RayDesc cameraRay;
+            cameraRay.Origin    = uCameraPosition.xyz;
+            cameraRay.Direction = normalize(farPoint - uCameraPosition.xyz);
+            cameraRay.TMin      = 0.0f;
+            cameraRay.TMax      = kLivePtMaxRayDistance;
+            const LivePtHit cameraHit = livePtTraceClosest(tlasIdx, cameraRay, true);
+            if (!cameraHit.isHit || cameraHit.instanceIndex >= uLightParams.z)
+            {
+                accumRadiance += keepsDirect ? livePtSampleBackground(cameraRay.Direction) : float3(0.0f, 0.0f, 0.0f);
+                continue;
+            }
+            vertex = livePtMakeHitVertex(cameraHit, cameraRay, 0.0f);
         }
-        MaterialSlab slab = primarySlab;
-        float3 tangent = primaryTangent;
 
-        float3 radiance = float3(0.0f, 0.0f, 0.0f);
+        float3 radiance = keepsDirect ? vertex.emissive : float3(0.0f, 0.0f, 0.0f);
+        float3 indirect = float3(0.0f, 0.0f, 0.0f);
         float3 throughput = float3(1.0f, 1.0f, 1.0f);
-        float rayOffset = primaryRayOffset;
-        float coneWidth = uRayParams.y * length(primaryPos - uCameraPosition.xyz);
 
         for (uint bounce = 0u; bounce < maxBounces; ++bounce)
         {
-            const MaterialLayersContext layers =
-                prepareMaterialLayers(slab, N, V, tangent, gEnergyLut, gLinearClampSampler);
-            const float3 directLight =
-                throughput * livePtEvaluateDirect(pos, N, V, layers, tlasIdx, useRestir, rayOffset, rng);
-            radiance += directLight;
-            if (bounce == 0u)
+            const MaterialLayersContext layers = prepareMaterialLayers(
+                vertex.slab, vertex.N, vertex.V, vertex.tangent, gEnergyLut, gLinearClampSampler
+            );
+            if (bounce > 0u || keepsDirect)
             {
-                accumIndirect -= directLight;
+                const bool traceShadows = term != kLivePtTermDirectUnshadowed;
+                const float3 directLight =
+                    throughput *
+                    livePtEvaluateDirect(vertex, layers, tlasIdx, useRestir, refMode, traceShadows, rng);
+                radiance += directLight;
+                indirect += (bounce > 0u) ? directLight : float3(0.0f, 0.0f, 0.0f);
             }
 
-            if (bounce + 1u >= maxBounces)
+            if (bounce + 1u >= maxBounces || !keepsIndirect)
             {
                 break;
             }
@@ -329,76 +504,65 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
 
             const float lobeU = ptNextRand(rng);
             float bsdfPdf;
-            const float3 wi = sampleMaterialLayers(layers, V, float3(lobeU, ptNextRand2D(rng)), bsdfPdf);
+            const float3 wi = sampleMaterialLayers(layers, vertex.V, float3(lobeU, ptNextRand2D(rng)), bsdfPdf);
             if (bsdfPdf <= 1e-7f)
             {
                 break;
             }
-            throughput *= evaluateMaterialLayers(layers, V, wi, gEnergyLut, gLinearClampSampler) / bsdfPdf;
+            float3 bsdf = evaluateMaterialLayers(layers, vertex.V, wi, gEnergyLut, gLinearClampSampler);
+            if (bounce == 0u && term != kLivePtTermAll)
+            {
+                const float3 diffuse = evaluateMaterialLayers(
+                    livePtRemoveSpecular(layers), vertex.V, wi, gEnergyLut, gLinearClampSampler
+                );
+                bsdf = (term == kLivePtTermIndirectDiffuse) ? diffuse : bsdf - diffuse;
+            }
+            throughput *= bsdf / bsdfPdf;
             // Clamp extreme firefly spikes in real-time mode (never clamp in ReferenceMode!).
             if (!refMode)
             {
                 throughput = min(throughput, float3(4.0f, 4.0f, 4.0f));
             }
 
-            RayDesc secRay;
-            secRay.Origin    = pos + N * rayOffset;
-            secRay.Direction = wi;
-            secRay.TMin      = 1e-3f;
-            secRay.TMax      = 500.0f;
-
-            RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-            q.TraceRayInline(gTLAS[NonUniformResourceIndex(tlasIdx)], RAY_FLAG_NONE, 0xFFu, secRay);
-            q.Proceed();
+            RayDesc ray;
+            ray.Origin    = vertex.position + vertex.offsetN * vertex.rayOffset;
+            ray.Direction = wi;
+            ray.TMin      = 1e-3f;
+            ray.TMax      = kLivePtMaxRayDistance;
+            const LivePtHit hit = livePtTraceClosest(tlasIdx, ray, refMode);
 
             const bool isFirstBounce = (s == 0u) && (bounce == 0u);
-            if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+            if (!hit.isHit)
             {
                 if (isFirstBounce)
                 {
                     debugBounce = float3(0.0f, 1.0f, 0.0f);
                 }
-                radiance += throughput * livePtSampleSky(wi);
+                const float3 skyLight = throughput * livePtSampleSky(wi);
+                radiance += skyLight;
+                indirect += skyLight;
                 break;
             }
-
-            // The BLAS holds one geometry per LOD 0 section, and each section owns the next draw slot.
-            const uint instId = q.CommittedInstanceID() + q.CommittedGeometryIndex();
             if (isFirstBounce)
             {
-                debugBounce = (instId >= uLightParams.z) ? float3(0.0f, 0.0f, 1.0f)
-                            : (q.CommittedRayT() < 0.05f) ? float3(1.0f, 0.0f, 1.0f)
-                                                          : float3(1.0f, 0.0f, 0.0f);
+                debugBounce = (hit.instanceIndex >= uLightParams.z) ? float3(0.0f, 0.0f, 1.0f)
+                            : (hit.distance < 0.05f)                ? float3(1.0f, 0.0f, 1.0f)
+                                                                    : float3(1.0f, 0.0f, 0.0f);
             }
-            if (instId >= uLightParams.z)
+            if (hit.instanceIndex >= uLightParams.z)
             {
                 break;
             }
-            const SceneInstanceData inst = gInstanceData[instId];
-            const PackedTransform3x4 xform = gWorldFromLocal[instId];
-            const RayHitSurface hitSurf = reconstructRayHitSurfaceBda(
-                uGeometryPool, inst, xform, getCommittedRayHitPrimitiveIndex(q), q.CommittedTriangleBarycentrics(), false
-            );
-            const uint matIdx = (hitSurf.materialIndex < uLightParams.w) ? hitSurf.materialIndex : 0u;
-            const GpuMaterial mat = gMaterialTable[matIdx];
 
-            // Exact world-space hit point directly from hardware `CommittedRayT()` (immune to LOD drift).
-            pos = secRay.Origin + secRay.Direction * q.CommittedRayT();
-            rayOffset = kLivePtHitOffset;
-            V = -wi;
-            coneWidth += uRayParams.y * q.CommittedRayT();
-            const SurfaceMaterial surface = livePtEvaluateHitMaterial(mat, hitSurf, pos, wi, coneWidth);
-            N = getSurfaceShadingNormal(hitSurf.worldNormal, hitSurf.worldTangent, surface.tangentNormal, V);
-            slab = makeMaterialSlabFromTable(
-                mat, surface.baseColor, surface.metallic, clamp(surface.roughness, 0.04f, 1.0f)
-            );
-            const float3 hitTangent = hitSurf.worldTangent.xyz;
-            tangent = getMaterialAnisotropyTangent(mat, hitTangent, cross(N, hitTangent) * hitSurf.worldTangent.w);
-            radiance += throughput * surface.emissive;
+            coneWidth += refMode ? 0.0f : uRayParams.y * hit.distance;
+            vertex = livePtMakeHitVertex(hit, ray, coneWidth);
+            const float3 emitted = throughput * vertex.emissive;
+            radiance += emitted;
+            indirect += emitted;
         }
 
         accumRadiance += radiance;
-        accumIndirect += radiance;
+        accumIndirect += indirect;
     }
 
     if ((flags & kLivePtFlagDebugIndirect) != 0u)
@@ -415,8 +579,7 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    // Emission is noise-free: add it once after averaging the traced samples.
-    const float3 sampleHdr = accumRadiance / float(spp) + gPrimaryEmissive.Load(loc).rgb;
+    const float3 sampleHdr = accumRadiance / float(spp);
 
     // Temporal accumulation: unbiased 1/N in ReferenceMode, or motion-reprojected + disocclusion-clamped blend.
     float3 finalHdr = sampleHdr;
