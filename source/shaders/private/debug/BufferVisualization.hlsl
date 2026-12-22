@@ -27,6 +27,7 @@
 // | 17   | VisibilityBuffer + MaterialTable       | Raster bin: HW opaque/masked vs. SW opaque/masked (`P3.9`)     |
 // | 18   | VisibilityBuffer                       | Per-material shading-bin ID hash color (`P3.9`)                |
 // | 19   | VsmMarkedPages (VsmMarkPages)          | Virtual Shadow Map marked pages by clipmap/mip level (`P4.2`)  |
+// | 20   | Atmosphere* (atmosphere passes)        | the physical sky's tables; black with the procedural sky       |
 
 #include "/Engine/RenderCore/geometry/ClusterCommon.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
@@ -63,6 +64,10 @@ LightGridParams uLightGrid;
 [[vk::binding(18)]] StructuredBuffer<PageResidencyEntry> gPageResidencyTable;
 [[vk::binding(19)]] StructuredBuffer<GpuMaterial> gMaterialTable;
 [[vk::binding(20)]] Texture2D<uint> gVsmMarkedPages;
+[[vk::binding(21)]] Texture2D<float4> gAtmosphereTransmittance;
+[[vk::binding(22)]] Texture2D<float4> gAtmosphereMultiScattering;
+[[vk::binding(23)]] Texture2D<float4> gAtmosphereSkyView;
+[[vk::binding(24)]] Texture3D<float4> gAtmosphereAerialPerspective;
 
 static const uint kOverviewColumns = 3;
 static const uint kOverviewRows = 2;
@@ -370,6 +375,31 @@ float3 shadeTile(uint tile, uint2 pixel, float2 uv)
             color = lerp(color, float3(1.0f, 1.0f, 1.0f), 0.45f);
         }
         return color;
+    }
+    case 20u:
+    {
+        // Left half: transmittance over sky view. Right half: multi-scattering over the aerial perspective slices.
+        const float2 cell = frac(uv * 2.0f);
+        if (uv.x < 0.5f)
+        {
+            if (uv.y < 0.5f)
+            {
+                return encodeSRGB(gAtmosphereTransmittance.SampleLevel(gLinearClampSampler, cell, 0.0f).rgb);
+            }
+            const float3 sky = gAtmosphereSkyView.SampleLevel(gLinearClampSampler, cell, 0.0f).rgb;
+            return encodeSRGB(tonemapACES(sky * uParams.z));
+        }
+        if (uv.y < 0.5f)
+        {
+            // Per unit of illuminance, so a few hundredths: scaled to fill the range.
+            return encodeSRGB(saturate(gAtmosphereMultiScattering.SampleLevel(gLinearClampSampler, cell, 0.0f).rgb * 10.0f));
+        }
+        const float2 grid = cell * 4.0f;
+        const float slice = floor(grid.y) * 4.0f + floor(grid.x);
+        const float3 air = gAtmosphereAerialPerspective
+                               .SampleLevel(gLinearClampSampler, float3(frac(grid), (slice + 0.5f) / 16.0f), 0.0f)
+                               .rgb;
+        return encodeSRGB(tonemapACES(air * uParams.z));
     }
     default:
         return encodeSRGB(tonemapACES(gSceneColorHDR.Load(location).rgb * uParams.z));
