@@ -49,6 +49,7 @@ struct RayHitSurface
     float3 geometricNormal;
     float4 worldTangent;
     float2 uv;
+    float  uvPerWorldUnit;    // UV length one world unit spans on the triangle: turns a ray cone into a texture footprint.
     uint   materialIndex;
 };
 
@@ -165,6 +166,11 @@ RayHitSurface reconstructRayHitSurfaceForLodBda(
     surf.worldTangent = float4(tNorm, worldTangent[0].w);
 
     surf.uv = w.x * uv0[0] + w.y * uv0[1] + w.z * uv0[2];
+    // sqrt(UV area / world area); both are twice the triangle's, so the factor cancels.
+    const float2 uvEdge1 = uv0[1] - uv0[0];
+    const float2 uvEdge2 = uv0[2] - uv0[0];
+    const float uvArea = abs(uvEdge1.x * uvEdge2.y - uvEdge1.y * uvEdge2.x);
+    surf.uvPerWorldUnit = (gLenSq > 1e-12f) ? sqrt(uvArea * rsqrt(gLenSq)) : 0.0f;
     surf.materialIndex = instance.materialIndex;
     return surf;
 }
