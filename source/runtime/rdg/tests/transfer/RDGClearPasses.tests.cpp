@@ -231,7 +231,7 @@ TEST_F(RDGClearPassesNullTest, RecordsBufferAndTextureClearsWithoutValidationErr
 TEST_F(RDGClearPassesVulkanTest, ClearedBufferReadsBackTheValue)
 {
     RDGReadbackRing<ClearedWords> ring{};
-    ASSERT_TRUE(ring.initialize(rhi::command::getImmediateCommandList(), "ClearReadback"));
+    ASSERT_TRUE(ring.initialize("ClearReadback"));
     const RDGBufferHandle buffer =
         m_builder.createBuffer("Counters", makeUavBufferDesc(BufferUsageFlags::StructuredBuffer));
 
