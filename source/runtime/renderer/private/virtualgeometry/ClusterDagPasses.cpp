@@ -10,12 +10,11 @@
 
 #include "virtualgeometry/ClusterDagPasses.hpp"
 #include "builder/RDGBuilder.hpp"
-#include "commands/CommandListExecutor.hpp"
-#include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
-#include "commands/CommandTypes.hpp"           // IWYU pragma: keep
-#include "containers/views/VectorView.hpp"     // IWYU pragma: keep
+#include "commands/CommandTypes.hpp"         // IWYU pragma: keep
+#include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "execution/RDGHost.hpp"
 #include "memory/Memory.hpp"
+#include "resources/BufferCreateDesc.hpp"
 #include "transfer/RDGCopyPasses.hpp"
 #include "virtualgeometry/ClusterCullingPasses.hpp"
 #include "virtualgeometry/ClusterDagTraversal.hpp"
@@ -156,30 +155,38 @@ void addClusterDagStatsReadback(
     if (!readback.isValid())
     {
         static_cast<void>(readback.initialize(
-            gp::rhi::command::getImmediateCommandList(),
-            "ClusterDagStatsReadback",
-            static_cast<gp::UInt32>(sizeof(ClusterDagStatsReadbackPayload))
+            "ClusterDagStatsReadback", static_cast<gp::UInt32>(sizeof(ClusterDagStatsReadbackPayload))
         ));
     }
-    const RDGBufferHandle statsSlot = readback.importNextSlot(builder);
-    if (!statsSlot.isValid())
+    // Gather the scattered counters into one buffer, so the readback is a single copy.
+    const RDGBufferHandle stats = builder.createBuffer(
+        "ClusterDagStatsGather",
+        gp::rhi::resource::BufferCreateDesc::create(
+            "ClusterDagStatsGather",
+            static_cast<gp::UInt32>(sizeof(ClusterDagStatsReadbackPayload)),
+            0u,
+            gp::rhi::resource::BufferUsageFlags::Static
+        )
+    );
+    if (!readback.isValid() || !stats.isValid())
     {
         return;
     }
     constexpr gp::UInt64 kTraverseBytes = sizeof(ClusterDagTraverseStats);
     constexpr gp::UInt64 kCountBytes = sizeof(gp::UInt32);
-    static_cast<void>(gp::rdg::addCopyBufferPass(builder, culling.clusterStats, 0u, statsSlot, 0u, kTraverseBytes));
+    static_cast<void>(gp::rdg::addCopyBufferPass(builder, culling.clusterStats, 0u, stats, 0u, kTraverseBytes));
     static_cast<void>(
-        gp::rdg::addCopyBufferPass(builder, culling.clusterIndirectCounts, 0u, statsSlot, kTraverseBytes, kCountBytes)
+        gp::rdg::addCopyBufferPass(builder, culling.clusterIndirectCounts, 0u, stats, kTraverseBytes, kCountBytes)
     );
     static_cast<void>(gp::rdg::addCopyBufferPass(
         builder,
         culling.swIndirectArgs,
         kSwRasterArgsClusterCountIndex * kCountBytes,
-        statsSlot,
+        stats,
         kTraverseBytes + kCountBytes,
         kCountBytes
     ));
+    static_cast<void>(readback.enqueue(builder, stats));
 }
 
 void readClusterDagStats(
