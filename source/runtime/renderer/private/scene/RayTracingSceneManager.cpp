@@ -166,7 +166,10 @@ bool RayTracingSceneManager::ensureTlasCapacity(
 }
 
 const CachedMeshBlas* RayTracingSceneManager::ensureMeshBlas(
-    const MeshHandle meshHandle, const GpuResourceManager& resources, rhi::command::CommandListImmediate& cmdList
+    const MeshHandle meshHandle,
+    const GpuResourceManager& resources,
+    rhi::command::CommandListImmediate& cmdList,
+    const bool useFullDetail
 ) noexcept
 {
     if (!meshHandle.isValid())
@@ -175,12 +178,18 @@ const CachedMeshBlas* RayTracingSceneManager::ensureMeshBlas(
     }
 
     const UInt64 key = meshHandleKey(meshHandle);
+    const GpuMesh& mesh = resources.getMesh(meshHandle);
     if (const auto it = m_blasCache.find(key); it != m_blasCache.end())
     {
-        return &it->second;
+        const bool isWantedLod = !mesh.ready || mesh.lods.isEmpty() ||
+                                 it->second.proxyLodIndex == (useFullDetail ? 0u : selectRayTracingProxyLod(mesh));
+        if (isWantedLod)
+        {
+            return &it->second;
+        }
+        m_blasCache.erase(it);
     }
 
-    const GpuMesh& mesh = resources.getMesh(meshHandle);
     if (!mesh.ready || !mesh.geometry.isValid() || mesh.lods.isEmpty())
     {
         return nullptr;
@@ -189,7 +198,7 @@ const CachedMeshBlas* RayTracingSceneManager::ensureMeshBlas(
     // Build the BLAS from the cooked RT fallback LOD (`MeshLayoutHeader::rtFallbackLodIndex`, defaulting to LOD 0),
     // one geometry per section: `CommittedGeometryIndex()` picks the section's hit entry and
     // `CommittedPrimitiveIndex()` counts from that section's first index, as `RayHitFetch.hlsli` expects.
-    const UInt32 proxyLodIndex = selectRayTracingProxyLod(mesh);
+    const UInt32 proxyLodIndex = useFullDetail ? 0u : selectRayTracingProxyLod(mesh);
     const rendercore::MeshLod& proxyLod = mesh.lods[proxyLodIndex];
     if ((proxyLod.indexCount < 3u) || (proxyLod.vertexCount == 0u))
     {
@@ -306,6 +315,7 @@ bool RayTracingSceneManager::uploadHitInstances(
     {
         return true;
     }
+    ++m_revision;
     if (count > 0u)
     {
         void* const dst = cmdList.lockBuffer(
@@ -329,7 +339,8 @@ bool RayTracingSceneManager::syncFromScene(
     const GpuResourceManager& resources,
     rhi::command::CommandListImmediate& cmdList,
     const ClusterRayTracing* const clusterRayTracing,
-    const SkinningSceneExtension* const skinning
+    const SkinningSceneExtension* const skinning,
+    const bool useFullDetail
 ) noexcept
 {
     m_cpuInstances.clear();
@@ -354,7 +365,7 @@ bool RayTracingSceneManager::syncFromScene(
         }
 
         const MeshHandle meshHandle = sceneData[i].mesh;
-        const CachedMeshBlas* const cachedBlas = ensureMeshBlas(meshHandle, resources, cmdList);
+        const CachedMeshBlas* const cachedBlas = ensureMeshBlas(meshHandle, resources, cmdList, useFullDetail);
 
         // Emit ONE TLAS instance per RenderScene mesh instance (the BLAS already contains the entire mesh;
         // duplicating it per section would stack N overlapping copies of the same geometry, e.g. 103x in Sponza!).
@@ -433,6 +444,7 @@ bool RayTracingSceneManager::syncFromScene(
         return true;
     }
 
+    ++m_revision;
     if (!ensureTlasCapacity(activeCount, cmdList))
     {
         return false;
