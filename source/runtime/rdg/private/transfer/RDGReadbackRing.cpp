@@ -4,47 +4,11 @@
 
 #include "transfer/RDGReadbackRing.hpp"
 #include "builder/RDGBuilder.hpp"
-#include "commands/CommandListBase.hpp"
-#include "commands/CommandListExecutor.hpp"
-#include "commands/CommandListImmediate.hpp"
-#include "memory/Memory.hpp"
-#include "resources/BufferCreateDesc.hpp"
-#include "transfer/RDGCopyPasses.hpp"
 
 namespace gp::rdg
 {
 
-namespace
-{
-
-/// @brief Copies `numBytes` of a retired slot buffer into CPU memory.
-/// @details The only place the ring touches the RHI's CPU mapping: swapping it for an asynchronous readback API
-///          changes nothing else in the ring.
-/// @param[in] buffer Slot buffer whose writing frame has retired.
-/// @param[in] numBytes Bytes to copy.
-/// @param[out] outBytes Destination of at least `numBytes` bytes.
-/// @return True if the buffer could be mapped.
-[[nodiscard]] bool
-    copySlotToCpu(rhi::resource::Buffer* const buffer, const gp::UInt32 numBytes, gp::UInt8* const outBytes) noexcept
-{
-    // shortcut: a ReadOnly lock stalls on the GPU on discrete adapters (staging copy + wait), switch to the RHI's
-    // asynchronous staging readback when RHI-BASE-MEMORY Phase 3 lands.
-    rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
-    const void* const mapped = cmdList.lockBuffer(buffer, 0u, numBytes, rhi::resource::ResourceLockMode::ReadOnly);
-    if (mapped == nullptr)
-    {
-        return false;
-    }
-    gp::memory::copyMemory(outBytes, mapped, numBytes);
-    cmdList.unlockBuffer(buffer);
-    return true;
-}
-
-}   // namespace
-
-bool RDGReadbackBufferRing::initialize(
-    rhi::command::CommandListBase& cmdList, const gp::Name name, const gp::UInt32 slotBytes
-) noexcept
+bool RDGReadbackBufferRing::initialize(const gp::Name name, const gp::UInt32 slotBytes) noexcept
 {
     release();
     if (slotBytes == 0u)
@@ -52,25 +16,15 @@ bool RDGReadbackBufferRing::initialize(
         return false;
     }
 
-    const rhi::resource::BufferCreateDesc desc =
-        rhi::resource::BufferCreateDesc::create(
-            name.baseView(),
-            slotBytes,
-            0u,
-            rhi::resource::BufferUsageFlags::Static | rhi::resource::BufferUsageFlags::KeepCPUAccessible
-        )
-            .setInitialState(rhi::sync::ResourceAccess::CopyDest);
     for (Slot& slot: m_slots)
     {
-        slot.buffer = cmdList.createBuffer(desc);
-        if (!slot.buffer.isValid())
+        if (!slot.readback.initialize(name))
         {
             release();
             return false;
         }
     }
 
-    m_name = name;
     m_slotBytes = slotBytes;
     return true;
 }
@@ -79,10 +33,9 @@ void RDGReadbackBufferRing::release() noexcept
 {
     for (Slot& slot: m_slots)
     {
-        slot.buffer.reset();
+        slot.readback.release();
         slot.frameIndex = 0u;
     }
-    m_name = gp::Name{};
     m_slotBytes = 0u;
     m_writeIndex = 0u;
     m_pendingCount = 0u;
@@ -103,20 +56,15 @@ gp::UInt32 RDGReadbackBufferRing::getPendingCount() const noexcept
     return m_pendingCount;
 }
 
-RDGBufferHandle RDGReadbackBufferRing::importNextSlot(RDGBuilder& builder) noexcept
+RDGPassHandle RDGReadbackBufferRing::enqueue(
+    RDGBuilder& builder, const RDGBufferHandle source, const gp::UInt64 sourceOffset
+) noexcept
 {
-    if (!isValid())
-    {
-        return RDGBufferHandle::invalid();
-    }
-
     Slot& slot = m_slots[m_writeIndex];
-    const RDGBufferHandle handle = builder.importExternalBuffer(
-        m_name, slot.buffer.get(), rhi::sync::ResourceAccess::CopyDest, rhi::sync::ResourceAccess::CopyDest
-    );
-    if (!handle.isValid())
+    const RDGPassHandle pass = slot.readback.enqueue(builder, source, sourceOffset, m_slotBytes);
+    if (!pass.isValid())
     {
-        return RDGBufferHandle::invalid();
+        return pass;
     }
 
     // A full ring overwrites its oldest unread slot, which is the one at the write cursor.
@@ -127,26 +75,7 @@ RDGBufferHandle RDGReadbackBufferRing::importNextSlot(RDGBuilder& builder) noexc
     slot.frameIndex = builder.getFrameIndex();
     m_writeIndex = (m_writeIndex + 1u) % kSlotCount;
     ++m_pendingCount;
-    return handle;
-}
-
-RDGPassHandle RDGReadbackBufferRing::enqueue(
-    RDGBuilder& builder, const RDGBufferHandle source, const gp::UInt64 sourceOffset
-) noexcept
-{
-    const RDGBufferNode* const sourceNode = builder.getBufferNode(source);
-    if (!isValid() || sourceNode == nullptr || sourceOffset > sourceNode->desc.size ||
-        m_slotBytes > sourceNode->desc.size - sourceOffset)
-    {
-        return RDGPassHandle::invalid();
-    }
-
-    const RDGBufferHandle slot = importNextSlot(builder);
-    if (!slot.isValid())
-    {
-        return RDGPassHandle::invalid();
-    }
-    return addCopyBufferPass(builder, source, sourceOffset, slot, 0u, m_slotBytes);
+    return pass;
 }
 
 bool RDGReadbackBufferRing::tryRead(
@@ -164,12 +93,9 @@ bool RDGReadbackBufferRing::tryRead(
     {
         return false;
     }
-    if (!copySlotToCpu(oldest.buffer.get(), m_slotBytes, outBytes.data()))
-    {
-        return false;
-    }
+    // The slot is freed even when the read fails: a slot whose graph never executed would block the ones behind it.
     --m_pendingCount;
-    return true;
+    return oldest.readback.read(gp::VectorView<gp::UInt8>(outBytes.data(), m_slotBytes));
 }
 
 }   // namespace gp::rdg
