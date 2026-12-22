@@ -7,8 +7,6 @@
 
 #include "debug/virtualgeometry/VirtualGeometryInspectPasses.hpp"
 #include "builder/RDGBuilder.hpp"
-#include "commands/CommandListExecutor.hpp"
-#include "commands/CommandListImmediate.hpp"   // IWYU pragma: keep
 #include "debug/ShaderPrint.hpp"
 #include "dispatch/RDGComputePass.hpp"
 #include "geometry/ClusterPageResidency.hpp"
@@ -157,9 +155,7 @@ void addVirtualGeometryInspectPass(
 
     if (!readbackRing.isValid())
     {
-        static_cast<void>(
-            readbackRing.initialize(gp::rhi::command::getImmediateCommandList(), gp::Name("VgInspectReadback"))
-        );
+        static_cast<void>(readbackRing.initialize(gp::Name("VgInspectReadback")));
     }
     if (readbackRing.isValid())
     {
