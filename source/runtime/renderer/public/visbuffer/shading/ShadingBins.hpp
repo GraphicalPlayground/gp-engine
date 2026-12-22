@@ -67,20 +67,26 @@ GP_SHADER_SPECIALIZATION_BOOL(ShadingBinSpecHasPagedGeometry);
 ///        compiles on a background thread.
 GP_SHADER_SPECIALIZATION_BOOL(ShadingBinSpecFallbackMaterial);
 
+/// @brief Specialization constant ID 5: closure tier. Set for a material with any layered BSDF closure beyond the
+///        plain metallic-roughness slab (`kGpuMaterialLayeredClosureFlags`): the bin reads the closure cache line and
+///        evaluates the full stack; unset, the 1-slab fast path never touches it.
+GP_SHADER_SPECIALIZATION_BOOL(ShadingBinSpecClosureTier);
+
 /// @brief Bounded feature specialization domain of `VisBufferShadeBin.hlsl`.
-/// @details Compiles to a single SPIR-V shader (`kCompilePermutationCount == 1`) with 5 ordered Vulkan specialization
-///          constants (`[[vk::constant_id(0)]] .. [[vk::constant_id(4)]]`), yielding at most `2^5 = 32` specialized
+/// @details Compiles to a single SPIR-V shader (`kCompilePermutationCount == 1`) with 6 ordered Vulkan specialization
+///          constants (`[[vk::constant_id(0)]] .. [[vk::constant_id(5)]]`), yielding at most `2^6 = 64` specialized
 ///          pipelines.
 using ShadingBinFeatureDomain = gp::rdg::ShaderPermutationDomain<
     ShadingBinSpecIsSky,
     ShadingBinSpecHasEmissive,
     ShadingBinSpecHasExtendedPbr,
     ShadingBinSpecHasPagedGeometry,
-    ShadingBinSpecFallbackMaterial>;
+    ShadingBinSpecFallbackMaterial,
+    ShadingBinSpecClosureTier>;
 
 static_assert(ShadingBinFeatureDomain::kCompilePermutationCount == 1u);
-static_assert(ShadingBinFeatureDomain::kSpecializationCount == 5u);
-static_assert(ShadingBinFeatureDomain::kSpecializationVariantCount == 32u);
+static_assert(ShadingBinFeatureDomain::kSpecializationCount == 6u);
+static_assert(ShadingBinFeatureDomain::kSpecializationVariantCount == 64u);
 
 /// @brief Packs a pixel coordinate `(x, y)` into a 32-bit shading-bin worklist element.
 /// @param[in] pixelX Pixel X coordinate (`< 65536`).
@@ -153,6 +159,7 @@ static_assert(ShadingBinFeatureDomain::kSpecializationVariantCount == 32u);
     domain.set<ShadingBinSpecHasExtendedPbr>(true);
     domain.set<ShadingBinSpecHasPagedGeometry>(true);
     domain.set<ShadingBinSpecFallbackMaterial>(true);
+    domain.set<ShadingBinSpecClosureTier>(true);
     return domain;
 }
 
@@ -172,6 +179,7 @@ static_assert(ShadingBinFeatureDomain::kSpecializationVariantCount == 32u);
     domain.set<ShadingBinSpecHasExtendedPbr>((materialFlags & kHasExtended) != 0u);
     domain.set<ShadingBinSpecHasPagedGeometry>(hasPagedGeometry);
     domain.set<ShadingBinSpecFallbackMaterial>(false);
+    domain.set<ShadingBinSpecClosureTier>((materialFlags & kGpuMaterialLayeredClosureFlags) != 0u);
     return domain;
 }
 
