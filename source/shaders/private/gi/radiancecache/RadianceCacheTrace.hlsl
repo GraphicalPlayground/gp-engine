@@ -38,12 +38,12 @@ void traceWorldProbesCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThre
     const float2 octUv = (float2(localId.xy) + 0.5f) / float(GP_RADIANCE_CACHE_OCT_RES);
     const float3 rayDir = rcOctDecode(octUv);
 
-    // World-anchored directional radiance (upper hemisphere sky + lower hemisphere warm ground bounce),
+    // World-anchored directional radiance (upper hemisphere sky + lower hemisphere far ground),
     // invariant to camera position so toroidal clipmap queries stay rock-solid during camera motion.
-    const float upFactor = saturate(rayDir.y * 0.5f + 0.5f);
-    const float3 groundBounce = float3(0.28f, 0.22f, 0.18f);
+    // A real horizon is sharp: a wide blend lights walls and streets with a far ground they cannot see.
+    const float upFactor = saturate(rayDir.y * 4.0f + 0.5f);
     const float3 worldTint = 0.85f + 0.15f * sin(probeWorldPos * 0.05f);
-    const float3 sampledRadiance = lerp(groundBounce, uParams.skyAndBlend.xyz, upFactor) * worldTint;
+    const float3 sampledRadiance = lerp(uParams.groundRadiance.xyz, uParams.skyAndBlend.xyz, upFactor) * worldTint;
 
     const uint2 atlasCoord = groupId.xy * GP_RADIANCE_CACHE_OCT_RES + localId.xy;
     if (uParams.gridAndFrame.w == 0u)

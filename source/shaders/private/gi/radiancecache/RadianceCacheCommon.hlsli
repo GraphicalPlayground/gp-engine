@@ -10,12 +10,13 @@
 #define GP_RADIANCE_CACHE_OCT_RES 8u
 #define GP_RADIANCE_CACHE_MAX_LEVELS 4u
 
-/// @brief GPU-visible clipmap and trace constants mirroring `RadianceCacheParamsGpu` (288 bytes).
+/// @brief GPU-visible clipmap and trace constants mirroring `RadianceCacheParamsGpu` (304 bytes).
 struct RadianceCacheParamsGpu
 {
     Clipmap3DLevelParams levels[GP_RADIANCE_CACHE_MAX_LEVELS];
     uint4 gridAndFrame;   ///< x = gridRes, y = levelCount, z = atlasProbesX, w = frameIndex.
     float4 skyAndBlend;   ///< xyz = sky radiance, w = temporal blend alpha.
+    float4 groundRadiance; ///< xyz = radiance of the far ground, w = unused.
 };
 
 /// @brief Encodes a unit 3D direction to `[0, 1]^2` octahedral coordinates.
