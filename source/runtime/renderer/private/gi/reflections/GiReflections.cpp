@@ -9,6 +9,7 @@
 #include "core/RDGEnums.hpp"
 #include "device/DynamicRHI.hpp"
 #include "gi/surfacecache/SurfaceCacheTypes.hpp"
+#include "memory/Memory.hpp"
 #include "resources/BufferDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "RHIPixelFormat.hpp"
@@ -248,10 +249,13 @@ GiReflectionsFrameData addGiReflectionsPasses(
     traceParams.globals.skyAndRoughness[1] = inputs.skyRadiance[1];
     traceParams.globals.skyAndRoughness[2] = inputs.skyRadiance[2];
     traceParams.globals.skyAndRoughness[3] = inputs.maxRoughness;
-    traceParams.globals.sunDirAndIntensity[0] = inputs.sunDirection[0];
-    traceParams.globals.sunDirAndIntensity[1] = inputs.sunDirection[1];
-    traceParams.globals.sunDirAndIntensity[2] = inputs.sunDirection[2];
-    traceParams.globals.sunDirAndIntensity[3] = inputs.sunIntensity;
+    traceParams.globals.sunDirection[0] = inputs.sunDirection[0];
+    traceParams.globals.sunDirection[1] = inputs.sunDirection[1];
+    traceParams.globals.sunDirection[2] = inputs.sunDirection[2];
+    traceParams.globals.sunIrradiance[0] = inputs.sunIrradiance[0];
+    traceParams.globals.sunIrradiance[1] = inputs.sunIrradiance[1];
+    traceParams.globals.sunIrradiance[2] = inputs.sunIrradiance[2];
+    gp::memory::copyMemory(traceParams.globals.groundRadiance, inputs.groundRadiance, sizeof(inputs.groundRadiance));
     const bool useTileBitmask =
         inputs.stochasticTileBitmask.isValid() && inputs.stochasticTileCountX > 0u && inputs.stochasticTileCountY > 0u;
     const bool hasGlobalSdf = inputs.globalSdfAtlas.isValid() && inputs.sdfLevelCount > 0u;

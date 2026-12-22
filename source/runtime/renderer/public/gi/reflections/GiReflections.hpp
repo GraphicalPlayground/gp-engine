@@ -119,12 +119,13 @@ struct GiReflectionsInputs
     UInt32 frameIndex{ 0u };                     ///< Monotonic frame index.
     Float32 maxRoughness{ 0.45f };               ///< Max roughness evaluated by glossy reflections.
     Float32 maxTraceDistance{ 32.0f };           ///< Max world-space trace distance in meters.
-    Float32 skyRadiance[3]{ 0.25f, 0.40f, 0.65f };   ///< Fallback sky radiance on miss.
-    Float32 sunDirection[3]{ 0.3f, 0.9f, 0.2f };     ///< Unit direction toward primary sun.
-    Float32 sunIntensity{ 1.0f };                    ///< Primary directional sun intensity.
+    Float32 skyRadiance[3]{ 0.25f, 0.40f, 0.65f };      ///< Fallback sky radiance on miss.
+    Float32 sunDirection[3]{ 0.3f, 0.9f, 0.2f };        ///< Unit direction toward primary sun.
+    Float32 sunIrradiance[3]{ 1.0f, 1.0f, 1.0f };       ///< RGB illuminance of the primary directional light.
+    Float32 groundRadiance[3]{ 0.25f, 0.40f, 0.65f };   ///< Radiance of a downward ray on miss.
 
-    rdg::RDGComputeShader traceShader{};             ///< `GiReflectionTrace.hlsl:traceReflectionsCS`.
-    rdg::RDGComputeShader denoiseShader{};           ///< `GiReflectionDenoise.hlsl:denoiseReflectionsCS`.
+    rdg::RDGComputeShader traceShader{};                ///< `GiReflectionTrace.hlsl:traceReflectionsCS`.
+    rdg::RDGComputeShader denoiseShader{};              ///< `GiReflectionDenoise.hlsl:denoiseReflectionsCS`.
 };
 
 /// @brief Adds the P6.3 mirror/glossy reflection trace and spatiotemporal denoiser passes and publishes

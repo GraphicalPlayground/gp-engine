@@ -14,7 +14,7 @@
 namespace gp::renderer
 {
 
-/// @brief GPU-visible constant buffer for `GiReflectionTrace.hlsl` (896 bytes).
+/// @brief GPU-visible constant buffer for `GiReflectionTrace.hlsl` (928 bytes).
 struct alignas(16) GiReflectionTraceParamsGpu
 {
     Float32 viewProj[16]{};          ///< Column-major view-projection matrix.
@@ -23,14 +23,16 @@ struct alignas(16) GiReflectionTraceParamsGpu
     Float32 cameraPosAndMaxT[4]{};   ///< `xyz` = camera world position, `w` = max trace distance.
     UInt32 dimsAndFrame[4]{};        ///< `xy` = width/height, `z` = frameIndex, `w` = tlasIndex.
     Float32 skyAndRoughness[4]{ 0.25f, 0.40f, 0.65f, 0.45f };   ///< `xyz` = sky radiance, `w` = maxRoughness.
-    Float32 sunDirAndIntensity[4]{ 0.3f, 0.9f, 0.2f, 1.0f };    ///< `xyz` = unit sun direction, `w` = sun intensity.
+    Float32 sunDirection[4]{ 0.3f, 0.9f, 0.2f, 0.0f };          ///< `xyz` = unit sun direction, `w` = unused.
+    Float32 sunIrradiance[4]{ 1.0f, 1.0f, 1.0f, 0.0f };         ///< `rgb` = sun illuminance, `w` = unused.
+    Float32 groundRadiance[4]{ 0.25f, 0.40f, 0.65f, 0.0f };     ///< `rgb` = radiance of the far ground, `w` = unused.
     UInt32 sceneCounts[4]{};   ///< `x` = instanceCount, `y` = materialCount, `z` = tileCountX, `w` = tileCountY.
     GeometryPoolAddresses geometryPool{};   ///< 64-bit BDA vertex/index streams for HWRT hit fetch.
     UInt32 sdfAndScParams[4]{};             ///< `x` = sdfLevelCount, `y` = surfaceCacheCardCount, `z` = sdfMaxSteps.
     Clipmap3DLevelGpuData sdfLevels[kClipmap3DMaxLevels]{};   ///< P5.3 Global SDF toroidal clipmap levels.
 };
 
-static_assert(sizeof(GiReflectionTraceParamsGpu) == 896u, "GiReflectionTraceParamsGpu must be 896 bytes.");
+static_assert(sizeof(GiReflectionTraceParamsGpu) == 928u, "GiReflectionTraceParamsGpu must be 928 bytes.");
 static_assert(std::is_trivially_copyable_v<GiReflectionTraceParamsGpu>, "GiReflectionTraceParamsGpu is uploaded raw.");
 
 /// @brief GPU-visible constant buffer for `GiReflectionDenoise.hlsl` (48 bytes).
