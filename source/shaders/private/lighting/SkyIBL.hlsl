@@ -9,6 +9,7 @@
 //   Quadrant 2 (bottom-left) : Roughness 0.70 (GGX-prefiltered specular environment)
 //   Quadrant 3 (bottom-right): Diffuse cosine-weighted irradiance
 
+#include "/Engine/RenderCore/lighting/ProceduralSky.hlsli"
 #include "/Engine/RenderCore/lighting/SkyLighting.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 
@@ -16,36 +17,6 @@ float4 uSunDirection;   // xyz: normalized direction toward sun, w: sun illumina
 float4 uSkyParams;      // x: ambient intensity, y: quadrant texels (128), zw: unused.
 
 [[vk::binding(1)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gSkyIBL;
-
-// Evaluates a smooth procedural atmospheric sky dome (zenith-to-horizon Rayleigh gradient, Mie sun glow, soft ground
-// haze) with no hard horizon cut.
-float3 evaluateProceduralSky(float3 dir, float3 sunDir, float sunIntensity, bool includeSunDisk)
-{
-    const float up = dir.y;
-    const float3 zenithColor = float3(0.08f, 0.17f, 0.36f);
-    const float3 horizonColor = float3(0.26f, 0.35f, 0.48f);
-    const float3 groundColor = float3(0.06f, 0.065f, 0.075f);
-
-    const float horizonFactor = pow(1.0f - saturate(up), 2.8f);
-    float3 sky = lerp(zenithColor, horizonColor, horizonFactor);
-
-    // Subtle warm scattering around the sun (Mie phase approximation).
-    const float cosTheta = saturate(dot(dir, sunDir));
-    const float sunHalo = pow(cosTheta, 8.0f) * 0.20f + pow(cosTheta, 64.0f) * 0.40f;
-    const float3 sunTint = float3(1.0f, 0.92f, 0.78f);
-    sky += sunTint * sunHalo * (0.18f + 0.10f * sunIntensity) * smoothstep(-0.15f, 0.15f, up);
-
-    if (includeSunDisk)
-    {
-        const float sunDisk = smoothstep(0.9992f, 0.9998f, dot(dir, sunDir));
-        sky += sunTint * sunDisk * max(sunIntensity * 1.8f, 0.8f);
-    }
-
-    // Wide, smooth atmospheric haze transition below the horizon.
-    const float groundBlend = smoothstep(-0.25f, 0.18f, up);
-    const float3 litGround = groundColor * (0.65f + 0.25f * saturate(sunDir.y) * max(sunIntensity, 0.5f));
-    return lerp(litGround, sky, groundBlend);
-}
 
 // Hammersley low-discrepancy sequence on [0, 1)^2.
 float2 hammersley(uint i, uint n)

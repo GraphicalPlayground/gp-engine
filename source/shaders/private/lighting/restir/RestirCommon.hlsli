@@ -294,48 +294,9 @@ float restirEvalDiCandidate(
     }
     else
     {
-        const GpuLight light = analyticLights[lightIndex];
-        if (light.type == kLightTypeDirectional)
-        {
-            outL = normalize(-light.direction);
-            outDist = 1e4f;
-            Li = light.color;
-        }
-        else if (light.type == kLightTypeArea)
-        {
-            float3 lT;
-            float3 lB;
-            const float3 lN = normalize(light.direction);
-            ptBuildOnb(lN, lT, lB);
-            const float w = max(light.range, 1e-3f);
-            const float h = max(light.spotCosOuter, 1e-3f);
-            const float2 centered = uv - 0.5f;
-            const float3 lightPos = light.position + lT * (centered.x * w) + lB * (centered.y * h);
-            const float3 toLight = lightPos - pos;
-            const float distSq = max(dot(toLight, toLight), 1e-4f);
-            outDist = sqrt(distSq);
-            outL = toLight / outDist;
-            const float cosLight = abs(dot(lN, -outL));
-            if (cosLight <= 1e-5f)
-            {
-                return 0.0f;
-            }
-            Li = light.color * ((cosLight * w * h) / distSq);
-        }
-        else
-        {
-            const float3 toLight = light.position - pos;
-            const float rawDistSq = max(dot(toLight, toLight), 1e-4f);
-            outDist = sqrt(rawDistSq);
-            outL = toLight / outDist;
-            Li = light.color / max(rawDistSq, 0.16f);
-            if (light.type == kLightTypeSpot)
-            {
-                Li *= computeSpotConeFalloff(
-                    dot(-outL, normalize(light.direction)), light.spotCosOuter, light.spotCosInner
-                );
-            }
-        }
+        const LightRadiance lightSample = sampleLightRadiance(analyticLights[lightIndex], pos, uv, outDist);
+        outL = lightSample.L;
+        Li = lightSample.irradiance;
     }
 
     const float NoL = dot(N, outL);
