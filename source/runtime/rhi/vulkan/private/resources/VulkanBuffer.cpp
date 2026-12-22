@@ -398,7 +398,10 @@ void* VulkanBuffer::lock(
     GP_CHECKF(m_lockStatus == VulkanBufferLockStatus::Unlocked, "Buffer is already locked.");
 
     m_lockStatus = VulkanBufferLockStatus::Locked;
-    const bool isFirstLock = (m_lockCounter++ == 0u);
+    // A heap-placed buffer shares its memory with other resources of the frame: a write running ahead of the command
+    // list would be overwritten by whoever owns the range before it, so it never counts as a first lock.
+    const bool isHeapPlaced = isPlacedResource() && !m_currentBufferAlloc.alloc.hasAllocation();
+    const bool isFirstLock = (m_lockCounter++ == 0u) && !isHeapPlaced;
 
     // Dynamic: a new host-visible range is allocated and swapped in on the RHI timeline, then views are updated. The
     //          GPU reads host memory directly, so no copy is needed and the buffer stays usable inside render passes.
@@ -484,7 +487,8 @@ void* VulkanBuffer::lock(
         );
 
         // Writing the whole buffer of a unified memory static buffer renames it instead of going through staging.
-        const bool isEntireBuffer = isUnifiedMemory && (lockSize == getSize()) && (offset == 0u);
+        // Heap-placed buffers must keep their range.
+        const bool isEntireBuffer = isUnifiedMemory && !isHeapPlaced && (lockSize == getSize()) && (offset == 0u);
         const bool isHostVisible = (isUnifiedMemory || isDynamic) && !isSparseResource;
 
         if (isHostVisible && (isFirstLock || (lockMode == resource::ResourceLockMode::WriteOnlyNoOverwrite)))
