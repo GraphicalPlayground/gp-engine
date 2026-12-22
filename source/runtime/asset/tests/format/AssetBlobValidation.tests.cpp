@@ -236,6 +236,17 @@ TEST(AssetBlobTest, MaterialChunkRoundTripsAndRejectsCorruption)
 
     EXPECT_FALSE(readMaterialChunk(bytes.slice(0u, sizeof(source) - 8u), read));
 
+    // A chunk cooked before the closure block still reads, with every closure at its default (off).
+    source.sheenColorFactor[0] = 0.5f;
+    MaterialBlobData legacy{};
+    legacy.sheenColorFactor[0] = 9.0f;
+    ASSERT_TRUE(readMaterialChunk(bytes.slice(0u, kMaterialBlobDataBaseSize), legacy));
+    EXPECT_FLOAT_EQ(legacy.roughnessFactor, 0.25f);
+    EXPECT_FLOAT_EQ(legacy.sheenColorFactor[0], 0.0f);
+    EXPECT_FLOAT_EQ(legacy.iridescenceThickness, 400.0f);
+    ASSERT_TRUE(readMaterialChunk(bytes, read));
+    EXPECT_FLOAT_EQ(read.sheenColorFactor[0], 0.5f);
+
     MaterialBlobData corrupt = source;
     corrupt.alphaMode = static_cast<MaterialAlphaMode>(7u);
     const gp::ConstVectorView<UInt8> corruptBytes(reinterpret_cast<const UInt8*>(&corrupt), sizeof(corrupt));
