@@ -62,6 +62,10 @@ struct AutoExposureGlobals
     gp::Float32 params1[4];
 };
 
+/// @brief Brightest value one pixel feeds into bloom, as a multiple of display white at exposure 1.
+/// shortcut: ignores auto-exposure, which only spans 0.6 to 1.8; divide by it too once its range is physical (P10.6).
+inline constexpr gp::Float32 kBloomMaxWhites = 8.0f;
+
 /// @brief `$Globals` of `Bloom.hlsl`.
 struct BloomGlobals
 {
@@ -339,7 +343,7 @@ void DeferredRenderer::addPostProcessPasses(
         downsample.globals.params[0] = static_cast<gp::Float32>(bloomQuarterW);
         downsample.globals.params[1] = static_cast<gp::Float32>(bloomQuarterH);
         downsample.globals.params[2] = settings.bloomThreshold;
-        downsample.globals.params[3] = 0.5f;
+        downsample.globals.params[3] = kBloomMaxWhites / gp::math::max(settings.exposure, 0.001f);
         downsample.gSource = sceneColorTAA;
         downsample.gLinearClampSampler = renderer.m_clampLinearSampler.get();
         downsample.gOutput = builder.createUAV(bloomQuarter, makeTexture2DUAVDesc());
