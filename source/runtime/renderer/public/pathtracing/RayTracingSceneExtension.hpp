@@ -53,6 +53,11 @@ public:
     /// @param[in] isEnabled True when a pass of this frame traces against the TLAS.
     void setEnabled(bool isEnabled) noexcept;
 
+    /// @brief Chooses the detail rays trace.
+    /// @param[in] useFullDetail True to trace LOD 0 of every mesh and no virtual geometry cut (path tracing reference);
+    ///            false for the cuts and the fallback LODs.
+    void setFullDetail(bool useFullDetail) noexcept;
+
     /// @brief Checks whether the per-frame sync is on.
     /// @return True after `setEnabled(true)`.
     [[nodiscard]] bool isEnabled() const noexcept;
@@ -114,6 +119,9 @@ private:
 
     /// @brief True while a pass of the frame traces rays.
     bool m_isEnabled{ false };
+
+    /// @brief True to trace LOD 0 everywhere.
+    bool m_useFullDetail{ false };
 
     /// @brief True when the last enabled sync succeeded.
     bool m_isSynced{ false };
