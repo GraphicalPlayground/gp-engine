@@ -4,7 +4,7 @@
 
 // Sky image-based lighting: the octahedral direction mapping of the sky and the 2x2 prefiltered SkyIBL atlas.
 //
-// `SkyIBL.hlsl` bakes four octahedral quadrants into one texture, by increasing roughness:
+// `AtmosphereSkyCapture.hlsl` bakes four octahedral quadrants into one texture, by increasing roughness:
 //   quadrant 0: sharp sky radiance (background, mirror reflections)    quadrant 1: roughness ~0.35
 //   quadrant 2: roughness ~0.70                                        quadrant 3: diffuse irradiance (roughness 1)
 // Shading passes sample it here; the bake writes it with `octahedralDecode`, so both sides share one mapping.
@@ -16,6 +16,13 @@
 // Roughness at which the specular lookup moves from quadrant 0->1 to quadrant 1->2, and from 1->2 to 2->3.
 static const float kSkyIblRoughnessBand1 = 0.35f;
 static const float kSkyIblRoughnessBand2 = 0.70f;
+
+/// Brightness of the sky relative to the day sky, radiance `(0.25, 0.40, 0.65)`, that the ambient constants of the
+/// global illumination passes were tuned under: scales them, so that what stands in for sky light fades with the sky.
+float getRelativeSkyBrightness(float3 skyRadiance)
+{
+    return dot(skyRadiance, float3(0.2126f, 0.7152f, 0.0722f)) / 0.38616f;
+}
 
 /// Encodes a unit direction onto `[0, 1]^2` with the sky's octahedral mapping (Y up: the zenith maps to the center).
 float2 octahedralEncode(float3 n)

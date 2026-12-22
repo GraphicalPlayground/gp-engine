@@ -2,7 +2,7 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
-// Procedural sky radiance: `SkyIBL.hlsl` bakes it into the atlas the raster passes read, and the path tracer evaluates
+// Procedural sky radiance: `AtmosphereSkyCapture.hlsl` bakes it into the atlas the raster passes read, and the path tracer evaluates
 // it per ray.
 //
 // Mounted at `/Engine/RenderCore`; include it as `#include "/Engine/RenderCore/lighting/ProceduralSky.hlsli"`.
