@@ -8,6 +8,7 @@
 #include "containers/maps/Map.hpp"
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "gi/GiSceneData.hpp"
 #include "gi/surfacecache/SurfaceCacheTypes.hpp"
 #include "maths/matrix/Matrix3x4.hpp"
 #include "maths/vector/Vector3.hpp"
@@ -82,9 +83,29 @@ public:
     /// @param[in] instanceKey Instance identifier previously passed to `addInstanceCards()`.
     void removeInstanceCards(UInt32 instanceKey) noexcept;
 
+    /// @brief Picks the instances that deserve cards and removes the cards of every other instance.
+    /// @details Ranks by distance to the bounding sphere. A current owner counts 25% closer, so two instances at
+    /// similar
+    ///          distances do not swap cards, and recapture, each time the camera moves a little.
+    /// @note Skips instances whose sphere holds the camera: those are street-sized meshes, too sparse for a 128-texel
+    ///       tile. shortcut: they get no cards at all, split them into several cooked cards to cover them.
+    /// @param[in] instances Instances of the scene; their `handle.index` is the instance key.
+    /// @param[in] viewPosition World-space camera position.
+    /// @param[in] maxOwners Most instances that may own cards.
+    /// @param[out] outOwners Receives indices into `instances`, nearest first.
+    void selectOwners(
+        gp::ConstVectorView<GiInstanceRecord> instances,
+        const math::Vector3F& viewPosition,
+        UInt32 maxOwners,
+        gp::Vector<UInt32>& outOwners
+    ) noexcept;
+
     /// @brief Marks every card owned by `instanceKey` dirty so it is re-captured under the per-frame budget.
     /// @param[in] instanceKey Instance identifier.
     void invalidateInstanceCards(UInt32 instanceKey) noexcept;
+
+    /// @brief Marks every live card dirty: a material, texture or material shader change can touch any of them.
+    void invalidateAllCards() noexcept;
 
     /// @brief Ingests GPU surface-cache feedback requests, boosting card priority and refreshing LRU recency.
     /// @param[in] entries Feedback entries read back from the GPU.
@@ -191,6 +212,7 @@ private:
     gp::Vector<SurfaceCacheCardGpu> m_cardsGpu{};
     gp::Vector<PageState> m_pages{};
     gp::Vector<UInt32> m_freePages{};
+    gp::Vector<UInt32> m_freeCards{};   ///< Card table slots of removed instances, reused first.
     gp::Map<UInt32, gp::Vector<UInt32>> m_instanceToCards{};
 
     rhi::resource::TextureRef m_albedoAtlas{};
