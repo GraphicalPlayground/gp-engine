@@ -200,7 +200,7 @@ TEST_F(RDGClobberVulkanTest, TransientReadBeforeWriteSeesTheClobberValue)
     GTEST_SKIP() << "The creation hook is compiled out without GP_ENABLE_RDG_VALIDATION.";
 #else
     RDGReadbackRing<ClobberedWords> ring{};
-    ASSERT_TRUE(ring.initialize(rhi::command::getImmediateCommandList(), "ClobberReadback"));
+    ASSERT_TRUE(ring.initialize("ClobberReadback"));
     const ScopedConsoleVariable clobber("r.RDG.ClobberResources", "1");
 
     // Nothing writes `Uninitialized`: the readback is its first reader.
