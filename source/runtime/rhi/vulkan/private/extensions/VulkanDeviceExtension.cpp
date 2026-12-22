@@ -424,6 +424,7 @@ VulkanDeviceExtensionArray VulkanDeviceExtension::getSupportedDeviceExtensions(
         kVulkanExtensionNotPromoted,
         GP_VK_DEVICE_EXT_FLAG(hasNVDiagnosticCheckpoints)
     );
+    outExtensions.pushBack(gp::makeUnique<VulkanEXTDeviceFaultExtension>(inDevice));
     outExtensions.pushBack(gp::makeUnique<VulkanNVDeviceDiagnosticConfigExtension>(inDevice));
 
 #undef GP_VK_DEVICE_EXT_FLAG

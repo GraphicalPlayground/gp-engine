@@ -179,6 +179,27 @@ private:
     VkPhysicalDeviceMaintenance7FeaturesKHR m_features{};
 };
 
+/// @brief Descriptor for `VK_EXT_device_fault`.
+class GP_RHI_VULKAN_API VulkanEXTDeviceFaultExtension final : public VulkanDeviceExtension
+{
+public:
+    /// @brief Constructs the `VK_EXT_device_fault` extension descriptor.
+    /// @param[in] inDevice Owning `VulkanDevice` pointer (nullable during standalone discovery).
+    explicit VulkanEXTDeviceFaultExtension(VulkanDevice* inDevice) noexcept;
+
+    /// @copydoc VulkanDeviceExtension::prePhysicalDeviceFeatures()
+    virtual void prePhysicalDeviceFeatures(VkPhysicalDeviceFeatures2& physicalDeviceFeatures2) noexcept override;
+
+    /// @copydoc VulkanDeviceExtension::postPhysicalDeviceFeatures()
+    virtual void postPhysicalDeviceFeatures(OptionalVulkanDeviceExtensions& extensionFlags) noexcept override;
+
+    /// @copydoc VulkanDeviceExtension::preCreateDevice()
+    virtual void preCreateDevice(VkDeviceCreateInfo& deviceCreateInfo) noexcept override;
+
+private:
+    VkPhysicalDeviceFaultFeaturesEXT m_features{};
+};
+
 /// @brief Descriptor for `VK_KHR_maintenance9`.
 class GP_RHI_VULKAN_API VulkanKHRMaintenance9Extension final : public VulkanDeviceExtension
 {
