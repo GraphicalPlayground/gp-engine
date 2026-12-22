@@ -541,6 +541,41 @@ TEST_F(GpuResourceManagerTest, GpuMaterialPackingCapturesExtendedPathTracingFiel
         EXPECT_NE(flags & GpuMaterialFlags::HasEmissive, GpuMaterialFlags::None);
         EXPECT_NE(flags & GpuMaterialFlags::HasTransmission, GpuMaterialFlags::None);
         EXPECT_NE(flags & GpuMaterialFlags::HasClearcoat, GpuMaterialFlags::None);
+        EXPECT_EQ(flags & GpuMaterialFlags::HasSheen, GpuMaterialFlags::None);
+        EXPECT_EQ(flags & GpuMaterialFlags::HasAnisotropy, GpuMaterialFlags::None);
+        EXPECT_EQ(flags & GpuMaterialFlags::HasThinFilm, GpuMaterialFlags::None);
+        EXPECT_EQ(flags & GpuMaterialFlags::HasDualSpecular, GpuMaterialFlags::None);
+        EXPECT_EQ(flags & GpuMaterialFlags::HasSubsurface, GpuMaterialFlags::None);
+
+        // Layered closures land on the third cache line, each with the flag that selects the multi-closure tier.
+        MaterialDesc layered{};
+        layered.sheenColorFactor[0] = 0.5f;
+        layered.sheenRoughnessFactor = 0.3f;
+        layered.anisotropyStrength = 1.5f;
+        layered.anisotropyRotation = 0.25f;
+        layered.secondSpecularRoughness = 0.6f;
+        layered.secondSpecularWeight = 0.4f;
+        layered.thinFilmFactor = 1.0f;
+        layered.thinFilmThickness = 350.0f;
+        layered.thinFilmIor = 1.4f;
+        layered.subsurfaceMeanFreePath[2] = 0.01f;
+        layered.subsurfaceProfileId = 3u;
+        const GpuMaterial layeredPacked = manager.packMaterial(layered);
+        EXPECT_FLOAT_EQ(layeredPacked.closureSheen[0], 0.5f);
+        EXPECT_FLOAT_EQ(layeredPacked.closureSheen[3], 0.3f);
+        EXPECT_FLOAT_EQ(layeredPacked.closureSpecular[0], 1.0f);
+        EXPECT_FLOAT_EQ(layeredPacked.closureSpecular[1], 0.25f);
+        EXPECT_FLOAT_EQ(layeredPacked.closureSpecular[2], 0.6f);
+        EXPECT_FLOAT_EQ(layeredPacked.closureSpecular[3], 0.4f);
+        EXPECT_FLOAT_EQ(layeredPacked.closureThinFilm[1], 350.0f);
+        EXPECT_FLOAT_EQ(layeredPacked.closureThinFilm[2], 1.4f);
+        EXPECT_FLOAT_EQ(layeredPacked.closureSubsurface[2], 0.01f);
+        EXPECT_FLOAT_EQ(layeredPacked.closureSubsurface[3], 3.0f);
+        const UInt32 layeredFlags = layeredPacked.textures2AndFlags[1];
+        EXPECT_EQ(
+            layeredFlags & kGpuMaterialLayeredClosureFlags,
+            kGpuMaterialLayeredClosureFlags & ~static_cast<UInt32>(GpuMaterialFlags::HasClearcoat)
+        );
     }
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u);
 }
