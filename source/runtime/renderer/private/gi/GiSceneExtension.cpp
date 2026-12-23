@@ -17,7 +17,7 @@ namespace
 
 /// @brief Global illumination method console variable (`None`, `SSGI`, `Dynamic`, or `PathTraced`).
 gp::console::AutoConsoleVariable<gp::console::ConsoleString> g_cvarGiMethod(
-    "r.Gi.Method", "None", "Global illumination method: None (SSAO + sky IBL), SSGI, Dynamic, or PathTraced."
+    "r.Gi.Method", "Dynamic", "Global illumination method: None (SSAO + sky IBL), SSGI, Dynamic, or PathTraced."
 );
 
 /// @brief Converts an ASCII character to lowercase without locale dependency.

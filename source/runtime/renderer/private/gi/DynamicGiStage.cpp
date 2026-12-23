@@ -43,6 +43,9 @@ constexpr gp::UInt32 kSkyIblQuadrantSize = 128u;
 ///        evict and recapture each other every frame.
 constexpr gp::UInt32 kMaxSurfaceCacheLiveInstances = 10u;
 
+/// @brief Brightest radiance a GI or reflection ray may return, as a multiple of display white.
+constexpr gp::Float32 kMaxRayWhites = 128.0f;
+
 /// @brief `$Globals` of `GlobalSdfCompose.hlsl` (112 bytes).
 struct alignas(16) GlobalSdfComposeGlobals
 {
@@ -254,18 +257,41 @@ void addDynamicGiAndStochasticLightingStage(
         renderer.m_giPrevSceneColor = renderer.m_pendingGiPrevSceneColor;
         renderer.m_pendingGiPrevSceneColor = {};
     }
+    // The depth of that same frame tells whether a reprojected pixel showed the same surface.
+    if (renderer.m_pendingGiPrevSceneDepth.isValid())
+    {
+        if (renderer.m_host != nullptr && renderer.m_giPrevSceneDepth.isValid())
+        {
+            renderer.m_host->getResourcePool().releaseExtractedTexture(renderer.m_giPrevSceneDepth);
+        }
+        renderer.m_giPrevSceneDepth = renderer.m_pendingGiPrevSceneDepth;
+        renderer.m_pendingGiPrevSceneDepth = {};
+    }
 
     gp::rdg::RDGTextureHandle prevSceneColor = sceneColorHDR;
-    if (renderer.m_host != nullptr && renderer.m_giPrevSceneColor.isValid() &&
+    gp::rdg::RDGTextureHandle prevSceneDepth = sceneDepth;
+    gp::Float32 prevInvPreExposure = 1.0f / viewData.preExposure;
+    // Fireflies are judged on screen, so the limit follows the exposure instead of the light units of the scene.
+    const gp::Float32 maxRayRadiance = kMaxRayWhites / viewData.lastExposureScale;
+    if (renderer.m_host != nullptr && renderer.m_giPrevSceneColor.isValid() && renderer.m_giPrevSceneDepth.isValid() &&
         renderer.m_giPrevSceneColorWidth == width && renderer.m_giPrevSceneColorHeight == height)
     {
         gp::rhi::resource::Texture* const prevTex =
             renderer.m_host->getResourcePool().resolveTexture(renderer.m_giPrevSceneColor);
-        if (prevTex != nullptr)
+        gp::rhi::resource::Texture* const prevDepthTex =
+            renderer.m_host->getResourcePool().resolveTexture(renderer.m_giPrevSceneDepth);
+        if (prevTex != nullptr && prevDepthTex != nullptr)
         {
+            prevInvPreExposure = 1.0f / viewData.prevPreExposure;
             prevSceneColor = builder.importExternalTexture(
                 "GiPrevSceneColorHDR",
                 prevTex,
+                gp::rhi::sync::ResourceAccess::SRVCompute,
+                gp::rhi::sync::ResourceAccess::SRVCompute
+            );
+            prevSceneDepth = builder.importExternalTexture(
+                "GiPrevSceneDepth",
+                prevDepthTex,
                 gp::rhi::sync::ResourceAccess::SRVCompute,
                 gp::rhi::sync::ResourceAccess::SRVCompute
             );
@@ -773,6 +799,7 @@ void addDynamicGiAndStochasticLightingStage(
     spInputs.worldNormal = gbufferB;
     spInputs.sceneColorPrev = prevSceneColor;
     spInputs.velocity = velocityBuffer;
+    spInputs.prevSceneDepth = prevSceneDepth;
     spInputs.viewProj = viewData.jitteredViewProj;
     spInputs.invViewProj = viewData.invJitteredViewProj;
     spInputs.prevViewProj = view.prevViewProjection;
@@ -781,6 +808,8 @@ void addDynamicGiAndStochasticLightingStage(
     spInputs.sunDirection[1] = view.sunDirection[1];
     spInputs.sunDirection[2] = view.sunDirection[2];
     gp::memory::copyMemory(spInputs.sunIrradiance, view.sunIrradiance, sizeof(spInputs.sunIrradiance));
+    spInputs.prevInvPreExposure = prevInvPreExposure;
+    spInputs.maxRayRadiance = maxRayRadiance;
     gp::memory::copyMemory(spInputs.skyRadiance, skyRadiance, sizeof(spInputs.skyRadiance));
     spInputs.width = width;
     spInputs.height = height;
@@ -842,6 +871,7 @@ void addDynamicGiAndStochasticLightingStage(
         reflInputs.metallicRoughness = gbufferC;
         reflInputs.sceneColorPrev = prevSceneColor;
         reflInputs.velocity = velocityBuffer;
+        reflInputs.prevSceneDepth = prevSceneDepth;
         reflInputs.viewProj = viewData.jitteredViewProj;
         reflInputs.invViewProj = viewData.invJitteredViewProj;
         reflInputs.prevViewProj = view.prevViewProjection;
@@ -850,6 +880,8 @@ void addDynamicGiAndStochasticLightingStage(
         reflInputs.sunDirection[1] = view.sunDirection[1];
         reflInputs.sunDirection[2] = view.sunDirection[2];
         gp::memory::copyMemory(reflInputs.sunIrradiance, view.sunIrradiance, sizeof(reflInputs.sunIrradiance));
+        reflInputs.prevInvPreExposure = prevInvPreExposure;
+        reflInputs.maxRayRadiance = maxRayRadiance;
         gp::memory::copyMemory(reflInputs.skyRadiance, skyRadiance, sizeof(reflInputs.skyRadiance));
         gp::memory::copyMemory(reflInputs.groundRadiance, groundRadiance, sizeof(reflInputs.groundRadiance));
         reflInputs.cameraPosition = cameraPos;
@@ -924,6 +956,7 @@ void addDynamicGiAndStochasticLightingStage(
         mlInputs.gbufferNormal = gbufferB;
         mlInputs.gbufferMatParams = gbufferC;
         mlInputs.velocity = velocityBuffer;
+        mlInputs.prevSceneDepth = prevSceneDepth;
         mlInputs.materialAov = builder.getBlackboard().get<SceneTextures>().materialAov;
         mlInputs.materialTable = culling.materialTable;
         mlInputs.materialCapacity = culling.materialTableCapacity;
@@ -936,6 +969,8 @@ void addDynamicGiAndStochasticLightingStage(
         mlInputs.stochasticTileCountY = feData.isValid() ? feData.tileCountY : 0u;
         mlInputs.viewProj = viewData.jitteredViewProj;
         mlInputs.invViewProj = viewData.invJitteredViewProj;
+        mlInputs.prevViewProj = view.prevViewProjection;
+        mlInputs.hasPrevViewProj = view.hasPrevViewProjection;
         mlInputs.cameraPosition = cameraPos;
         mlInputs.width = width;
         mlInputs.height = height;
@@ -978,6 +1013,7 @@ void addDynamicGiAndStochasticLightingStage(
         comp.globals.targetSizeAndFlags[2] = reflData.isValid() ? 1u : 0u;
         comp.globals.targetSizeAndFlags[3] = manyLightsData.isValid() ? 1u : 0u;
         comp.globals.reflParams[0] = settings.giReflectionMaxRoughness;
+        comp.globals.reflParams[1] = viewData.preExposure;
 
         comp.gSceneDepth = sceneDepth;
         comp.gGBufferA = gbufferA;
@@ -1016,9 +1052,12 @@ void addDynamicGiAndStochasticLightingStage(
         ));
     }
 
-    // Extract composited HDR color for next frame's multi-bounce screen-space traces and advance histories.
+    // Extract composited HDR color and depth for next frame's multi-bounce screen-space traces and advance histories.
     builder.queueTextureExtraction(
         sceneColorHDR, &renderer.m_pendingGiPrevSceneColor, gp::rhi::sync::ResourceAccess::SRVCompute
+    );
+    builder.queueTextureExtraction(
+        sceneDepth, &renderer.m_pendingGiPrevSceneDepth, gp::rhi::sync::ResourceAccess::SRVCompute
     );
     renderer.m_giPrevSceneColorWidth = width;
     renderer.m_giPrevSceneColorHeight = height;
