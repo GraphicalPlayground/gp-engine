@@ -3,6 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "threading/jobs/JobGraph.hpp"
+#include "algorithms/Fill.hpp"
+#include "algorithms/Find.hpp"
 #include "memory/allocators/FiberScratchAllocator.hpp"
 #include "threading/jobs/JobSystem.hpp"
 #include "threading/sync/JobCounter.hpp"
@@ -169,10 +171,7 @@ JobSystemResult JobGraph::initialize(
         new (&m_nodes[i]) JobGraphNode();
     }
 
-    for (gp::USize e = 0u; e < totalEdgeSlots; ++e)
-    {
-        m_edgePool[e] = nullptr;
-    }
+    gp::algorithm::fill<JobGraphNode*>(m_edgePool, totalEdgeSlots, nullptr);
 
     return JobSystemResult::Success;
 }
@@ -211,10 +210,7 @@ JobSystemResult JobGraph::initializeWithBuffers(
         new (&m_nodes[i]) JobGraphNode();
     }
 
-    for (gp::USize e = 0u; e < totalEdgeSlots; ++e)
-    {
-        m_edgePool[e] = nullptr;
-    }
+    gp::algorithm::fill<JobGraphNode*>(m_edgePool, totalEdgeSlots, nullptr);
 
     return JobSystemResult::Success;
 }
@@ -326,12 +322,9 @@ JobSystemResult JobGraph::addDependency(const JobGraphNodeId prerequisiteId, con
     JobGraphNode& prereq = m_nodes[prerequisiteId];
     JobGraphNode& dep = m_nodes[dependentId];
 
-    for (gp::UInt16 i = 0u; i < prereq.dependentCount; ++i)
+    if (gp::algorithm::find(prereq.dependents, prereq.dependentCount, &dep) != prereq.dependentCount)
     {
-        if (prereq.dependents[i] == &dep)
-        {
-            return JobSystemResult::Success;
-        }
+        return JobSystemResult::Success;
     }
 
     if (prereq.dependentCount >= m_maxDependentsPerNode || dep.initialPrerequisites == 0xFFFFu) [[unlikely]]
