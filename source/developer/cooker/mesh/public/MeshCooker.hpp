@@ -10,11 +10,18 @@
 #include "MeshCookSettings.hpp"
 #include "MeshDescription.hpp"
 
+namespace gp::thread
+{
+
+class JobSystem;
+
+}   // namespace gp::thread
+
 namespace gp::cooker
 {
 
 /// @brief Version of the `GPMS` payload produced by `cookMesh`; bump it to invalidate every cached mesh.
-inline constexpr UInt32 kMeshCookerVersion = 10u;
+inline constexpr UInt32 kMeshCookerVersion = 12u;
 
 /// @brief Cooks a mesh into the chunks of a `GPMS` blob.
 /// @details Pipeline:
@@ -33,8 +40,13 @@ inline constexpr UInt32 kMeshCookerVersion = 10u;
 /// @param[in] description Source mesh.
 /// @param[in] settings Cook settings.
 /// @param[in,out] writer Blob writer (created with `AssetType::Mesh`) that receives the chunks.
+/// @param[in,out] jobSystem Job system building the `ClusterDag` in parallel, or nullptr. The blob is the same.
 /// @return False if the description is malformed (sizes, out-of-range indices, no triangles).
-[[nodiscard]] GP_COOKER_MESH_API bool
-    cookMesh(const MeshDescription& description, const MeshCookSettings& settings, AssetBlobWriter& writer) noexcept;
+[[nodiscard]] GP_COOKER_MESH_API bool cookMesh(
+    const MeshDescription& description,
+    const MeshCookSettings& settings,
+    AssetBlobWriter& writer,
+    gp::thread::JobSystem* const jobSystem = nullptr
+) noexcept;
 
 }   // namespace gp::cooker

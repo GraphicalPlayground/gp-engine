@@ -68,6 +68,7 @@ public:
     Vec2 maxUV0{ 0.0f };
     Vec2 minUV1{ 0.0f };
     Vec2 maxUV1{ 0.0f };
+    bool isDoubleSided{ false };
 };
 
 /// @brief Everything the cooker accumulates across LODs before writing the chunks.
@@ -220,15 +221,23 @@ void mikkSetTSpaceBasic(
     outCorners.resize(cornerCount);
     gp::memory::setMemory(static_cast<void*>(outCorners.data()), 0, cornerCount * sizeof(CookVertex));
 
-    const bool hasNormals = !desc.normals.isEmpty();
-    const bool hasTangents = hasNormals && !desc.tangents.isEmpty();
     const Vec3 up(0.0f, 0.0f, 1.0f);
+    // A mesh may mix parts with and without the attributes: a zero vector marks a missing one.
+    const auto hasNormal = [&desc](const UInt32 source) -> bool
+    {
+        return !desc.normals.isEmpty() && desc.normals[source].lengthSquared() > 0.0f;
+    };
+    const auto hasTangent = [&desc, &hasNormal](const UInt32 source) -> bool
+    {
+        return hasNormal(source) && !desc.tangents.isEmpty() && desc.tangents[source].w != 0.0f;
+    };
+    bool isAnyTangentMissing = false;
     for (USize corner = 0u; corner < cornerCount; ++corner)
     {
         const UInt32 source = desc.indices[corner];
         CookVertex& vertex = outCorners[corner];
         vertex.position = desc.positions[source];
-        if (hasNormals)
+        if (hasNormal(source))
         {
             vertex.normal = normalizeOr(desc.normals[source], up);
         }
@@ -240,7 +249,8 @@ void mikkSetTSpaceBasic(
             const Vec3& p2 = desc.positions[desc.indices[first + 2u]];
             vertex.normal = normalizeOr((p1 - p0).cross(p2 - p0), up);
         }
-        vertex.tangent = hasTangents ? desc.tangents[source] : Vec4(0.0f, 0.0f, 0.0f, 1.0f);
+        vertex.tangent = hasTangent(source) ? desc.tangents[source] : Vec4(0.0f, 0.0f, 0.0f, 1.0f);
+        isAnyTangentMissing = isAnyTangentMissing || !hasTangent(source);
         vertex.uv0 = desc.uv0.isEmpty() ? Vec2(0.0f) : desc.uv0[source];
         vertex.uv1 = desc.uv1.isEmpty() ? Vec2(0.0f) : desc.uv1[source];
         vertex.color = desc.colors.isEmpty() ? Vec4(0.0f) : desc.colors[source];
@@ -248,9 +258,19 @@ void mikkSetTSpaceBasic(
         vertex.section = desc.triangleSections.isEmpty() ? 0u : desc.triangleSections[corner / 3u];
     }
 
-    if (!hasTangents && !desc.uv0.isEmpty() && !generateMikkTangents(outCorners))
+    if (isAnyTangentMissing && !desc.uv0.isEmpty())
     {
-        return false;
+        if (!generateMikkTangents(outCorners))
+        {
+            return false;
+        }
+        for (USize corner = 0u; corner < cornerCount; ++corner)
+        {
+            if (hasTangent(desc.indices[corner]))
+            {
+                outCorners[corner].tangent = desc.tangents[desc.indices[corner]];
+            }
+        }
     }
 
     // Orthonormalize: imported tangents are rarely exactly orthogonal, and without UVs any basis will do.
@@ -384,7 +404,8 @@ void emitLod(
             meshlet.triangleOffset = static_cast<UInt32>(streams.meshletTriangles.size());
             meshlet.vertexCount = static_cast<UInt8>(source.vertex_count);
             meshlet.triangleCount = static_cast<UInt8>(source.triangle_count);
-            meshlet.flags = baseClusterFlags;
+            meshlet.flags =
+                runs[run].isDoubleSided ? (baseClusterFlags | rendercore::MeshletFlags::DoubleSided) : baseClusterFlags;
             meshlet.materialSlot = section.materialSlot;
             streams.meshlets.pushBack(meshlet);
 
@@ -418,13 +439,15 @@ void emitLod(
 /// @param[in] desc Source mesh (which optional streams exist).
 /// @param[in] settings Cook settings (cone weight for DAG meshlets).
 /// @param[in,out] writer Blob writer.
+/// @param[in,out] jobSystem Optional job system for the Cluster DAG.
 /// @return True if all chunks including `ClusterDag` were written successfully.
 [[nodiscard]] bool writeChunks(
     const CookedStreams& streams,
     const gp::Vector<SectionRun>& runs,
     const MeshDescription& desc,
     const MeshCookSettings& settings,
-    AssetBlobWriter& writer
+    AssetBlobWriter& writer,
+    gp::thread::JobSystem* const jobSystem
 ) noexcept
 {
     using namespace rendercore;
@@ -603,10 +626,21 @@ void emitLod(
             gp::ConstVectorView<UInt32>(lod0TriangleMaterials),
             dagSettings,
             dag,
-            lod0Normals
+            lod0Normals,
+            jobSystem
         ))
     {
         return false;
+    }
+    for (Meshlet& cluster: dag.clusters)
+    {
+        for (const SectionRun& run: runs)
+        {
+            if (run.isDoubleSided && run.materialSlot == cluster.materialSlot)
+            {
+                cluster.flags = cluster.flags | MeshletFlags::DoubleSided;
+            }
+        }
     }
     if (!writeClusterDagChunk(dag, writer))
     {
@@ -650,7 +684,12 @@ void emitLod(
 
 }   // namespace
 
-bool cookMesh(const MeshDescription& description, const MeshCookSettings& settings, AssetBlobWriter& writer) noexcept
+bool cookMesh(
+    const MeshDescription& description,
+    const MeshCookSettings& settings,
+    AssetBlobWriter& writer,
+    gp::thread::JobSystem* const jobSystem
+) noexcept
 {
     if (!isDescriptionValid(description))
     {
@@ -685,6 +724,7 @@ bool cookMesh(const MeshDescription& description, const MeshCookSettings& settin
     {
         SectionRun run{};
         run.materialSlot = slot;
+        run.isDoubleSided = description.doubleSidedSlots.contains(slot);
         run.minUV0 = Vec2(3.402823466e+38f);
         run.maxUV0 = Vec2(-3.402823466e+38f);
         run.minUV1 = run.minUV0;
@@ -829,7 +869,7 @@ bool cookMesh(const MeshDescription& description, const MeshCookSettings& settin
     }
 
     // 8. Quantize, emit discrete chunks, and build/write the Cluster DAG chunk.
-    return writeChunks(streams, runs, description, settings, writer);
+    return writeChunks(streams, runs, description, settings, writer, jobSystem);
 }
 
 }   // namespace gp::cooker
