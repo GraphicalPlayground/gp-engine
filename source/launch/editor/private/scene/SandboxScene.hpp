@@ -41,7 +41,7 @@ struct ViewportCamera
     static constexpr gp::Float32 kDefaultMoveSpeed = 3.5f;
 
     /// @brief Default vertical field of view in degrees.
-    static constexpr gp::Float32 kDefaultFovDegrees = 45.0f;
+    static constexpr gp::Float32 kDefaultFovDegrees = 60.0f;
 
     /// @brief Closest allowed orbit/dolly distance in meters.
     static constexpr gp::Float32 kMinDistance = 0.35f;
@@ -144,6 +144,14 @@ struct SandboxScene
 
     /// @brief True when wireframe rasterization is active (`Space` toggles).
     bool isWireframe{ false };
+
+    /// @brief Whether the camera settings below fix the exposure instead of the light meter.
+    bool usesCameraExposure{ false };
+
+    /// @brief Aperture in f-stops, shutter time as `1 / x` seconds, and sensor sensitivity.
+    gp::Float32 apertureFStop{ 4.0f };
+    gp::Float32 shutterSpeed{ 60.0f };
+    gp::Float32 iso{ 100.0f };
 
     /// @brief Deferred buffer shown in the viewport instead of the lit image (`Off`: normal output).
     gp::renderer::BufferVisualization bufferVisualization{ gp::renderer::BufferVisualization::Off };
