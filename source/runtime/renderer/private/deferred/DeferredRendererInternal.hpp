@@ -133,6 +133,8 @@ struct ShadedView
     gp::Float32 sunDirection[3]{ 0.0f, 1.0f, 0.0f };   ///< Unit direction toward the first directional light.
     gp::Float32 sunIrradiance[3]{};                    ///< Its RGB illuminance at the camera (0: none).
     gp::Float32 ambientIntensity{ 1.0f };              ///< Hemispherical ambient scale.
+    ExposureMode exposureMode{ ExposureMode::Auto };   ///< Metered or fixed exposure.
+    gp::Float32 manualEV100{ 0.0f };                   ///< Exposure value of `ExposureMode::Manual`.
     bool isWireframe{ false };                         ///< Wireframe geometry passes.
     BufferVisualization visualization{ BufferVisualization::Off };   ///< Buffer shown instead of the lit image.
     gp::Float32 visualizationDepthRange{ 15.0f };   ///< Eye distance the depth visualization maps to black.
@@ -312,6 +314,11 @@ struct DeferredViewData
     /// @brief Light view-projection of each shadow cascade (also used by GPU culling, which runs before the shadows).
     math::Matrix4x4F cascadeViewProj[DeferredRenderer::kShadowCascadeCount]{};
 
+    /// @brief Volumes that select each cascade's casters: `cascadeViewProj`, but the last one is the coarsest virtual
+    ///        shadow map level when those are on. Its pages stay cached, so their casters must not turn with the
+    ///        camera.
+    math::Matrix4x4F shadowCullViewProj[DeferredRenderer::kShadowCascadeCount]{};
+
     /// @brief View-space far distance of each cascade.
     gp::Float32 cascadeSplits[4]{};
 
@@ -322,6 +329,15 @@ struct DeferredViewData
     /// @brief This frame's shader print buffer (`ShaderPrint.hlsli`); invalid unless `settings.enableShaderPrint` and
     ///        the shader print shaders are set.
     RDGBufferHandle shaderPrint{};
+
+    /// @brief Factor `SceneColorHDR` and everything resolved from it is stored with (`applyPreExposure`).
+    gp::Float32 preExposure{ 1.0f };
+
+    /// @brief `preExposure` of the previous frame, carried by its scene color histories.
+    gp::Float32 prevPreExposure{ 1.0f };
+
+    /// @brief Radiance to display color, as last read back: a few frames old, for limits and ranges only.
+    gp::Float32 lastExposureScale{ 1.0f };
 
     /// @brief The sky: physical atmosphere, or the procedural sky and its sun.
     SkyCaptureInputs sky{};

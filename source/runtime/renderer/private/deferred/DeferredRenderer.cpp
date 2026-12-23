@@ -35,6 +35,7 @@
 #include "pipeline/SamplerStateDesc.hpp"
 #include "resources/GpuResourceManager.hpp"
 #include "resources/RDGResourcePool.hpp"
+#include "scene/GpuMatrixPacking.hpp"
 #include "scene/RenderScene.hpp"
 #include "shadows/vsm/VsmPagePool.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
@@ -46,18 +47,16 @@ namespace gp::renderer::deferred
 namespace
 {
 
-/// @brief Toggle between `VK_EXT_mesh_shader` (`1`) and the vertex-pulling cluster rasterization baseline (`0`).
+/// @brief Allows `VK_EXT_mesh_shader`; `0` forces the vertex-pulling cluster rasterization baseline.
 gp::console::AutoConsoleVariable<bool> g_cvarClusterUseMeshShaders(
     "r.Cluster.UseMeshShaders",
-    false,
-    "Use VK_EXT_mesh_shader for cluster rasterization instead of the vertex-pulling baseline."
+    true,
+    "Use VK_EXT_mesh_shader for cluster rasterization where the GPU has it (0 = vertex-pulling baseline)."
 );
 
-/// @brief Toggle Visibility Buffer rasterization (`R32_UInt` + Reverse-Z `D32_Float`) during Phase 9 bring-up.
+/// @brief Allows Visibility Buffer rasterization (`R32_UInt` + Reverse-Z `D32_Float`); `0` forces the legacy GBuffer.
 gp::console::AutoConsoleVariable<bool> g_cvarUseVisBuffer(
-    "r.Renderer.UseVisBuffer",
-    false,
-    "Enable Visibility Buffer raster pass (packed Instance/Cluster/Triangle IDs) alongside legacy GBuffer during bring-up."
+    "r.Renderer.UseVisBuffer", true, "Rasterize packed Instance/Cluster/Triangle IDs, then shade (0 = legacy GBuffer)."
 );
 
 /// @brief Toggle HW + SW hybrid micropolygon compute rasterization (`MicropolyRaster.hlsl` + `VisBufferMerge.hlsl`).
@@ -67,17 +66,15 @@ gp::console::AutoConsoleVariable<bool> g_cvarUseSwRaster(
     "Route sub-pixel / 1-4 px clusters to the compute software rasterizer and merge into the unified Visibility Buffer."
 );
 
-/// @brief Toggle Virtual Shadow Maps physical page pool and page tables (0 = CSM default, 1 = VSM).
+/// @brief Allows the Virtual Shadow Maps page pool and page tables; `0` forces cascaded shadow maps.
 gp::console::AutoConsoleVariable<bool> g_cvarShadowVirtualEnable(
-    "r.Shadow.Virtual.Enable",
-    false,
-    "Enable Virtual Shadow Maps physical page pool and page tables (0 = CSM default, 1 = VSM)."
+    "r.Shadow.Virtual.Enable", true, "Render Virtual Shadow Maps (0 = cascaded shadow maps)."
 );
 
 /// @brief Maximum physical 128x128 pages allocated in the Virtual Shadow Map `Texture2DArray` pool.
 gp::console::AutoConsoleVariable<gp::Int32> g_cvarShadowVirtualMaxPhysicalPages(
     "r.Shadow.Virtual.MaxPhysicalPages",
-    1024,
+    2048,
     "Maximum physical 128x128 pages in the Virtual Shadow Map Texture2DArray pool (clamped to [16, 4096])."
 );
 
@@ -135,6 +132,8 @@ void resolveShadedView(
     outView.tanHalfFov = (projY > 1e-4f) ? (1.0f / projY) : 0.57735f;
     outView.deltaTime = view.deltaTime;
     outView.timeSeconds = view.timeSeconds;
+    outView.exposureMode = view.exposureMode;
+    outView.manualEV100 = view.manualEV100;
     outView.materialTextureMipBias = view.materialTextureMipBias;
     outView.frameIndex = view.frameIndex;
     gp::memory::copyMemory(outView.cameraPosition, view.cameraPosition, sizeof(outView.cameraPosition));
@@ -860,6 +859,12 @@ bool DeferredRenderer::ensurePipelines() noexcept
     m_autoExposurePipeline = cache.registerComputePipeline(m_settings.shaders.autoExposureCS);
     m_bloomDownsamplePipeline = cache.registerComputePipeline(m_settings.shaders.bloomDownsampleCS);
     m_bloomUpsamplePipeline = cache.registerComputePipeline(m_settings.shaders.bloomUpsampleCS);
+    m_localExposureBuildPipeline = cache.registerComputePipeline(m_settings.shaders.localExposureBuildCS);
+    m_localExposureBlurPipeline = cache.registerComputePipeline(m_settings.shaders.localExposureBlurCS);
+    m_combineLutsPipeline = cache.registerComputePipeline(m_settings.shaders.combineLutsCS);
+    m_fftBloomKernelPipeline = cache.registerComputePipeline(m_settings.shaders.fftBloomKernelCS);
+    m_fftBloomSpectrumPipeline = cache.registerComputePipeline(m_settings.shaders.fftBloomSpectrumCS);
+    m_fftBloomResolvePipeline = cache.registerComputePipeline(m_settings.shaders.fftBloomResolveCS);
 
     // Pre-warm pipelines on the render thread (OS stack) so first-frame driver compilation never runs on a 64 KiB
     // parallel-recording worker fiber.
@@ -956,7 +961,13 @@ bool DeferredRenderer::ensurePipelines() noexcept
                                              m_histogramPipeline,
                                              m_autoExposurePipeline,
                                              m_bloomDownsamplePipeline,
-                                             m_bloomUpsamplePipeline })
+                                             m_bloomUpsamplePipeline,
+                                             m_localExposureBuildPipeline,
+                                             m_localExposureBlurPipeline,
+                                             m_combineLutsPipeline,
+                                             m_fftBloomKernelPipeline,
+                                             m_fftBloomSpectrumPipeline,
+                                             m_fftBloomResolvePipeline })
     {
         static_cast<void>(cache.resolveComputePipeline(computePipe));
     }
@@ -1195,6 +1206,12 @@ void DeferredRenderer::releasePipelines() noexcept
         static_cast<void>(cache.unregisterPipeline(m_autoExposurePipeline));
         static_cast<void>(cache.unregisterPipeline(m_bloomDownsamplePipeline));
         static_cast<void>(cache.unregisterPipeline(m_bloomUpsamplePipeline));
+        static_cast<void>(cache.unregisterPipeline(m_localExposureBuildPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_localExposureBlurPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_combineLutsPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_fftBloomKernelPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_fftBloomSpectrumPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_fftBloomResolvePipeline));
         for (gp::UInt32 i = 0u; i < m_outputPipelineCount; ++i)
         {
             static_cast<void>(cache.unregisterPipeline(m_outputPipelines[i].pipeline));
@@ -1312,6 +1329,12 @@ void DeferredRenderer::releasePipelines() noexcept
     m_autoExposurePipeline = PipelineHandle{};
     m_bloomDownsamplePipeline = PipelineHandle{};
     m_bloomUpsamplePipeline = PipelineHandle{};
+    m_localExposureBuildPipeline = PipelineHandle{};
+    m_localExposureBlurPipeline = PipelineHandle{};
+    m_combineLutsPipeline = PipelineHandle{};
+    m_fftBloomKernelPipeline = PipelineHandle{};
+    m_fftBloomSpectrumPipeline = PipelineHandle{};
+    m_fftBloomResolvePipeline = PipelineHandle{};
     m_outputPipelineCount = 0u;
     m_builtShaders = DeferredRendererShaders{};
     m_opaqueBlend.reset();
@@ -1356,6 +1379,12 @@ void DeferredRenderer::releasePipelines() noexcept
     m_atmosphere.release();
     m_distantSkyReadback.release();
     m_distantSkyLight = DistantSkyLight{};
+    m_exposureReadback.release();
+    m_colorLut.release();
+    m_fftBloomKernel.release();
+    m_exposureData = ExposureData{};
+    m_preExposure = 1.0f;
+    m_prevPreExposure = 1.0f;
     m_giReflectionsHistory.release();
     m_stochasticManyLightsHistory.release();
     if (m_host != nullptr)
@@ -1368,9 +1397,19 @@ void DeferredRenderer::releasePipelines() noexcept
         {
             m_host->getResourcePool().releaseExtractedTexture(m_pendingGiPrevSceneColor);
         }
+        if (m_giPrevSceneDepth.isValid())
+        {
+            m_host->getResourcePool().releaseExtractedTexture(m_giPrevSceneDepth);
+        }
+        if (m_pendingGiPrevSceneDepth.isValid())
+        {
+            m_host->getResourcePool().releaseExtractedTexture(m_pendingGiPrevSceneDepth);
+        }
     }
     m_giPrevSceneColor = {};
     m_pendingGiPrevSceneColor = {};
+    m_giPrevSceneDepth = {};
+    m_pendingGiPrevSceneDepth = {};
     m_giPrevSceneColorWidth = 0u;
     m_giPrevSceneColorHeight = 0u;
 }
@@ -1404,10 +1443,7 @@ void DeferredRenderer::addFrameSetup(
         if (settings.enableAtmosphere && g_cvarAtmosphereEnable.getValueOnRenderThread())
         {
             viewData.sky.atmosphere = resolveAtmosphere(
-                rendercore::AtmosphereMediumParams{},
-                lights,
-                inputs->view.cameraPosition[1],
-                renderer.m_atmosphereLights
+                settings.atmosphereMedium, lights, inputs->view.cameraPosition[1], renderer.m_atmosphereLights
             );
             lights =
                 gp::ConstVectorView<GpuLight>(renderer.m_atmosphereLights.data(), renderer.m_atmosphereLights.size());
@@ -1444,6 +1480,15 @@ void DeferredRenderer::addFrameSetup(
         );
         viewData.cullTanHalfFov = isCullingFrozen ? renderer.m_frozenTanHalfFov : view->tanHalfFov;
 
+        // The picture does not depend on the age of this value: whoever reads scene color divides by the same factor.
+        static_cast<void>(renderer.m_exposureReadback.tryRead(builder.getFrameIndex(), renderer.m_exposureData));
+        renderer.m_prevPreExposure = renderer.m_preExposure;
+        viewData.lastExposureScale = gp::math::clamp(renderer.m_exposureData.exposureScale, 1e-8f, 1e8f);
+        renderer.m_preExposure =
+            (settings.preExposureOverride > 0.0f) ? settings.preExposureOverride : viewData.lastExposureScale;
+        viewData.preExposure = renderer.m_preExposure;
+        viewData.prevPreExposure = renderer.m_prevPreExposure;
+
         // Messages of frames the GPU finished are delivered before this frame's ring is cleared.
         static_cast<void>(renderer.m_gpuMessaging.processCompletedFrames(builder.getFrameIndex()));
         viewData.gpuMessages = renderer.m_gpuMessaging.beginFrame(builder);
@@ -1475,7 +1520,7 @@ void DeferredRenderer::addFrameSetup(
         viewData.hasDebugInspectRequest ? view->debugInspectVersion : 0u
     );
     viewData.useClusterMeshShaders =
-        (settings.useClusterMeshShaders || g_cvarClusterUseMeshShaders.getValueOnRenderThread()) &&
+        settings.useClusterMeshShaders && g_cvarClusterUseMeshShaders.getValueOnRenderThread() &&
         gp::rhi::getRHIGlobals().supportsMeshShadersTier0 && settings.shaders.clusterGeometryMS.isValid() &&
         settings.shaders.clusterVelocityMS.isValid();
     const bool visBufferDebugRequested = canShade && (view->visualization == BufferVisualization::ClusterID ||
@@ -1488,7 +1533,7 @@ void DeferredRenderer::addFrameSetup(
                                                       view->visualization == BufferVisualization::RasterBin ||
                                                       view->visualization == BufferVisualization::ShadingBin);
     viewData.useVisibilityBuffer =
-        settings.useVisibilityBuffer || g_cvarUseVisBuffer.getValueOnRenderThread() || visBufferDebugRequested;
+        (settings.useVisibilityBuffer && g_cvarUseVisBuffer.getValueOnRenderThread()) || visBufferDebugRequested;
     viewData.useSwRaster = viewData.useVisibilityBuffer && settings.enableSwRaster &&
                            g_cvarUseSwRaster.getValueOnRenderThread() && viewData.fill == 0u &&
                            gp::rhi::getRHIGlobals().supportsBufferAtomicInt64 &&
@@ -1501,9 +1546,9 @@ void DeferredRenderer::addFrameSetup(
                               settings.shaders.pathTraceLiveCS.isValid() && renderer.m_pathTraceLivePipeline.isValid();
     const bool vsmDebugRequested = canShade && (view->visualization == BufferVisualization::VsmMarkedPages);
     viewData.useVirtualShadowMaps =
-        canShade &&
-        (vsmDebugRequested || (settings.enableShadows && (settings.enableVirtualShadowMaps ||
-                                                          g_cvarShadowVirtualEnable.getValueOnRenderThread())));
+        canShade && (vsmDebugRequested ||
+                     (settings.enableShadows &&
+                      (settings.enableVirtualShadowMaps && g_cvarShadowVirtualEnable.getValueOnRenderThread())));
     const gp::Int32 requestedVsmPages = g_cvarShadowVirtualMaxPhysicalPages.getValueOnRenderThread();
     viewData.vsmMaxPhysicalPages = static_cast<gp::UInt32>(gp::math::clamp(requestedVsmPages, 16, 4096));
     viewData.isPathTracingReference = settings.pathTracingReferenceMode || isPathTracingReferenceModeEnabled();
@@ -1553,6 +1598,25 @@ void DeferredRenderer::addFrameSetup(
             viewData.cascadeViewProj,
             viewData.cascadeSplits
         );
+        for (gp::UInt32 c = 0u; c < DeferredRenderer::kShadowCascadeCount; ++c)
+        {
+            viewData.shadowCullViewProj[c] = viewData.cascadeViewProj[c];
+        }
+        if (viewData.useVirtualShadowMaps)
+        {
+            const gp::math::Vector3F cameraPosition{ shadedView->cameraPosition[0],
+                                                     shadedView->cameraPosition[1],
+                                                     shadedView->cameraPosition[2] };
+            const VsmProjectionData coarsest = buildDirectionalClipmapProjection(
+                sunDirection,
+                cameraPosition,
+                DeferredRenderer::kVsmClipmapCount - 1u,
+                getVsmBaseHalfExtent(settings.shadowMaxDistance),
+                0u
+            );
+            viewData.shadowCullViewProj[DeferredRenderer::kShadowCascadeCount - 1u] =
+                rendercore::fromGpuColumnMajor(coarsest.viewProj);
+        }
     }
 }
 

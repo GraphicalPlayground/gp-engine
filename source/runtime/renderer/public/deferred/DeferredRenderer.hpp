@@ -6,6 +6,7 @@
 
 #include "../Renderer.hpp"
 #include "atmosphere/AtmospherePasses.hpp"
+#include "atmosphere/AtmosphereTypes.hpp"
 #include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "core/RDGHandle.hpp"
@@ -38,8 +39,10 @@
 #include "pipeline/GraphicsPipelineStateDesc.hpp"   // IWYU pragma: keep
 #include "pipeline/RasterizerState.hpp"             // IWYU pragma: keep
 #include "pipeline/SamplerState.hpp"                // IWYU pragma: keep
+#include "postprocess/CachedTexture.hpp"
+#include "postprocess/CameraExposure.hpp"
 #include "RDGForward.hpp"
-#include "resources/Buffer.hpp"                     // IWYU pragma: keep
+#include "resources/Buffer.hpp"   // IWYU pragma: keep
 #include "resources/TextureEnums.hpp"
 #include "RHIPixelFormat.hpp"
 #include "scene/extensions/SceneExtensionRegistry.hpp"
@@ -125,6 +128,9 @@ public:
 ///          | `histogramCS`                  | `LuminanceHistogram.hlsl` | `mainCS`                  |
 ///          | `autoExposureCS`               | `AutoExposure.hlsl`       | `mainCS`                  |
 ///          | `bloomDownsampleCS / Upsample` | `Bloom.hlsl`              | `downsampleCS` / `upsampleCS` |
+///          | `localExposureBuildCS / Blur`  | `LocalExposure.hlsl`      | `buildGridCS` / `blurGridCS` |
+///          | `combineLutsCS`                | `CombineLuts.hlsl`        | `mainCS`                  |
+///          | `fftBloom*CS`                  | `FftBloom.hlsl`           | `kernelCS` / `spectrumCS` / `resolveCS` |
 ///          | `tonemapVS / PS`               | `Tonemap.hlsl`            | `mainVS` / `mainPS`       |
 struct DeferredRendererShaders
 {
@@ -182,7 +188,25 @@ struct DeferredRendererShaders
     /// @brief Histogram reduction and smooth eye-adaptation compute shader.
     gp::rdg::ShaderAssetHandle autoExposureCS{};
 
-    /// @brief Karis-weighted soft-threshold bloom downsample compute shader.
+    /// @brief Bilateral grid of local exposure: accumulation (`LocalExposure.hlsl`, `buildGridCS`).
+    gp::rdg::ShaderAssetHandle localExposureBuildCS{};
+
+    /// @brief Bilateral grid of local exposure: blur (`LocalExposure.hlsl`, `blurGridCS`).
+    gp::rdg::ShaderAssetHandle localExposureBlurCS{};
+
+    /// @brief Color grading and tone curve baked into a 3D table (`CombineLuts.hlsl`).
+    gp::rdg::ShaderAssetHandle combineLutsCS{};
+
+    /// @brief Lens glare drawn for the frequency domain bloom (`FftBloom.hlsl`, `kernelCS`).
+    gp::rdg::ShaderAssetHandle fftBloomKernelCS{};
+
+    /// @brief Fourier transform of rows or columns (`FftBloom.hlsl`, `spectrumCS`).
+    gp::rdg::ShaderAssetHandle fftBloomSpectrumCS{};
+
+    /// @brief Last inverse transform of the frequency domain bloom (`FftBloom.hlsl`, `resolveCS`).
+    gp::rdg::ShaderAssetHandle fftBloomResolveCS{};
+
+    /// @brief Karis-weighted bloom downsample compute shader.
     gp::rdg::ShaderAssetHandle bloomDownsampleCS{};
 
     /// @brief Tent-filter bloom upsample compute shader.
@@ -474,6 +498,8 @@ struct DeferredRendererShaders
                lightGridCountCS.isValid() && lightGridPrefixSumCS.isValid() && lightGridScatterCS.isValid() &&
                bentNormalAoCS.isValid() && lightingCS.isValid() && taaCS.isValid() && histogramCS.isValid() &&
                autoExposureCS.isValid() && bloomDownsampleCS.isValid() && bloomUpsampleCS.isValid() &&
+               localExposureBuildCS.isValid() && localExposureBlurCS.isValid() && combineLutsCS.isValid() &&
+               fftBloomKernelCS.isValid() && fftBloomSpectrumCS.isValid() && fftBloomResolveCS.isValid() &&
                buildHzbCS.isValid() && instanceCullCS.isValid() && sceneScatterUploadCS.isValid() &&
                tonemapVS.isValid() && tonemapPS.isValid();
     }
@@ -505,17 +531,49 @@ struct DeferredRendererSettings
     /// @brief Occlusion contrast power applied to SSAO (`0` disables darkening).
     gp::Float32 ssaoIntensity{ 1.25f };
 
-    /// @brief Linear HDR luminance knee threshold where bloom extraction begins.
-    gp::Float32 bloomThreshold{ 1.0f };
+    /// @brief Share of the light the lens scatters around its source (`0` disables bloom); the total stays the same.
+    gp::Float32 bloomIntensity{ 0.04f };
 
-    /// @brief Additive bloom strength composited before tonemapping (`0` disables bloom).
-    gp::Float32 bloomIntensity{ 0.20f };
+    /// @brief Contrast local exposure keeps between areas brighter than middle gray (`1`: all of it).
+    gp::Float32 localExposureHighlights{ 0.8f };
 
-    /// @brief Minimum average scene luminance clamped by auto-exposure.
-    gp::Float32 autoExposureMinLuminance{ 0.12f };
+    /// @brief Contrast local exposure keeps between areas darker than middle gray (`1`: all of it).
+    gp::Float32 localExposureShadows{ 0.8f };
 
-    /// @brief Maximum average scene luminance clamped by auto-exposure.
-    gp::Float32 autoExposureMaxLuminance{ 4.0f };
+    /// @brief Color temperature, in kelvins, that shows as white.
+    gp::Float32 colorTemperature{ 6500.0f };
+
+    /// @brief White balance across the temperature axis, `[-1, 1]`: green to magenta.
+    gp::Float32 colorTint{ 0.0f };
+
+    /// @brief Color saturation (`0`: gray).
+    gp::Float32 colorSaturation{ 1.0f };
+
+    /// @brief Contrast around middle gray.
+    gp::Float32 colorContrast{ 1.0f };
+
+    /// @brief Gain applied before the tone curve.
+    gp::Float32 colorGain{ 1.0f };
+
+    /// @brief Gamma applied after the tone curve; above 1 lifts the midtones.
+    gp::Float32 colorGamma{ 1.0f };
+
+    /// @brief Luminance in nits of paper white on a high dynamic range display.
+    gp::Float32 displayPaperWhiteNits{ 200.0f };
+
+    /// @brief Peak luminance in nits of a high dynamic range display.
+    gp::Float32 displayPeakNits{ 1000.0f };
+
+    /// @brief Darkest scene auto-exposure adapts to, as an exposure value at ISO 100; darker scenes stay dark.
+    gp::Float32 autoExposureMinEV100{ -8.0f };
+
+    /// @brief Brightest scene auto-exposure adapts to, as an exposure value at ISO 100.
+    gp::Float32 autoExposureMaxEV100{ 20.0f };
+
+    /// @brief Factor scene color is stored with; `0` follows the exposure of the last frame read back.
+    /// @note The picture does not depend on it (tests force it to prove so): it only places scene color in the range
+    ///       16-bit floats can hold. Far from the exposure, TAA weights bright samples differently.
+    gp::Float32 preExposureOverride{ 0.0f };
 
     /// @brief Temporal eye-adaptation rate (higher values adapt faster).
     gp::Float32 autoExposureSpeed{ 2.5f };
@@ -526,12 +584,16 @@ struct DeferredRendererSettings
     ///          the air, which filters it on the way down. Off: the procedural sky, and lights arrive as authored.
     bool enableAtmosphere{ true };
 
+    /// @brief Medium and planet of the physical atmosphere; the Earth by default.
+    /// @note Scale heights and `ozoneHalfWidth` must stay positive, and `miePhaseG` below 1.
+    rendercore::AtmosphereMediumParams atmosphereMedium{};
+
     /// @brief True to evaluate directional cascaded shadow maps in lighting.
     bool enableShadows{ true };
 
-    /// @brief True to enable the Virtual Shadow Maps page pool and page tables (also toggled by
-    ///        `r.Shadow.Virtual.Enable`; CSM remains the default when false).
-    bool enableVirtualShadowMaps{ false };
+    /// @brief True to enable the Virtual Shadow Maps page pool and page tables; both it and `r.Shadow.Virtual.Enable`
+    ///        must be on. Off: cascaded shadow maps.
+    bool enableVirtualShadowMaps{ true };
 
     /// @brief True to enable Halton camera jitter and temporal accumulation in TAA.
     bool enableTAA{ true };
@@ -539,8 +601,14 @@ struct DeferredRendererSettings
     /// @brief True to apply screen-space ambient occlusion to indirect lighting.
     bool enableSSAO{ true };
 
-    /// @brief True to composite additive bloom before tonemapping.
+    /// @brief True to scatter light around bright areas (lens bloom).
     bool enableBloom{ true };
+
+    /// @brief True to convolve the image with the glare of a lens in the frequency domain instead of blurring mips.
+    bool enableFftBloom{ false };
+
+    /// @brief True to compress the contrast between large areas while keeping the detail inside them.
+    bool enableLocalExposure{ true };
 
     /// @brief True to modulate tonemap exposure using the GPU luminance histogram.
     bool enableAutoExposure{ true };
@@ -555,13 +623,14 @@ struct DeferredRendererSettings
     /// @brief True to rasterize meshlet-bearing scenes through the compacted cluster path (`RND-805`).
     bool enableClusterRasterization{ true };
 
-    /// @brief True to select `VK_EXT_mesh_shader` over the vertex-pulling cluster baseline (also toggled by
-    ///        `r.Cluster.UseMeshShaders`).
-    bool useClusterMeshShaders{ false };
+    /// @brief True to select `VK_EXT_mesh_shader` over the vertex-pulling cluster baseline where the GPU has it; both
+    /// it
+    ///        and `r.Cluster.UseMeshShaders` must be on.
+    bool useClusterMeshShaders{ true };
 
-    /// @brief True to rasterize packed Visibility Buffer IDs (`R32_UInt` + `D32_Float`) during Phase 9 bring-up
-    ///        (also toggled by `r.Renderer.UseVisBuffer`; legacy GBuffer remains active until `RND-903`).
-    bool useVisibilityBuffer{ false };
+    /// @brief True to rasterize packed Visibility Buffer IDs (`R32_UInt` + `D32_Float`); both it and
+    ///        `r.Renderer.UseVisBuffer` must be on. Off: the legacy GBuffer.
+    bool useVisibilityBuffer{ true };
 
     /// @brief True to route sub-pixel / 1-4 px clusters to the compute software rasterizer (`MicropolyRaster.hlsl`)
     ///        and resolve them into `VisibilityBuffer` + `SceneDepth` (`VisBufferDepthExport.hlsl`) when supported.
@@ -749,10 +818,13 @@ class GP_RENDERER_API DeferredRenderer final : public gp::rdg::IRenderFeatureMod
 {
 public:
     /// @brief Layout version of `DeferredRendererSettings`; bump it whenever the struct changes.
-    static constexpr gp::UInt32 kSettingsVersion = 22u;
+    static constexpr gp::UInt32 kSettingsVersion = 24u;
 
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
+
+    /// @brief Directional clipmap levels of the virtual shadow maps, each twice as wide as the one before.
+    static constexpr gp::UInt32 kVsmClipmapCount = 6u;
 
     /// @brief Maximum mip levels generated in a single compute dispatch by `BuildHZB` (`4096x4096` down to `1x1`).
     static constexpr gp::UInt32 kMaxHzbMipCount = gp::renderer::kMaxHzbMipCount;
@@ -760,8 +832,9 @@ public:
     /// @brief Number of passes added per frame (`SceneUpload + SceneScatterUpload + InstanceCull + ClusterCull +
     ///        AtmosphereSkyCapture + 4 CSM + DepthPrePass + BuildHZBPass1 + InstanceCullPass2 + ClusterCullPass2 +
     ///        DepthPrePassPass2 + BuildHZB + GBuffer + Velocity + RasterLights + 3 LightGrid + BentNormalAO +
-    ///        Lighting + TAA + 3 AutoExposure + 2 Bloom + Tonemap`).
-    static constexpr gp::UInt32 kPassCount = 30u;
+    ///        Lighting + TAA + 3 AutoExposure + 2 LocalExposure + 11 Bloom + Tonemap`), without the passes that only
+    ///        run when a cached table is stale (`BuildEnergyLut`, `CombineLuts`).
+    static constexpr gp::UInt32 kPassCount = 41u;
 
     /// @brief Number of graph-building callbacks registered in `RDGPassRegistry` (one per stage, see the class docs).
     static constexpr gp::UInt32 kFeatureStageCount = 8u;
@@ -874,6 +947,20 @@ public:
     {
         m_rayTracingSceneExtension.setGeometryPool(pool);
         m_skinning.setGeometryPool(pool);
+    }
+
+    /// @brief Returns the factor the scene color of the last built frame is stored with.
+    /// @return Pre-exposure (`> 0`); divide `SceneColorHDR` and `SceneColorTAA` by it to get radiance.
+    [[nodiscard]] gp::Float32 getPreExposure() const noexcept
+    {
+        return m_preExposure;
+    }
+
+    /// @brief Returns the exposure of the last frame read back, a few frames old.
+    /// @return Contents of `ExposureBuffer`; defaults until the first one arrives.
+    [[nodiscard]] const ExposureData& getExposureData() const noexcept
+    {
+        return m_exposureData;
     }
 
     /// @brief Returns how many samples per pixel the path traced image of the last built frame averages.
@@ -1356,6 +1443,12 @@ private:
 
     /// @brief Bloom upsample compute pipeline.
     gp::rdg::PipelineHandle m_bloomUpsamplePipeline{};
+    gp::rdg::PipelineHandle m_localExposureBuildPipeline{};
+    gp::rdg::PipelineHandle m_localExposureBlurPipeline{};
+    gp::rdg::PipelineHandle m_combineLutsPipeline{};
+    gp::rdg::PipelineHandle m_fftBloomKernelPipeline{};
+    gp::rdg::PipelineHandle m_fftBloomSpectrumPipeline{};
+    gp::rdg::PipelineHandle m_fftBloomResolvePipeline{};
 
     /// @brief Fullscreen output pipelines per (target format, pixel shader).
     OutputPipeline m_outputPipelines[kMaxOutputPipelines]{};
@@ -1500,7 +1593,13 @@ private:
     gp::UniquePtr<VsmPhysicalPagePool> m_vsmPagePool{};
 
     /// @brief Persistent per-level directional clipmap scroll states (P4.3).
-    VsmClipmapLevelState m_vsmClipmapStates[kShadowCascadeCount]{};
+    VsmClipmapLevelState m_vsmClipmapStates[kVsmClipmapCount]{};
+
+    /// @brief Clipmap levels added to every pixel's choice, so the requested pages fit the pool.
+    gp::UInt32 m_vsmLevelBias{ 0u };
+
+    /// @brief First frame `m_vsmLevelBias` may change again: the page count answers a change some frames later.
+    gp::UInt64 m_vsmLevelBiasHoldFrame{ 0u };
 
     /// @brief Non-blocking ring buffer reading back `VsmMarkFeedback` (stats + unique GPU-marked virtual pages).
     gp::rdg::RDGReadbackRing<VsmMarkFeedback> m_vsmMarkStatsReadback{};
@@ -1571,12 +1670,33 @@ private:
 
     /// @brief Last sky and ground radiance read back; black until the first one arrives.
     DistantSkyLight m_distantSkyLight{};
+
+    /// @brief Readback of `ExposureBuffer`: the pre-exposure is a constant of every shader that writes scene color.
+    gp::rdg::RDGReadbackRing<ExposureData> m_exposureReadback{};
+
+    /// @brief Baked color grading and tone curve.
+    CachedTexture m_colorLut{};
+
+    /// @brief Spectrum of the lens glare of the frequency domain bloom.
+    CachedTexture m_fftBloomKernel{};
+
+    /// @brief Last exposure read back.
+    ExposureData m_exposureData{};
+
+    /// @brief Factor this frame's scene color is stored with.
+    gp::Float32 m_preExposure{ 1.0f };
+
+    /// @brief Factor the previous frame's scene color, and so every history of it, is stored with.
+    gp::Float32 m_prevPreExposure{ 1.0f };
     GiReflectionsHistory m_giReflectionsHistory{};
     StochasticManyLightsHistory m_stochasticManyLightsHistory{};
 
     /// @brief Previous frame's extracted HDR scene color for multi-bounce screen-space GI & reflection traces.
     gp::rdg::RDGPooledTextureHandle m_giPrevSceneColor{};
     gp::rdg::RDGPooledTextureHandle m_pendingGiPrevSceneColor{};
+    /// @brief Depth of the frame `m_giPrevSceneColor` comes from, to tell uncovered surfaces from reprojected ones.
+    gp::rdg::RDGPooledTextureHandle m_giPrevSceneDepth{};
+    gp::rdg::RDGPooledTextureHandle m_pendingGiPrevSceneDepth{};
     gp::UInt32 m_giPrevSceneColorWidth{ 0u };
     gp::UInt32 m_giPrevSceneColorHeight{ 0u };
 
