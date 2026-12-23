@@ -49,6 +49,34 @@ float3 reconstructVsmWorldPos(float2 pixelCenter, float2 invRenderSize, float de
     return worldH.xyz * invW;
 }
 
+/// Requests the page of clipmap `level` at `uv`, adds it once per frame to the CPU feedback list, and returns its place.
+uint2 requestClipmapPage(VsmProjectionData proj, uint level, float2 uv)
+{
+    const uint maxPage = GP_VSM_PAGE_TABLE_DIM - 1u;
+    const uint2 pageCoord = min(uint2(saturate(uv) * float(GP_VSM_PAGE_TABLE_DIM)), uint2(maxPage, maxPage));
+    const uint flatIdx = proj.pageTableOffset + pageCoord.y * GP_VSM_PAGE_TABLE_DIM + pageCoord.x;
+    uint prev = 0u;
+    InterlockedOr(gVsmPageTable[flatIdx], GP_VSM_PAGE_FLAG_REQUESTED, prev);
+    if ((prev & GP_VSM_PAGE_FLAG_REQUESTED) == 0u)
+    {
+        uint uniqueSlot = 0u;
+        InterlockedAdd(gOutMarkStats[0], 1u, uniqueSlot);
+        uint statsLen = 0u;
+        uint statsStride = 0u;
+        gOutMarkStats.GetDimensions(statsLen, statsStride);
+        if (8u + uniqueSlot < statsLen)
+        {
+            gOutMarkStats[8u + uniqueSlot] = packVsmMarkedPageVis(level, level, pageCoord);
+        }
+        if (level < 4u)
+        {
+            uint ignored = 0u;
+            InterlockedAdd(gOutMarkStats[4u + level], 1u, ignored);
+        }
+    }
+    return pageCoord;
+}
+
 [numthreads(8, 8, 1)]
 void mainCS(uint3 dtid : SV_DispatchThreadID)
 {
@@ -126,27 +154,14 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
             const float3 uvd = vsmProjectWorldToVirtualUvDepth(proj, worldPos);
             if (uvd.x >= 0.0f && uvd.x < 1.0f && uvd.y >= 0.0f && uvd.y < 1.0f && uvd.z > 0.0f && uvd.z <= 1.0f)
             {
-                const uint maxPage = GP_VSM_PAGE_TABLE_DIM - 1u;
-                const uint2 pageCoord = min(uint2(uvd.xy * float(GP_VSM_PAGE_TABLE_DIM)), uint2(maxPage, maxPage));
-                const uint flatIdx = proj.pageTableOffset + pageCoord.y * GP_VSM_PAGE_TABLE_DIM + pageCoord.x;
-                uint prev = 0u;
-                InterlockedOr(gVsmPageTable[flatIdx], GP_VSM_PAGE_FLAG_REQUESTED, prev);
-                if ((prev & GP_VSM_PAGE_FLAG_REQUESTED) == 0u)
+                const uint2 pageCoord = requestClipmapPage(proj, attempt, uvd.xy);
+                // The coarsest level covers every surface with few pages: it is read while a finer page is not drawn.
+                if (attempt + 1u < clipmapCount)
                 {
-                    uint uniqueSlot = 0u;
-                    InterlockedAdd(gOutMarkStats[0], 1u, uniqueSlot);
-                    uint statsLen = 0u;
-                    uint statsStride = 0u;
-                    gOutMarkStats.GetDimensions(statsLen, statsStride);
-                    if (8u + uniqueSlot < statsLen)
-                    {
-                        gOutMarkStats[8u + uniqueSlot] = packVsmMarkedPageVis(attempt, attempt, pageCoord);
-                    }
-                    if (attempt < 4u)
-                    {
-                        uint ignored = 0u;
-                        InterlockedAdd(gOutMarkStats[4u + attempt], 1u, ignored);
-                    }
+                    const VsmProjectionData coarsest = gVsmProjections[clipmapCount - 1u];
+                    requestClipmapPage(
+                        coarsest, clipmapCount - 1u, vsmProjectWorldToVirtualUvDepth(coarsest, worldPos).xy
+                    );
                 }
                 uint ignoredPixels = 0u;
                 InterlockedAdd(gOutMarkStats[1], 1u, ignoredPixels);

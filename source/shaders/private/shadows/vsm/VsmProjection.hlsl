@@ -20,7 +20,7 @@ uint4 uPoolParams;             // x: sliceCount, y: useNoise (0 or 1), z: frameI
 [[vk::binding(2)]] StructuredBuffer<VsmProjectionData> gVsmProjections;
 [[vk::binding(3)]] StructuredBuffer<uint> gVsmPageTable;
 [[vk::binding(4)]] Texture2DArray<uint> gPhysicalPagePool;
-[[vk::binding(5)]] RWTexture2D<float> gOutShadowMask;
+[[vk::binding(5)]] [[vk::image_format("r16f")]] RWTexture2D<float> gOutShadowMask;
 
 float vsmInterleavedGradientNoise(float2 pixelCoord, uint frameIndex)
 {
@@ -45,6 +45,15 @@ float3 reconstructWorldPosition(uint2 pixelCoord, float depth, uint2 targetSize)
     const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
     const float4 worldH = mul(uInvViewProj, float4(ndc, depth, 1.0f));
     return worldH.xyz / max(abs(worldH.w), 1.0e-6f);
+}
+
+bool isPageReadable(VsmProjectionData proj, float2 page)
+{
+    if (any(page < 0.0f) || any(page >= float(GP_VSM_PAGE_TABLE_DIM)))
+    {
+        return false;
+    }
+    return isVsmPageReadable(gVsmPageTable[proj.pageTableOffset + uint(page.y) * GP_VSM_PAGE_TABLE_DIM + uint(page.x)]);
 }
 
 [numthreads(8, 8, 1)]
@@ -84,7 +93,7 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
     }
     else
     {
-        // Multi-clipmap directional sun mode: pick the finest clipmap level with an allocated page covering worldPos.
+        // Multi-clipmap directional sun mode: pick the finest clipmap level with a drawn page covering worldPos.
         const uint maxPage = GP_VSM_PAGE_TABLE_DIM - 1u;
         for (uint level = 0u; level < clipmapCount; ++level)
         {
@@ -97,7 +106,7 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
                     min(uint2(candUvd.xy * float(GP_VSM_PAGE_TABLE_DIM)), uint2(maxPage, maxPage));
                 const uint entry =
                     gVsmPageTable[candidate.pageTableOffset + pageCoord.y * GP_VSM_PAGE_TABLE_DIM + pageCoord.x];
-                if (isVsmPageAllocated(entry))
+                if (isVsmPageReadable(entry))
                 {
                     proj = candidate;
                     uvd = candUvd;
@@ -114,9 +123,40 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
         }
     }
 
-    const float maxPenumbraUv = max(uLightDirAndPenumbra.w, 0.0f);
-    const float rayMaxDepthDelta = max(uSmrtParams.x, 1.0e-4f);
-    const float depthBias = uSmrtParams.y;
+    // The parameters are fractions of the finest level's extent. Every level gets the same world size, or neighboring
+    // pages of different levels show as squares of other softness.
+    const float levelScale =
+        (clipmapCount == 0u) ? 1.0f : (gVsmProjections[0].worldCenterExtent.w / max(proj.worldCenterExtent.w, 1.0e-4f));
+    const float maxPenumbraUv = max(uLightDirAndPenumbra.w, 0.0f) * levelScale;
+    const float rayMaxDepthDelta = max(uSmrtParams.x, 1.0e-4f) * levelScale;
+    // Coarse texels span more depth: keep at least a quarter of the bias relative to the level.
+    const float depthBias = uSmrtParams.y * max(levelScale, 0.25f);
+
+    // A page that is not drawn counts as lit. Where the rays can reach one, keep them in the receiver's page: they span
+    // far less than a page, so they reach at most one neighbor per axis.
+    float2 minSampleUv = float2(-1.0f, -1.0f);
+    float2 maxSampleUv = float2(2.0f, 2.0f);
+    if (clipmapCount != 0u)
+    {
+        const float2 receiverPage = floor(uvd.xy * float(GP_VSM_PAGE_TABLE_DIM));
+        const float2 inPage = frac(uvd.xy * float(GP_VSM_PAGE_TABLE_DIM));
+        const float2 toNeighbor = float2((inPage.x < 0.5f) ? -1.0f : 1.0f, (inPage.y < 0.5f) ? -1.0f : 1.0f);
+        const float2 neighborPage =
+            floor((uvd.xy + toNeighbor * maxPenumbraUv) * float(GP_VSM_PAGE_TABLE_DIM));
+        const float halfTexel = 0.5f / float(GP_VSM_VIRTUAL_RES);
+        const float2 pageMinUv = receiverPage / float(GP_VSM_PAGE_TABLE_DIM) + halfTexel;
+        const float2 pageMaxUv = (receiverPage + 1.0f) / float(GP_VSM_PAGE_TABLE_DIM) - halfTexel;
+        if (neighborPage.x != receiverPage.x && !isPageReadable(proj, float2(neighborPage.x, receiverPage.y)))
+        {
+            minSampleUv.x = pageMinUv.x;
+            maxSampleUv.x = pageMaxUv.x;
+        }
+        if (neighborPage.y != receiverPage.y && !isPageReadable(proj, float2(receiverPage.x, neighborPage.y)))
+        {
+            minSampleUv.y = pageMinUv.y;
+            maxSampleUv.y = pageMaxUv.y;
+        }
+    }
     const uint rayCount = max(uint(uSmrtParams.z + 0.5f), 1u);
     const uint stepsPerRay = max(uint(uSmrtParams.w + 0.5f), 1u);
     const uint atlasPagesX = max(uTargetParams.w, 1u);
@@ -133,7 +173,7 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
         for (uint s = 0u; s < stepsPerRay; ++s)
         {
             const float t = (float(s) + 0.5f) / float(stepsPerRay);
-            const float2 sampleUv = uvd.xy + diskOffset * (maxPenumbraUv * t);
+            const float2 sampleUv = clamp(uvd.xy + diskOffset * (maxPenumbraUv * t), minSampleUv, maxSampleUv);
             const float rayDepth = uvd.z + rayMaxDepthDelta * t;
             const float storedDepth = vsmSamplePhysicalDepthCombined(
                 gVsmPageTable, gPhysicalPagePool, atlasPagesX, sliceCount, proj, sampleUv

@@ -51,6 +51,13 @@ bool isVsmPageAllocated(uint entry)
     return (entry & GP_VSM_PAGE_FLAG_ALLOCATED) != 0u;
 }
 
+/// A page of the pool may wait to be drawn again; only a cached one holds the shadows of its current place.
+bool isVsmPageReadable(uint entry)
+{
+    return (entry & (GP_VSM_PAGE_FLAG_ALLOCATED | GP_VSM_PAGE_FLAG_CACHED)) ==
+           (GP_VSM_PAGE_FLAG_ALLOCATED | GP_VSM_PAGE_FLAG_CACHED);
+}
+
 /// Packs a marked virtual page and its selected clipmap/mip level into one `R32_UInt` debug texel.
 uint packVsmMarkedPageVis(uint vsmId, uint level, uint2 pageCoord)
 {
