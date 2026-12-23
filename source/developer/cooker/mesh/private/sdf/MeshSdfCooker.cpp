@@ -7,6 +7,7 @@
 #include "containers/maps/Map.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "memory/Memory.hpp"
+#include "TriangleDistance.hpp"
 #include <cmath>
 
 namespace gp::cooker
@@ -16,18 +17,6 @@ namespace
 {
 
 using Vec3 = math::Vector3<Float32>;
-
-/// @brief Voronoi feature region on a triangle where the closest point landed.
-enum class ClosestFeature : UInt8
-{
-    VertexA = 0u,
-    VertexB = 1u,
-    VertexC = 2u,
-    EdgeAB = 3u,
-    EdgeBC = 4u,
-    EdgeCA = 5u,
-    Face = 6u
-};
 
 /// @brief Precomputed triangle data with bounding box and face normal for fast SDF queries.
 struct SdfTriangle
@@ -83,72 +72,6 @@ struct QuantizedPosKeyHash
     const Float32 dy = (p.y < bMin.y) ? (bMin.y - p.y) : ((p.y > bMax.y) ? (p.y - bMax.y) : 0.0f);
     const Float32 dz = (p.z < bMin.z) ? (bMin.z - p.z) : ((p.z > bMax.z) ? (p.z - bMax.z) : 0.0f);
     return dx * dx + dy * dy + dz * dz;
-}
-
-/// @brief Ericson closest point on triangle `(a, b, c)` to query point `p`, also reporting the Voronoi feature.
-[[nodiscard]] Vec3 closestPointOnTriangle(
-    const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c, ClosestFeature& outFeature
-) noexcept
-{
-    const Vec3 ab = b - a;
-    const Vec3 ac = c - a;
-    const Vec3 ap = p - a;
-
-    const Float32 d1 = ab.dot(ap);
-    const Float32 d2 = ac.dot(ap);
-    if (d1 <= 0.0f && d2 <= 0.0f)
-    {
-        outFeature = ClosestFeature::VertexA;
-        return a;
-    }
-
-    const Vec3 bp = p - b;
-    const Float32 d3 = ab.dot(bp);
-    const Float32 d4 = ac.dot(bp);
-    if (d3 >= 0.0f && d4 <= d3)
-    {
-        outFeature = ClosestFeature::VertexB;
-        return b;
-    }
-
-    const Float32 vc = d1 * d4 - d3 * d2;
-    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f)
-    {
-        const Float32 v = d1 / (d1 - d3);
-        outFeature = ClosestFeature::EdgeAB;
-        return a + ab * v;
-    }
-
-    const Vec3 cp = p - c;
-    const Float32 d5 = ab.dot(cp);
-    const Float32 d6 = ac.dot(cp);
-    if (d6 >= 0.0f && d5 <= d6)
-    {
-        outFeature = ClosestFeature::VertexC;
-        return c;
-    }
-
-    const Float32 vb = d5 * d2 - d1 * d6;
-    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f)
-    {
-        const Float32 w = d2 / (d2 - d6);
-        outFeature = ClosestFeature::EdgeCA;
-        return a + ac * w;
-    }
-
-    const Float32 va = d3 * d6 - d5 * d4;
-    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f)
-    {
-        const Float32 w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        outFeature = ClosestFeature::EdgeBC;
-        return b + (c - b) * w;
-    }
-
-    const Float32 denom = 1.0f / (va + vb + vc);
-    const Float32 v = vb * denom;
-    const Float32 w = vc * denom;
-    outFeature = ClosestFeature::Face;
-    return a + ab * v + ac * w;
 }
 
 /// @brief Computes the interior angle at vertex `v0` of triangle `(v0, v1, v2)`.
