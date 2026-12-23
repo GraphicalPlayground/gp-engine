@@ -186,9 +186,10 @@ TEST(StochasticFrontEndGpuTest, ThreeConsumersShareOneClassificationPassAndHisto
                 }
                 dRow[x] = depth;
                 nRow[x * 4u + 0u] = 0.0f;
-                nRow[x * 4u + 1u] = 1.0f;
+                // Laid out like the real G-buffer: roughness in `y` of the material, and always 1 in `w`.
+                nRow[x * 4u + 1u] = roughness;
                 nRow[x * 4u + 2u] = 0.0f;
-                nRow[x * 4u + 3u] = roughness;
+                nRow[x * 4u + 3u] = 1.0f;
             }
         }
         cmdList.unlockTexture(dLock);
@@ -256,7 +257,8 @@ TEST(StochasticFrontEndGpuTest, ThreeConsumersShareOneClassificationPassAndHisto
 
         StochasticLightingFrontEndInputs inputs{};
         inputs.sceneDepth = sceneDepth;
-        inputs.normalRoughness = normalRough;
+        inputs.worldNormal = normalRough;   // Only copied to the half-size normals, which this test does not check.
+        inputs.metallicRoughness = normalRough;
         inputs.fullWidth = kWidth;
         inputs.fullHeight = kHeight;
         inputs.reflectionRoughnessThreshold = 0.45f;
