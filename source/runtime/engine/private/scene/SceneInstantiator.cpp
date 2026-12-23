@@ -162,7 +162,7 @@ void spawnSceneEntities(
             light.color[1] = sourceLight.color[1];
             light.color[2] = sourceLight.color[2];
             light.intensity = sourceLight.intensity;
-            light.range = sourceLight.range > 0.0f ? sourceLight.range : light.range;   // 0 is infinite.
+            light.range = sourceLight.range > 0.0f ? sourceLight.range : computeUnboundedLightRange(light.intensity);
             light.spotCosInner = sourceLight.innerConeCos;
             light.spotCosOuter = sourceLight.outerConeCos;
             world.add(entity, light);
