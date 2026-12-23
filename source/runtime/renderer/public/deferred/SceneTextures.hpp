@@ -8,6 +8,7 @@
 #include "builder/RDGBlackboard.hpp"
 #include "core/RDGHandle.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
+#include "postprocess/DisplayOutput.hpp"
 
 namespace gp::renderer
 {
@@ -21,6 +22,9 @@ struct SceneViewOutput
 
     /// @brief Render-targetable color texture of the active graph.
     gp::rdg::RDGTextureHandle colorTarget{};
+
+    /// @brief Encoding of the target; a target created with the sRGB flag always gets `Linear`.
+    DisplayEncoding encoding{ DisplayEncoding::Srgb };
 };
 
 /// @brief Scene textures a scene renderer publishes for the passes composited after it (forward, gizmos, overlays).
@@ -133,10 +137,13 @@ struct PostProcessData
     /// @brief Temporally resolved HDR scene color.
     gp::rdg::RDGTextureHandle sceneColorTAA{};
 
-    /// @brief Half-resolution bloom.
-    gp::rdg::RDGTextureHandle bloomHalf{};
+    /// @brief Blurred scene color, any resolution (`sceneColorTAA` itself when bloom is off).
+    gp::rdg::RDGTextureHandle bloom{};
 
-    /// @brief Adapted exposure (two `Float32`).
+    /// @brief Bilateral grid of log luminance (`LocalExposure.hpp`).
+    gp::rdg::RDGTextureHandle localExposureGrid{};
+
+    /// @brief Adapted exposure (`ExposureData`).
     gp::rdg::RDGBufferHandle exposureBuffer{};
 };
 
