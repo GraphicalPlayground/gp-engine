@@ -1365,6 +1365,8 @@ void EditorUI::drawScenePanel(
             ImGui::SliderFloat("##saturation", &rendererSettings->colorSaturation, 0.0f, 2.0f, "%.2f");
             ImGui::PropertyRow("Contrast");
             ImGui::SliderFloat("##contrast", &rendererSettings->colorContrast, 0.5f, 1.5f, "%.2f");
+            ImGui::PropertyRow("Neutral Tone Curve");
+            ImGui::ToggleSwitch("##neutraltonecurve", &rendererSettings->useNeutralToneCurve);
             ImGui::PropertyRow("HDR Paper White");
             ImGui::SliderFloat("##paperwhite", &rendererSettings->displayPaperWhiteNits, 80.0f, 500.0f, "%.0f nits");
             ImGui::PropertyRow("HDR Peak");
@@ -1478,9 +1480,19 @@ void EditorUI::drawDetailsPanel(const EditorUIFrame& frame) noexcept
 
             ImGui::PropertyRow("Color");
             changed |= ImGui::ColorEdit3("##lightColor", color);
+            // Moonlight to sunlight is six decades: the drag has to be logarithmic.
+            const bool isDirectional = lightRead->type == gp::renderer::GpuLightType::Directional;
             ImGui::PropertyRow("Intensity");
-            changed |= ImGui::DragFloat("##lightIntensity", &intensity, 0.1f, 0.0f, 500.0f, "%.2f");
-            if (lightRead->type == gp::renderer::GpuLightType::Directional)
+            changed |= ImGui::DragFloat(
+                "##lightIntensity",
+                &intensity,
+                1.0f,
+                0.0f,
+                200000.0f,
+                isDirectional ? "%.2f lx" : "%.2f cd",
+                ImGuiSliderFlags_Logarithmic
+            );
+            if (isDirectional)
             {
                 if (const gp::engine::LocalTransform* const localRead = world.get<gp::engine::LocalTransform>(entity))
                 {
