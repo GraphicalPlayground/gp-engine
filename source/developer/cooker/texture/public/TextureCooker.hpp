@@ -23,7 +23,7 @@ namespace gp::cooker
 {
 
 /// @brief Version of the `GPTX` payload produced by `cookTexture`; bump it to invalidate every cached texture.
-inline constexpr UInt32 kTextureCookerVersion = 1u;
+inline constexpr UInt32 kTextureCookerVersion = 3u;
 
 /// @brief Picks the stored pixel format of a texture.
 /// @details | Usage | DesktopBC | MobileASTC |

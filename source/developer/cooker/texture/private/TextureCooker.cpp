@@ -39,10 +39,20 @@ void toLinear(const ImageDescription& image, LinearMip& outMip) noexcept
     }
     else
     {
+        // 8-bit images have 256 possible values: decode those once instead of calling `pow` per channel.
+        Float32 linear[256]{};
+        Float32 color[256]{};
+        for (UInt32 value = 0u; value < 256u; ++value)
+        {
+            linear[value] = static_cast<Float32>(value) / 255.0f;
+            color[value] = (image.colorSpace == ImageColorSpace::SRGB) ? math::ColorTransfer::decodeSRGB(linear[value])
+                                                                       : linear[value];
+        }
         for (USize i = 0u; i < valueCount; ++i)
         {
-            outMip.texels[i] = static_cast<Float32>(image.pixels[i]) / 255.0f;
+            outMip.texels[i] = ((i % 4u) != 3u ? color : linear)[image.pixels[i]];
         }
+        return;
     }
 
     if (image.colorSpace == ImageColorSpace::SRGB)
