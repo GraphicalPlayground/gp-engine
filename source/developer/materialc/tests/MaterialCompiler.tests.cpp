@@ -53,10 +53,9 @@ void buildEveryNodeMaterial(MaterialGraph& outGraph)
 
     // Pixel stage: a dual-UV sample (gradient path), a constant-UV sample (mip-0 path) and every math node.
     const MaterialNodeId tiledUv = graph.addBinary(MaterialNodeKind::Multiply, uv, tiling);
-    const MaterialNodeId albedo = graph.addTextureSample(albedoTexture, tiledUv, MaterialTextureSampleMode::Color);
+    const MaterialNodeId albedo = graph.addTextureSample(albedoTexture, tiledUv);
     const Float32 center[4]{ 0.5f, 0.5f, 0.0f, 0.0f };
-    const MaterialNodeId normalSample =
-        graph.addTextureSample(normalTexture, graph.addConstant(center, 2u), MaterialTextureSampleMode::Linear);
+    const MaterialNodeId normalSample = graph.addTextureSample(normalTexture, graph.addConstant(center, 2u));
     const MaterialNodeId normal =
         graph.addUnary(MaterialNodeKind::NormalMapUnpack, graph.addSwizzle(normalSample, "xy"));
     const MaterialNodeId shaded = graph.addBinary(
@@ -336,8 +335,7 @@ TEST(MaterialCompilerTest, ParametersAreCompactedAndNumberedByName)
     const MaterialNodeId unusedTexture = graph.addTextureParameter("Unused");
     const MaterialNodeId mask = graph.addTextureParameter("Mask");
     static_cast<void>(unusedTexture);
-    const MaterialNodeId sample =
-        graph.addTextureSample(mask, graph.addInput(MaterialNodeKind::TexCoord), MaterialTextureSampleMode::Linear);
+    const MaterialNodeId sample = graph.addTextureSample(mask, graph.addInput(MaterialNodeKind::TexCoord));
     graph.setOutput(
         MaterialOutput::Roughness, graph.addBinary(MaterialNodeKind::Multiply, zeta, graph.addSwizzle(sample, "r"))
     );
@@ -504,9 +502,7 @@ TEST(MaterialCompilerTest, GraphErrorsAreReported)
     {
         MaterialGraph graph{};
         const MaterialNodeId notATexture = graph.addScalarParameter("Scalar", 1.0f);
-        const MaterialNodeId sample = graph.addTextureSample(
-            notATexture, graph.addInput(MaterialNodeKind::TexCoord), MaterialTextureSampleMode::Linear
-        );
+        const MaterialNodeId sample = graph.addTextureSample(notATexture, graph.addInput(MaterialNodeKind::TexCoord));
         graph.setOutput(MaterialOutput::BaseColor, graph.addSwizzle(sample, "rgb"));
         CompiledMaterial material{};
         gp::String error{};
@@ -530,9 +526,7 @@ TEST(MaterialCompilerTest, GraphErrorsAreReported)
         static_cast<void>(graph.addScalarParameter("Same", 1.0f));
         const MaterialNodeId texture = graph.addTextureParameter("Same");
         const MaterialNodeId scalar = graph.addScalarParameter("Same", 1.0f);
-        const MaterialNodeId sample = graph.addTextureSample(
-            texture, graph.addInput(MaterialNodeKind::TexCoord), MaterialTextureSampleMode::Linear
-        );
+        const MaterialNodeId sample = graph.addTextureSample(texture, graph.addInput(MaterialNodeKind::TexCoord));
         graph.setOutput(
             MaterialOutput::Roughness,
             graph.addBinary(MaterialNodeKind::Multiply, scalar, graph.addSwizzle(sample, "r"))
@@ -562,9 +556,7 @@ TEST(MaterialCompilerTest, PrefixedSymbolsLinkSeveralMaterialsIntoOneShader)
     // A different parameter block: its texture index sits at another offset than the first material's.
     MaterialGraph textured{};
     const MaterialNodeId texture = textured.addTextureParameter("Albedo");
-    const MaterialNodeId sample = textured.addTextureSample(
-        texture, textured.addInput(MaterialNodeKind::TexCoord), MaterialTextureSampleMode::Color
-    );
+    const MaterialNodeId sample = textured.addTextureSample(texture, textured.addInput(MaterialNodeKind::TexCoord));
     textured.setOutput(MaterialOutput::BaseColor, textured.addSwizzle(sample, "rgb"));
     const CompiledMaterial second = compileOrFail(textured);
     ASSERT_NE(first.key.shaderHash, second.key.shaderHash);
@@ -588,7 +580,6 @@ TEST(MaterialCompilerTest, EveryNodeMaterialCompilesWithDxc)
     // Both texture paths must be present, or the probe would not cover them.
     EXPECT_NE(material.hlsl.view().find("sampleMaterialTextureGrad"), gp::StringView::npos);
     EXPECT_NE(material.hlsl.view().find("sampleMaterialTextureLevel"), gp::StringView::npos);
-    EXPECT_NE(material.hlsl.view().find("decodeMaterialSrgb"), gp::StringView::npos);
 
     shaderc::dxc::DxcCompileOutput output{};
     EXPECT_TRUE(compileWithDxc(material, output)) << output.diagnostics.formatAll().cString() << "\n"
