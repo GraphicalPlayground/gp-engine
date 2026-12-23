@@ -398,14 +398,16 @@ bool RayTracingSceneManager::syncFromScene(
         );
         gp::memory::copyMemory(desc.transform, gpuInst.worldFromLocal.rows, sizeof(desc.transform));
         desc.setCustomIndexAndMask(firstDrawSlot, 0xFFu);
-        desc.setSbtOffsetAndFlags(0u, rhi::resource::RayTracingInstanceFlags::TriangleCullDisable);
         desc.accelerationStructureReference =
             isSkinned ? skinned->blasAddress : (isCut ? cut->deviceAddress : cachedBlas->deviceAddress);
-        m_cpuInstances.pushBack(desc);
 
+        bool hasMaskedMaterial = false;
         const UInt32 slotEnd = gp::math::min(firstDrawSlot + drawCount, gpuDrawCount);
         for (UInt32 slot = firstDrawSlot; slot < slotEnd; ++slot)
         {
+            const GpuMaterial& material = gpuScene.getMaterial(gpuScene.getInstance(slot).instanceData.materialIndex);
+            hasMaskedMaterial = hasMaskedMaterial || (material.textures2AndFlags[1] &
+                                                      static_cast<UInt32>(GpuMaterialFlags::AlphaMasked)) != 0u;
             const UInt32 section = slot - firstDrawSlot;
             gpuScene.packLodInstanceData(
                 scene, i, section, isCut ? 0u : proxyLodIndex, resources, m_hitInstances[slot]
@@ -417,6 +419,15 @@ bool RayTracingSceneManager::syncFromScene(
                 m_hitInstances[slot].indexCount = cut->sectionTriangleCount[section] * 3u;
             }
         }
+
+        // Rays that do not force opaque geometry run the alpha test on these instances only.
+        desc.setSbtOffsetAndFlags(
+            0u,
+            hasMaskedMaterial ? (rhi::resource::RayTracingInstanceFlags::TriangleCullDisable |
+                                 rhi::resource::RayTracingInstanceFlags::ForceNoOpaque)
+                              : rhi::resource::RayTracingInstanceFlags::TriangleCullDisable
+        );
+        m_cpuInstances.pushBack(desc);
     }
 
     if (m_cpuInstances.isEmpty() || !rhi::getRHIGlobals().rayTracing.supported)
