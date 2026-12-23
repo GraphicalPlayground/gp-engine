@@ -5,6 +5,7 @@
 #include "algorithms/Sort.hpp"
 #include "algorithms/HeapSort.hpp"
 #include "algorithms/InsertionSort.hpp"   // IWYU pragma: keep
+#include "algorithms/StableSort.hpp"
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "templates/NumericLimits.hpp"
@@ -150,11 +151,12 @@ TEST(HeapSortTest, SortsEveryPatternForCheapAndMoveOnlyTypes)
     checkAllPatterns<MoveOnlyItem>(run);
 }
 
-/// @brief Plays the worst possible input against `sort`, and counts comparisons to detect quadratic behavior.
+/// @brief Plays the worst possible input against a sort, and counts comparisons to detect quadratic behavior.
 /// @details The comparator decides the values while the sort runs (McIlroy, "A Killer Adversary for Quicksort"): every
 ///          element starts undecided and is fixed, as small as possible, only when it has to be. Every pivot is then
 ///          among the smallest elements, which only the heap sort fallback survives.
-TEST(SortTest, StaysLinearithmicAgainstAnAdversary)
+template <typename InSortFunction>
+void checkAdversary(const InSortFunction& sortFunction)
 {
     constexpr gp::UInt32 kCount = 4096u;
     constexpr gp::UInt32 kUndecided = kCount;
@@ -174,7 +176,7 @@ TEST(SortTest, StaysLinearithmicAgainstAnAdversary)
     gp::UInt32 decidedCount = 3u;
     gp::UInt32 candidate = 0u;
     gp::UInt64 compareCount = 0u;
-    sort(
+    sortFunction(
         items.data(),
         items.size(),
         [&values, &decidedCount, &candidate, &compareCount](const gp::UInt32& lhs, const gp::UInt32& rhs) -> bool
@@ -204,6 +206,27 @@ TEST(SortTest, StaysLinearithmicAgainstAnAdversary)
     }
 }
 
+TEST(SortTest, StaysLinearithmicAgainstAnAdversary)
+{
+    checkAdversary(
+        [](gp::UInt32* const data, const gp::USize count, const auto& compare) -> void
+    {
+        sort(data, count, compare);
+    }
+    );
+}
+
+TEST(StableSortTest, StaysLinearithmicAgainstAnAdversary)
+{
+    checkAdversary(
+        [](gp::UInt32* const data, const gp::USize count, const auto& compare) -> void
+    {
+        gp::Vector<gp::UInt32> scratch(getStableSortScratchCount<gp::UInt32>(count));
+        stableSort(data, count, scratch.data(), compare);
+    }
+    );
+}
+
 /// @brief Element with a floating-point key, too large for the branchless paths.
 struct WideFloat
 {
@@ -212,8 +235,8 @@ struct WideFloat
 };
 
 /// @brief Sorts keys mixed with `NaN`, between two guard elements that must never be touched.
-template <typename InItem>
-void checkBrokenOrder()
+template <typename InItem, typename InSortFunction>
+void checkBrokenOrder(const InSortFunction& sortFunction)
 {
     constexpr gp::USize kMaxCount = 500u;
     constexpr gp::Float32 kGuard = -1.0f;
@@ -248,7 +271,7 @@ void checkBrokenOrder()
             }
         };
         bool hasReadOutside = false;
-        sort(
+        sortFunction(
             items + 1,
             count,
             [&hasReadOutside, &keyOf](const InItem& lhs, const InItem& rhs) -> bool
@@ -276,8 +299,23 @@ void checkBrokenOrder()
 /// @brief `NaN` breaks strict weak ordering: the order is then unspecified, but no element may be lost or read outside.
 TEST(SortTest, KeepsEveryElementWhenTheOrderIsBroken)
 {
-    checkBrokenOrder<gp::Float32>();
-    checkBrokenOrder<WideFloat>();
+    const auto run = [](auto* const data, const gp::USize count, const auto& compare) -> void
+    {
+        sort(data, count, compare);
+    };
+    checkBrokenOrder<gp::Float32>(run);
+    checkBrokenOrder<WideFloat>(run);
+}
+
+TEST(StableSortTest, KeepsEveryElementWhenTheOrderIsBroken)
+{
+    const auto run = []<typename InItem>(InItem* const data, const gp::USize count, const auto& compare) -> void
+    {
+        gp::Vector<InItem> scratch(getStableSortScratchCount<InItem>(count));
+        stableSort(data, count, scratch.data(), compare);
+    };
+    checkBrokenOrder<gp::Float32>(run);
+    checkBrokenOrder<WideFloat>(run);
 }
 
 /// @brief Checks the shortcuts by counting comparisons: one pass when monotonic, O(n log k) with k distinct keys.
