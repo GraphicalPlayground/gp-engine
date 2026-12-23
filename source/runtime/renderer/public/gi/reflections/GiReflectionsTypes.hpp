@@ -23,9 +23,9 @@ struct alignas(16) GiReflectionTraceParamsGpu
     Float32 cameraPosAndMaxT[4]{};   ///< `xyz` = camera world position, `w` = max trace distance.
     UInt32 dimsAndFrame[4]{};        ///< `xy` = width/height, `z` = frameIndex, `w` = tlasIndex.
     Float32 skyAndRoughness[4]{ 0.25f, 0.40f, 0.65f, 0.45f };   ///< `xyz` = sky radiance, `w` = maxRoughness.
-    Float32 sunDirection[4]{ 0.3f, 0.9f, 0.2f, 0.0f };          ///< `xyz` = unit sun direction, `w` = unused.
-    Float32 sunIrradiance[4]{ 1.0f, 1.0f, 1.0f, 0.0f };         ///< `rgb` = sun illuminance, `w` = unused.
-    Float32 groundRadiance[4]{ 0.25f, 0.40f, 0.65f, 0.0f };     ///< `rgb` = radiance of the far ground, `w` = unused.
+    Float32 sunDirection[4]{ 0.3f, 0.9f, 0.2f, 0.0f };    ///< `xyz` = unit sun direction, `w` = `prevInvPreExposure`.
+    Float32 sunIrradiance[4]{ 1.0f, 1.0f, 1.0f, 0.0f };   ///< `rgb` = sun illuminance, `w` = `maxRayRadiance`.
+    Float32 groundRadiance[4]{ 0.25f, 0.40f, 0.65f, 0.0f };   ///< `rgb` = radiance of the far ground, `w` = unused.
     UInt32 sceneCounts[4]{};   ///< `x` = instanceCount, `y` = materialCount, `z` = tileCountX, `w` = tileCountY.
     GeometryPoolAddresses geometryPool{};   ///< 64-bit BDA vertex/index streams for HWRT hit fetch.
     UInt32 sdfAndScParams[4]{};             ///< `x` = sdfLevelCount, `y` = surfaceCacheCardCount, `z` = sdfMaxSteps.
@@ -35,7 +35,7 @@ struct alignas(16) GiReflectionTraceParamsGpu
 static_assert(sizeof(GiReflectionTraceParamsGpu) == 928u, "GiReflectionTraceParamsGpu must be 928 bytes.");
 static_assert(std::is_trivially_copyable_v<GiReflectionTraceParamsGpu>, "GiReflectionTraceParamsGpu is uploaded raw.");
 
-/// @brief GPU-visible constant buffer for `GiReflectionDenoise.hlsl` (48 bytes).
+/// @brief GPU-visible constant buffer for `GiReflectionDenoise.hlsl` (176 bytes).
 struct alignas(16) GiReflectionDenoiseParamsGpu
 {
     UInt32 dimsAndHistory[4]{};   ///< `xy` = width/height, `z` = hasHistory, `w` = frameIndex.
@@ -43,9 +43,11 @@ struct alignas(16) GiReflectionDenoiseParamsGpu
         0.12f, 0.05f, 0.85f, 0.45f
     };   ///< `x`=temporalAlpha, `y`=depthTol, `z`=normalMinDot, `w`=maxRough.
     Float32 clampParams[4]{ 1.5f, 0.02f, 0.0f, 0.0f };   ///< `x`=varianceClampK, `y`=mirrorRoughnessEps.
+    Float32 invViewProj[16]{};                           ///< Column-major inverse view-projection matrix.
+    Float32 invPrevViewProj[16]{};   ///< Column-major inverse of the previous view-projection (history validation).
 };
 
-static_assert(sizeof(GiReflectionDenoiseParamsGpu) == 48u, "GiReflectionDenoiseParamsGpu must be 48 bytes.");
+static_assert(sizeof(GiReflectionDenoiseParamsGpu) == 176u, "GiReflectionDenoiseParamsGpu must be 176 bytes.");
 static_assert(
     std::is_trivially_copyable_v<GiReflectionDenoiseParamsGpu>, "GiReflectionDenoiseParamsGpu is uploaded raw."
 );

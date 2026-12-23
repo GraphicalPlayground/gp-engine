@@ -88,6 +88,7 @@ struct GiReflectionsInputs
     rdg::RDGTextureHandle metallicRoughness{};   ///< Full-res metallic (`r`) + roughness (`g`) (`GBufferC`).
     rdg::RDGTextureHandle sceneColorPrev{};      ///< Previous-frame HDR scene color (screen-space reflection hits).
     rdg::RDGTextureHandle velocity{};            ///< Full-res motion vectors (`prevUv - currUv`).
+    rdg::RDGTextureHandle prevSceneDepth{};      ///< Previous-frame depth; without it no history is reused.
     rdg::RDGBufferHandle instanceData{};         ///< Optional GpuScene instance data buffer (for HWRT fallback).
     rdg::RDGBufferHandle worldFromLocal{};       ///< Optional GpuScene world transforms (for HWRT hit normal/UV fetch).
     rdg::RDGBufferHandle materialTable{};        ///< Optional GpuScene material table buffer (for HWRT fallback).
@@ -122,6 +123,8 @@ struct GiReflectionsInputs
     Float32 skyRadiance[3]{ 0.25f, 0.40f, 0.65f };      ///< Fallback sky radiance on miss.
     Float32 sunDirection[3]{ 0.3f, 0.9f, 0.2f };        ///< Unit direction toward primary sun.
     Float32 sunIrradiance[3]{ 1.0f, 1.0f, 1.0f };       ///< RGB illuminance of the primary directional light.
+    Float32 prevInvPreExposure{ 1.0f };                 ///< `1 / pre-exposure` of `sceneColorPrev`.
+    Float32 maxRayRadiance{ 12.0f };                    ///< Brightest radiance one ray may return (firefly limit).
     Float32 groundRadiance[3]{ 0.25f, 0.40f, 0.65f };   ///< Radiance of a downward ray on miss.
 
     rdg::RDGComputeShader traceShader{};                ///< `GiReflectionTrace.hlsl:traceReflectionsCS`.

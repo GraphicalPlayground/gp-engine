@@ -66,6 +66,7 @@ GP_TEXTURE(gGlobalSdfVolume)
 GP_SRV_BUFFER(gSurfaceCacheCards)
 GP_TEXTURE(gSurfaceCacheFinalLighting)
 GP_SAMPLER(gLinearWrapSampler)
+GP_TEXTURE(gPrevSceneDepth)
 GP_END_SHADER_PARAMS()
 
 GP_BEGIN_SHADER_PARAMS(GiReflectionDenoiseParams)
@@ -77,6 +78,7 @@ GP_TEXTURE(gVelocity)
 GP_TEXTURE(gRawReflections)
 GP_TEXTURE(gPrevReflections)
 GP_UAV_TEXTURE(gOutReflections)
+GP_TEXTURE(gPrevSceneDepth)
 GP_END_SHADER_PARAMS()
 
 }   // namespace
@@ -232,6 +234,8 @@ GiReflectionsFrameData addGiReflectionsPasses(
 
     // Pass 1: Mirror & GGX glossy reflection trace.
     GiReflectionTraceParams traceParams{};
+    const rdg::RDGTextureHandle prevSceneDepth =
+        inputs.prevSceneDepth.isValid() ? inputs.prevSceneDepth : inputs.sceneDepth;
     rendercore::toGpuColumnMajor(inputs.viewProj, traceParams.globals.viewProj);
     rendercore::toGpuColumnMajor(inputs.invViewProj, traceParams.globals.invViewProj);
     rendercore::toGpuColumnMajor(
@@ -255,6 +259,8 @@ GiReflectionsFrameData addGiReflectionsPasses(
     traceParams.globals.sunIrradiance[0] = inputs.sunIrradiance[0];
     traceParams.globals.sunIrradiance[1] = inputs.sunIrradiance[1];
     traceParams.globals.sunIrradiance[2] = inputs.sunIrradiance[2];
+    traceParams.globals.sunDirection[3] = inputs.prevInvPreExposure;
+    traceParams.globals.sunIrradiance[3] = inputs.maxRayRadiance;
     gp::memory::copyMemory(traceParams.globals.groundRadiance, inputs.groundRadiance, sizeof(inputs.groundRadiance));
     const bool useTileBitmask =
         inputs.stochasticTileBitmask.isValid() && inputs.stochasticTileCountX > 0u && inputs.stochasticTileCountY > 0u;
@@ -277,6 +283,7 @@ GiReflectionsFrameData addGiReflectionsPasses(
     traceParams.gSceneDepth = inputs.sceneDepth;
     traceParams.gWorldNormal = inputs.worldNormal;
     traceParams.gMetallicRoughness = inputs.metallicRoughness;
+    traceParams.gPrevSceneDepth = prevSceneDepth;
     traceParams.gSceneColorPrev = inputs.sceneColorPrev.isValid() ? inputs.sceneColorPrev : prevReflections;
     traceParams.gRawReflections = builder.createUAV(rawReflections, uavDesc);
     if (inputs.instanceData.isValid() && inputs.worldFromLocal.isValid() && inputs.materialTable.isValid())
@@ -386,7 +393,14 @@ GiReflectionsFrameData addGiReflectionsPasses(
     GiReflectionDenoiseParams denoiseParams{};
     denoiseParams.globals.dimsAndHistory[0] = inputs.width;
     denoiseParams.globals.dimsAndHistory[1] = inputs.height;
-    denoiseParams.globals.dimsAndHistory[2] = history.hasValidHistory() ? 1u : 0u;
+    // A camera cut or a missing depth leaves nothing to check the history against, so it is not used.
+    denoiseParams.globals.dimsAndHistory[2] =
+        (history.hasValidHistory() && inputs.hasPrevViewProj && inputs.prevSceneDepth.isValid()) ? 1u : 0u;
+    rendercore::toGpuColumnMajor(inputs.invViewProj, denoiseParams.globals.invViewProj);
+    rendercore::toGpuColumnMajor(
+        inputs.hasPrevViewProj ? inputs.prevViewProj.inversed() : inputs.invViewProj,
+        denoiseParams.globals.invPrevViewProj
+    );
     denoiseParams.globals.dimsAndHistory[3] = inputs.frameIndex;
     denoiseParams.globals.filterParams[3] = inputs.maxRoughness;
     denoiseParams.gSceneDepth = inputs.sceneDepth;
@@ -395,6 +409,7 @@ GiReflectionsFrameData addGiReflectionsPasses(
     denoiseParams.gVelocity = inputs.velocity.isValid() ? inputs.velocity : inputs.worldNormal;
     denoiseParams.gRawReflections = rawReflections;
     denoiseParams.gPrevReflections = prevReflections;
+    denoiseParams.gPrevSceneDepth = prevSceneDepth;
     denoiseParams.gOutReflections = builder.createUAV(outReflections, uavDesc);
 
     static_cast<void>(rdg::addComputePass(
