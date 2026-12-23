@@ -39,6 +39,8 @@ changed since the last frame.
 | `wireframe <0\|1>` | Wireframe rasterization. |
 | `camera` | Prints the camera as `camera.pos` / `camera.rot` / `camera.fov` lines that restore it. |
 | `camera.pos x y z`, `camera.rot pitch yaw`, `camera.lookat x y z`, `camera.fov deg`, `camera.frame` | Places the camera (degrees, editor convention). |
+| `camera.exposure auto`, `camera.exposure ev100`, `camera.exposure fstop seconds iso` | Meters the scene, or fixes the exposure. Scene lights are not in real units yet: an outdoor camera setting shows black. |
+| `display sdr`, `display pq` | Encodes screenshots for a standard display, or as HDR10 codes (BT.2020, ST 2084). |
 | `outliner [filter]`, `entity <#index\|name>` | Lists / prints entities (index, type, name, world position, scale). |
 | `entity.pos`, `entity.rot`, `entity.scale` | Edits an entity's local transform. |
 | `entity.intensity <#index\|name> <value>` | Sets a light's intensity (candela or lux). |

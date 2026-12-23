@@ -187,6 +187,8 @@ private:
     [[nodiscard]] CommandResult cmdCameraRot(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdCameraLookAt(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdCameraFov(const gp::StringView* args, gp::UInt32 argCount) noexcept;
+    [[nodiscard]] CommandResult cmdCameraExposure(const gp::StringView* args, gp::UInt32 argCount) noexcept;
+    [[nodiscard]] CommandResult cmdDisplay(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdCameraFrame(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdOutliner(const gp::StringView* args, gp::UInt32 argCount) noexcept;
     [[nodiscard]] CommandResult cmdEntity(const gp::StringView* args, gp::UInt32 argCount) noexcept;
@@ -224,6 +226,13 @@ private:
 
     /// @brief `RenderView::ambientIntensity` of every frame.
     gp::Float32 m_ambientIntensity{ 1.0f };
+
+    /// @brief `RenderView::exposureMode` and `manualEV100` of every frame.
+    renderer::ExposureMode m_exposureMode{ renderer::ExposureMode::Auto };
+    gp::Float32 m_manualEV100{ 0.0f };
+
+    /// @brief Encoding of the screenshots.
+    renderer::DisplayEncoding m_displayEncoding{ renderer::DisplayEncoding::Srgb };
 
     /// @brief Render width in pixels.
     gp::UInt32 m_width{ 1280u };

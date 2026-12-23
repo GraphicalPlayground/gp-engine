@@ -62,6 +62,8 @@ constexpr SettingField<bool> kBoolSettings[] = {
     {                  "enableTAA",                  &DRS::enableTAA, false, true },
     {                 "enableSSAO",                 &DRS::enableSSAO, false, true },
     {                "enableBloom",                &DRS::enableBloom, false, true },
+    {             "enableFftBloom",             &DRS::enableFftBloom, false, true },
+    {        "enableLocalExposure",        &DRS::enableLocalExposure, false, true },
     {         "enableAutoExposure",         &DRS::enableAutoExposure, false, true },
     {           "enableGPUCulling",           &DRS::enableGPUCulling, false, true },
     {         "enableHZBOcclusion",         &DRS::enableHZBOcclusion, false, true },
@@ -90,21 +92,31 @@ constexpr SettingField<bool> kBoolSettings[] = {
 constexpr gp::Float32 kFloatMax = gp::NumericLimits<gp::Float32>::max();
 
 constexpr SettingField<gp::Float32> kFloatSettings[] = {
-    {                   "exposure",                   &DRS::exposure,  0.0f, kFloatMax },
-    {          "shadowMaxDistance",          &DRS::shadowMaxDistance,  0.0f, kFloatMax },
-    {                 "ssaoRadius",                 &DRS::ssaoRadius,  0.0f, kFloatMax },
-    {              "ssaoIntensity",              &DRS::ssaoIntensity,  0.0f, kFloatMax },
-    {             "bloomThreshold",             &DRS::bloomThreshold,  0.0f, kFloatMax },
-    {             "bloomIntensity",             &DRS::bloomIntensity,  0.0f, kFloatMax },
-    {   "autoExposureMinLuminance",   &DRS::autoExposureMinLuminance,  0.0f, kFloatMax },
-    {   "autoExposureMaxLuminance",   &DRS::autoExposureMaxLuminance,  0.0f, kFloatMax },
-    {          "autoExposureSpeed",          &DRS::autoExposureSpeed,  0.0f, kFloatMax },
-    { "clusterDagMaxPixelsPerEdge", &DRS::clusterDagMaxPixelsPerEdge, 0.25f,     16.0f },
-    {        "lodErrorThresholdPx",        &DRS::lodErrorThresholdPx,  0.5f,     32.0f },
-    {         "giDiffuseIntensity",         &DRS::giDiffuseIntensity,  0.0f,      4.0f },
-    {      "giReflectionIntensity",      &DRS::giReflectionIntensity,  0.0f,      4.0f },
-    {   "giReflectionMaxRoughness",   &DRS::giReflectionMaxRoughness, 0.05f,      1.0f },
-    {  "stochasticManyLightsBlend",  &DRS::stochasticManyLightsBlend,  0.0f,      1.0f },
+    {                   "exposure",                   &DRS::exposure,    0.0f, kFloatMax },
+    {          "shadowMaxDistance",          &DRS::shadowMaxDistance,    0.0f, kFloatMax },
+    {                 "ssaoRadius",                 &DRS::ssaoRadius,    0.0f, kFloatMax },
+    {              "ssaoIntensity",              &DRS::ssaoIntensity,    0.0f, kFloatMax },
+    {    "localExposureHighlights",    &DRS::localExposureHighlights,    0.0f,      1.0f },
+    {       "localExposureShadows",       &DRS::localExposureShadows,    0.0f,      1.0f },
+    {           "colorTemperature",           &DRS::colorTemperature, 1667.0f,  25000.0f },
+    {                  "colorTint",                  &DRS::colorTint,   -1.0f,      1.0f },
+    {            "colorSaturation",            &DRS::colorSaturation,    0.0f, kFloatMax },
+    {              "colorContrast",              &DRS::colorContrast,   0.01f, kFloatMax },
+    {                  "colorGain",                  &DRS::colorGain,    0.0f, kFloatMax },
+    {                 "colorGamma",                 &DRS::colorGamma,   0.01f, kFloatMax },
+    {      "displayPaperWhiteNits",      &DRS::displayPaperWhiteNits,    1.0f,  10000.0f },
+    {            "displayPeakNits",            &DRS::displayPeakNits,    1.0f,  10000.0f },
+    {             "bloomIntensity",             &DRS::bloomIntensity,    0.0f,      1.0f },
+    {       "autoExposureMinEV100",       &DRS::autoExposureMinEV100,  -30.0f,     30.0f },
+    {       "autoExposureMaxEV100",       &DRS::autoExposureMaxEV100,  -30.0f,     30.0f },
+    {        "preExposureOverride",        &DRS::preExposureOverride,    0.0f, kFloatMax },
+    {          "autoExposureSpeed",          &DRS::autoExposureSpeed,    0.0f, kFloatMax },
+    { "clusterDagMaxPixelsPerEdge", &DRS::clusterDagMaxPixelsPerEdge,   0.25f,     16.0f },
+    {        "lodErrorThresholdPx",        &DRS::lodErrorThresholdPx,    0.5f,     32.0f },
+    {         "giDiffuseIntensity",         &DRS::giDiffuseIntensity,    0.0f,      4.0f },
+    {      "giReflectionIntensity",      &DRS::giReflectionIntensity,    0.0f,      4.0f },
+    {   "giReflectionMaxRoughness",   &DRS::giReflectionMaxRoughness,   0.05f,      1.0f },
+    {  "stochasticManyLightsBlend",  &DRS::stochasticManyLightsBlend,    0.0f,      1.0f },
 };
 
 constexpr SettingField<gp::UInt32> kUIntSettings[] = {
@@ -398,6 +410,14 @@ gp::ConstVectorView<CliApplication::CommandEntry> CliApplication::getCommands() 
          true                                                                                                                                                                                 },
         {    "camera.lookat",                     "<x> <y> <z>",                                                   "Turns the camera toward a point.", &CliApplication::cmdCameraLookAt,  true },
         {       "camera.fov",                       "<degrees>",                                                   "Sets the vertical field of view.",    &CliApplication::cmdCameraFov,  true },
+        {  "camera.exposure",
+         "auto | <ev100> | <f-stop> <shutter s> <iso>",                             "Meters the scene, or fixes the exposure of the camera.",
+         &CliApplication::cmdCameraExposure,
+         true                                                                                                                                                                                 },
+        {          "display",
+         "<sdr | pq>",         "Encodes screenshots for a standard display, or for HDR (BT.2020, ST 2084).",
+         &CliApplication::cmdDisplay,
+         true                                                                                                                                                                                 },
         {     "camera.frame",                                "",                                                "Frames the whole scene, as on load.",  &CliApplication::cmdCameraFrame,  true },
         {         "outliner",
          "[filter]",                                 "Lists the entities whose name contains the filter.",
@@ -795,6 +815,41 @@ CommandResult CliApplication::cmdCameraFov(const gp::StringView* const args, con
         return CommandResult::Usage;
     }
     m_camera.fovDegrees = degrees;
+    return CommandResult::Done;
+}
+
+CommandResult CliApplication::cmdCameraExposure(const gp::StringView* const args, const gp::UInt32 argCount) noexcept
+{
+    if (argCount == 2u && args[1] == gp::StringView("auto"))
+    {
+        m_exposureMode = renderer::ExposureMode::Auto;
+        return CommandResult::Done;
+    }
+    gp::Float32 values[3]{};
+    if (argCount != 2u && argCount != 4u)
+    {
+        return CommandResult::Usage;
+    }
+    for (gp::UInt32 i = 1u; i < argCount; ++i)
+    {
+        if (!parseValue(args[i], values[i - 1u]) || (argCount == 4u && values[i - 1u] <= 0.0f))
+        {
+            return CommandResult::Usage;
+        }
+    }
+    m_manualEV100 = (argCount == 4u) ? renderer::computeEV100(values[0], values[1], values[2]) : values[0];
+    m_exposureMode = renderer::ExposureMode::Manual;
+    return CommandResult::Done;
+}
+
+CommandResult CliApplication::cmdDisplay(const gp::StringView* const args, const gp::UInt32 argCount) noexcept
+{
+    if (argCount != 2u || (args[1] != gp::StringView("sdr") && args[1] != gp::StringView("pq")))
+    {
+        return CommandResult::Usage;
+    }
+    m_displayEncoding =
+        (args[1] == gp::StringView("pq")) ? renderer::DisplayEncoding::Pq : renderer::DisplayEncoding::Srgb;
     return CommandResult::Done;
 }
 

@@ -158,6 +158,9 @@ bool CliApplication::readHdrCapture(gp::Vector<gp::Float32>& outRgb) noexcept
         writeError("Cannot lock the HDR capture target for readback.");
         return false;
     }
+    // Scene color is stored pre-exposed; the file holds radiance.
+    const bool isSceneColor = source == gp::Name("SceneColorHDR") || source == gp::Name("SceneColorTAA");
+    const gp::Float32 toRadiance = isSceneColor ? 1.0f / m_engine.getDeferredRenderer().getPreExposure() : 1.0f;
     outRgb.resize(static_cast<gp::USize>(m_width) * m_height * 3u, 0.0f);
     gp::Float32* out = outRgb.data();
     for (gp::UInt32 y = 0u; y < m_height; ++y)
@@ -169,7 +172,7 @@ bool CliApplication::readHdrCapture(gp::Vector<gp::Float32>& outRgb) noexcept
         {
             for (gp::UInt32 channel = 0u; channel < 3u; ++channel)
             {
-                *out++ = gp::simd::detail::halfToFloat(row[x * 4u + channel]);
+                *out++ = gp::simd::detail::halfToFloat(row[x * 4u + channel]) * toRadiance;
             }
         }
     }

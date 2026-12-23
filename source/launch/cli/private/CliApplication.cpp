@@ -200,8 +200,6 @@ bool CliApplication::onInitialize() noexcept
     renderer::DeferredRendererSettings& settings = m_engine.getDeferredRenderer().getRendererSettings();
     settings.renderWidth = m_width;
     settings.renderHeight = m_height;
-    // Same default as the editor: the Visibility Buffer drives the selection outline and the cluster debug views.
-    settings.useVisibilityBuffer = gp::rhi::getRHIGlobals().supportsBufferDeviceAddress;
 
     ecs::World& world = m_engine.getScene().getWorld();
     m_cameraEntity = world.create();
@@ -291,6 +289,8 @@ void CliApplication::onRender([[maybe_unused]] const gp::time::FrameTimeStats& t
     renderer::RenderView& view = m_engine.getView();
     view.isWireframe = m_isWireframe;
     view.ambientIntensity = m_ambientIntensity;
+    view.exposureMode = m_exposureMode;
+    view.manualEV100 = m_manualEV100;
     view.visualization = m_visualization;
     view.debugInspectTexture = m_inspectTexture;
     view.debugInspectVersion = m_inspectVersion;
@@ -342,7 +342,9 @@ void CliApplication::publishSceneView(
 {
     CliApplication& application = *static_cast<CliApplication*>(userData);
     // Leaves the graph in `CopySrc`, the state `writeScreenshot` locks it in.
-    builder.getBlackboard().create<renderer::SceneViewOutput>().colorTarget = builder.importExternalTexture(
+    renderer::SceneViewOutput& output = builder.getBlackboard().create<renderer::SceneViewOutput>();
+    output.encoding = application.m_displayEncoding;
+    output.colorTarget = builder.importExternalTexture(
         "CliSceneColor",
         application.m_sceneTarget.get(),
         gp::rhi::sync::ResourceAccess::CopySrc,
