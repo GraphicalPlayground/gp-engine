@@ -166,11 +166,12 @@ RayHitSurface reconstructRayHitSurfaceForLodBda(
     {
         const uint vid = lodVertexOffset + ((corner == 0u) ? vIds.x : ((corner == 1u) ? vIds.y : vIds.z));
         localPos[corner] = loadVertexPositionBda(pool.positions, streams.x + vid);
-        const TangentFrame frame = loadVertexTangentFrameBda(pool.tangentFrames, streams.y + vid);
+        const TangentFrame frame =
+            transformTangentFrame(worldFromLocal, loadVertexTangentFrameBda(pool.tangentFrames, streams.y + vid));
 
         worldPos[corner] = transformPoint(worldFromLocal, localPos[corner]);
-        worldNormal[corner] = transformVector(worldFromLocal, frame.normal);
-        worldTangent[corner] = float4(transformVector(worldFromLocal, frame.tangent), frame.bitangentSign);
+        worldNormal[corner] = frame.normal;
+        worldTangent[corner] = float4(frame.tangent, frame.bitangentSign);
         uv0[corner] = loadVertexUVBda(pool.uv0, streams.z + vid, instance.uv0ScaleBias);
     }
 

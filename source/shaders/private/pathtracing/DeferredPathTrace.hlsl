@@ -373,7 +373,9 @@ LivePtVertex livePtMakeHitVertex(LivePtHit hit, RayDesc ray, float coneWidth)
                                                                       : hitSurface.geometricNormal;
     const SurfaceMaterial surface =
         livePtEvaluateHitMaterial(material, hitSurface, vertex.position, ray.Direction, coneWidth);
-    vertex.N = getSurfaceShadingNormal(hitSurface.worldNormal, hitSurface.worldTangent, surface.tangentNormal, vertex.V);
+    vertex.N = getSurfaceShadingNormal(
+        hitSurface.worldNormal, hitSurface.worldTangent, hitSurface.geometricNormal, surface.tangentNormal, vertex.V
+    );
     vertex.slab = makeMaterialSlabFromTable(
         material, surface.baseColor, surface.metallic, clamp(surface.roughness, 0.04f, 1.0f)
     );
