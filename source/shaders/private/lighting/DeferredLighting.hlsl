@@ -160,13 +160,13 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
     }
     const float specAO = computeSpecularAO(NoV, ao, roughness);
 
-    // Global illumination brings the light of the base lobes itself. Adding the sky here to subtract it there would leave
+    // Global illumination brings the light of every lobe itself. Adding the sky here to subtract it there would leave
     // the rounding error of a noon sky in every dark room.
     const float skyWeight = ((uTargetSize.z & 2u) != 0u) ? 0.0f : 1.0f;
     const float3 ambient =
-        ((environment.diffuse * diffuseIrradiance * ao + environment.specular * specularRadiance * specAO) * skyWeight +
-         coatRadiance * specAO) *
-        uCameraPosition.w;
+        (environment.diffuse * diffuseIrradiance * ao +
+         (environment.specular * specularRadiance + coatRadiance) * specAO) *
+        (skyWeight * uCameraPosition.w);
     color += ambient + emissive;
 
     gSceneColor[pixel] = float4(applyPreExposure(color, asfloat(uTargetSize.w)), 1.0f);
