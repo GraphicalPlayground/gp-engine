@@ -51,7 +51,33 @@ TEST(VulkanSwapChainSelectionTest, ColorSpaceFollowsDisplayOutput)
         VK_COLOR_SPACE_HDR10_ST2084_EXT
     );
     EXPECT_EQ(
+        selectVulkanSwapChainColorSpace(VulkanDisplayOutputFormat::HdrAces1000NitScRgb),
+        VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
+    );
+    EXPECT_EQ(
+        selectVulkanSwapChainColorSpace(VulkanDisplayOutputFormat::HdrAces2000NitScRgb),
+        VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT
+    );
+    EXPECT_EQ(
         selectVulkanSwapChainColorSpace(VulkanDisplayOutputFormat::HdrLinearExr), VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+    );
+}
+
+TEST(VulkanSwapChainSelectionTest, HighDynamicRangeFixesTheBackBufferFormat)
+{
+    constexpr PixelFormat kPreferred = PixelFormat::R8G8B8A8_UNorm;
+    EXPECT_EQ(selectVulkanBackBufferFormat(VulkanDisplayOutputFormat::SdrSrgb, kPreferred), kPreferred);
+    EXPECT_EQ(
+        selectVulkanBackBufferFormat(VulkanDisplayOutputFormat::SdrSrgb, PixelFormat::Unknown),
+        kVulkanDefaultBackBufferFormat
+    );
+    EXPECT_EQ(
+        selectVulkanBackBufferFormat(VulkanDisplayOutputFormat::HdrAces1000NitSt2084, kPreferred),
+        PixelFormat::R10G10B10A2_UNorm
+    );
+    EXPECT_EQ(
+        selectVulkanBackBufferFormat(VulkanDisplayOutputFormat::HdrAces1000NitScRgb, kPreferred),
+        PixelFormat::R16G16B16A16_Float
     );
 }
 
