@@ -47,6 +47,7 @@ uint4 uShadeParams;                   // x: active shading bin index, y: asfloat
                                       // w: asfloat material texture mip bias (log2; the upscaler's hook, P10.1).
 GeometryPoolBda uGeometryPool;
 LightGridParams uLightGrid;
+float4 uExposure;                     // x: pre-exposure of the scene color, yzw: unused.
 
 [[vk::binding(1)]] Texture2D<uint> gVisibilityBuffer;
 [[vk::binding(2)]] StructuredBuffer<VisibleCluster> gVisibleClusters;
@@ -180,7 +181,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
         const float3 viewDir = normalize(farPoint - uCameraPosition.xyz);
         const float2 skyUV = getIBLAtlasUV(octahedralEncode(viewDir), 0u, uCascadeShadow.params.w);
         const float3 sky = gSkyIBL.SampleLevel(gLinearClampSampler, skyUV, 0.0f).rgb;
-        gSceneColor[pixel] = float4(sky, 1.0f);
+        gSceneColor[pixel] = float4(applyPreExposure(sky, uExposure.x), 1.0f);
         gAovBaseColor[pixel] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         gAovWorldNormal[pixel] = float4(0.5f, 0.5f, 0.5f, 0.0f);
         gAovRoughnessMetallic[pixel] = float4(0.0f, 0.0f, 1.0f, 0.0f);
@@ -412,12 +413,12 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
     const float2 prevNDC = prevClip.xy / max(abs(prevClip.w), 0.00001f);
     const float2 motionVector = ndcToUV(currNDC) - ndcToUV(prevNDC);
 
-    gSceneColor[pixel] = float4(color, 1.0f);
+    gSceneColor[pixel] = float4(applyPreExposure(color, uExposure.x), 1.0f);
     gAovBaseColor[pixel] = float4(sqrt(max(albedo, 0.0f)), 1.0f);
     gAovWorldNormal[pixel] = float4(N * 0.5f + 0.5f, 1.0f);
     gAovRoughnessMetallic[pixel] = float4(metallic, roughness, bakedAO, 1.0f);
     gAovLinearDepth[pixel] = cameraDist;
     gAovMotionVectors[pixel] = motionVector;
-    gAovEmissive[pixel] = float4(emissive, 1.0f);
+    gAovEmissive[pixel] = float4(min(emissive, kMaxHalfFloat), 1.0f);
     gAovMaterial[pixel] = packMaterialAov(vc.materialIndex, layers.T);
 }
