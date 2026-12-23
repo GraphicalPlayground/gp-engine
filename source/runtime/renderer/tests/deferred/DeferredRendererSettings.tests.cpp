@@ -17,6 +17,19 @@ constexpr ClusterCullFlags kSettingsTests =
 
 }   // namespace
 
+/// @brief Hosts start on the full renderer without setting anything.
+TEST(DeferredRendererSettingsTest, DefaultsSelectTheFullRenderer)
+{
+    const DeferredRendererSettings settings{};
+    EXPECT_TRUE(settings.useVisibilityBuffer);
+    EXPECT_TRUE(settings.useClusterMeshShaders);
+    EXPECT_TRUE(settings.useClusterDag);
+    EXPECT_TRUE(settings.enableVirtualShadowMaps);
+    EXPECT_TRUE(settings.enableTAA);
+    EXPECT_TRUE(settings.enableDenoiser);
+    EXPECT_FALSE(settings.enablePathTracing);
+}
+
 TEST(DeferredRendererSettingsTest, HzbCullingNeedsGpuCullingOcclusionAndALiveCamera)
 {
     DeferredRendererSettings settings{};
