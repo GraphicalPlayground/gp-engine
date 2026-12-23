@@ -161,7 +161,7 @@ void StandaloneApplication::onRender(const gp::time::FrameTimeStats& timeStats) 
     m_shouldFrameScene = false;
     const gp::math::Vector3<gp::Float32> center = bounds.getCenter();
     const gp::Float32 radius = gp::math::max(bounds.getExtent().length(), 0.01f);
-    // A 3/4 view from twice the bounding radius: the whole scene fits the default 45-degree lens.
+    // A 3/4 view from twice the bounding radius: the whole scene fits the default 60-degree lens.
     const gp::math::Vector3<gp::Float32> eye =
         center + gp::math::Vector3<gp::Float32>{ 0.60f, 0.40f, 0.69f }.getSafeNormal() * (radius * 2.0f);
     ecs::World& world = m_engine.getScene().getWorld();

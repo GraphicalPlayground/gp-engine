@@ -125,11 +125,6 @@ bool EditorApplication::onInitialize() noexcept
         GP_LOG_INFO(LogEditor, "Editor UI skipped (no active Vulkan presentation).");
     }
 
-    if (gp::rhi::getRHIGlobals().supportsBufferDeviceAddress)
-    {
-        m_engine.getDeferredRenderer().getRendererSettings().useVisibilityBuffer = true;
-    }
-
     GP_LOG_INFO(
         LogEditor,
         "Controls: RMB+Drag look | RMB+WASD/QE fly (Shift boost, Wheel speed) | MMB pan | LMB/Arrows orbit | Wheel zoom | LMB click select | 'W'/'E'/'R' gizmo move/rotate/scale (LMB drag a handle) | 'F' reset | 'Space' wireframe | 'ESC' exit | 'F1'/'`' console."
@@ -422,6 +417,8 @@ void EditorApplication::buildSceneView(const gp::Float32 deltaSeconds) noexcept
     renderer::RenderView& view = m_engine.getView();
     view.isWireframe = m_scene.isWireframe;
     view.visualization = m_scene.bufferVisualization;
+    view.exposureMode = m_scene.usesCameraExposure ? renderer::ExposureMode::Manual : renderer::ExposureMode::Auto;
+    view.manualEV100 = renderer::computeEV100(m_scene.apertureFStop, 1.0f / m_scene.shutterSpeed, m_scene.iso);
     view.debugInspectTexture = m_scene.debugInspectTexture;
     view.debugInspectVersion = m_scene.debugInspectVersion;
     const engine::RenderInstanceLink* const selectedInstance =
