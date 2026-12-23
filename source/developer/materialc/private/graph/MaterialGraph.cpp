@@ -99,13 +99,10 @@ MaterialNodeId MaterialGraph::addCollectionParameter(const UInt32 slot) noexcept
     return pushNode(std::move(node));
 }
 
-MaterialNodeId MaterialGraph::addTextureSample(
-    const MaterialNodeId texture, const MaterialNodeId uv, const MaterialTextureSampleMode mode
-) noexcept
+MaterialNodeId MaterialGraph::addTextureSample(const MaterialNodeId texture, const MaterialNodeId uv) noexcept
 {
     MaterialNode node{};
     node.kind = MaterialNodeKind::TextureSample;
-    node.sampleMode = mode;
     node.inputs[0] = texture;
     node.inputs[1] = uv;
     return pushNode(std::move(node));

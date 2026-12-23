@@ -55,13 +55,6 @@ enum class MaterialNodeKind : UInt8
     CollectionParameter   //<! Global `float4` shared by every material (parameter collection slot).
 };
 
-/// @brief How a `TextureSample` decodes its texels.
-enum class MaterialTextureSampleMode : UInt8
-{
-    Linear = 0,   //<! Data texture (masks, normal maps): texels used as stored.
-    Color = 1     //<! sRGB color texture: RGB decoded to linear.
-};
-
 /// @brief Material attributes a graph can drive. Each maps to one field of the template's output structs.
 enum class MaterialOutput : UInt8
 {
@@ -119,8 +112,7 @@ inline constexpr UInt32 kMaterialOutputCount = static_cast<UInt32>(MaterialOutpu
 struct MaterialNode
 {
     MaterialNodeKind kind{ MaterialNodeKind::Constant };   ///< What the node computes.
-    UInt8 componentCount{ 1u };   ///< Width of a `Constant`; of a `Swizzle`, the selected component count.
-    MaterialTextureSampleMode sampleMode{ MaterialTextureSampleMode::Linear };   ///< `TextureSample` decoding.
+    UInt8 componentCount{ 1u };           ///< Width of a `Constant`; of a `Swizzle`, the selected component count.
     UInt8 swizzle[4]{ 0u, 1u, 2u, 3u };   ///< `Swizzle` source component of each result component.
     MaterialNodeId inputs[3]{ kInvalidMaterialNode, kInvalidMaterialNode, kInvalidMaterialNode };   ///< Operands.
     UInt32 interpolatorIndex{ 0u };               ///< `CustomInterpolator` slot, or `CollectionParameter` vector slot.
@@ -169,12 +161,11 @@ public:
     /// @return Node id.
     MaterialNodeId addCollectionParameter(UInt32 slot) noexcept;
 
-    /// @brief Adds a texture sample (`float4`).
+    /// @brief Adds a texture sample (`float4`), always linear: the view of an sRGB texture decodes it.
     /// @param[in] texture A `TextureParameter` node.
     /// @param[in] uv A `float2` node.
-    /// @param[in] mode How the texels are decoded.
     /// @return Node id.
-    MaterialNodeId addTextureSample(MaterialNodeId texture, MaterialNodeId uv, MaterialTextureSampleMode mode) noexcept;
+    MaterialNodeId addTextureSample(MaterialNodeId texture, MaterialNodeId uv) noexcept;
 
     /// @brief Adds a geometry or frame input (`TexCoord`, `WorldPosition`, `VertexColor`, `Time`).
     /// @param[in] kind One of the four input kinds.
