@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "algorithms/Reverse.hpp"
 #include "concepts/Concepts.hpp"
 #include "containers/ContainerForward.hpp"
 #include "containers/strings/CharTraits.hpp"
@@ -1422,14 +1423,7 @@ public:
     /// @return Reference to `*this`.
     constexpr BasicString& reverseInPlace() noexcept
     {
-        Pointer dst = data();
-        const SizeType len = size();
-        for (SizeType i = 0u; i < len / 2u; ++i)
-        {
-            const InCharT tmp = dst[i];
-            dst[i] = dst[len - 1u - i];
-            dst[len - 1u - i] = tmp;
-        }
+        gp::algorithm::reverse(data(), size());
         return *this;
     }
 

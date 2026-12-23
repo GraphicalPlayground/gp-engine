@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "algorithms/Equal.hpp"
 #include "CoreMinimal.hpp"
 #include "maths/base/Bitwise.hpp"
 #include "memory/Memory.hpp"
@@ -1326,18 +1327,7 @@ constexpr void shiftRightWords(BitWord* const words, const gp::USize numBits, co
     {
         return false;
     }
-    if (!std::is_constant_evaluated())
-    {
-        return gp::memory::compareMemory(lhsWords, rhsWords, wordCount * sizeof(BitWord)) == 0;
-    }
-    for (gp::USize w = 0u; w < wordCount; ++w)
-    {
-        if (lhsWords[w] != rhsWords[w])
-        {
-            return false;
-        }
-    }
-    return true;
+    return gp::algorithm::equal(lhsWords, rhsWords, wordCount);
 }
 
 /// @brief Lexicographically compares two bit containers bit-by-bit (`index 0` first) using fast word mismatch checks.
