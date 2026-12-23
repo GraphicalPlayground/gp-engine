@@ -21,6 +21,16 @@
 // Maximum opaque draws handled by the GPU indirect culling pass (main view + 4 shadow cascades).
 #define GP_MAX_CULLED_DRAWS 256
 
+// Largest finite value of a 16-bit float target.
+static const float kMaxHalfFloat = 65504.0f;
+
+// Scene color is stored multiplied by the frame's pre-exposure, so noon and night both sit in the middle of the 16-bit
+// float range. Whoever reads it divides by the same factor (`DeferredViewData::preExposure`).
+float3 applyPreExposure(float3 radiance, float preExposure)
+{
+    return min(radiance * preExposure, kMaxHalfFloat);
+}
+
 // Rec. 709 linear RGB relative luminance.
 float computeLuminance(float3 color)
 {
