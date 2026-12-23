@@ -19,7 +19,7 @@ Clipmap3DLevelParams gLevels[GP_CLIPMAP_3D_MAX_LEVELS];
 [[vk::binding(6, 0)]] Texture3D<float> gGlobalSdfVolume;
 [[vk::binding(7, 0)]] SamplerState gLinearWrapSampler;
 [[vk::binding(8, 0)]] SamplerState gLinearClampSampler;
-[[vk::binding(9, 0)]] RWTexture2D<float4> gOutIndirectLighting;
+[[vk::binding(9, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutIndirectLighting;
 
 /// @brief Deterministic per-texel 2D hash in `[0, 1)^2` for Cranley-Patterson rotation.
 float2 hashTexelSeed(uint2 pixel, uint bounceIndex)

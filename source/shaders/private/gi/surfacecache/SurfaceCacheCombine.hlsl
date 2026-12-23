@@ -10,7 +10,7 @@ uint4 gAtlasAndCardParams;   ///< x = atlasWidth, y = atlasHeight, z = pageSize,
 [[vk::binding(2, 0)]] Texture2D<float4> gDirectLighting;
 [[vk::binding(3, 0)]] Texture2D<float4> gIndirectLighting;
 [[vk::binding(4, 0)]] Texture2D<float4> gEmissiveAtlas;
-[[vk::binding(5, 0)]] RWTexture2D<float4> gOutFinalLighting;
+[[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutFinalLighting;
 
 [numthreads(8, 8, 1)]
 void combineLightingCS(uint3 dispatchThreadId : SV_DispatchThreadID)
