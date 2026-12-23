@@ -93,6 +93,9 @@ struct PendingRead
     /// @brief Union of the accesses of the run's reads that execute later.
     rhi::sync::ResourceAccess access{ rhi::sync::ResourceAccess::None };
 
+    /// @brief Queue of the run's reads.
+    rhi::sync::PipelineStage pipeline{ kHomePipeline };
+
     /// @brief False once a write ends the run (or before any read was seen).
     bool isValid{ false };
 };
@@ -1128,7 +1131,8 @@ RDGCompileStatus compileGraphStageB(
         bindRenderPassTargets(input, input.passes[graph.passOrder[order]]);
     }
 
-    // Reverse walk: each read takes the union of the same-range reads after it, up to the next write of its resource.
+    // Reverse walk: each read takes the union of the same-range reads after it on its queue, up to the next write of
+    // its resource. A queue crossing emits its own transition, and the compute queue rejects graphics stages.
     rhi::sync::ResourceAccess* coalescedReads = nullptr;
     if (!allocateArray(frameArena, totalReadCount, coalescedReads))
     {
@@ -1148,14 +1152,15 @@ RDGCompileStatus compileGraphStageB(
             PendingRead& run = pendingReads[getResourceSlot(input, edge)];
             rhi::sync::ResourceAccess access = edge.access;
             // Only shader-resource reads share one layout; copy/present/indirect reads need their own state.
-            if (run.isValid && isSameRange(run.range, edge.subresource) && isShaderResourceRead(access) &&
-                isShaderResourceRead(run.access))
+            if (run.isValid && run.pipeline == pass.pipeline && isSameRange(run.range, edge.subresource) &&
+                isShaderResourceRead(access) && isShaderResourceRead(run.access))
             {
                 access = access | run.access;
             }
             coalescedReads[readBase[passIndex] + i] = access;
             run.range = edge.subresource;
             run.access = access;
+            run.pipeline = pass.pipeline;
             run.isValid = true;
         }
     }
