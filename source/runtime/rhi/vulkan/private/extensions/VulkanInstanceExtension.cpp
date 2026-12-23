@@ -32,18 +32,12 @@ gp::Vector<const char*>& getExternalInstanceExtensionStorage() noexcept
 
 void sortExtensionProperties(gp::Vector<VkExtensionProperties>& properties) noexcept
 {
-    for (gp::USize i = 1u; i < properties.size(); ++i)
+    properties.stableSort(
+        [](const VkExtensionProperties& lhs, const VkExtensionProperties& rhs) -> bool
     {
-        const VkExtensionProperties key = properties[i];
-        gp::USize j = i;
-        while (j > 0u &&
-               gp::StringView(key.extensionName).compare(gp::StringView(properties[j - 1u].extensionName)) < 0)
-        {
-            properties[j] = properties[j - 1u];
-            --j;
-        }
-        properties[j] = key;
+        return gp::StringView(lhs.extensionName) < gp::StringView(rhs.extensionName);
     }
+    );
 }
 
 [[nodiscard]] gp::Int32 readConsoleInt(const gp::StringView name, const gp::Int32 fallback) noexcept

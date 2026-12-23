@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "extensions/VulkanDeviceExtensions.hpp"
+#include "algorithms/Find.hpp"
 #include "console/AutoConsoleVariable.hpp"
 #include "console/ConsoleEnums.hpp"
 #include "console/IConsoleManager.hpp"
@@ -1346,17 +1347,8 @@ void VulkanKHRCalibratedTimestampsExtension::postPhysicalDeviceFeatures(
         return;
     }
 
-    bool hasDeviceDomain = false;
-    for (gp::UInt32 i = 0u; i < domainCount; ++i)
-    {
-        if (domains[i] == VK_TIME_DOMAIN_DEVICE_KHR)
-        {
-            hasDeviceDomain = true;
-            break;
-        }
-    }
-
-    m_requirementsPassed = hasDeviceDomain;
+    // The second call may report fewer domains than the first.
+    m_requirementsPassed = gp::algorithm::find(domains.data(), domainCount, VK_TIME_DOMAIN_DEVICE_KHR) != domainCount;
     if (m_requirementsPassed)
     {
         extensionFlags.hasKHRCalibratedTimestamps = 1u;
@@ -1400,17 +1392,8 @@ void VulkanEXTCalibratedTimestampsExtension::postPhysicalDeviceFeatures(
         return;
     }
 
-    bool hasDeviceDomain = false;
-    for (gp::UInt32 i = 0u; i < domainCount; ++i)
-    {
-        if (domains[i] == VK_TIME_DOMAIN_DEVICE_EXT)
-        {
-            hasDeviceDomain = true;
-            break;
-        }
-    }
-
-    m_requirementsPassed = hasDeviceDomain;
+    // The second call may report fewer domains than the first.
+    m_requirementsPassed = gp::algorithm::find(domains.data(), domainCount, VK_TIME_DOMAIN_DEVICE_EXT) != domainCount;
     if (m_requirementsPassed)
     {
         extensionFlags.hasEXTCalibratedTimestamps = 1u;
