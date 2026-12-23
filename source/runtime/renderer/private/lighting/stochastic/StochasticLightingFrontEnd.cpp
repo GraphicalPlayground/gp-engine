@@ -24,7 +24,7 @@ namespace
 GP_BEGIN_SHADER_PARAMS(StochasticTileClassifyParams)
 GP_CONSTANTS(StochasticLightingParamsGpu, globals)
 GP_SRV_TEXTURE(gSceneDepth)
-GP_SRV_TEXTURE(gNormalRoughness)
+GP_SRV_TEXTURE(gWorldNormal)
 GP_UAV_TEXTURE(gOutDownsampledDepth)
 GP_UAV_TEXTURE(gOutDownsampledNormal)
 GP_UAV_BUFFER(gOutTileBitmask)
@@ -32,6 +32,7 @@ GP_UAV_BUFFER(gOutGiTileList)
 GP_UAV_BUFFER(gOutReflectionTileList)
 GP_UAV_BUFFER(gOutManyLightsTileList)
 GP_UAV_BUFFER(gOutTileCounters)
+GP_SRV_TEXTURE(gMetallicRoughness)
 GP_END_SHADER_PARAMS()
 
 }   // namespace
@@ -174,7 +175,7 @@ StochasticLightingFrameData getOrAddStochasticLightingFrontEndPass(
         return *existing;
     }
 
-    if (!inputs.sceneDepth.isValid() || !inputs.normalRoughness.isValid() ||
+    if (!inputs.sceneDepth.isValid() || !inputs.worldNormal.isValid() || !inputs.metallicRoughness.isValid() ||
         !history.ensureAllocated(inputs.fullWidth, inputs.fullHeight))
     {
         return StochasticLightingFrameData{};
@@ -257,8 +258,15 @@ StochasticLightingFrameData getOrAddStochasticLightingFrontEndPass(
             .setMipRange(0u, 1u)
             .asViewDesc()
     );
-    params.gNormalRoughness = builder.createSRV(
-        inputs.normalRoughness,
+    params.gMetallicRoughness = builder.createSRV(
+        inputs.metallicRoughness,
+        rhi::view::ViewDesc::createTextureSRV()
+            .setDimension(rhi::resource::TextureDimension::Texture2D)
+            .setMipRange(0u, 1u)
+            .asViewDesc()
+    );
+    params.gWorldNormal = builder.createSRV(
+        inputs.worldNormal,
         rhi::view::ViewDesc::createTextureSRV()
             .setDimension(rhi::resource::TextureDimension::Texture2D)
             .setMipRange(0u, 1u)

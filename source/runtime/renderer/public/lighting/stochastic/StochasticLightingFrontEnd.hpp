@@ -86,7 +86,8 @@ private:
 struct StochasticLightingFrontEndInputs
 {
     rdg::RDGTextureHandle sceneDepth{};              ///< Full-res Reverse-Z scene depth (`R32_Float` / `D32_Float`).
-    rdg::RDGTextureHandle normalRoughness{};         ///< Full-res world normal (`xyz`) + roughness (`w`).
+    rdg::RDGTextureHandle worldNormal{};             ///< Full-res world normal (`GBufferB`, its `w` holds nothing).
+    rdg::RDGTextureHandle metallicRoughness{};       ///< Full-res material parameters (`GBufferC`, `y` = roughness).
     UInt32 fullWidth{ 1u };                          ///< Full-res width in pixels.
     UInt32 fullHeight{ 1u };                         ///< Full-res height in pixels.
     Float32 reflectionRoughnessThreshold{ 0.45f };   ///< Max roughness classified as `NeedsReflections`.

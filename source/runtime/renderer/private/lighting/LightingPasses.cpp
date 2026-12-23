@@ -429,6 +429,12 @@ void DeferredRenderer::addLightingPasses(
                 static_cast<gp::UInt32>(builder.getFrameIndex())
             );
             projParams.globals.poolParams[3] = clipmapCount;
+            const bool useShadowRays =
+                renderer.m_vsmProjectHwrtPipeline.isValid() && renderer.m_rayTracingSceneExtension.isTlasReady();
+            if (useShadowRays)
+            {
+                projParams.globals.rayParams[0] = renderer.m_rayTracingSceneExtension.getTlasBindlessIndex();
+            }
             projParams.gSceneDepth = builder.createSRV(
                 sceneDepth,
                 gp::rhi::view::ViewDesc::createTextureSRV()
@@ -454,10 +460,11 @@ void DeferredRenderer::addLightingPasses(
                 builder,
                 "VsmProjection",
                 projParams,
-                gp::rdg::RDGComputeShader{ passResources.shaders,
-                                           passResources.pipelines,
-                                           settings.shaders.vsmProjectCS,
-                                           renderer.m_vsmProjectPipeline },
+                gp::rdg::RDGComputeShader{
+                  passResources.shaders,
+                  passResources.pipelines,
+                  useShadowRays ? settings.shaders.vsmProjectHwrtCS : settings.shaders.vsmProjectCS,
+                  useShadowRays ? renderer.m_vsmProjectHwrtPipeline : renderer.m_vsmProjectPipeline },
                 gp::rdg::RDGGroupCount{ getGroupCount(width, 8u), getGroupCount(height, 8u), 1u }
             ));
 
@@ -569,6 +576,8 @@ void DeferredRenderer::addLightingPasses(
                                            settings.shaders.shadingBinReserveCS.isValid() &&
                                            settings.shaders.shadingBinScatterCS.isValid() &&
                                            settings.shaders.visBufferShadeBinCS.isValid();
+    // `uTargetSize.z` of the shading shaders. Bit 0: read the VSM shadow mask, bit 1: GI brings the sky light.
+    const gp::UInt32 shadeFlags = (useVsmShadowMask ? 1u : 0u) | (replacesSkyLight(builder) ? 2u : 0u);
     if (usePerMaterialShadingBins)
     {
         // Re-initialize the background PSO cache if the shader was hot-reloaded.
@@ -612,7 +621,7 @@ void DeferredRenderer::addLightingPasses(
         }
         binInputs.visibilityBuffer = visibilityBuffer;
         binInputs.vsmShadowMask = vsmShadowMask;
-        binInputs.useVsmShadowMask = useVsmShadowMask;
+        binInputs.shadeFlags = shadeFlags;
         binInputs.ssaoBlurred = ssaoBlurred;
         binInputs.skyIBL = skyIBL;
         binInputs.energyLut = viewData.energyLut;
@@ -724,7 +733,7 @@ void DeferredRenderer::addLightingPasses(
         shadeGlobals.shadowParams[3] = static_cast<gp::Float32>(kSkyCaptureQuadrantSize);
         shadeGlobals.targetSize[0] = width;
         shadeGlobals.targetSize[1] = height;
-        shadeGlobals.targetSize[2] = useVsmShadowMask ? 1u : 0u;
+        shadeGlobals.targetSize[2] = shadeFlags;
         shadeGlobals.shadeParams[1] = maxTilesPerBin;
         shadeGlobals.shadeParams[2] = culling.gpuSceneFrame;
         shadeGlobals.shadeParams[3] = std::bit_cast<gp::UInt32>(viewData.preExposure);
@@ -858,7 +867,7 @@ void DeferredRenderer::addLightingPasses(
         }
         globals.targetSize[0] = width;
         globals.targetSize[1] = height;
-        globals.targetSize[2] = useVsmShadowMask ? 1u : 0u;
+        globals.targetSize[2] = shadeFlags;
         globals.targetSize[3] = std::bit_cast<gp::UInt32>(viewData.preExposure);
         globals.lightGrid = lightGrid.params;
         const bool stochasticOwnsLocalLights =
