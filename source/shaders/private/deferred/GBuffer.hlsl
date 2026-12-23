@@ -33,8 +33,8 @@ GBufferOutput mainPS(VSOutput input)
     const float4 baseColorSample = sampleBindless(material.textures0.x, gMaterialSampler, input.uv);
     clip(baseColorSample.a * material.baseColorFactor.a - material.materialParams.z);
 
-    // glTF stores base color and emissive as sRGB-encoded UNorm textures: decode them to linear here.
-    const float3 baseColor = decodeSRGB(baseColorSample.rgb) * material.baseColorFactor.rgb;
+    // Base color and emissive textures have sRGB views, so samples are linear already.
+    const float3 baseColor = baseColorSample.rgb * material.baseColorFactor.rgb;
 
     // glTF packs roughness in G and metallic in B; the material factors scale them.
     const float4 metallicRoughness = sampleBindless(material.textures0.y, gMaterialSampler, input.uv);
@@ -46,7 +46,7 @@ GBufferOutput mainPS(VSOutput input)
     const float bakedAO = lerp(1.0f, rawAO, saturate(material.emissiveOcclusion.w));
 
     // Linear HDR emissive radiance (preserved in RGBA16F so HDR emissive strength feeds bloom cleanly).
-    const float3 emissiveSample = decodeSRGB(sampleBindless(material.textures1.x, gMaterialSampler, input.uv).rgb);
+    const float3 emissiveSample = sampleBindless(material.textures1.x, gMaterialSampler, input.uv).rgb;
     const float3 emissive = emissiveSample * material.emissiveOcclusion.xyz;
 
     // Tangent-space normal mapping with Gram-Schmidt TBN orthogonalization; maps 128/255 to exact 0.0.
@@ -77,6 +77,11 @@ GBufferOutput mainPS(VSOutput input)
             N = normalize(T * tsNormal.x + B * tsNormal.y + geomN * tsNormal.z);
         }
     }
+
+    // Screen derivatives span the triangle's plane; down x right points at the viewer. The view vector itself is not
+    // bound here, so a normal that leans away on a front face stays as it is.
+    const float3 towardViewer = cross(ddy(input.worldPosition), ddx(input.worldPosition));
+    N *= (dot(towardViewer, geomN) < 0.0f) ? -1.0f : 1.0f;
 
     GBufferOutput output;
     output.gbufferA = float4(sqrt(max(baseColor, 0.0f)), 1.0f);

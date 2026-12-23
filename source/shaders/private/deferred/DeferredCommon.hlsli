@@ -24,6 +24,10 @@
 // Largest finite value of a 16-bit float target.
 static const float kMaxHalfFloat = 65504.0f;
 
+// Traced GI light is stored in half floats at this scale. A sun highlight on metal reaches millions of nits, and unscaled
+// it was cut to `kMaxHalfFloat`: reflections of the sun lost most of their light.
+static const float kGiStorageScale = 1.0f / 64.0f;
+
 // Scene color is stored multiplied by the frame's pre-exposure, so noon and night both sit in the middle of the 16-bit
 // float range. Whoever reads it divides by the same factor (`DeferredViewData::preExposure`).
 float3 applyPreExposure(float3 radiance, float preExposure)
