@@ -72,7 +72,7 @@ GP_SRV_BUFFER(gInstanceData)
 GP_SRV_BUFFER(gWorldFromLocal)
 GP_SRV_BUFFER(gMaterialTable)
 GP_SAMPLER(gLinearClampSampler)
-GP_SRV_BUFFER(gStochasticTileBitmask)
+GP_TEXTURE(gAovMaterial)
 GP_TEXTURE(gGlobalSdfVolume)
 GP_SRV_BUFFER(gSurfaceCacheCards)
 GP_TEXTURE(gSurfaceCacheLighting)
@@ -81,13 +81,13 @@ GP_TEXTURE(gPrevSceneDepth)
 GP_SRV_BUFFER(gLights)
 GP_SRV_BUFFER(gEmissiveDraws)
 GP_TEXTURE(gSkyIBL)
+GP_TEXTURE(gEnergyLut)
 GP_END_SHADER_PARAMS()
 
 GP_BEGIN_SHADER_PARAMS(GiReflectionDenoiseParams)
 GP_CONSTANTS(GiReflectionDenoiseParamsGpu, globals)
 GP_TEXTURE(gSceneDepth)
 GP_TEXTURE(gWorldNormal)
-GP_TEXTURE(gMetallicRoughness)
 GP_TEXTURE(gVelocity)
 GP_TEXTURE(gRawReflections)
 GP_TEXTURE(gPrevReflections)
@@ -207,7 +207,7 @@ GiReflectionsFrameData addGiReflectionsPasses(
 {
     GiReflectionsFrameData frameData{};
     if (!inputs.sceneDepth.isValid() || !inputs.worldNormal.isValid() || !inputs.metallicRoughness.isValid() ||
-        inputs.width == 0u || inputs.height == 0u)
+        !inputs.materialAov.isValid() || !inputs.materialTable.isValid() || inputs.width == 0u || inputs.height == 0u)
     {
         return frameData;
     }
@@ -276,16 +276,12 @@ GiReflectionsFrameData addGiReflectionsPasses(
     traceParams.globals.sunDirection[3] = inputs.prevInvPreExposure;
     traceParams.globals.sunIrradiance[3] = inputs.maxRayRadiance;
     gp::memory::copyMemory(traceParams.globals.groundRadiance, inputs.groundRadiance, sizeof(inputs.groundRadiance));
-    const bool useTileBitmask =
-        inputs.stochasticTileBitmask.isValid() && inputs.stochasticTileCountX > 0u && inputs.stochasticTileCountY > 0u;
     const bool hasGlobalSdf = inputs.globalSdfAtlas.isValid() && inputs.sdfLevelCount > 0u;
     const bool hasSurfaceCache =
         inputs.surfaceCacheCards.isValid() && inputs.surfaceCacheAtlas.isValid() && inputs.surfaceCacheCardCount > 0u;
 
     traceParams.globals.sceneCounts[0] = inputs.instanceCapacity;
     traceParams.globals.sceneCounts[1] = inputs.materialCapacity;
-    traceParams.globals.sceneCounts[2] = useTileBitmask ? inputs.stochasticTileCountX : 0u;
-    traceParams.globals.sceneCounts[3] = useTileBitmask ? inputs.stochasticTileCountY : 0u;
     traceParams.globals.geometryPool = inputs.geometryPool;
     traceParams.globals.sdfAndScParams[0] = hasGlobalSdf ? math::min(inputs.sdfLevelCount, kClipmap3DMaxLevels) : 0u;
     traceParams.globals.sdfAndScParams[1] = hasSurfaceCache ? inputs.surfaceCacheCardCount : 0u;
@@ -300,7 +296,7 @@ GiReflectionsFrameData addGiReflectionsPasses(
     traceParams.gPrevSceneDepth = prevSceneDepth;
     traceParams.gSceneColorPrev = inputs.sceneColorPrev.isValid() ? inputs.sceneColorPrev : prevReflections;
     traceParams.gRawReflections = builder.createUAV(rawReflections, uavDesc);
-    if (inputs.instanceData.isValid() && inputs.worldFromLocal.isValid() && inputs.materialTable.isValid())
+    if (inputs.instanceData.isValid() && inputs.worldFromLocal.isValid())
     {
         traceParams.gInstanceData = builder.createSRV(
             inputs.instanceData,
@@ -318,20 +314,18 @@ GiReflectionsFrameData addGiReflectionsPasses(
                 .setNumElements(inputs.instanceCapacity)
                 .asViewDesc()
         );
-        traceParams.gMaterialTable = builder.createSRV(
-            inputs.materialTable,
-            rhi::view::ViewDesc::createBufferSRV()
-                .setType(rhi::view::BufferViewType::Structured)
-                .setStride(static_cast<UInt32>(sizeof(GpuMaterial)))
-                .setNumElements(inputs.materialCapacity)
-                .asViewDesc()
-        );
     }
+    traceParams.gMaterialTable = builder.createSRV(
+        inputs.materialTable,
+        makeReflStructuredSrvDesc(static_cast<UInt32>(sizeof(GpuMaterial)), inputs.materialCapacity)
+    );
+    traceParams.gAovMaterial = inputs.materialAov;
     traceParams.globals.rayLightParams[0] = inputs.rayLights.firstLocalLight;
     traceParams.globals.rayLightParams[1] = inputs.rayLights.localLightCount;
     traceParams.globals.rayLightParams[2] = inputs.rayLights.emissiveDrawCount;
     traceParams.globals.rayLightParams[3] = inputs.rayLights.sky.isValid() ? kSkyCaptureQuadrantSize : 0u;
     traceParams.gSkyIBL = inputs.rayLights.sky.isValid() ? inputs.rayLights.sky : inputs.sceneDepth;
+    traceParams.gEnergyLut = inputs.rayLights.energyLut;
     if (inputs.rayLights.isValid())
     {
         traceParams.gLights = builder.createSRV(
@@ -359,25 +353,6 @@ GiReflectionsFrameData addGiReflectionsPasses(
     constexpr rhi::resource::BufferUsageFlags kDummyBufFlags = rhi::resource::BufferUsageFlags::StructuredBuffer |
                                                                rhi::resource::BufferUsageFlags::ShaderResource |
                                                                rhi::resource::BufferUsageFlags::UnorderedAccess;
-    rdg::RDGBufferHandle tileBitmaskBuf = inputs.stochasticTileBitmask;
-    UInt32 tileBitmaskCount = inputs.stochasticTileCountX * inputs.stochasticTileCountY;
-    if (!useTileBitmask)
-    {
-        rhi::resource::BufferDesc dummyTileDesc{};
-        dummyTileDesc.size = static_cast<UInt32>(sizeof(UInt32));
-        dummyTileDesc.stride = static_cast<UInt32>(sizeof(UInt32));
-        dummyTileDesc.usage = kDummyBufFlags;
-        tileBitmaskBuf = builder.createBuffer("GiReflDummyTileMask", dummyTileDesc);
-        tileBitmaskCount = 1u;
-    }
-    traceParams.gStochasticTileBitmask = builder.createSRV(
-        tileBitmaskBuf,
-        rhi::view::ViewDesc::createBufferSRV()
-            .setType(rhi::view::BufferViewType::Structured)
-            .setStride(static_cast<UInt32>(sizeof(UInt32)))
-            .setNumElements(tileBitmaskCount)
-            .asViewDesc()
-    );
     traceParams.gSurfaceCacheLighting = hasSurfaceCache ? inputs.surfaceCacheAtlas : prevReflections;
     if (hasSurfaceCache)
     {
@@ -440,7 +415,6 @@ GiReflectionsFrameData addGiReflectionsPasses(
     denoiseParams.globals.filterParams[3] = inputs.maxRoughness;
     denoiseParams.gSceneDepth = inputs.sceneDepth;
     denoiseParams.gWorldNormal = inputs.worldNormal;
-    denoiseParams.gMetallicRoughness = inputs.metallicRoughness;
     denoiseParams.gVelocity = inputs.velocity.isValid() ? inputs.velocity : inputs.worldNormal;
     denoiseParams.gRawReflections = rawReflections;
     denoiseParams.gPrevReflections = prevReflections;

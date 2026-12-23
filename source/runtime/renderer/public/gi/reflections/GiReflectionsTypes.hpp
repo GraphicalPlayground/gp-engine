@@ -26,7 +26,7 @@ struct alignas(16) GiReflectionTraceParamsGpu
     Float32 sunDirection[4]{ 0.3f, 0.9f, 0.2f, 0.0f };    ///< `xyz` = unit sun direction, `w` = `prevInvPreExposure`.
     Float32 sunIrradiance[4]{ 1.0f, 1.0f, 1.0f, 0.0f };   ///< `rgb` = sun illuminance, `w` = `maxRayRadiance`.
     Float32 groundRadiance[4]{ 0.25f, 0.40f, 0.65f, 0.0f };   ///< `rgb` = radiance of the far ground, `w` = unused.
-    UInt32 sceneCounts[4]{};   ///< `x` = instanceCount, `y` = materialCount, `z` = tileCountX, `w` = tileCountY.
+    UInt32 sceneCounts[4]{};                ///< `x` = instanceCount, `y` = materialCount, `zw` = reserved.
     GeometryPoolAddresses geometryPool{};   ///< 64-bit BDA vertex/index streams for HWRT hit fetch.
     UInt32 sdfAndScParams[4]{};             ///< `x` = sdfLevelCount, `y` = surfaceCacheCardCount, `z` = sdfMaxSteps.
     Clipmap3DLevelGpuData sdfLevels[kClipmap3DMaxLevels]{};   ///< P5.3 Global SDF toroidal clipmap levels.
@@ -59,7 +59,7 @@ struct GiReflectionsFrameData
 {
     GP_RDG_BLACKBOARD_STRUCT(GiReflectionsFrameData);
 
-    rdg::RDGTextureHandle rawReflections{};   ///< Raw specular radiance, `w` = hit distance.
+    rdg::RDGTextureHandle rawReflections{};   ///< Raw specular radiance, `w` = roughness of the traced lobe.
     rdg::RDGTextureHandle
         denoisedReflections{};                ///< Spatiotemporally denoised specular radiance (`R16G16B16A16_Float`).
     bool hasValidHistory{ false };

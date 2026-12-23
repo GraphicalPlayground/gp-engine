@@ -92,15 +92,13 @@ struct GiReflectionsInputs
     rdg::RDGTextureHandle prevSceneDepth{};      ///< Previous-frame depth; without it no history is reused.
     rdg::RDGBufferHandle instanceData{};         ///< Optional GpuScene instance data buffer (for HWRT fallback).
     rdg::RDGBufferHandle worldFromLocal{};       ///< Optional GpuScene world transforms (for HWRT hit normal/UV fetch).
-    rdg::RDGBufferHandle materialTable{};        ///< Optional GpuScene material table buffer (for HWRT fallback).
+    rdg::RDGBufferHandle materialTable{};        ///< GpuScene material table (closures of the pixel and of ray hits).
+    rdg::RDGTextureHandle materialAov{};         ///< Full-res material index and tangent (`AovMaterial`).
     rhi::pipeline::SamplerState* linearClampSampler{
         nullptr
     };   ///< Bilinear clamp sampler for bindless/card textures.
     rhi::pipeline::SamplerState* linearWrapSampler{ nullptr };   ///< Bilinear wrap sampler for toroidal Global SDF.
-    rdg::RDGBufferHandle stochasticTileBitmask{};   ///< Optional P5.8 per-8x8-tile bitmask (`StructuredBuffer<uint>`).
-    UInt32 stochasticTileCountX{ 0u };              ///< 8x8 stochastic tile grid width (`0` disables tile culling).
-    UInt32 stochasticTileCountY{ 0u };              ///< 8x8 stochastic tile grid height.
-    rdg::RDGTextureHandle globalSdfAtlas{};         ///< Optional P5.3 Global SDF 3D clipmap for SWRT fallback.
+    rdg::RDGTextureHandle globalSdfAtlas{};   ///< Optional P5.3 Global SDF 3D clipmap for SWRT fallback.
     Clipmap3DLevelGpuData sdfLevels[kClipmap3DMaxLevels]{};   ///< Global SDF clipmap level descriptors.
     UInt32 sdfLevelCount{ 0u };                  ///< Active Global SDF clipmap level count (`0` disables SDF trace).
     rdg::RDGBufferHandle surfaceCacheCards{};    ///< Optional `StructuredBuffer<SurfaceCacheCardGpu>` table.
