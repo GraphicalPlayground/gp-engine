@@ -34,6 +34,12 @@ float4 uReflParams;            // x = maxRoughness, y = pre-exposure of the scen
 [[vk::binding(14)]] Texture2D<uint2> gAovMaterial;   // `MaterialClosures.hlsli`.
 [[vk::binding(15)]] Texture2D<float4> gRoughSpecular;   // Probe light seen through each pixel's reflection lobe.
 
+// Mean screen-space occlusion of open surfaces. The probe rays met their occluders already, so they hold this mean; the
+// occlusion only moves light from creases to open parts, which probes 16 pixels apart cannot do.
+// shortcut: one mean for every scene, measured against the path tracer (Bistro street and terrace, Sponza); measure it per
+// probe if a scene made of creases gets too bright.
+static const float kMeanProbeOcclusion = 0.95f;
+
 [numthreads(8, 8, 1)]
 void mainCS(uint3 dispatchId : SV_DispatchThreadID)
 {
@@ -59,7 +65,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
     const float bakedAO = gbufferC.z;
 
     const float4 bentAoSample = gBentNormalAO.Load(int3(pixel, 0));
-    const float ao = bentAoSample.w * bakedAO;
+    const float ao = bakedAO * bentAoSample.w / kMeanProbeOcclusion;
 
     const float3 worldPos = reconstructWorldPosition(pixel, targetSize, depth, uInvViewProj);
     const float3 V = normalize(uCameraPosAndAmbient.xyz - worldPos);
@@ -81,17 +87,21 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
     const float3 dynamicDiffuse = environment.diffuse * probeIrradiance * ao * uIblAndWeights.y;
     color += dynamicDiffuse;
 
-    // 2. Indirect specular: mirror/glossy surfaces read the traced reflections, rougher ones the probe
+    // 2. Indirect specular: mirror/glossy lobes read the traced reflections, rougher ones the probe
     // light. The sky itself knows no occluder, so it would shine on indoor and street-level surfaces.
-    float3 indirectSpecular = gRoughSpecular.Load(int3(pixel, 0)).rgb;
+    // Traced rays met their occluders already: only the probe light takes the ambient occlusion.
+    const float3 probeSpecular = gRoughSpecular.Load(int3(pixel, 0)).rgb * specAO;
+    float3 lobeRadiance = probeSpecular;
+    const float lobeRoughness = getReflectionLobeRoughness(slab);
     const float maxReflRoughness = max(uReflParams.x, 0.05f);
-    if (uTargetSizeAndFlags.z != 0u && roughness <= maxReflRoughness)
+    if (uTargetSizeAndFlags.z != 0u && lobeRoughness <= maxReflRoughness)
     {
         const float fadeBand = max(min(0.15f, maxReflRoughness * 0.5f), 0.02f);
-        const float reflWeight = saturate((maxReflRoughness - roughness) / fadeBand);
-        indirectSpecular = lerp(indirectSpecular, gGiReflections.Load(int3(pixel, 0)).rgb, reflWeight);
+        const float reflWeight = saturate((maxReflRoughness - lobeRoughness) / fadeBand);
+        lobeRadiance = lerp(probeSpecular, gGiReflections.Load(int3(pixel, 0)).rgb / kGiStorageScale, reflWeight);
     }
-    color += environment.specular * indirectSpecular * specAO * uIblAndWeights.z;
+    const float3 baseRadiance = (environment.coat > 0.0f) ? probeSpecular : lobeRadiance;
+    color += (environment.specular * baseRadiance + environment.coat * lobeRadiance) * uIblAndWeights.z;
 
     // 3. Optional P6.5 stochastic shadowed many-lights blend.
     if (uTargetSizeAndFlags.w != 0u && uIblAndWeights.w > 0.0f)
