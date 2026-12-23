@@ -44,6 +44,12 @@ concept IsPod = IsStandardLayout<T> && std::is_trivial_v<T>;
 template <typename T>
 concept IsBitwiseCopyable = IsTriviallyCopyable<T>;
 
+/// @brief Concept for builtin types whose equality is exactly the equality of their bytes (`memcmp`).
+/// @note Floating point is excluded (`-0.0 == 0.0`, `NaN != NaN`), and so are classes: the compiler cannot tell a
+///       memberwise `operator==` from a user-defined one.
+template <typename T>
+concept IsBitwiseComparable = std::is_integral_v<T> || std::is_enum_v<T> || std::is_pointer_v<T>;
+
 /// @brief Customization point determining whether a type can be safely relocated in memory via bitwise `memmove`.
 /// @details Defaults to `IsTriviallyCopyable<T>`. Non-trivially-copyable types without internal self-pointers (e.g.,
 ///          move-only handles, custom buffers, or non-owning wrappers) may opt into fast-path container relocation
