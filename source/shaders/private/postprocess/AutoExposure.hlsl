@@ -4,16 +4,26 @@
 
 // GPU Auto-Exposure reduction & temporal eye adaptation (async compute, single 256-thread workgroup).
 // Reads the 256-bin log2-luminance histogram, computes the weighted average luminance excluding bin 0 (near-black),
-// derives target exposure, and exponentially adapts from last frame's extracted exposure buffer.
+// turns it into an exposure value (EV100), and exponentially adapts from last frame's extracted exposure buffer. The
+// adaptation runs in stops, so dark-to-bright and bright-to-dark take the same time.
 
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 
 float4 uParams0;   // x: minLog2Lum, y: log2LumRange, z: deltaTime * adaptSpeed, w: 1 if prev valid else 0.
-float4 uParams1;   // x: minLuminance, y: maxLuminance, z: keyValue (0.18), w: unused.
+float4 uParams1;   // x: lowest EV100, y: highest EV100, z: linear exposure bias, w: this frame's pre-exposure.
+float4 uParams2;   // x: fixed EV100, y: 1 to use it, 0 to meter the scene, zw: unused.
 
 [[vk::binding(1)]] StructuredBuffer<uint> gHistogram;
 [[vk::binding(2)]] StructuredBuffer<float> gPrevExposure;
-[[vk::binding(3)]] RWStructuredBuffer<float> gExposureOut;   // [0]: adapted luminance, [1]: exposure multiplier.
+[[vk::binding(3)]] RWStructuredBuffer<float> gExposureOut;   // `ExposureData` of `CameraExposure.hpp`.
+
+// Metering: the average luminance lands on 18% gray, so `2^EV100 = L / (0.18 * 1.2)`.
+static const float kMeteredLuminanceAtEV0 = 0.18f * 1.2f;
+
+float exposureScaleFromEV100(float ev100)
+{
+    return 1.0f / (1.2f * exp2(ev100));
+}
 
 groupshared float gs_weightedSum[GP_HISTOGRAM_BIN_COUNT];
 groupshared uint gs_pixelCount[GP_HISTOGRAM_BIN_COUNT];
@@ -44,18 +54,19 @@ void mainCS(uint groupIndex : SV_GroupIndex)
         const float weightedBin = gs_weightedSum[0] / validPixels;
         const float normalizedBin = saturate((weightedBin - 1.0f) / float(GP_HISTOGRAM_BIN_COUNT - 2u));
         const float avgLogLum = uParams0.x + normalizedBin * uParams0.y;
-        const float targetLum = clamp(exp2(avgLogLum), max(uParams1.x, 0.001f), max(uParams1.y, 0.01f));
-
-        float adaptedLum = targetLum;
-        if (uParams0.w > 0.5f)
+        const bool isFixed = uParams2.y > 0.5f;
+        float ev100 = isFixed ? uParams2.x : clamp(avgLogLum - log2(kMeteredLuminanceAtEV0), uParams1.x, uParams1.y);
+        // A frame without one lit pixel says nothing about the light: keep the last exposure.
+        if (!isFixed && uParams0.w > 0.5f)
         {
-            const float prevLum = clamp(gPrevExposure[0], max(uParams1.x, 0.001f), max(uParams1.y, 0.01f));
-            const float adaptFactor = 1.0f - exp(-max(uParams0.z, 0.0f));
-            adaptedLum = lerp(prevLum, targetLum, saturate(adaptFactor));
+            const float prevEV100 = clamp(gPrevExposure[0], uParams1.x, uParams1.y);
+            const float adaptFactor = (gs_pixelCount[0] > 0u) ? 1.0f - exp(-max(uParams0.z, 0.0f)) : 0.0f;
+            ev100 = lerp(prevEV100, ev100, saturate(adaptFactor));
         }
 
-        const float exposure = uParams1.z / max(adaptedLum, 0.001f);
-        gExposureOut[0] = adaptedLum;
-        gExposureOut[1] = clamp(exposure, 0.6f, 1.8f);
+        gExposureOut[0] = ev100;
+        gExposureOut[1] = exposureScaleFromEV100(ev100) * uParams1.z;
+        gExposureOut[2] = uParams1.w;
+        gExposureOut[3] = 1.0f / uParams1.w;
     }
 }
