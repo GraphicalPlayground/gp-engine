@@ -4,6 +4,7 @@
 
 #include "EditorUI.hpp"
 #include "assets/RenderAssetBridge.hpp"
+#include "atmosphere/AtmosphereTypes.hpp"
 #include "console/ConsoleEnums.hpp"
 #include "console/IConsoleManager.hpp"
 #include "console/IConsoleVariable.hpp"
@@ -1215,12 +1216,57 @@ void EditorUI::drawScenePanel(
             }
         }
 
+        if (ImGui::SectionHeader("Atmosphere") && ImGui::BeginPropertyGrid("##atmospheregrid"))
+        {
+            gp::rendercore::AtmosphereMediumParams& medium = rendererSettings->atmosphereMedium;
+            constexpr gp::rendercore::AtmosphereMediumParams kEarth{};
+            // Densities scale every channel of the Earth's coefficients, which keeps their hue.
+            gp::Float32 airDensity = medium.rayleighScattering[0] / kEarth.rayleighScattering[0];
+            gp::Float32 hazeDensity = medium.mieScattering[0] / kEarth.mieScattering[0];
+            gp::Float32 ozoneDensity = medium.ozoneAbsorption[0] / kEarth.ozoneAbsorption[0];
+            bool hasDensityChanged = false;
+
+            ImGui::PropertyRow("Enabled");
+            ImGui::ToggleSwitch("##atmosphere", &rendererSettings->enableAtmosphere);
+            ImGui::PropertyRow("Air Density");
+            hasDensityChanged |=
+                ImGui::SliderFloat("##airdensity", &airDensity, 0.0f, 5.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::PropertyRow("Haze Density");
+            hasDensityChanged |=
+                ImGui::SliderFloat("##hazedensity", &hazeDensity, 0.0f, 20.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::PropertyRow("Haze Height");
+            ImGui::SliderFloat(
+                "##hazeheight", &medium.mieScaleHeight, 0.1f, 10.0f, "%.2f km", ImGuiSliderFlags_AlwaysClamp
+            );
+            ImGui::PropertyRow("Haze Sun Glow");
+            ImGui::SliderFloat("##hazeglow", &medium.miePhaseG, 0.0f, 0.95f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::PropertyRow("Ozone Density");
+            hasDensityChanged |=
+                ImGui::SliderFloat("##ozonedensity", &ozoneDensity, 0.0f, 5.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::PropertyRow("Ground Color");
+            ImGui::ColorEdit3("##groundalbedo", medium.groundAlbedo, ImGuiColorEditFlags_Float);
+            if (hasDensityChanged)
+            {
+                for (gp::UInt32 c = 0u; c < 3u; ++c)
+                {
+                    medium.rayleighScattering[c] = kEarth.rayleighScattering[c] * airDensity;
+                    medium.mieScattering[c] = kEarth.mieScattering[c] * hazeDensity;
+                    medium.mieAbsorption[c] = kEarth.mieAbsorption[c] * hazeDensity;
+                    medium.ozoneAbsorption[c] = kEarth.ozoneAbsorption[c] * ozoneDensity;
+                }
+            }
+            ImGui::PropertyRow("Medium");
+            if (ImGui::Button("Reset to Earth"))
+            {
+                medium = kEarth;
+            }
+            ImGui::EndPropertyGrid();
+        }
+
         if (ImGui::SectionHeader("Shadows & AO"))
         {
             if (ImGui::BeginPropertyGrid("##shadowsao"))
             {
-                ImGui::PropertyRow("Atmosphere");
-                ImGui::ToggleSwitch("##atmosphere", &rendererSettings->enableAtmosphere);
                 ImGui::PropertyRow("Shadows (CSM)");
                 ImGui::ToggleSwitch("##shadows", &rendererSettings->enableShadows);
                 ImGui::PropertyRow("Shadow Dist.");
@@ -1279,10 +1325,10 @@ void EditorUI::drawScenePanel(
         {
             ImGui::PropertyRow("Bloom");
             ImGui::ToggleSwitch("##bloom", &rendererSettings->enableBloom);
-            ImGui::PropertyRow("Threshold");
-            ImGui::SliderFloat("##bloomthreshold", &rendererSettings->bloomThreshold, 0.1f, 4.0f, "%.2f");
             ImGui::PropertyRow("Intensity");
-            ImGui::SliderFloat("##bloomintensity", &rendererSettings->bloomIntensity, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat("##bloomintensity", &rendererSettings->bloomIntensity, 0.0f, 0.5f, "%.3f");
+            ImGui::PropertyRow("Lens Glare (FFT)");
+            ImGui::ToggleSwitch("##fftbloom", &rendererSettings->enableFftBloom);
 
             ImGui::PropertyRow("Auto-Exposure");
             ImGui::ToggleSwitch("##autoexposure", &rendererSettings->enableAutoExposure);
@@ -1290,6 +1336,39 @@ void EditorUI::drawScenePanel(
             ImGui::SliderFloat("##adaptspeed", &rendererSettings->autoExposureSpeed, 0.2f, 10.0f, "%.1f");
             ImGui::PropertyRow("Exposure Bias");
             ImGui::SliderFloat("##exposure", &rendererSettings->exposure, 0.1f, 4.0f, "%.2f");
+            ImGui::PropertyRow("Camera Exposure");
+            ImGui::ToggleSwitch("##cameraexposure", &scene.usesCameraExposure);
+            if (scene.usesCameraExposure)
+            {
+                ImGui::PropertyRow("Aperture");
+                ImGui::SliderFloat("##aperture", &scene.apertureFStop, 1.0f, 22.0f, "f/%.1f");
+                ImGui::PropertyRow("Shutter");
+                ImGui::SliderFloat(
+                    "##shutter", &scene.shutterSpeed, 1.0f, 8000.0f, "1/%.0f s", ImGuiSliderFlags_Logarithmic
+                );
+                ImGui::PropertyRow("ISO");
+                ImGui::SliderFloat("##iso", &scene.iso, 50.0f, 25600.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+            }
+
+            ImGui::PropertyRow("Local Exposure");
+            ImGui::ToggleSwitch("##localexposure", &rendererSettings->enableLocalExposure);
+            ImGui::PropertyRow("Highlight Contrast");
+            ImGui::SliderFloat("##localhighlights", &rendererSettings->localExposureHighlights, 0.3f, 1.0f, "%.2f");
+            ImGui::PropertyRow("Shadow Contrast");
+            ImGui::SliderFloat("##localshadows", &rendererSettings->localExposureShadows, 0.3f, 1.0f, "%.2f");
+
+            ImGui::PropertyRow("Temperature");
+            ImGui::SliderFloat("##temperature", &rendererSettings->colorTemperature, 2000.0f, 12000.0f, "%.0f K");
+            ImGui::PropertyRow("Tint");
+            ImGui::SliderFloat("##tint", &rendererSettings->colorTint, -1.0f, 1.0f, "%.2f");
+            ImGui::PropertyRow("Saturation");
+            ImGui::SliderFloat("##saturation", &rendererSettings->colorSaturation, 0.0f, 2.0f, "%.2f");
+            ImGui::PropertyRow("Contrast");
+            ImGui::SliderFloat("##contrast", &rendererSettings->colorContrast, 0.5f, 1.5f, "%.2f");
+            ImGui::PropertyRow("HDR Paper White");
+            ImGui::SliderFloat("##paperwhite", &rendererSettings->displayPaperWhiteNits, 80.0f, 500.0f, "%.0f nits");
+            ImGui::PropertyRow("HDR Peak");
+            ImGui::SliderFloat("##peaknits", &rendererSettings->displayPeakNits, 400.0f, 4000.0f, "%.0f nits");
 
             ImGui::PropertyRow("");
             if (ImGui::ActionButton("Reset Defaults", gp::imgui::ButtonVariant::Default, -1.0f))
@@ -1401,7 +1480,31 @@ void EditorUI::drawDetailsPanel(const EditorUIFrame& frame) noexcept
             changed |= ImGui::ColorEdit3("##lightColor", color);
             ImGui::PropertyRow("Intensity");
             changed |= ImGui::DragFloat("##lightIntensity", &intensity, 0.1f, 0.0f, 500.0f, "%.2f");
-            if (lightRead->type != gp::renderer::GpuLightType::Directional)
+            if (lightRead->type == gp::renderer::GpuLightType::Directional)
+            {
+                if (const gp::engine::LocalTransform* const localRead = world.get<gp::engine::LocalTransform>(entity))
+                {
+                    gp::engine::SkyAngles angles = gp::engine::getSkyAngles(*localRead);
+                    bool hasMoved = false;
+                    ImGui::PropertyRow("Elevation");
+                    hasMoved |= ImGui::SliderFloat(
+                        "##lightElevation", &angles.elevation, -90.0f, 90.0f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp
+                    );
+                    ImGui::PropertyRow("Azimuth");
+                    hasMoved |= ImGui::SliderFloat(
+                        "##lightAzimuth", &angles.azimuth, -180.0f, 180.0f, "%.1f deg", ImGuiSliderFlags_AlwaysClamp
+                    );
+                    if (hasMoved)
+                    {
+                        if (gp::engine::LocalTransform* const localWrite =
+                                world.getMutable<gp::engine::LocalTransform>(entity))
+                        {
+                            gp::engine::setSkyAngles(*localWrite, angles);
+                        }
+                    }
+                }
+            }
+            else
             {
                 ImGui::PropertyRow("Range");
                 changed |= ImGui::DragFloat("##lightRange", &range, 0.1f, 0.1f, 500.0f, "%.2f m");
