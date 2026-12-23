@@ -213,7 +213,7 @@ void DeferredRenderer::addCullingPasses(
             for (gp::UInt32 c = 0u; c < DeferredRenderer::kShadowCascadeCount; ++c)
             {
                 const SpatialHashCullingVolume cascadeVol =
-                    SpatialHashCullingVolume::fromViewProjection(viewData.cascadeViewProj[c], 1u, 1u + c);
+                    SpatialHashCullingVolume::fromViewProjection(viewData.shadowCullViewProj[c], 1u, 1u + c);
                 gpuVolumes[1u + c] = cascadeVol.toGpu();
             }
             const gp::rdg::RDGComputeShader spatialHashShader{ viewData.resources.shaders,
@@ -242,7 +242,7 @@ void DeferredRenderer::addCullingPasses(
     instanceCull.pointClampSampler = renderer.m_clampPointSampler.get();
     instanceCull.view = pass1View;
     instanceCull.hzb = hzbHistory;
-    instanceCull.cascadeViewProj = viewData.cascadeViewProj;
+    instanceCull.cascadeViewProj = viewData.shadowCullViewProj;
     instanceCull.hasView = hasView;
     instanceCull.enableFrustum = settings.enableGPUCulling;
     instanceCull.enableHzb = settings.canCullWithHzb() && hasUsableHzb;
