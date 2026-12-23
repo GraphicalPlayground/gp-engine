@@ -75,6 +75,7 @@ struct StochasticManyLightsInputs
     rdg::RDGTextureHandle gbufferNormal{};      ///< Full-res world normal (`GBufferB`).
     rdg::RDGTextureHandle gbufferMatParams{};   ///< Full-res metallic/roughness (`GBufferC`).
     rdg::RDGTextureHandle velocity{};           ///< Full-res motion vectors (`prevUv - currUv`).
+    rdg::RDGTextureHandle prevSceneDepth{};     ///< Previous-frame depth; without it no history is reused.
     rdg::RDGTextureHandle materialAov{};        ///< `AovMaterial` (`R32G32_UInt`, `MaterialClosures.hlsli`).
     rdg::RDGBufferHandle materialTable{};       ///< `StructuredBuffer<GpuMaterial>` the material AOV indexes.
     UInt32 materialCapacity{ 0u };              ///< Entries in `materialTable`.
@@ -88,6 +89,8 @@ struct StochasticManyLightsInputs
 
     math::Matrix4x4F viewProj{};                    ///< Current frame view-projection matrix.
     math::Matrix4x4F invViewProj{};                 ///< Current frame inverse view-projection matrix.
+    math::Matrix4x4F prevViewProj{};                ///< Previous frame view-projection matrix (history validation).
+    bool hasPrevViewProj{ false };                  ///< True when `prevViewProj` is valid.
     math::Vector3F cameraPosition{};                ///< Camera world-space position.
     UInt32 width{ 1u };                             ///< Viewport width in pixels.
     UInt32 height{ 1u };                            ///< Viewport height in pixels.

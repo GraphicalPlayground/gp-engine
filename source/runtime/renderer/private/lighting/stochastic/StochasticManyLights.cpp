@@ -80,6 +80,7 @@ GP_TEXTURE(gEnergyLut)
 GP_SAMPLER(gLinearClampSampler)
 GP_SRV_BUFFER(gMaterialTable)
 GP_TEXTURE(gAovMaterial)
+GP_TEXTURE(gPrevSceneDepth)
 GP_END_SHADER_PARAMS()
 
 }   // namespace
@@ -306,7 +307,13 @@ StochasticManyLightsFrameData addStochasticManyLightsPasses(
     denoiseParams.globals.cameraPosAndAlpha[3] = 0.15f;
     denoiseParams.globals.dimsAndHistory[0] = inputs.width;
     denoiseParams.globals.dimsAndHistory[1] = inputs.height;
-    denoiseParams.globals.dimsAndHistory[2] = history.hasValidHistory() ? 1u : 0u;
+    // A camera cut or a missing depth leaves nothing to check the history against, so it is not used.
+    denoiseParams.globals.dimsAndHistory[2] =
+        (history.hasValidHistory() && inputs.hasPrevViewProj && inputs.prevSceneDepth.isValid()) ? 1u : 0u;
+    rendercore::toGpuColumnMajor(
+        inputs.hasPrevViewProj ? inputs.prevViewProj.inversed() : inputs.invViewProj,
+        denoiseParams.globals.invPrevViewProj
+    );
     denoiseParams.globals.dimsAndHistory[3] = inputs.lightCount;
     denoiseParams.gSceneDepth = inputs.sceneDepth;
     denoiseParams.gGBufferA = inputs.gbufferAlbedo;
@@ -316,6 +323,7 @@ StochasticManyLightsFrameData addStochasticManyLightsPasses(
     denoiseParams.gLights = builder.createSRV(inputs.lightsBuffer, lightsSrvDesc);
     denoiseParams.gLightSamples = builder.createSRV(sampleBuffer, samplesSrvDesc);
     denoiseParams.gPrevDirectLighting = prevDirect;
+    denoiseParams.gPrevSceneDepth = inputs.prevSceneDepth.isValid() ? inputs.prevSceneDepth : inputs.sceneDepth;
     denoiseParams.gEnergyLut = inputs.energyLut;
     denoiseParams.gLinearClampSampler = inputs.linearClampSampler;
     denoiseParams.gMaterialTable = builder.createSRV(

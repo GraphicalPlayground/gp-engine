@@ -57,17 +57,18 @@ static_assert(
     std::is_trivially_copyable_v<StochasticManyLightsParamsGpu>, "StochasticManyLightsParamsGpu is uploaded raw."
 );
 
-/// @brief GPU-visible constant buffer for `StochasticManyLightsDenoise.hlsl` (112 bytes).
+/// @brief GPU-visible constant buffer for `StochasticManyLightsDenoise.hlsl` (176 bytes).
 struct alignas(16) StochasticManyLightsDenoiseParamsGpu
 {
     Float32 invViewProj[16]{};        ///< Column-major inverse view-projection matrix.
     Float32 cameraPosAndAlpha[4]{};   ///< `xyz` = camera position, `w` = temporal blend alpha.
     UInt32 dimsAndHistory[4]{};       ///< `xy` = width/height, `z` = hasHistory, `w` = total light count.
     Float32 clampParams[4]{ 0.08f, 0.85f, 1.5f, 0.0f };   ///< `x`=depthTol, `y`=normalMinDot, `z`=varianceClampK.
+    Float32 invPrevViewProj[16]{};   ///< Column-major inverse of the previous view-projection (history validation).
 };
 
 static_assert(
-    sizeof(StochasticManyLightsDenoiseParamsGpu) == 112u, "StochasticManyLightsDenoiseParamsGpu must be 112 bytes."
+    sizeof(StochasticManyLightsDenoiseParamsGpu) == 176u, "StochasticManyLightsDenoiseParamsGpu must be 176 bytes."
 );
 static_assert(
     std::is_trivially_copyable_v<StochasticManyLightsDenoiseParamsGpu>,
