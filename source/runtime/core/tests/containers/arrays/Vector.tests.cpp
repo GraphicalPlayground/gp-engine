@@ -8,7 +8,9 @@
 #include "memory/allocators/StackAllocator.hpp"   // IWYU pragma: keep
 #include "memory/allocators/TaggedAllocator.hpp"
 #include "memory/allocators/ThreadScratchAllocator.hpp"
+#include "memory/pointers/RefCountedPtr.hpp"
 #include "memory/pointers/UniquePtr.hpp"
+#include "templates/Pair.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::tests
@@ -911,6 +913,172 @@ TEST(VectorTests, InlineVectorRelocatableSboDemotionAndSelfAliasingGrowAndStride
     );
     ASSERT_NE(lastMatchIt, desc.end());
     EXPECT_EQ(*lastMatchIt, 30);
+}
+
+TEST(VectorTests, EmplaceBackArgumentsMayPointIntoTheBufferIndirectly)
+{
+    struct InlineLabel
+    {
+        gp::Int32 values[4]{};
+
+        explicit InlineLabel(const gp::Int32* const source) noexcept
+        {
+            for (gp::USize i = 0u; i < 4u; ++i)
+            {
+                values[i] = source[i];
+            }
+        }
+    };
+
+    constexpr gp::Int32 kSource[4]{ 1, 2, 3, 4 };
+    gp::Vector<InlineLabel> labels;
+    labels.emplaceBack(static_cast<const gp::Int32*>(kSource));
+    for (gp::Int32 i = 0; i < 200; ++i)
+    {
+        // The pointer itself lives on the stack, but its target moves whenever the buffer grows.
+        const gp::Int32* const insideBuffer = labels.back().values;
+        labels.emplaceBack(insideBuffer);
+        ASSERT_EQ(labels.back().values[0], 1);
+        ASSERT_EQ(labels.back().values[3], 4);
+    }
+}
+
+TEST(VectorTests, IncrementalResizeAndReserveAdditionalGrowGeometrically)
+{
+    constexpr gp::USize kElementCount = 10000u;
+    constexpr gp::USize kMaxExpectedReallocations = 40u;
+
+    gp::Vector<gp::UInt32> resized;
+    gp::Vector<gp::UInt32> batched;
+    gp::USize resizeReallocations = 0u;
+    gp::USize batchReallocations = 0u;
+    for (gp::USize i = 0u; i < kElementCount; ++i)
+    {
+        const gp::USize resizedCapacity = resized.capacity();
+        resized.resize(resized.size() + 1u);
+        resizeReallocations += (resized.capacity() != resizedCapacity) ? 1u : 0u;
+
+        const gp::USize batchedCapacity = batched.capacity();
+        batched.reserveAdditional(1u);
+        batched.emplaceBackUnchecked(static_cast<gp::UInt32>(i));
+        batchReallocations += (batched.capacity() != batchedCapacity) ? 1u : 0u;
+    }
+    EXPECT_LT(resizeReallocations, kMaxExpectedReallocations);
+    EXPECT_LT(batchReallocations, kMaxExpectedReallocations);
+    EXPECT_EQ(resized.back(), 0u);
+    EXPECT_EQ(batched.back(), kElementCount - 1u);
+}
+
+TEST(VectorTests, BoundedArenaIsUsablePastTheLastGeometricStep)
+{
+    constexpr gp::USize kArenaElements = 256u;
+    alignas(16) gp::UInt8 storage[kArenaElements * sizeof(gp::Int32)];
+    gp::memory::LinearAllocator arena(storage, sizeof(storage));
+    gp::PolymorphicVector<gp::Int32> values{ gp::memory::PolymorphicAllocator(&arena) };
+
+    gp::Int32 pushedCount = 0;
+    while (values.tryPushBack(pushedCount))
+    {
+        ++pushedCount;
+    }
+    EXPECT_EQ(values.size(), kArenaElements);
+    EXPECT_EQ(values.front(), 0);
+    EXPECT_EQ(values.back(), pushedCount - 1);
+}
+
+TEST(VectorTests, ImpossibleRequestsFailInsteadOfOverflowing)
+{
+    gp::Vector<gp::UInt64> values{ 1u, 2u };
+    EXPECT_FALSE(values.tryReserve(values.maxSize() + 1u));
+    // `count * sizeof(T)` wraps to a small number here: it must not be mistaken for a small allocation.
+    EXPECT_FALSE(values.tryResize((gp::Vector<gp::UInt64>::npos / sizeof(gp::UInt64)) + 2u));
+    ASSERT_EQ(values.size(), 2u);
+    EXPECT_EQ(values[1], 2u);
+
+    EXPECT_DEATH(values.reserve(values.maxSize() + 1u), "Out of memory");
+    EXPECT_DEATH(values.addUninitialized(gp::Vector<gp::UInt64>::npos - 1u), "Out of memory");
+}
+
+TEST(VectorTests, CopyAssignReusesElementStorage)
+{
+    const gp::Vector<gp::Vector<gp::Int32>> source{
+        { 1, 2, 3 },
+        { 4, 5 }
+    };
+    gp::Vector<gp::Vector<gp::Int32>> target{
+        { 9, 9, 9, 9 },
+        { 8, 8, 8 },
+        { 7 }
+    };
+    const gp::Int32* const firstBuffer = target[0].data();
+    target = source;
+    EXPECT_EQ(target, source);
+    EXPECT_EQ(target[0].data(), firstBuffer);
+
+    LifecycleTracker::resetCounts();
+    {
+        gp::Vector<LifecycleTracker> small;
+        small.emplaceBack(1);
+        gp::Vector<LifecycleTracker> large;
+        large.reserve(8u);
+        large.emplaceBack(2);
+        large.emplaceBack(3);
+        large.emplaceBack(4);
+        large = small;   // shrinks: destructs the surplus
+        ASSERT_EQ(large.size(), 1u);
+        EXPECT_EQ(large[0].id, 1);
+        small.emplaceBack(5);
+        large = small;   // grows within capacity: constructs the missing tail
+        ASSERT_EQ(large.size(), 2u);
+        EXPECT_EQ(large[1].id, 5);
+    }
+    EXPECT_EQ(LifecycleTracker::s_constructCount, LifecycleTracker::s_destructCount);
+}
+
+TEST(VectorTests, MoveAppendRelocatesAndDrainsTheSource)
+{
+    LifecycleTracker::resetCounts();
+    {
+        gp::Vector<LifecycleTracker> source;
+        source.emplaceBack(1);
+        source.emplaceBack(2);
+        const LifecycleTracker* const sourceBuffer = source.data();
+
+        gp::Vector<LifecycleTracker> target;
+        target.append(std::move(source));
+        EXPECT_EQ(target.data(), sourceBuffer);
+
+        gp::Vector<LifecycleTracker> more;
+        more.emplaceBack(3);
+        target.append(std::move(more));
+        EXPECT_TRUE(more.isEmpty());
+        ASSERT_EQ(target.size(), 3u);
+        EXPECT_EQ(target[2].id, 3);
+        EXPECT_EQ(LifecycleTracker::s_copyCount, 0);
+    }
+    EXPECT_EQ(LifecycleTracker::s_constructCount, LifecycleTracker::s_destructCount);
+
+    gp::Vector<gp::UniquePtr<gp::Int32>> owners;
+    owners.pushBack(gp::makeUnique<gp::Int32>(1));
+    gp::Vector<gp::UniquePtr<gp::Int32>> moreOwners;
+    moreOwners.pushBack(gp::makeUnique<gp::Int32>(2));
+    owners.append(std::move(moreOwners));
+    ASSERT_EQ(owners.size(), 2u);
+    EXPECT_EQ(*owners[1], 2);
+}
+
+TEST(VectorTests, InlineVectorAssignsFromItsOwnStridedView)
+{
+    gp::InlineVector<gp::Int32, 8u> values{ 1, 2, 3, 4, 5, 6 };
+    values.assign(values.stridedView().everyNth(2u));
+    EXPECT_EQ(values, (gp::InlineVector<gp::Int32, 8u>{ 1, 3, 5 }));
+}
+
+TEST(VectorTests, SmartPointersAndPairsAreRelocatable)
+{
+    static_assert(gp::concepts::IsRelocatable<gp::RefCountedPtr<gp::Int32>>);
+    static_assert(gp::concepts::IsRelocatable<gp::Pair<gp::String, gp::Int32>>);
+    static_assert(!gp::concepts::IsRelocatable<gp::Pair<LifecycleTracker, gp::Int32>>);
 }
 
 }   // namespace gp::tests
