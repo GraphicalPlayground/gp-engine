@@ -6,8 +6,8 @@
 
 #include "algorithms/AlgorithmConcepts.hpp"
 #include "algorithms/HeapSort.hpp"
-#include "algorithms/InsertionSort.hpp"
 #include "algorithms/Reverse.hpp"
+#include "algorithms/SmallSort.hpp"
 #include "CoreMinimal.hpp"
 #include <bit>
 #include <concepts>
@@ -18,9 +18,6 @@ namespace gp::algorithm
 
 namespace detail
 {
-
-/// @brief Range length at which `sort` stops partitioning and insertion-sorts.
-inline constexpr gp::USize kSortLeafCount = 24u;
 
 /// @brief Moves the median of three elements to `data[0]`.
 /// @tparam InT Element type.
@@ -149,7 +146,7 @@ template <typename InT, typename InCompare>
 constexpr void
     sortRange(InT* data, gp::USize count, InCompare& compare, gp::UInt32 depthLimit, bool hasPredecessor) noexcept
 {
-    while (count > kSortLeafCount)
+    while (count > kSmallSortMaxCount<InT>)
     {
         if (depthLimit == 0u)
         {
@@ -202,13 +199,13 @@ constexpr void
             count = pivotIndex;
         }
     }
-    algorithm::insertionSort(data, count, compare);
+    algorithm::smallSort(data, count, compare);
 }
 
 }   // namespace detail
 
 /// @brief Sorts in place according to `compare` (not stable, no allocation, O(n log n) worst case).
-/// @details Introsort: quicksort with insertion-sorted leaves, and `heapSort` when partitioning degenerates.
+/// @details Introsort: quicksort with `smallSort` leaves, and `heapSort` when partitioning degenerates.
 /// @note Deterministic: equivalent elements end up in the same order on every platform and standard library, which
 ///       `std::sort` does not guarantee. Use `stableSort` when that order must be the original one.
 /// @tparam InT Element type.
@@ -219,7 +216,7 @@ constexpr void
 template <typename InT, typename InCompare>
 constexpr void sort(InT* const data, const gp::USize count, InCompare&& compare) noexcept
 {
-    if (count > detail::kSortLeafCount && detail::sortMonotonic(data, count, compare))
+    if (count > kSmallSortMaxCount<InT> && detail::sortMonotonic(data, count, compare))
     {
         return;
     }
