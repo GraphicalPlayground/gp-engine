@@ -107,6 +107,7 @@ GP_TEXTURE(gGlobalSdfVolume)
 GP_SRV_BUFFER(gSurfaceCacheCards)
 GP_TEXTURE(gSurfaceCacheFinalLighting)
 GP_SAMPLER(gLinearWrapSampler)
+GP_TEXTURE(gPrevSceneDepth)
 GP_END_SHADER_PARAMS()
 
 GP_BEGIN_SHADER_PARAMS(ScreenProbeSpatialFilterParams)
@@ -125,6 +126,7 @@ GP_SRV_BUFFER(gUniformProbes)
 GP_TEXTURE(gFilteredProbeAtlas)
 GP_TEXTURE(gPrevDiffuseGi)
 GP_UAV_TEXTURE(gOutDiffuseGi)
+GP_TEXTURE(gPrevSceneDepth)
 GP_END_SHADER_PARAMS()
 
 GP_BEGIN_SHADER_PARAMS(BentNormalAoParams)
@@ -395,6 +397,13 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
         rdg::RDGPassFlags::AsyncCompute
     ));
 
+    // A camera cut or a missing depth leaves nothing to check the history against, so it is not used.
+    const bool canReuseHistory = history.hasValidHistory() && inputs.hasPrevViewProj && inputs.prevSceneDepth.isValid();
+    const rdg::RDGTextureHandle prevSceneDepth =
+        inputs.prevSceneDepth.isValid() ? inputs.prevSceneDepth : inputs.sceneDepth;
+    const math::Matrix4x4F invPrevViewProj =
+        inputs.hasPrevViewProj ? inputs.prevViewProj.inversed() : inputs.invViewProj;
+
     // Pass 2: BRDF x lighting importance-sampled octahedral probe tracing.
     ScreenProbeTraceParams traceParams{};
     rendercore::toGpuColumnMajor(inputs.viewProj, traceParams.globals.viewProj);
@@ -408,7 +417,7 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
     traceParams.globals.screenAndGridDims[3] = probesY;
     traceParams.globals.traceAndFrame[0] = inputs.frameIndex;
     traceParams.globals.traceAndFrame[1] = 24u;
-    traceParams.globals.traceAndFrame[2] = history.hasValidHistory() ? 1u : 0u;
+    traceParams.globals.traceAndFrame[2] = canReuseHistory ? 1u : 0u;
     traceParams.globals.traceAndFrame[3] = inputs.tlasIndex;
     traceParams.globals.skyAndRayParams[0] = inputs.skyRadiance[0];
     traceParams.globals.skyAndRayParams[1] = inputs.skyRadiance[1];
@@ -420,6 +429,8 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
     traceParams.globals.sunIrradiance[0] = inputs.sunIrradiance[0];
     traceParams.globals.sunIrradiance[1] = inputs.sunIrradiance[1];
     traceParams.globals.sunIrradiance[2] = inputs.sunIrradiance[2];
+    traceParams.globals.sunDirection[3] = inputs.prevInvPreExposure;
+    traceParams.globals.sunIrradiance[3] = inputs.maxRayRadiance;
     traceParams.globals.sceneCountsAndRc[0] = inputs.instanceCapacity;
     traceParams.globals.sceneCountsAndRc[1] = inputs.materialCapacity;
     traceParams.globals.sceneCountsAndRc[2] =
@@ -436,6 +447,8 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
     {
         traceParams.globals.sdfLevels[lv] = inputs.sdfLevels[lv];
     }
+    rendercore::toGpuColumnMajor(invPrevViewProj, traceParams.globals.invPrevViewProj);
+    traceParams.gPrevSceneDepth = prevSceneDepth;
     traceParams.gUniformProbes = builder.createSRV(uniformProbes, uniformSrvDesc);
     traceParams.gSceneDepth = inputs.sceneDepth;
     traceParams.gSceneColorPrev = inputs.sceneColorPrev.isValid() ? inputs.sceneColorPrev : prevDiffuseGi;
@@ -511,9 +524,10 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
     spatialParams.globals.screenAndGridDims[1] = inputs.height;
     spatialParams.globals.screenAndGridDims[2] = probesX;
     spatialParams.globals.screenAndGridDims[3] = probesY;
-    spatialParams.globals.filterAndHistory[0] = history.hasValidHistory() ? 1u : 0u;
+    spatialParams.globals.filterAndHistory[0] = canReuseHistory ? 1u : 0u;
     spatialParams.globals.filterAndHistory[1] = inputs.frameIndex;
     spatialParams.globals.filterAndHistory[2] = 1u;
+    rendercore::toGpuColumnMajor(invPrevViewProj, spatialParams.globals.invPrevViewProj);
     spatialParams.gUniformProbes = builder.createSRV(uniformProbes, uniformSrvDesc);
     spatialParams.gProbeRadianceAtlas = probeAtlas;
     spatialParams.gFilteredProbeAtlas = builder.createUAV(filteredAtlas, tex2dUavDesc);
@@ -536,6 +550,7 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
     interpParams.gUniformProbes = builder.createSRV(uniformProbes, uniformSrvDesc);
     interpParams.gFilteredProbeAtlas = filteredAtlas;
     interpParams.gPrevDiffuseGi = prevDiffuseGi;
+    interpParams.gPrevSceneDepth = prevSceneDepth;
     interpParams.gOutDiffuseGi = builder.createUAV(diffuseGi, tex2dUavDesc);
 
     static_cast<void>(rdg::addComputePass(

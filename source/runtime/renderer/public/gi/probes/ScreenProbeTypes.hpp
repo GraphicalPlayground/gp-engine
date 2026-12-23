@@ -73,7 +73,7 @@ struct alignas(16) ScreenProbePlaceParamsGpu
 static_assert(sizeof(ScreenProbePlaceParamsGpu) == 112u, "ScreenProbePlaceParamsGpu must be 112 bytes.");
 static_assert(std::is_trivially_copyable_v<ScreenProbePlaceParamsGpu>, "ScreenProbePlaceParamsGpu is uploaded raw.");
 
-/// @brief GPU-visible constant buffer for `ScreenProbeTrace.hlsl` (1216 bytes).
+/// @brief GPU-visible constant buffer for `ScreenProbeTrace.hlsl` (1280 bytes).
 struct alignas(16) ScreenProbeTraceParamsGpu
 {
     Float32 viewProj[16]{};          ///< Column-major view-projection matrix (for HZB screen trace).
@@ -82,30 +82,32 @@ struct alignas(16) ScreenProbeTraceParamsGpu
     UInt32 screenAndGridDims[4]{};   ///< `xy` = screen width/height, `zw` = uniform probesX/probesY.
     UInt32 traceAndFrame[4]{};       ///< `x` = frameIndex, `y` = maxSteps, `z` = hasPrevAtlas, `w` = tlasIndex.
     Float32 skyAndRayParams[4]{ 0.25f, 0.40f, 0.65f, 16.0f };   ///< `xyz` = sky radiance, `w` = max trace distance.
-    Float32 sunDirection[4]{ 0.3f, 0.9f, 0.2f, 0.0f };          ///< `xyz` = unit sun direction, `w` = unused.
-    Float32 sunIrradiance[4]{ 1.0f, 1.0f, 1.0f, 0.0f };         ///< `rgb` = sun illuminance, `w` = unused.
+    Float32 sunDirection[4]{ 0.3f, 0.9f, 0.2f, 0.0f };    ///< `xyz` = unit sun direction, `w` = `prevInvPreExposure`.
+    Float32 sunIrradiance[4]{ 1.0f, 1.0f, 1.0f, 0.0f };   ///< `rgb` = sun illuminance, `w` = `maxRayRadiance`.
     UInt32 sceneCountsAndRc[4]{};   ///< `x` = instanceCount, `y` = materialCount, `z` = hasRadianceCache, `w` = 0.
     GeometryPoolAddresses geometryPool{};     ///< 64-bit BDA vertex/index streams for HWRT hit fetch.
     RadianceCacheParamsGpu radianceCache{};   ///< P6.2 toroidal world radiance cache clipmap params.
     UInt32 sdfAndScParams[4]{};               ///< `x` = sdfLevelCount, `y` = surfaceCacheCardCount, `z` = sdfMaxSteps.
     Clipmap3DLevelGpuData sdfLevels[kClipmap3DMaxLevels]{};   ///< P5.3 Global SDF toroidal clipmap levels.
+    Float32 invPrevViewProj[16]{};   ///< Column-major inverse of the previous view-projection (history validation).
 };
 
-static_assert(sizeof(ScreenProbeTraceParamsGpu) == 1216u, "ScreenProbeTraceParamsGpu must be 1216 bytes.");
+static_assert(sizeof(ScreenProbeTraceParamsGpu) == 1280u, "ScreenProbeTraceParamsGpu must be 1280 bytes.");
 static_assert(std::is_trivially_copyable_v<ScreenProbeTraceParamsGpu>, "ScreenProbeTraceParamsGpu is uploaded raw.");
 
-/// @brief GPU-visible constant buffer for `ScreenProbeFilter.hlsl` (128 bytes).
+/// @brief GPU-visible constant buffer for `ScreenProbeFilter.hlsl` (176 bytes).
 struct alignas(16) ScreenProbeFilterParamsGpu
 {
     Float32 invViewProj[16]{};       ///< Column-major inverse view-projection matrix.
     UInt32 screenAndGridDims[4]{};   ///< `xy` = screen width/height, `zw` = uniform probesX/probesY.
     UInt32 filterAndHistory[4]{};    ///< `x` = hasHistory, `y` = frameIndex, `z` = spatialRadius, `w` = reserved.
     Float32 blendAndClamp[4]{
-        0.12f, 0.05f, 0.70f, 1.5f
+        0.12f, 0.05f, 0.70f, 4.0f
     };   ///< `x`=temporalAlpha, `y`=planeTol, `z`=normalDot, `w`=clamp.
+    Float32 invPrevViewProj[16]{};   ///< Column-major inverse of the previous view-projection (history validation).
 };
 
-static_assert(sizeof(ScreenProbeFilterParamsGpu) == 112u, "ScreenProbeFilterParamsGpu must be 112 bytes.");
+static_assert(sizeof(ScreenProbeFilterParamsGpu) == 176u, "ScreenProbeFilterParamsGpu must be 176 bytes.");
 static_assert(std::is_trivially_copyable_v<ScreenProbeFilterParamsGpu>, "ScreenProbeFilterParamsGpu is uploaded raw.");
 
 /// @brief GPU-visible constant buffer for `ScreenSpaceBentNormalAO.hlsl` (144 bytes).

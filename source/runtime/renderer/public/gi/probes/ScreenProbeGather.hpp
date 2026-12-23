@@ -93,6 +93,7 @@ struct ScreenProbeGatherInputs
     rdg::RDGTextureHandle worldNormal{};      ///< Full-res world normal (`GBufferB`, `[0,1]` encoded).
     rdg::RDGTextureHandle sceneColorPrev{};   ///< Previous-frame HDR scene color (for HZB screen-space trace hits).
     rdg::RDGTextureHandle velocity{};         ///< Full-res screen-space motion vectors (`prevUv - currUv`).
+    rdg::RDGTextureHandle prevSceneDepth{};   ///< Previous-frame depth; without it no history is reused.
     rdg::RDGTextureHandle globalSdfAtlas{};   ///< Optional Global SDF 3D clipmap for software trace fallback.
     Clipmap3DLevelGpuData sdfLevels[kClipmap3DMaxLevels]{};   ///< Global SDF clipmap level descriptors.
     UInt32 sdfLevelCount{ 0u };                  ///< Active Global SDF clipmap level count (`0` disables SDF trace).
@@ -128,6 +129,8 @@ struct ScreenProbeGatherInputs
     Float32 maxTraceDistance{ 16.0f };               ///< Maximum screen/SDF trace distance in world meters.
     Float32 sunDirection[3]{ 0.3f, 0.9f, 0.2f };     ///< Unit direction toward primary sun.
     Float32 sunIrradiance[3]{ 1.0f, 1.0f, 1.0f };    ///< RGB illuminance of the primary directional light.
+    Float32 prevInvPreExposure{ 1.0f };              ///< `1 / pre-exposure` of `sceneColorPrev`.
+    Float32 maxRayRadiance{ 8.0f };                  ///< Brightest radiance one ray may return (firefly limit).
 
     rdg::RDGComputeShader placeShader{};             ///< `ScreenProbePlace.hlsl:placeProbesCS`.
     rdg::RDGComputeShader traceShader{};             ///< `ScreenProbeTrace.hlsl:traceProbesCS`.
