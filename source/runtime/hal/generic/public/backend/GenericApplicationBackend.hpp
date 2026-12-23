@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "algorithms/Fill.hpp"
 #include "backend/ApplicationBackendEnums.hpp"
 #include "backend/IApplicationBackend.hpp"
 #include "clipboard/GenericClipboard.hpp"
@@ -455,10 +456,7 @@ protected:
     /// @brief Clears all entries from the display pointer table.
     constexpr void clearDisplayTable() noexcept
     {
-        for (gp::UInt32 i = 0u; i < kMaxDisplays; ++i)
-        {
-            m_displayTable[i] = nullptr;
-        }
+        gp::algorithm::fill<gp::hal::generic::Display*>(m_displayTable, kMaxDisplays, nullptr);
         m_displayCount = 0u;
         m_primaryDisplayId = kInvalidDisplayId;
     }
