@@ -7,9 +7,7 @@
 #include "containers/strings/CharTraits.hpp"
 #include "memory/Memory.hpp"
 #include "templates/NumericLimits.hpp"
-#include <algorithm>
 #include <charconv>
-#include <ranges>   // IWYU pragma: keep
 #include <system_error>
 
 namespace gp
@@ -28,18 +26,6 @@ USize s_reconstructedLength = 0u;
 StringView s_args[CommandLine::kMaxArguments]{};
 UInt32 s_argCount = 0u;
 
-/// @brief Converts an ASCII character to lowercase without locale overhead.
-/// @param[in] ch Input character.
-/// @return Lowercase ASCII character.
-[[nodiscard]] constexpr char toLowerAscii(const char ch) noexcept
-{
-    if (ch >= 'A' && ch <= 'Z')
-    {
-        return static_cast<char>(ch + ('a' - 'A'));
-    }
-    return ch;
-}
-
 /// @brief Checks whether a character is an ASCII whitespace character.
 /// @param[in] ch Input character.
 /// @return True if whitespace, false otherwise.
@@ -56,29 +42,14 @@ UInt32 s_argCount = 0u;
     return ch >= '0' && ch <= '9';
 }
 
-/// @brief Compares two StringViews for equality with optional ASCII case-insensitivity using std::ranges.
+/// @brief Compares two StringViews for equality with optional ASCII case-insensitivity.
 /// @param[in] lhs First string view.
 /// @param[in] rhs Second string view.
 /// @param[in] caseSensitive True for exact byte match, false for ASCII case-insensitive match.
 /// @return True if equal under the specified sensitivity policy.
 [[nodiscard]] constexpr bool equalsView(const StringView lhs, const StringView rhs, const bool caseSensitive) noexcept
 {
-    if (lhs.size() != rhs.size())
-    {
-        return false;
-    }
-
-    if (caseSensitive)
-    {
-        return std::ranges::equal(lhs, rhs);
-    }
-
-    const auto caseInsensitiveCmp = [](const char a, const char b) noexcept -> bool
-    {
-        return toLowerAscii(a) == toLowerAscii(b);
-    };
-
-    return std::ranges::equal(lhs, rhs, caseInsensitiveCmp);
+    return caseSensitive ? lhs == rhs : lhs.equalsIgnoreCase(rhs);
 }
 
 /// @brief Strips up to two leading '-' characters from a key or token (e.g. "--map" -> "map", "-map" -> "map").
