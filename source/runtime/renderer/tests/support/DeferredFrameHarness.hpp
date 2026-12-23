@@ -93,8 +93,19 @@ public:
 
     /// @brief Renders frames, advancing the scene and the resource manager like `engine::Engine` does.
     /// @param[in] frameCount Frames to render; the temporal passes (TAA, exposure) settle over several.
+    /// @param[in] jobSystem Job system recording the passes in parallel, as the editor does (`nullptr`: serial).
     /// @return True when every frame compiled and executed.
-    [[nodiscard]] bool renderFrames(gp::UInt32 frameCount) noexcept;
+    [[nodiscard]] bool renderFrames(gp::UInt32 frameCount, gp::thread::JobSystem* jobSystem = nullptr) noexcept;
+
+    /// @brief Starts each frame by zeroing a transient buffer that fills a whole transient heap.
+    /// @details Every later transient placed in that heap then reuses cleared memory, whatever the image size: an
+    /// upload
+    ///          that reaches the GPU before its own pass is lost. Only parallel recording can put one there.
+    /// @param[in] byteCount Size of one transient heap, or zero to stop.
+    void setTransientHeapClear(const gp::UInt32 byteCount) noexcept
+    {
+        m_transientHeapClearBytes = byteCount;
+    }
 
     /// @brief Drains the GPU and reads the last frame's final color.
     /// @param[out] outRgba Receives `kWidth * kHeight` tightly packed RGBA8 pixels.
@@ -105,6 +116,18 @@ public:
     /// @param[out] outRgb Receives `kWidth * kHeight` tightly packed RGB triplets.
     /// @return True when the target could be locked.
     [[nodiscard]] bool readbackSceneColorHdr(gp::Vector<gp::Float32>& outRgb) noexcept;
+
+    /// @brief Selects how the next frames encode the final color: `Srgb` (`readbackColor`) or `Pq` (`readbackPq`).
+    /// @param[in] encoding Encoding of the output stage.
+    void setDisplayEncoding(const DisplayEncoding encoding) noexcept
+    {
+        m_encoding = encoding;
+    }
+
+    /// @brief Drains the GPU and reads the final color of the last frame rendered with `DisplayEncoding::Pq`.
+    /// @param[out] outRgb Receives `kWidth * kHeight` RGB triplets of ST 2084 codes in `[0, 1]`.
+    /// @return True when the target could be locked.
+    [[nodiscard]] bool readbackPq(gp::Vector<gp::Float32>& outRgb) noexcept;
 
     /// @brief Returns the renderer settings (shader handles included) to tweak before `renderFrames`.
     /// @return Live settings of the registered renderer.
@@ -154,6 +177,9 @@ private:
     RenderView m_view{};
     gp::rhi::resource::TextureRef m_colorTarget{};
     gp::rhi::resource::TextureRef m_hdrTarget{};
+    gp::rhi::resource::TextureRef m_pqTarget{};
+    DisplayEncoding m_encoding{ DisplayEncoding::Srgb };
+    gp::UInt32 m_transientHeapClearBytes{ 0u };
     bool m_isInitialized{ false };
 };
 

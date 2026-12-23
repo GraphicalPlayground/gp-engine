@@ -20,6 +20,8 @@
 #include "memory/Memory.hpp"
 #include "modules/ModuleManager.hpp"
 #include "reflection/ShaderReflectionBridge.hpp"
+#include "RendererTestRHI.hpp"
+#include "resources/BufferCreateDesc.hpp"
 #include "resources/MaterialDesc.hpp"
 #include "resources/MeshUploadDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
@@ -28,6 +30,7 @@
 #include "shaders/RDGShaderBindingTable.hpp"
 #include "shaders/RuntimeShaderRegistry.hpp"
 #include "TestShaderCompiler.hpp"
+#include "transfer/RDGClearPasses.hpp"
 #include "transfer/RDGCopyPasses.hpp"
 #include <gtest/gtest.h>
 
@@ -247,7 +250,10 @@ bool DeferredFrameHarness::initialize(gp::modules::ModuleManager& moduleManager)
             .setInitialState(gp::rhi::sync::ResourceAccess::CopySrc);
     gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
     m_colorTarget = cmdList.createTexture(colorDesc);
-    if (!m_colorTarget.isValid())
+    gp::rhi::resource::TextureCreateDesc pqDesc = colorDesc;
+    pqDesc.format = gp::rhi::PixelFormat::R10G10B10A2_UNorm;
+    m_pqTarget = cmdList.createTexture(pqDesc);
+    if (!m_colorTarget.isValid() || !m_pqTarget.isValid())
     {
         ADD_FAILURE() << "Failed to create the offscreen scene color target.";
         return false;
@@ -293,8 +299,9 @@ bool DeferredFrameHarness::initialize(gp::modules::ModuleManager& moduleManager)
     DeferredRendererSettings& settings = m_renderer->getRendererSettings();
     settings.renderWidth = kWidth;
     settings.renderHeight = kHeight;
-    // Tests light analytic scenes with exact intensities: the ones about the atmosphere turn it on.
+    // Tests light analytic scenes with exact intensities: the ones about the atmosphere or GI turn it on.
     settings.enableAtmosphere = false;
+    setConsoleVariable("r.Gi.Method", "None");
     if (!registerManifestShaders(settings.shaders))
     {
         return false;
@@ -328,6 +335,7 @@ void DeferredFrameHarness::shutdown() noexcept
     }
     m_renderer = nullptr;
     m_colorTarget = gp::rhi::resource::TextureRef{};
+    m_pqTarget = gp::rhi::resource::TextureRef{};
     m_hdrTarget = gp::rhi::resource::TextureRef{};
     m_isInitialized = false;
 }
@@ -381,7 +389,7 @@ void DeferredFrameHarness::buildReferenceScene() noexcept
     static_cast<void>(m_scene.addLight(cool));
 }
 
-bool DeferredFrameHarness::renderFrames(const gp::UInt32 frameCount) noexcept
+bool DeferredFrameHarness::renderFrames(const gp::UInt32 frameCount, gp::thread::JobSystem* const jobSystem) noexcept
 {
     bool isOk = true;
     for (gp::UInt32 frame = 0u; frame < frameCount; ++frame)
@@ -392,7 +400,7 @@ bool DeferredFrameHarness::renderFrames(const gp::UInt32 frameCount) noexcept
         }
         m_resources.advanceFrame();
         static_cast<void>(m_host.beginFrame());
-        isOk = m_host.endFrame(nullptr, false) && isOk;
+        isOk = m_host.endFrame(jobSystem, false) && isOk;
         m_scene.clearDirty();
 
         // A static camera: from the second frame on, last frame's matrix equals this one.
@@ -457,6 +465,8 @@ bool DeferredFrameHarness::readbackSceneColorHdr(gp::Vector<gp::Float32>& outRgb
     gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
     cmdList.blockUntilGPUIdle(true);
 
+    // Scene color is stored pre-exposed; tests want radiance.
+    const gp::Float32 toRadiance = 1.0f / m_renderer->getPreExposure();
     outRgb.resize(static_cast<gp::USize>(kWidth) * kHeight * 3u, 0.0f);
     gp::rhi::resource::TextureLockArgs lockArgs{};
     lockArgs.texture = m_hdrTarget.get();
@@ -477,7 +487,7 @@ bool DeferredFrameHarness::readbackSceneColorHdr(gp::Vector<gp::Float32>& outRgb
             for (gp::UInt32 channel = 0u; channel < 3u; ++channel)
             {
                 outRgb[(static_cast<gp::USize>(y) * kWidth + x) * 3u + channel] =
-                    gp::simd::detail::halfToFloat(row[x * 4u + channel]);
+                    gp::simd::detail::halfToFloat(row[x * 4u + channel]) * toRadiance;
             }
         }
     }
@@ -515,6 +525,40 @@ bool DeferredFrameHarness::readbackColor(gp::Vector<gp::UInt8>& outRgba) noexcep
     return true;
 }
 
+bool DeferredFrameHarness::readbackPq(gp::Vector<gp::Float32>& outRgb) noexcept
+{
+    gp::rhi::DynamicRHI* const rhi = gp::rhi::getDynamicRHI();
+    gp::rhi::command::CommandListImmediate& cmdList = gp::rhi::command::getImmediateCommandList();
+    cmdList.blockUntilGPUIdle(true);
+
+    outRgb.resize(static_cast<gp::USize>(kWidth) * kHeight * 3u, 0.0f);
+    gp::rhi::resource::TextureLockArgs lockArgs{};
+    lockArgs.texture = m_pqTarget.get();
+    lockArgs.mipIndex = 0u;
+    lockArgs.lockMode = gp::rhi::resource::ResourceLockMode::ReadOnly;
+    const gp::rhi::resource::TextureLockResult locked = rhi->lockTexture(cmdList, lockArgs);
+    if (locked.data == nullptr)
+    {
+        return false;
+    }
+    for (gp::UInt32 y = 0u; y < kHeight; ++y)
+    {
+        const gp::UInt32* const row = reinterpret_cast<const gp::UInt32*>(
+            static_cast<const gp::UInt8*>(locked.data) + static_cast<gp::USize>(y) * locked.stride
+        );
+        for (gp::UInt32 x = 0u; x < kWidth; ++x)
+        {
+            for (gp::UInt32 channel = 0u; channel < 3u; ++channel)
+            {
+                outRgb[(static_cast<gp::USize>(y) * kWidth + x) * 3u + channel] =
+                    static_cast<gp::Float32>((row[x] >> (10u * channel)) & 1023u) / 1023.0f;
+            }
+        }
+    }
+    rhi->unlockTexture(cmdList, lockArgs);
+    return true;
+}
+
 DeferredRendererSettings& DeferredFrameHarness::getSettings() noexcept
 {
     return m_renderer->getRendererSettings();
@@ -530,15 +574,32 @@ void DeferredFrameHarness::publishFrame(
 )
 {
     DeferredFrameHarness& harness = *static_cast<DeferredFrameHarness*>(userData);
+    if (harness.m_transientHeapClearBytes != 0u)
+    {
+        const gp::rdg::RDGBufferHandle heapFill = builder.createBuffer(
+            "HarnessHeapFill",
+            gp::rhi::resource::BufferCreateDesc::createStructured(
+                "HarnessHeapFill", harness.m_transientHeapClearBytes, static_cast<gp::UInt32>(sizeof(gp::UInt32))
+            )
+                .setUsage(
+                    gp::rhi::resource::BufferUsageFlags::StructuredBuffer |
+                    gp::rhi::resource::BufferUsageFlags::ShaderResource |
+                    gp::rhi::resource::BufferUsageFlags::UnorderedAccess
+                )
+        );
+        static_cast<void>(gp::rdg::addClearUavPass(builder, heapFill, 0u, gp::rdg::RDGPassFlags::NeverCull));
+    }
     RenderFrameInputs& inputs = builder.getBlackboard().create<RenderFrameInputs>();
     inputs.scene = &harness.m_scene;
     inputs.resources = &harness.m_resources;
     inputs.view = harness.m_view;
 
     // Leaves the graph in `CopySrc`, the state `readbackColor` locks it in.
-    builder.getBlackboard().create<SceneViewOutput>().colorTarget = builder.importExternalTexture(
+    SceneViewOutput& output = builder.getBlackboard().create<SceneViewOutput>();
+    output.encoding = harness.m_encoding;
+    output.colorTarget = builder.importExternalTexture(
         "HarnessSceneColor",
-        harness.m_colorTarget.get(),
+        (harness.m_encoding == DisplayEncoding::Pq) ? harness.m_pqTarget.get() : harness.m_colorTarget.get(),
         gp::rhi::sync::ResourceAccess::CopySrc,
         gp::rhi::sync::ResourceAccess::CopySrc
     );
@@ -550,7 +611,9 @@ void DeferredFrameHarness::copySceneColorHdr(
 {
     const DeferredFrameHarness& harness = *static_cast<const DeferredFrameHarness*>(userData);
     const gp::rdg::RDGTextureHandle sceneColor = builder.findTextureByName(gp::Name("SceneColorHDR"));
-    if (!sceneColor.isValid())
+    // A test that changes the render size reads the final color only.
+    if (!sceneColor.isValid() ||
+        builder.getTextureNode(sceneColor)->desc.extent != harness.m_hdrTarget->getDesc().extent)
     {
         return;
     }
