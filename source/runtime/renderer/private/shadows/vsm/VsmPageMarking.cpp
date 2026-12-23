@@ -8,8 +8,6 @@
 #include "shadows/vsm/VsmPageMarking.hpp"
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandList.hpp"   // IWYU pragma: keep
-#include "commands/CommandListExecutor.hpp"
-#include "commands/CommandListImmediate.hpp"
 #include "dispatch/RDGComputePass.hpp"
 #include "memory/Memory.hpp"
 #include "resources/RDGResourceResolver.hpp"
@@ -43,6 +41,79 @@ VsmMarkPagesParams makeVsmMarkPagesParams(
     params.markParams[2] = gp::math::min(clipmapCount, kVsmMaxClipmapLevels);
     params.markParams[3] = totalVsmCount;
     return params;
+}
+
+void selectVsmPagesForFrame(
+    const VsmPhysicalPagePool& pool,
+    const gp::ConstVectorView<UInt32> markedPages,
+    const UInt32 clipmapCount,
+    const UInt32 maxNewBlocks,
+    gp::Vector<VsmPageCoord>& outPages
+) noexcept
+{
+    constexpr UInt32 kAllocated = static_cast<UInt32>(VsmPageFlags::Allocated);
+    constexpr UInt32 kDirtyDynamic = static_cast<UInt32>(VsmPageFlags::DirtyDynamic);
+    const USize poolCapacity = pool.getStats().maxPhysicalPages;
+
+    outPages.clear();
+    outPages.reserve(poolCapacity);
+    gp::Vector<VsmPageCoord> waiting{};
+    waiting.reserve(markedPages.size());
+    for (USize i = 0u; i < markedPages.size(); ++i)
+    {
+        const UInt32 packed = markedPages[i];
+        if (!isVsmMarkedPageVisValid(packed))
+        {
+            continue;
+        }
+        VsmPageCoord coord{};
+        coord.vsmId = unpackVsmMarkedPageVsmId(packed);
+        coord.pageX = static_cast<UInt16>(unpackVsmMarkedPageX(packed));
+        coord.pageY = static_cast<UInt16>(unpackVsmMarkedPageY(packed));
+        const UInt32 entry = pool.getPageTableEntry(coord.vsmId, coord.pageX, coord.pageY);
+        const bool isReady =
+            isVsmPageCleanCached(entry) || ((entry & (kAllocated | kDirtyDynamic)) == (kAllocated | kDirtyDynamic));
+        if (!isReady)
+        {
+            waiting.pushBack(coord);
+        }
+        else if (outPages.size() < poolCapacity)
+        {
+            outPages.pushBack(coord);
+        }
+    }
+
+    gp::Vector<UInt32> newBlocks{};
+    newBlocks.reserve(maxNewBlocks);
+    for (UInt32 level = clipmapCount; level > 0u; --level)
+    {
+        for (const VsmPageCoord& coord: waiting)
+        {
+            if (coord.vsmId != level - 1u)
+            {
+                continue;
+            }
+            if (outPages.size() >= poolCapacity)
+            {
+                return;
+            }
+            const UInt32 block = getVsmPageBlockKey(coord.vsmId, coord.pageX, coord.pageY);
+            bool isChosen = false;
+            for (const UInt32 chosen: newBlocks)
+            {
+                isChosen = isChosen || (chosen == block);
+            }
+            if (!isChosen && newBlocks.size() < maxNewBlocks)
+            {
+                newBlocks.pushBack(block);
+                isChosen = true;
+            }
+            if (isChosen)
+            {
+                outPages.pushBack(coord);
+            }
+        }
+    }
 }
 
 namespace deferred
@@ -84,6 +155,7 @@ void addVsmPageMarkingPasses(
     const DeferredViewData& viewData,
     const VsmPhysicalPagePool& pool,
     const RDGTextureHandle sceneDepth,
+    const gp::UInt32 levelBias,
     VsmFrameData& vsmFrame,
     gp::rdg::RDGReadbackRing<VsmMarkFeedback>& statsReadback
 ) noexcept
@@ -142,12 +214,12 @@ void addVsmPageMarkingPasses(
             return;
         }
         const gp::UInt32 byteSize = passData.count * static_cast<gp::UInt32>(sizeof(VsmProjectionData));
-        gp::rhi::command::CommandListImmediate& immediate = gp::rhi::command::getImmediateCommandList();
-        void* const mapped = immediate.lockBuffer(buf, 0u, byteSize, gp::rhi::resource::ResourceLockMode::WriteOnly);
+        // The buffer shares heap memory with other transients: only the pass's own list orders the write after them.
+        void* const mapped = ctx.cmdList.lockBuffer(buf, 0u, byteSize, gp::rhi::resource::ResourceLockMode::WriteOnly);
         if (mapped != nullptr)
         {
             gp::memory::copyMemory(mapped, passData.projections.data(), byteSize);
-            immediate.unlockBuffer(buf);
+            ctx.cmdList.unlockBuffer(buf);
         }
     }
     ));
@@ -192,8 +264,10 @@ void addVsmPageMarkingPasses(
     static_cast<void>(gp::rdg::addClearUavPass(builder, markStatsBuf, 0u));
 
     // 4. Mark needed virtual pages from SceneDepth / exported VisBuffer depth via screen-space derivatives.
-    const gp::Float32 baseHalfExtent = gp::math::max(viewData.settings.shadowMaxDistance * 0.25f, 4.0f);
-    const gp::UInt32 clipmapCount = gp::math::min(uploadCount, DeferredRenderer::kShadowCascadeCount);
+    // Halving the extent the level choice assumes moves every pixel one level coarser.
+    const gp::Float32 baseHalfExtent =
+        getVsmBaseHalfExtent(viewData.settings.shadowMaxDistance) / static_cast<gp::Float32>(1u << levelBias);
+    const gp::UInt32 clipmapCount = gp::math::min(uploadCount, DeferredRenderer::kVsmClipmapCount);
 
     VsmMarkPagesShaderParams markParams{};
     markParams.globals = makeVsmMarkPagesParams(

@@ -5,10 +5,13 @@
 #pragma once
 
 #include "../../Renderer.hpp"
+#include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
+#include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "maths/base/FloatingPoint.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
+#include "shadows/vsm/VsmPagePool.hpp"
 #include "shadows/vsm/VsmTypes.hpp"
 #include <cmath>
 #include <type_traits>
@@ -37,7 +40,7 @@ static_assert(sizeof(VsmMarkStats) == 32u);
 static_assert(std::is_trivially_copyable_v<VsmMarkStats>);
 
 /// @brief Maximum unique GPU-marked virtual pages recorded per frame in `VsmMarkFeedback`.
-inline constexpr UInt32 kVsmMaxFeedbackPages = 1024u;
+inline constexpr UInt32 kVsmMaxFeedbackPages = 4096u;
 
 /// @brief GPU-to-CPU readback payload combining `VsmMarkStats` with the packed unique requested virtual pages.
 struct VsmMarkFeedback
@@ -165,5 +168,56 @@ static_assert(std::is_trivially_copyable_v<VsmClearRequestedParams>);
     UInt32 clipmapCount,
     UInt32 totalVsmCount
 ) noexcept;
+
+/// @brief World half-extent of the finest directional clipmap level.
+/// @param[in] shadowMaxDistance World distance the cascaded shadow maps cover.
+/// @return Half-extent in world units, at least 4.
+[[nodiscard]] inline Float32 getVsmBaseHalfExtent(const Float32 shadowMaxDistance) noexcept
+{
+    return gp::math::max(shadowMaxDistance * 0.25f, 4.0f);
+}
+
+/// @brief Identifies the block of `kVsmPageBlockDim` x `kVsmPageBlockDim` pages that holds a page.
+/// @param[in] vsmId Virtual shadow map index.
+/// @param[in] pageX Virtual page X coordinate.
+/// @param[in] pageY Virtual page Y coordinate.
+/// @return Key shared by the pages of one block only.
+[[nodiscard]] constexpr UInt32 getVsmPageBlockKey(const UInt32 vsmId, const UInt32 pageX, const UInt32 pageY) noexcept
+{
+    return (vsmId << 16u) | ((pageY / kVsmPageBlockDim) << 8u) | (pageX / kVsmPageBlockDim);
+}
+
+/// @brief Chooses the pages to keep and to draw this frame from the pages the GPU asked for.
+/// @details Pages that need no drawing, or hold a moved object, come first and are all taken: touching them keeps them
+///          in the pool. Missing and invalidated pages follow, coarsest level first, from up to `maxNewBlocks` blocks
+///          (`kVsmPageBlockDim`), so a surface whose fine page has to wait already has a coarse one to read.
+/// @param[in] pool Page pool that owns the page tables.
+/// @param[in] markedPages Packed pages (`packVsmMarkedPageVis`) of the latest GPU feedback.
+/// @param[in] clipmapCount Directional clipmap levels, which use the first virtual map ids.
+/// @param[in] maxNewBlocks Most blocks of missing and invalidated pages to draw this frame.
+/// @param[out] outPages Receives the chosen pages, at most as many as the pool holds.
+GP_RENDERER_API void selectVsmPagesForFrame(
+    const VsmPhysicalPagePool& pool,
+    gp::ConstVectorView<UInt32> markedPages,
+    UInt32 clipmapCount,
+    UInt32 maxNewBlocks,
+    gp::Vector<VsmPageCoord>& outPages
+) noexcept;
+
+/// @brief Picks the level bias that makes the requested pages fit the pool.
+/// @details One level coarser needs about a quarter of the pages, so the bias only drops when four times the pages fit.
+/// @param[in] levelBias Current bias.
+/// @param[in] markedPageCount Pages the GPU asked for with that bias.
+/// @param[in] poolPageCount Pages the pool holds.
+/// @return New bias, at most one step away.
+[[nodiscard]] constexpr UInt32
+    updateVsmLevelBias(const UInt32 levelBias, const UInt32 markedPageCount, const UInt32 poolPageCount) noexcept
+{
+    if (markedPageCount > poolPageCount)
+    {
+        return (levelBias + 1u < kVsmMaxClipmapLevels) ? levelBias + 1u : levelBias;
+    }
+    return ((levelBias > 0u) && (markedPageCount <= poolPageCount / 4u)) ? levelBias - 1u : levelBias;
+}
 
 }   // namespace gp::renderer
