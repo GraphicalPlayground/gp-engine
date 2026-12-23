@@ -303,4 +303,41 @@ TEST_F(MemoryOpsTest, OverlappingForwardShiftMoveAndRelocateNonTrivialItemsPrese
     EXPECT_EQ(LifecycleTracker::s_activeInstances, 0);
 }
 
+/// @brief Checks `findItem` for every match position across the block and tail boundaries.
+/// @tparam InElementType Element type to search.
+template <typename InElementType>
+void expectFindsEveryPosition()
+{
+    constexpr gp::USize kCount = 150u;
+    InElementType items[kCount]{};
+    EXPECT_EQ(gp::memory::findItem(items, kCount, static_cast<InElementType>(1)), kCount);
+    for (gp::USize i = kCount; i > 0u; --i)
+    {
+        // Later matches are still present: the first one must win.
+        items[i - 1u] = static_cast<InElementType>(1);
+        EXPECT_EQ(gp::memory::findItem(items, kCount, static_cast<InElementType>(1)), i - 1u);
+        EXPECT_EQ(gp::memory::findItem(items, i - 1u, static_cast<InElementType>(1)), i - 1u);
+    }
+}
+
+TEST(MemoryOpsTests, FindItemReturnsFirstMatchAcrossBlockBoundaries)
+{
+    expectFindsEveryPosition<gp::UInt8>();
+    expectFindsEveryPosition<gp::UInt32>();
+    expectFindsEveryPosition<gp::UInt64>();
+    expectFindsEveryPosition<gp::Float32>();
+}
+
+TEST(MemoryOpsTests, EqualItemsKeepsFloatingPointSemantics)
+{
+    const gp::Float32 positiveZero[2]{ 0.0f, 1.0f };
+    const gp::Float32 negativeZero[2]{ -0.0f, 1.0f };
+    EXPECT_TRUE(gp::memory::equalItems(positiveZero, negativeZero, 2u));
+
+    const gp::Int32 lhs[3]{ 1, 2, 3 };
+    const gp::Int32 rhs[3]{ 1, 2, 4 };
+    EXPECT_TRUE(gp::memory::equalItems(lhs, rhs, 2u));
+    EXPECT_FALSE(gp::memory::equalItems(lhs, rhs, 3u));
+}
+
 }   // namespace gp::memory::tests
