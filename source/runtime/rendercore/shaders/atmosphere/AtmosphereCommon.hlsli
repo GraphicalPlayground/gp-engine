@@ -442,6 +442,9 @@ float3 applyAerialPerspective(
     Texture3D<float4> aerialLut, SamplerState linearClampSampler, float2 screenUV, float distanceKm, float3 color
 )
 {
+    // shortcut: the air knows no walls, so the first 100 m stay clear and closed rooms stay dark (0.2 % of the sky's light
+    // outdoors). It is complete from 400 m on; shadow the volume when larger halls look hazy.
+    distanceKm *= smoothstep(0.1f, 0.4f, distanceKm);
     // Slice `k` stores the air up to `((k + 1) / 16)^2` of the range.
     const float w = sqrt(saturate(distanceKm / kAtmosphereAerialRange));
     const float slice = w * kAtmosphereAerialSize.z;
