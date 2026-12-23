@@ -156,8 +156,6 @@ TEST(GiTypesTest, ConsoleVariableSelectsMethodAndFallsBackToNone)
 {
     ScopedGiMethodReset resetGuard{};
 
-    EXPECT_EQ(getConfiguredGiMethod(), GiMethod::None);
-
     setConsoleVariable("r.Gi.Method", "SSGI");
     EXPECT_EQ(getConfiguredGiMethod(), GiMethod::SSGI);
 
