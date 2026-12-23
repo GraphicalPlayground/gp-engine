@@ -25,7 +25,8 @@ float4x4 uPrevUnjitteredViewProj;
 CascadeShadowParams uCascadeShadow;   // `params.w`: SkyIBL quadrant texels.
 float4 uCameraPosition;     // xyz: eye, w: ambient intensity.
 uint4 uTargetSize;          // xy: target width and height in pixels.
-uint4 uShadeParams;         // x: active VisShadingModel bin, y: maxTilesPerBin, z: GPU Scene frame, w: unused.
+uint4 uShadeParams;         // x: active VisShadingModel bin, y: maxTilesPerBin, z: GPU Scene frame,
+                            // w: asfloat pre-exposure.
 GeometryPoolBda uGeometryPool;
 LightGridParams uLightGrid;
 
@@ -95,7 +96,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         const float3 viewDir = normalize(farPoint - uCameraPosition.xyz);
         const float2 skyUV = getIBLAtlasUV(octahedralEncode(viewDir), 0u, uCascadeShadow.params.w);
         const float3 sky = gSkyIBL.SampleLevel(gLinearClampSampler, skyUV, 0.0f).rgb;
-        gSceneColor[pixel] = float4(sky, 1.0f);
+        gSceneColor[pixel] = float4(applyPreExposure(sky, asfloat(uShadeParams.w)), 1.0f);
         gAovBaseColor[pixel] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         gAovWorldNormal[pixel] = float4(0.5f, 0.5f, 0.5f, 0.0f);
         gAovRoughnessMetallic[pixel] = float4(0.0f, 0.0f, 1.0f, 0.0f);
@@ -294,12 +295,12 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
     // Emit lit HDR radiance + 5 demodulated AOVs (`baseColor`, `worldNormal`, `roughnessMetallic`, `linearDepth`,
     // `motionVectors`) for TAA, post-FX, debug views, and Phase 14 path-tracing denoising (RND-904).
-    gSceneColor[pixel] = float4(color, 1.0f);
+    gSceneColor[pixel] = float4(applyPreExposure(color, asfloat(uShadeParams.w)), 1.0f);
     gAovBaseColor[pixel] = float4(sqrt(max(albedo, 0.0f)), 1.0f);
     gAovWorldNormal[pixel] = float4(N * 0.5f + 0.5f, 1.0f);
     gAovRoughnessMetallic[pixel] = float4(metallic, roughness, bakedAO, 1.0f);
     gAovLinearDepth[pixel] = cameraDist;
     gAovMotionVectors[pixel] = motionVector;
-    gAovEmissive[pixel] = float4(emissive, 1.0f);
+    gAovEmissive[pixel] = float4(min(emissive, kMaxHalfFloat), 1.0f);
     gAovMaterial[pixel] = packMaterialAov(inst.materialIndex, layers.T);
 }
