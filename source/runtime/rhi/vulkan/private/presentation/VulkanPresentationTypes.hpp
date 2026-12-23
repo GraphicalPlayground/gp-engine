@@ -46,7 +46,8 @@ struct VulkanSurfaceFormatSelection
 ///          selection functions it uses stay pure and testable with hand-built settings.
 struct VulkanPresentationConfig
 {
-    /// @brief Transfer function and gamut requested by the renderer (`r.HDR.Display.OutputDevice`).
+    /// @brief Transfer function and gamut requested by the renderer (`r.HDR.Display.OutputDevice`, or `-hdroutput=N` on
+    ///        the command line).
     VulkanDisplayOutputFormat displayOutputFormat{ VulkanDisplayOutputFormat::SdrSrgb };
 
     /// @brief Present mode forced from the command line (`-vulkanpresentmode=N`); `-1` lets the selection decide.
