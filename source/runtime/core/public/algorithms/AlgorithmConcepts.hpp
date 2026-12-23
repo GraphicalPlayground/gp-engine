@@ -15,6 +15,19 @@ namespace gp::algorithm
 template <typename InT>
 concept IsBlockComparable = concepts::IsBitwiseComparable<InT> || std::is_floating_point_v<InT>;
 
+/// @brief Types that compare like an unsigned integer of the same size, which the vector kernels handle as raw words.
+template <typename InT>
+concept IsWordComparable = concepts::IsBitwiseComparable<InT> &&
+                           (sizeof(InT) == 1u || sizeof(InT) == 2u || sizeof(InT) == 4u || sizeof(InT) == 8u);
+
+/// @brief Unsigned integer of the same size as a word-comparable type.
+/// @tparam InT Element type.
+template <typename InT>
+using WordOf = std::conditional_t<
+    sizeof(InT) == 1u,
+    gp::UInt8,
+    std::conditional_t<sizeof(InT) == 2u, gp::UInt16, std::conditional_t<sizeof(InT) == 4u, gp::UInt32, gp::UInt64>>>;
+
 /// @brief Types so cheap to copy that copying unconditionally beats a mispredicted branch.
 /// @note 16 bytes is two general-purpose registers or one SSE register: a key plus an index or a pointer.
 template <typename InT>
