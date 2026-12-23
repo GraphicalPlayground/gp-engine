@@ -10,6 +10,7 @@
 #include "IShaderIncludeResolver.hpp"
 #include "logging/LogFormatter.hpp"
 #include "logging/LogMacros.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "memory/Memory.hpp"
 #include "ShaderCompileDesc.hpp"
 #include <charconv>
@@ -337,11 +338,7 @@ void DxcCompiler::parseDiagnostics(const gp::StringView rawOutput, ShaderDiagnos
     const gp::USize length = rawOutput.size();
     while (cursor < length)
     {
-        gp::USize lineEnd = cursor;
-        while ((lineEnd < length) && (rawOutput[lineEnd] != '\n'))
-        {
-            ++lineEnd;
-        }
+        const gp::USize lineEnd = gp::math::min(rawOutput.find('\n', cursor), length);
 
         gp::USize trimmedEnd = lineEnd;
         if ((trimmedEnd > cursor) && (rawOutput[trimmedEnd - 1u] == '\r'))
