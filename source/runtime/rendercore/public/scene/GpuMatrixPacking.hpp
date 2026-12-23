@@ -38,6 +38,22 @@ inline void toGpuColumnMajor(const math::Matrix4x4F& matrix, Float32 (&outColumn
     }
 }
 
+/// @brief Reads a matrix written by `toGpuColumnMajor`.
+/// @param[in] columnMajor 16 floats, column after column.
+/// @return The CPU matrix.
+[[nodiscard]] inline math::Matrix4x4F fromGpuColumnMajor(const Float32 (&columnMajor)[16]) noexcept
+{
+    math::Matrix4x4F matrix{};
+    for (UInt32 row = 0u; row < 4u; ++row)
+    {
+        for (UInt32 column = 0u; column < 4u; ++column)
+        {
+            matrix(row, column) = columnMajor[column * 4u + row];
+        }
+    }
+    return matrix;
+}
+
 /// @brief Writes an array of matrices (for example one per shadow cascade) with `toGpuColumnMajor` each.
 /// @tparam InCount Number of matrices.
 /// @param[in] matrices Column-vector CPU matrices.
