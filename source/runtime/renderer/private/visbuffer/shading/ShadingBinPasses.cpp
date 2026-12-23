@@ -56,6 +56,7 @@ struct VisShadeBinGlobals
     gp::UInt32 shadeParams[4]{};
     GeometryPoolAddresses geometryPool{};
     LightGridParams lightGrid{};
+    gp::Float32 exposure[4]{};
 };
 
 /// @brief Shader parameters of `ShadingBinBuild.hlsl:countCS`.
@@ -277,6 +278,7 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
     globals.targetSize[1] = inputs.height;
     globals.targetSize[2] = inputs.useVsmShadowMask ? 1u : 0u;
     globals.lightGrid = inputs.lightGrid->params;
+    globals.exposure[0] = inputs.preExposure;
     globals.shadeParams[2] = culling.gpuSceneFrame;
     if (inputs.shadedView != nullptr)
     {

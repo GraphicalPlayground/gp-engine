@@ -21,6 +21,7 @@ public:
     gp::UInt32 height{ 0u };
     gp::UInt32 shadowMapSize{ 0u };
     bool hasView{ false };
+    gp::Float32 preExposure{ 1.0f };   ///< Factor `sceneColorHDR` is stored with.
     bool enableShadows{ false };
     const ShadedView* shadedView{ nullptr };
     const DeferredRendererSettings* settings{ nullptr };
