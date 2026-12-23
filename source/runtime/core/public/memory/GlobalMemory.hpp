@@ -29,6 +29,13 @@ inline Malloc* g_localShadowMalloc = nullptr;
 /// @return A pointer to the global memory allocator instance.
 [[nodiscard]] GP_CORE_API Malloc* getGlobalMalloc();
 
+/// @brief Reports an allocation failure the caller cannot recover from, then terminates the process.
+/// @details Unlike `GP_ASSERT`, stays active in Profile and Shipping builds: a container that kept running on its old,
+///          smaller buffer would write out of bounds. Performs no heap allocation.
+/// @param[in] sizeInBytes Size of the failed request in bytes.
+/// @param[in] alignment Alignment of the failed request in bytes.
+[[noreturn]] GP_CORE_API void reportOutOfMemory(const gp::USize sizeInBytes, const gp::UInt32 alignment) noexcept;
+
 /// @brief Gets the memory allocator while completely bypassing DLL Import (IAT) overhead.
 /// @note This function is intended for use in performance-critical code where the overhead of DLL Import Table (IAT)
 /// lookups can be avoided. It provides a direct access to the memory allocator without the usual DLL import overhead,
