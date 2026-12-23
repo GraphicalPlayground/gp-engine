@@ -458,7 +458,8 @@ TEST_F(AtmosphereTest, SwitchSelectsTheSky)
     const gp::Float32 procedural = getPixel(80u, 20u, 2u);
     m_harness->getSettings().enableAtmosphere = true;
     render();
-    EXPECT_FLOAT_EQ(getPixel(80u, 20u, 2u), physical);
+    // One 16-bit float step apart at most: the two frames may be stored with another pre-exposure.
+    EXPECT_NEAR(getPixel(80u, 20u, 2u), physical, 0.001f * physical);
     EXPECT_GT(std::abs(physical - procedural), 0.05f);
 }
 
