@@ -70,6 +70,13 @@ gp::console::AutoConsoleVariable<gp::Int32> g_cvarVulkanPreTransform(
     gp::console::ConsoleVarFlags::RenderThreadSafe
 );
 
+gp::console::AutoConsoleVariable<gp::Int32> g_cvarHdrDisplayOutputDevice(
+    "r.HDR.Display.OutputDevice",
+    0,
+    "Encoding of the back buffer, read when a window is created: 0 sRGB, 1 Rec. 709, 3 or 4 HDR10 (ST 2084), 5 or 6 " "scRGB. Falls back to sRGB when the display has no HDR. Editor windows draw their UI in sRGB: leave it at 0 there.",
+    gp::console::ConsoleVarFlags::RenderThreadSafe
+);
+
 /// @brief Reads an integer console variable registered by another module.
 /// @param[in] name Variable name.
 /// @param[in] defaultValue Value returned when the variable is not registered.
@@ -106,7 +113,7 @@ VulkanPresentationConfig resolveVulkanPresentationConfig() noexcept
     const gp::Int32 refreshRate = g_cvarVulkanFramePacerRefreshRate.getValueOnAnyThread(true);
     config.framePacerRefreshRate = (refreshRate > 0) ? static_cast<gp::UInt32>(refreshRate) : 60u;
 
-    config.displayOutputFormat = toDisplayOutputFormat(readForeignIntVariable("r.HDR.Display.OutputDevice", 0));
+    config.displayOutputFormat = toDisplayOutputFormat(g_cvarHdrDisplayOutputDevice.getValueOnAnyThread(true));
     config.lockToVsync = (readForeignIntVariable("r.VSync", 0) != 0);
     config.allowPresentOnComputeQueue = (readForeignIntVariable("r.Vulkan.AllowPresentOnComputeQueue", 0) != 0);
 
@@ -116,6 +123,12 @@ VulkanPresentationConfig resolveVulkanPresentationConfig() noexcept
         if (presentMode.hasValue() && (*presentMode >= 0))
         {
             config.presentModeOverride = *presentMode;
+        }
+        // The window exists before anyone can type in the console.
+        const gp::Optional<gp::Int32> hdrOutput = gp::CommandLine::tryGetInt32("hdroutput");
+        if (hdrOutput.hasValue())
+        {
+            config.displayOutputFormat = toDisplayOutputFormat(*hdrOutput);
         }
     }
     return config;
