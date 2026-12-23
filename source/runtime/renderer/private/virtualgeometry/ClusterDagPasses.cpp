@@ -47,8 +47,8 @@ static_assert(sizeof(ClusterDagStatsReadbackPayload) == sizeof(ClusterDagTravers
 {
     const DeferredRendererSettings& settings = viewData.settings;
     CullingViewParams view{};
-    view.viewProj = viewData.cascadeViewProj[cascadeIndex];
-    view.hzbViewProj = viewData.cascadeViewProj[cascadeIndex];
+    view.viewProj = viewData.shadowCullViewProj[cascadeIndex];
+    view.hzbViewProj = viewData.shadowCullViewProj[cascadeIndex];
     gp::memory::copyMemory(view.cameraPosition, viewData.view->cameraPosition, sizeof(view.cameraPosition));
     view.tanHalfFov = viewData.view->tanHalfFov;
     view.viewportWidth = viewData.shadowMapSize;
