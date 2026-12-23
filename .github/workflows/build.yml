@@ -134,8 +134,9 @@ jobs:
             core.setOutput('matrix', finalOs);
             core.setOutput('should_run', finalOs.length > 0);
 
+  # Build, test and package share one runner per OS: free macOS runners are too scarce to queue for several in a row.
   build:
-    name: Build on ${{ matrix.os }}
+    name: Build & Test (${{ matrix.os }})
     needs: setup-matrix
     if: needs.setup-matrix.outputs.should_run == 'true'
     runs-on: ${{ matrix.os }}
@@ -230,64 +231,6 @@ jobs:
         shell: bash
         run: cmake --build build --config ${{ matrix.build-type }} --parallel --verbose
 
-      - name: Upload Build Tree
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-tree-${{ matrix.os }}
-          path: build/
-          retention-days: 1
-
-      - name: Upload Compiled Binaries
-        uses: actions/upload-artifact@v4
-        with:
-          name: engine-binaries-${{ matrix.os }}
-          path: binaries/
-          retention-days: 1
-
-  test:
-    name: Test (${{ matrix.os }})
-    needs: [setup-matrix, build]
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJson(needs.setup-matrix.outputs.matrix) }}
-        build-type: [Development]
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
-        with:
-          submodules: recursive
-
-      - name: Set up MSVC Dev Cmd
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Setup Dependencies
-        uses: ./.github/actions/setup-deps
-        with:
-          os: ${{ matrix.os }}
-          build-dir: build
-          install-build-tools: 'false'
-
-      - name: Download Build Tree
-        uses: actions/download-artifact@v4
-        with:
-          name: build-tree-${{ matrix.os }}
-          path: build/
-
-      - name: Download Compiled Binaries
-        uses: actions/download-artifact@v4
-        with:
-          name: engine-binaries-${{ matrix.os }}
-          path: binaries/
-
-      - name: Restore executable permissions
-        if: runner.os != 'Windows'
-        run: |
-          chmod -R +x binaries/bin || true
-          chmod -R +x build/ || true
-
       - name: Run Tests
         shell: bash
         run: |
@@ -296,30 +239,8 @@ jobs:
           cd build
           ctest --output-on-failure -C ${{ matrix.build-type }} -VV
 
-  package:
-    name: Package (${{ matrix.os }})
-    needs: [setup-matrix, build, test]
-    if: inputs.package-artifacts == true
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJson(needs.setup-matrix.outputs.matrix) }}
-        build-type: [Development]
-    steps:
-      - uses: actions/checkout@v5
-      - name: Download Build Tree
-        uses: actions/download-artifact@v4
-        with:
-          name: build-tree-${{ matrix.os }}
-          path: build/
-
-      - name: Download Compiled Binaries
-        uses: actions/download-artifact@v4
-        with:
-          name: engine-binaries-${{ matrix.os }}
-
       - name: Install & Versioning
+        if: inputs.package-artifacts
         shell: bash
         run: |
           cmake --install build --prefix install_staging
@@ -327,14 +248,15 @@ jobs:
           echo "VERSION=$GP_VERSION" >> $GITHUB_ENV
 
       - name: Archive (Unix)
-        if: runner.os != 'Windows'
+        if: inputs.package-artifacts && runner.os != 'Windows'
         run: tar -czvf gp-engine-${{ matrix.os }}-${{ env.VERSION }}.tar.gz -C install_staging .
 
       - name: Archive (Windows)
-        if: runner.os == 'Windows'
+        if: inputs.package-artifacts && runner.os == 'Windows'
         run: powershell Compress-Archive -Path install_staging\* -DestinationPath gp-engine-${{ matrix.os }}-${{ env.VERSION }}.zip
 
       - name: Upload Release Artifacts
+        if: inputs.package-artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.os }}
@@ -343,7 +265,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [setup-matrix, build, test]
+    needs: [setup-matrix, build]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -354,11 +276,7 @@ jobs:
             exit 1
           fi
           if [[ "${{ needs.build.result }}" != "success" && "${{ needs.build.result }}" != "skipped" ]]; then
-            echo "Build failed: ${{ needs.build.result }}"
+            echo "Build & test failed: ${{ needs.build.result }}"
             exit 1
           fi
-          if [[ "${{ needs.test.result }}" != "success" && "${{ needs.test.result }}" != "skipped" ]]; then
-            echo "Test failed: ${{ needs.test.result }}"
-            exit 1
-          fi
-          echo "CI Gate passed (build=${{ needs.build.result }}, test=${{ needs.test.result }})."
+          echo "CI Gate passed (build & test=${{ needs.build.result }})."
