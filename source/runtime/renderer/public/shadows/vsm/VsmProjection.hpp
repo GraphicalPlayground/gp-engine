@@ -34,7 +34,7 @@ public:
     bool useNoise{ true };               ///< Rotate Vogel disk per pixel via interleaved gradient.
 };
 
-/// @brief `$Globals` uniform block for `VsmProjection.hlsl` (128 bytes).
+/// @brief `$Globals` uniform block for `VsmProjection.hlsl` (144 bytes).
 struct VsmProjectionParams
 {
 public:
@@ -42,10 +42,12 @@ public:
     Float32 lightDirAndPenumbra[4]{};   ///< `xyz`: unit light direction, `w`: max SMRT penumbra radius in virtual UV.
     Float32 smrtParams[4]{};            ///< `x`: rayMaxDepthDelta, `y`: depthBias, `z`: rayCount, `w`: stepsPerRay.
     UInt32 targetParams[4]{};           ///< `x`: width, `y`: height, `z`: vsmId, `w`: atlasPagesX.
-    UInt32 poolParams[4]{};             ///< `x`: sliceCount, `y`: useNoise (0/1), `z`: frameIndex, `w`: 0.
+    UInt32
+        poolParams[4]{};   ///< `x`: sliceCount, `y`: useNoise (0/1), `z`: frameIndex, `w`: clipmap levels (0: one map).
+    UInt32 rayParams[4]{ 0xFFFFFFFFu, 0u, 0u, 0u };   ///< `x`: bindless TLAS index, `0xFFFFFFFF` without rays.
 };
 
-static_assert(sizeof(VsmProjectionParams) == 128u);
+static_assert(sizeof(VsmProjectionParams) == 144u);
 static_assert(std::is_trivially_copyable_v<VsmProjectionParams>);
 
 /// @brief Computes the analytical SMRT penumbra radius in virtual UV space for an occluder at Reverse-Z depth offset
