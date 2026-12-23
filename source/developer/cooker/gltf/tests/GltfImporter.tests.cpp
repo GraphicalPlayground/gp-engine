@@ -70,6 +70,39 @@ constexpr gp::StringView kGltf = R"({
   ]
 })";
 
+constexpr gp::StringView kMappedUri = "game://models/tiny/Mapped.gltf";
+
+// One double-sided triangle whose textures all read TEXCOORD_1 through one transform, occlusion aside; the node's
+// quaternion is rounded to three decimals, as many exporters write it.
+constexpr gp::StringView kMappedGltf = R"({
+  "asset": { "version": "2.0" },
+  "extensionsUsed": [ "KHR_texture_transform", "KHR_materials_clearcoat" ],
+  "scene": 0,
+  "scenes": [ { "nodes": [ 0 ] } ],
+  "nodes": [ { "mesh": 0, "rotation": [ 0.0, 0.0, 0.707, 0.707 ] } ],
+  "meshes": [ { "primitives": [
+    { "attributes": { "POSITION": 0, "TEXCOORD_0": 1, "TEXCOORD_1": 2 }, "material": 0 } ] } ],
+  "materials": [
+    { "doubleSided": true,
+      "pbrMetallicRoughness": {
+        "baseColorTexture": { "index": 0, "texCoord": 0, "extensions": { "KHR_texture_transform": {
+          "offset": [ 0.5, 0.25 ], "rotation": 1.5707963, "scale": [ 2.0, 3.0 ], "texCoord": 1 } } },
+        "metallicRoughnessTexture": { "index": 1, "texCoord": 1, "extensions": { "KHR_texture_transform": {
+          "offset": [ 0.5, 0.25 ], "rotation": 1.5707963, "scale": [ 2.0, 3.0 ] } } } },
+      "occlusionTexture": { "index": 0 },
+      "extensions": { "KHR_materials_clearcoat": { "clearcoatFactor": 0.5, "clearcoatTexture": { "index": 0 } } } } ],
+  "textures": [ { "source": 0 }, { "source": 1 } ],
+  "images": [ { "uri": "color.tga" }, { "uri": "mr.tga" } ],
+  "buffers": [ { "uri": "Mapped.bin", "byteLength": 84 } ],
+  "bufferViews": [ { "buffer": 0, "byteLength": 84 } ],
+  "accessors": [
+    { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+      "min": [ 0.0, 0.0, 0.0 ], "max": [ 1.0, 1.0, 0.0 ] },
+    { "bufferView": 0, "byteOffset": 36, "componentType": 5126, "count": 3, "type": "VEC2" },
+    { "bufferView": 0, "byteOffset": 60, "componentType": 5126, "count": 3, "type": "VEC2" }
+  ]
+})";
+
 constexpr gp::StringView kSkinnedUri = "game://models/tiny/Skinned.gltf";
 
 // Node 0 draws mesh 0 with skin 0; node 1 is the root joint and node 2, its child, the second joint. Joints are
@@ -126,6 +159,10 @@ protected:
         writeTga("game://models/tiny/color.tga", 200u, 100u, 50u);
         writeTga("game://models/tiny/normal.tga", 128u, 128u, 255u);
         writeTga("game://models/tiny/mr.tga", 0u, 64u, 192u);   // R unused by glTF: must not become occlusion.
+
+        writeFile("game://models/tiny/Mapped.gltf", kMappedGltf.data(), kMappedGltf.size());
+        const Float32 mapped[21]{ 0, 0, 0, 1, 0, 0, 0, 1, 0, 9, 9, 8, 8, 7, 7, 0, 0, 1, 0, 0, 1 };
+        writeFile("game://models/tiny/Mapped.bin", mapped, sizeof(mapped));
 
         writeFile("game://models/tiny/Skinned.gltf", kSkinnedGltf.data(), kSkinnedGltf.size());
         UInt8 skinned[224]{};
@@ -406,6 +443,52 @@ TEST_F(GltfImporterTest, MaterialsShareOneCompiledShaderAndKeepTheirValues)
     EXPECT_EQ(normal0->textureFallback, asset::MaterialTextureFallback::FlatNormal);
     EXPECT_EQ(normal1->texture, asset::kInvalidAssetId);
     EXPECT_EQ(findRecord(shader0, "Emissive"), nullptr);   // Black emissive factor: no emissive term.
+}
+
+TEST_F(GltfImporterTest, SharedTextureTransformIsBakedIntoTheMesh)
+{
+    DerivedDataCache cache{};
+    CookContext context(CookPlatform::Uncompressed, &cache);
+    ManifestWriter manifest{};
+    const asset::AssetId sceneId = importGltf(kMappedUri, context, manifest);
+    ASSERT_NE(sceneId, asset::kInvalidAssetId);
+
+    gp::Vector<UInt8> bytes{};
+    asset::AssetBlobView blob{};
+    readBlob(asset::makeAssetId("game://models/tiny/Mapped.gltf#mesh0"), asset::AssetType::Mesh, bytes, blob);
+    const gp::ConstVectorView<UInt8> layout = blob.getRawChunkBytes(asset::ChunkType::MeshLayout);
+    rendercore::MeshLayoutHeader header{};
+    gp::memory::copyMemory(&header, layout.data(), sizeof(header));
+    rendercore::MeshSection section{};
+    gp::memory::copyMemory(
+        &section, layout.data() + sizeof(header) + header.lodCount * sizeof(rendercore::MeshLod), sizeof(section)
+    );
+    // TEXCOORD_1 is (0,0) (1,0) (0,1). Scaled by (2,3), turned a quarter, then moved: (.5,.25) (.5,-1.75) (3.5,.25).
+    EXPECT_NEAR(section.uv0ScaleBias.biasU, 0.5f, 1e-4f);
+    EXPECT_NEAR(section.uv0ScaleBias.biasV, -1.75f, 1e-4f);
+    EXPECT_NEAR(section.uv0ScaleBias.scaleU, 3.0f, 1e-3f);
+    EXPECT_NEAR(section.uv0ScaleBias.scaleV, 2.0f, 1e-3f);
+
+    gp::ConstVectorView<rendercore::Meshlet> meshlets{};
+    ASSERT_TRUE(asset::viewChunkAs(blob.getRawChunkBytes(asset::ChunkType::Meshlets), meshlets));
+    EXPECT_NE(meshlets[0].flags & rendercore::MeshletFlags::DoubleSided, rendercore::MeshletFlags::None);
+
+    // Occlusion reads other UVs than roughness: it cannot share their texture, so it is dropped.
+    asset::MaterialBlobData material{};
+    readBlob(asset::makeAssetId("game://models/tiny/Mapped.gltf#material0"), asset::AssetType::Material, bytes, blob);
+    ASSERT_TRUE(asset::readMaterialChunk(blob.getRawChunkBytes(asset::ChunkType::Material), material));
+    EXPECT_EQ(
+        material.textures[static_cast<UInt32>(asset::MaterialTextureSlot::OcclusionRoughnessMetallic)],
+        asset::makeAssetId("game://models/tiny/Mapped.gltf#ormx.1")
+    );
+    // The coat texture is uniformly 200 / 255 in R.
+    EXPECT_NEAR(material.clearcoatFactor, 0.5f * 200.0f / 255.0f, 1e-4f);
+
+    asset::SceneBlobView scene{};
+    readBlob(sceneId, asset::AssetType::Scene, bytes, blob);
+    ASSERT_TRUE(asset::readSceneChunk(blob.getRawChunkBytes(asset::ChunkType::Scene), scene));
+    const Float32* const rotation = scene.entities[0].rotation;
+    EXPECT_NEAR(rotation[2] * rotation[2] + rotation[3] * rotation[3], 1.0f, 1e-6f);
 }
 
 TEST_F(GltfImporterTest, SkinBecomesJointTableAndSkinStream)
