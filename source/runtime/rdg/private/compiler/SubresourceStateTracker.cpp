@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "compiler/SubresourceStateTracker.hpp"
+#include "algorithms/Fill.hpp"
 #include "diagnostics/Assert.hpp"   // IWYU pragma: keep
 #include "memory/allocators/PolymorphicAllocator.hpp"
 #include "memory/MemoryBase.hpp"
@@ -453,10 +454,7 @@ bool SubresourceStateTracker::ensureSplitStorage() noexcept
         m_subresourceCapacity = totalCount;
     }
 
-    for (gp::UInt32 i = 0u; i < totalCount; ++i)
-    {
-        m_subresourceStates[i] = m_uniformState;
-    }
+    gp::algorithm::fill(m_subresourceStates, totalCount, m_uniformState);
 
     m_isUniform = false;
     return true;

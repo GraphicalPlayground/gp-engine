@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "compiler/RDGCompiler.hpp"
+#include "algorithms/Fill.hpp"
 #include "builder/RDGPass.hpp"
 #include "compiler/SubresourceStateTracker.hpp"
 #include "memory/MemoryBase.hpp"   // IWYU pragma: keep
@@ -161,14 +162,8 @@ public:
             return RDGCompileStatus::OutOfMemory;
         }
 
-        for (gp::UInt32 i = 0u; i < slotCount; ++i)
-        {
-            m_history[i] = SubresourceHistory{};
-        }
-        for (gp::UInt32 i = 0u; i < m_input.passCount; ++i)
-        {
-            m_stampConsumer[i] = kInvalidPassOrder;
-        }
+        gp::algorithm::fill(m_history, slotCount, SubresourceHistory{});
+        gp::algorithm::fill(m_stampConsumer, m_input.passCount, kInvalidPassOrder);
         m_edgeCapacity = edgeCapacity;
         return RDGCompileStatus::Success;
     }
@@ -514,10 +509,7 @@ RDGCompileStatus scheduleGraph(
     }
 
     // 1. Refcount culling over data edges only: a WAR reader must not be kept alive by the writer that follows it.
-    for (gp::UInt32 i = 0u; i <= passCount; ++i)
-    {
-        producerOffsets[i] = 0u;
-    }
+    gp::algorithm::fill(producerOffsets, passCount + 1u, 0u);
     for (const RDGDependencyEdge& edge: edges)
     {
         if (edge.isDataEdge)

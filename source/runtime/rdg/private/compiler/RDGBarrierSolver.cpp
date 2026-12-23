@@ -3,6 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "compiler/RDGBarrierSolver.hpp"
+#include "algorithms/Fill.hpp"
+#include "algorithms/InsertionSort.hpp"
 #include "builder/RDGPass.hpp"
 #include "commands/CommandListBase.hpp"
 #include "compiler/RDGAsyncCompute.hpp"
@@ -716,16 +718,14 @@ using AliasingInfoScratch = ArenaScratch<rhi::sync::TransientAliasingInfo>;
 
     SplitEntry* const entries = splitScratch.getData();
     const gp::UInt32 count = splitScratch.getCount();
-    for (gp::UInt32 i = 1u; i < count; ++i)
+    gp::algorithm::insertionSort(
+        entries,
+        count,
+        [](const SplitEntry& lhs, const SplitEntry& rhs) -> bool
     {
-        const SplitEntry entry = entries[i];
-        gp::UInt32 j = i;
-        for (; j > 0u && entries[j - 1u].beginAfterOrder > entry.beginAfterOrder; --j)
-        {
-            entries[j] = entries[j - 1u];
-        }
-        entries[j] = entry;
+        return lhs.beginAfterOrder < rhs.beginAfterOrder;
     }
+    );
 
     for (gp::UInt32 runBegin = 0u; runBegin < count;)
     {
@@ -1092,10 +1092,7 @@ RDGCompileStatus compileGraphStageB(
     {
         return RDGCompileStatus::OutOfMemory;
     }
-    for (gp::UInt32 heap = 0u; heap < heapCount; ++heap)
-    {
-        heapHighWater[heap] = 0u;
-    }
+    gp::algorithm::fill<gp::UInt64>(heapHighWater, heapCount, 0u);
     for (gp::UInt32 slot = 0u; slot < aliasSlotCount; ++slot)
     {
         if (!isAliased(slot))
@@ -1391,10 +1388,7 @@ RDGCompileStatus compileGraphStageB(
     {
         return RDGCompileStatus::OutOfMemory;
     }
-    for (gp::UInt32 slot = 0u; slot <= graph.livePassCount + 1u; ++slot)
-    {
-        beginCursor[slot] = 0u;
-    }
+    gp::algorithm::fill(beginCursor, graph.livePassCount + 2u, 0u);
     for (gp::UInt32 i = 0u; i < graph.splitTransitionCount; ++i)
     {
         ++beginCursor[getBeginSlot(graph.splitTransitions[i].beginAfterOrder) + 1u];
@@ -1409,10 +1403,7 @@ RDGCompileStatus compileGraphStageB(
     {
         return RDGCompileStatus::OutOfMemory;
     }
-    for (gp::UInt32 order = 0u; order <= graph.livePassCount; ++order)
-    {
-        hasSplitBoundary[order] = false;
-    }
+    gp::algorithm::fill(hasSplitBoundary, graph.livePassCount + 1u, false);
     for (gp::UInt32 i = 0u; i < graph.splitTransitionCount; ++i)
     {
         const RDGSplitTransition& split = graph.splitTransitions[i];
