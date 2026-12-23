@@ -402,7 +402,7 @@ TEST(MeshCookerTest, MalformedDescriptionsAreRejected)
 
 TEST(MeshCookerTest, CookMeshEmitsValidClusterDagChunkWithMonotonicErrors)
 {
-    EXPECT_EQ(kMeshCookerVersion, 7u);
+    EXPECT_EQ(kMeshCookerVersion, 10u);
 
     const MeshDescription meshes[2]{ makeCube(true), makeIcosphere(3u) };
     for (const MeshDescription& source: meshes)
