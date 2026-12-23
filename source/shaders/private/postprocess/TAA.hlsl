@@ -10,7 +10,7 @@
 
 float4x4 uInvViewProj;
 float4x4 uPrevViewProj;
-float4 uParams;   // x: width, y: height, z: blend factor (e.g. 0.1), w: 1 if history valid else 0.
+float4 uParams;   // x: width, y: height, z: blend factor (e.g. 0.1), w: pre-exposure now / pre-exposure of the history, 0: no history.
 
 [[vk::binding(1)]] Texture2D<float4> gCurrentColor;
 [[vk::binding(2)]] Texture2D<float> gSceneDepth;
@@ -18,6 +18,24 @@ float4 uParams;   // x: width, y: height, z: blend factor (e.g. 0.1), w: 1 if hi
 [[vk::binding(4)]] Texture2D<float4> gHistoryColor;
 [[vk::binding(5)]] SamplerState gLinearClampSampler;
 [[vk::binding(6)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutputColor;
+
+// Frames a still pixel averages: two rounds of the 16-frame camera jitter. A shorter history follows the jitter, and the
+// whole picture shakes by a fraction of a pixel.
+static const float kMaxStillFrames = 32.0f;
+// Weight, in frames, of what was gathered in motion (softer) once the pixel stops.
+static const float kMovingFrames = 4.0f;
+// Still frames before a pixel trusts its history: one round of the jitter.
+static const float kTrustedFrames = 16.0f;
+// Share of the neighborhood clamp a trusted history gets. The jitter hides thin geometry in some frames; a full clamp then
+// drops it from the history and the edge pops.
+static const float kTrustedClamp = 0.1f;
+// A light switched on or off ends the trust: at least this many of 8 points around the pixel change brightness by this share.
+// Hidden thin geometry changes one or two of them.
+static const uint kLightChangeVotes = 7u;
+static const float kLightChange = 0.35f;
+static const int2 kVoteOffsets[8] = {
+    int2(-7, -3), int2(-3, 7), int2(3, -7), int2(7, 3), int2(-4, -4), int2(4, -3), int2(-3, 3), int2(4, 4)
+};
 
 float3 rgbToYCoCg(float3 c)
 {
@@ -44,6 +62,21 @@ float3 inverseTonemapKaris(float3 c)
     return c / max(1.0f - computeLuminance(c), 0.001f);
 }
 
+/// @brief Tells a change of light around a still pixel from the camera jitter hiding thin geometry.
+bool hasLightChanged(const int2 pixel, const int2 targetSize)
+{
+    uint votes = 0u;
+    [unroll]
+    for (uint i = 0u; i < 8u; ++i)
+    {
+        const int2 tap = clamp(pixel + kVoteOffsets[i], int2(0, 0), targetSize - 1);
+        const float now = computeLuminance(gCurrentColor.Load(int3(tap, 0)).rgb);
+        const float before = computeLuminance(gHistoryColor.Load(int3(tap, 0)).rgb) * uParams.w;
+        votes += (abs(now - before) > kLightChange * max(now, before)) ? 1u : 0u;
+    }
+    return votes >= kLightChangeVotes;
+}
+
 [numthreads(8, 8, 1)]
 void mainCS(uint3 dispatchId : SV_DispatchThreadID)
 {
@@ -55,7 +88,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
     }
 
     const float3 current = gCurrentColor.Load(int3(pixel, 0)).rgb;
-    if (uParams.w < 0.5f)
+    if (uParams.w <= 0.0f)
     {
         gOutputColor[pixel] = float4(current, 1.0f);
         return;
@@ -120,12 +153,21 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
     const float3 boxMin = mean - gamma * sigma;
     const float3 boxMax = mean + gamma * sigma;
 
-    const float3 rawHistory = gHistoryColor.SampleLevel(gLinearClampSampler, historyUV, 0.0f).rgb;
-    const float3 historyYCoCg = clamp(rgbToYCoCg(tonemapKaris(rawHistory)), boxMin, boxMax);
+    // Alpha counts the frames a pixel has averaged.
+    const float4 historyAndCount = gHistoryColor.SampleLevel(gLinearClampSampler, historyUV, 0.0f);
+    const float3 rawHistory = historyAndCount.rgb * uParams.w;
+    const float3 unclampedYCoCg = rgbToYCoCg(tonemapKaris(rawHistory));
+    const float3 clampedYCoCg = clamp(unclampedYCoCg, boxMin, boxMax);
     const float3 currentYCoCg = rgbToYCoCg(tonemapKaris(current));
 
-    const float alpha = saturate(uParams.z);
+    const bool isStill = dot(velocity, velocity) < 1e-10f;
+    const bool keepsHistory = isStill && !hasLightChanged(pixel, targetSize);
+    const float frameCount = min(historyAndCount.a + 1.0f, keepsHistory ? kMaxStillFrames : kMovingFrames);
+    const float alpha = isStill ? (1.0f / frameCount) : saturate(uParams.z);
+    // The count restarts when anything moves over the pixel or its light changes: what is left behind is clamped in full.
+    const bool isTrusted = isStill && frameCount >= kTrustedFrames;
+    const float3 historyYCoCg = lerp(unclampedYCoCg, clampedYCoCg, isTrusted ? kTrustedClamp : 1.0f);
     const float3 blendedYCoCg = lerp(historyYCoCg, currentYCoCg, alpha);
     const float3 resolved = inverseTonemapKaris(yCoCgToRgb(blendedYCoCg));
-    gOutputColor[pixel] = float4(resolved, 1.0f);
+    gOutputColor[pixel] = float4(resolved, frameCount);
 }
