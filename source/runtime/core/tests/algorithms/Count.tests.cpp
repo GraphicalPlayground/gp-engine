@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "algorithms/Count.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include <gtest/gtest.h>
 
@@ -29,6 +30,16 @@ TYPED_TEST(CountTest, CountsEveryLengthWithoutOverflow)
         const gp::USize others = (length > 400u ? 1u : 0u) + (length > 500u ? 1u : 0u);
         ASSERT_EQ(count(items, length, zero), length - others);
     }
+}
+
+/// @brief Goes past the number of matches the narrow SIMD counters can hold before being widened.
+TEST(CountLargeTest, DoesNotOverflowOnLargeRanges)
+{
+    gp::Vector<gp::UInt8> bytes(100000u);
+    EXPECT_EQ(count(bytes.data(), bytes.size(), gp::UInt8{ 0u }), 100000u);
+
+    gp::Vector<gp::UInt16> shorts(5000000u);
+    EXPECT_EQ(count(shorts.data(), shorts.size(), gp::UInt16{ 0u }), 5000000u);
 }
 
 TEST(CountIfTest, CountsMatchingElements)
