@@ -4,7 +4,8 @@
 
 // P6.3 Spatiotemporal Glossy Reflection Denoiser.
 // Preserves crisp mirror reflections (`roughness <= mirrorRoughnessEps`) while applying a roughness-scaled
-// bilateral 3x3 spatial filter + variance-clamped temporal accumulation to glossy reflections.
+// bilateral 3x3 spatial filter to glossy reflections. A still pixel averages its history as it is; in motion the history is
+// clamped to the current neighborhood. The output's `w` counts the frames averaged.
 
 #include "/Engine/Shaders/private/deferred/HistoryReprojection.hlsli"
 #include "/Engine/Shaders/private/gi/reflections/GiReflectionCommon.hlsli"
@@ -23,6 +24,9 @@ float4x4 uInvPrevViewProj;
 [[vk::binding(6)]] Texture2D<float4> gPrevReflections;
 [[vk::binding(7)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutReflections;
 [[vk::binding(8)]] Texture2D<float> gPrevSceneDepth;
+
+// Frames of light a still pixel averages.
+static const float kMaxStillFrames = 32.0f;
 
 [numthreads(8, 8, 1)]
 void denoiseReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
@@ -94,6 +98,7 @@ void denoiseReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
     m2 /= max(weightSum, 1e-4f);
     const float3 stddev = sqrt(max(m2 - mean * mean, 0.0f));
     float3 filtered = mean;
+    float frameCount = 1.0f;
 
     // Temporal accumulation with variance-guided neighborhood clamping (`velocity = currentUV - prevUV`).
     // Exact mirrors (`roughness <= mirrorRoughnessEps`) stabilize TAA subpixel jitter when stationary, and jump
@@ -112,15 +117,25 @@ void denoiseReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
                 uv - velocity, screenSize, worldPos, centerN, gPrevSceneDepth, uInvPrevViewProj, prevPx
             ))
         {
-            const float3 prevRad = gPrevReflections.Load(int3(prevPx, 0)).rgb;
+            const float4 prevRadAndCount = gPrevReflections.Load(int3(prevPx, 0));
+            const float3 prevRad = prevRadAndCount.rgb;
             const float3 clampLo = max(mean - stddev * uClampParams.x, 0.0f);
             const float3 clampHi = mean + stddev * uClampParams.x + 0.02f;
             const float3 clampedPrev = clamp(prevRad, clampLo, clampHi);
             const float motionBoost = saturate(speed * 20.0f);
-            const float alpha = isMirror ? 0.35f : lerp(saturate(uFilterParams.x), 0.85f, motionBoost);
-            filtered = lerp(clampedPrev, mean, alpha);
+            if (!isMirror && speed < 1e-4f)
+            {
+                // Rare bright rays lie outside the range of most frames: clamping them away would darken the mean.
+                frameCount = min(prevRadAndCount.w + 1.0f, kMaxStillFrames);
+                filtered = lerp(prevRad, mean, 1.0f / frameCount);
+            }
+            else
+            {
+                const float alpha = isMirror ? 0.35f : lerp(saturate(uFilterParams.x), 0.85f, motionBoost);
+                filtered = lerp(clampedPrev, mean, alpha);
+            }
         }
     }
 
-    gOutReflections[pixel] = float4(max(filtered, 0.0f), centerRaw.w);
+    gOutReflections[pixel] = float4(max(filtered, 0.0f), frameCount);
 }

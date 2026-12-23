@@ -13,6 +13,7 @@
 #include "/Engine/Shaders/private/lighting/stochastic/StochasticLightingCommon.hlsli"
 #if defined(GP_GI_ENABLE_HWRT)
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
+#include "/Engine/Shaders/private/gi/tracing/GiRayLocalLights.hlsli"
 #include "/Engine/Shaders/private/gi/tracing/GiRaySunVisibility.hlsli"
 #include "/Engine/Shaders/private/pathtracing/RayHitFetch.hlsli"
 #else
@@ -32,6 +33,8 @@ uint4 uSceneCounts;         // x = instanceCount, y = materialCount, z = stochas
 GeometryPoolBda uGeometryPool;
 uint4 uSdfAndScParams;      // x = sdfLevelCount, y = surfaceCacheCardCount, z = sdfMaxSteps, w = reserved
 Clipmap3DLevelParams uSdfLevels[GP_CLIPMAP_3D_MAX_LEVELS];
+uint4 uRayLightParams;      // x = first local light, y = local light count, z = emissive draw count,
+                            // w = texels per sky capture quadrant (0: none)
 
 [[vk::binding(1)]] Texture2D<float> gSceneDepth;
 [[vk::binding(2)]] Texture2D<float4> gWorldNormal;
@@ -49,9 +52,20 @@ Clipmap3DLevelParams uSdfLevels[GP_CLIPMAP_3D_MAX_LEVELS];
 [[vk::binding(10)]] StructuredBuffer<uint> gStochasticTileBitmask;
 [[vk::binding(11)]] Texture3D<float> gGlobalSdfVolume;
 [[vk::binding(12)]] StructuredBuffer<SurfaceCacheCardGpu> gSurfaceCacheCards;
-[[vk::binding(13)]] Texture2D<float4> gSurfaceCacheFinalLighting;
+[[vk::binding(13)]] Texture2D<float4> gSurfaceCacheLighting;
 [[vk::binding(14)]] SamplerState gLinearWrapSampler;
 [[vk::binding(15)]] Texture2D<float> gPrevSceneDepth;
+#if defined(GP_GI_ENABLE_HWRT)
+[[vk::binding(16)]] StructuredBuffer<GpuLight> gLights;
+[[vk::binding(17)]] StructuredBuffer<GiEmissiveDraw> gEmissiveDraws;
+[[vk::binding(18)]] Texture2D<float4> gSkyIBL;
+#endif
+
+#if defined(GP_GI_ENABLE_HWRT)
+#define kGiTlasIndex uDimsAndFrame.w
+#define kGiSceneCounts uSceneCounts
+#include "/Engine/Shaders/private/gi/tracing/GiRayBounce.hlsli"
+#endif
 
 [numthreads(8, 8, 1)]
 void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
@@ -165,79 +179,12 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
     // Off-screen world-space reflection fallback via hardware inline RayQuery + RayHitFetch.
     if (!hit && uDimsAndFrame.w != 0xFFFFFFFFu && uSceneCounts.x > 0u)
     {
-        RayDesc rtRay;
-        rtRay.Origin = rayStart;
-        rtRay.Direction = R;
-        rtRay.TMin = 0.04f;
-        // `maxDist` limits the screen march only: a wall past it must not turn into open sky.
-        rtRay.TMax = GP_GI_RAY_LENGTH;
-
-        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-        q.TraceRayInline(gTLAS[NonUniformResourceIndex(uDimsAndFrame.w)], RAY_FLAG_NONE, 0xFFu, rtRay);
-        q.Proceed();
-        if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+        uint rng = (pixel.x * 73856093u) ^ (pixel.y * 19349663u) ^ (uDimsAndFrame.z * 83492791u);
+        if (!traceGiPath(
+                rayStart, R, 1.0f, uSkyAndRoughness.xyz, uGroundRadiance.rgb, rng, radiance, hitT
+            ))
         {
-            const uint instIdx = q.CommittedInstanceID() + q.CommittedGeometryIndex();
-            if (instIdx < uSceneCounts.x)
-            {
-                const SceneInstanceData inst = gInstanceData[instIdx];
-                const PackedTransform3x4 xform = gWorldFromLocal[instIdx];
-                const RayHitSurface hitSurf = reconstructRayHitSurfaceBda(
-                    uGeometryPool, inst, xform, getCommittedRayHitPrimitiveIndex(q), q.CommittedTriangleBarycentrics(), false
-                );
-                const uint matIdx = (hitSurf.materialIndex < uSceneCounts.y) ? hitSurf.materialIndex : 0u;
-                const GpuMaterial mat = gMaterialTable[matIdx];
-                float3 hitN = normalize(hitSurf.worldNormal);
-                if (dot(hitN, -R) < 0.0f)
-                {
-                    hitN = -hitN;
-                }
-                float3 baseCol = mat.baseColorFactor.rgb;
-                if (mat.textures0.x != 0xFFFFFFFFu)
-                {
-                    const float3 texRgb = gBindlessTextures[NonUniformResourceIndex(mat.textures0.x)]
-                                              .SampleLevel(gLinearWrapSampler, hitSurf.uv, 1.0f)
-                                              .rgb;
-                    baseCol *= pow(max(texRgb, 0.0f), 2.2f);
-                }
-                const float metallic = saturate(mat.materialParams.x);
-                const float3 surfAlbedo = lerp(baseCol, baseCol * 0.35f, metallic);
-                float3 emissive = mat.emissiveOcclusion.xyz;
-                if (mat.textures1.x != 0xFFFFFFFFu)
-                {
-                    const float3 emissiveRgb = gBindlessTextures[NonUniformResourceIndex(mat.textures1.x)]
-                                                   .SampleLevel(gLinearWrapSampler, hitSurf.uv, 1.0f)
-                                                   .rgb;
-                    emissive *= pow(max(emissiveRgb, 0.0f), 2.2f);
-                }
-                const float3 sunDir = normalize(uSunDirection.xyz);
-                const float ndl = saturate(dot(hitN, sunDir));
-                const float hemi = saturate(hitN.y * 0.5f + 0.5f);
-                float3 directSun = uSunIrradiance.rgb * (ndl / 3.14159265f);
-                if (ndl > 0.0f && any(uSunIrradiance.rgb > 0.0f))
-                {
-                    directSun *= traceGiHitSunVisibility(
-                        gTLAS[NonUniformResourceIndex(uDimsAndFrame.w)], hitSurf.worldPosition, hitN, sunDir
-                    );
-                }
-                const float3 groundAmbient = float3(0.10f, 0.09f, 0.08f) * getRelativeSkyBrightness(uSkyAndRoughness.xyz);
-                const float3 skyAmbient = lerp(groundAmbient, uSkyAndRoughness.xyz, hemi) * 0.70f;
-                float3 multiBounce = float3(0.0f, 0.0f, 0.0f);
-                if (uSdfAndScParams.y > 0u)
-                {
-                    multiBounce = evaluateSurfaceCacheRadianceAtWorldPos(
-                                      hitSurf.worldPosition,
-                                      hitN,
-                                      gSurfaceCacheCards,
-                                      uSdfAndScParams.y,
-                                      gSurfaceCacheFinalLighting,
-                                      gLinearClampSampler
-                                  ) *
-                                  0.35f;
-                }
-                radiance = min(surfAlbedo * (directSun + skyAmbient + multiBounce) + emissive, uSunIrradiance.w);
-                hitT = q.CommittedRayT();
-            }
+            radiance = sampleGiSky(R, uSkyAndRoughness.xyz, uGroundRadiance.rgb);
         }
     }
 #else
@@ -265,7 +212,7 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
                     sdfTrace.hitNormal,
                     gSurfaceCacheCards,
                     uSdfAndScParams.y,
-                    gSurfaceCacheFinalLighting,
+                    gSurfaceCacheLighting,
                     gLinearClampSampler
                 );
             }
