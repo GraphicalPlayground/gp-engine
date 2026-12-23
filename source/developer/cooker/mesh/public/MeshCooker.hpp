@@ -14,7 +14,7 @@ namespace gp::cooker
 {
 
 /// @brief Version of the `GPMS` payload produced by `cookMesh`; bump it to invalidate every cached mesh.
-inline constexpr UInt32 kMeshCookerVersion = 7u;
+inline constexpr UInt32 kMeshCookerVersion = 10u;
 
 /// @brief Cooks a mesh into the chunks of a `GPMS` blob.
 /// @details Pipeline:

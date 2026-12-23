@@ -11,6 +11,7 @@
 #include "geometry/VertexStreams.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "maths/geometry/primitives/Aabb.hpp"
+#include "maths/packing/OctahedralPacking.hpp"
 #include "memory/Memory.hpp"
 #include "meshoptimizer.h"
 #include "mikktspace.h"
@@ -586,11 +587,23 @@ void emitLod(
         }
     }
 
+    gp::Vector<math::Vector3F> lod0Normals{};
+    lod0Normals.reserve(lod0.vertexCount);
+    for (UInt32 v = 0u; v < lod0.vertexCount; ++v)
+    {
+        lod0Normals.pushBack(math::decodeOct16(tangentFrames[lod0.firstVertex + v].normal));
+    }
+
     ClusterDagCookSettings dagSettings{};
     dagSettings.meshletConeWeight = settings.meshletConeWeight;
     ClusterDagData dag{};
     if (!buildClusterDag(
-            lod0Positions, lod0Indices, gp::ConstVectorView<UInt32>(lod0TriangleMaterials), dagSettings, dag
+            lod0Positions,
+            lod0Indices,
+            gp::ConstVectorView<UInt32>(lod0TriangleMaterials),
+            dagSettings,
+            dag,
+            lod0Normals
         ))
     {
         return false;
