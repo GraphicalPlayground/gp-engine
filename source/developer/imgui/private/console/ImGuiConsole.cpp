@@ -9,6 +9,7 @@
 #include "console/IConsoleVariable.hpp"
 #include "containers/strings/CharTraits.hpp"
 #include "imgui.h"
+#include "maths/base/Arithmetic.hpp"
 #include "memory/Memory.hpp"
 
 namespace gp::imgui
@@ -468,11 +469,7 @@ void ImGuiConsole::addLine(const ImGuiConsoleLineKind kind, const gp::StringView
     gp::StringView remaining = text;
     do
     {
-        gp::USize lineEnd = 0u;
-        while (lineEnd < remaining.size() && remaining.data()[lineEnd] != '\n')
-        {
-            ++lineEnd;
-        }
+        const gp::USize lineEnd = gp::math::min(remaining.find('\n'), remaining.size());
 
         gp::StringView segment = remaining.substr(0u, lineEnd);
         if (!segment.isEmpty() && segment.data()[segment.size() - 1u] == '\r')
