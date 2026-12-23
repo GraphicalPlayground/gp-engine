@@ -64,8 +64,11 @@
     do                                   \
     {                                    \
         static_cast<void>(sizeof(cond)); \
-    }                                    \
-    while (false)
+        if (false)                       \
+        {                                \
+            static_cast<void>(val);      \
+        }                                \
+    } while (false)
 
 /// @section Threading
 

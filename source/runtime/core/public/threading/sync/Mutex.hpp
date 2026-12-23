@@ -104,7 +104,7 @@ public:
     {
         if consteval
         {
-            const gp::UInt32 prev = m_state.exchange(0u, gp::MemoryOrder::Release);
+            [[maybe_unused]] const gp::UInt32 prev = m_state.exchange(0u, gp::MemoryOrder::Release);
             GP_ASSERT((prev & kMutexLockedBit) != 0u, "Mutex::unlock() called on an unlocked Mutex.");
         }
         else

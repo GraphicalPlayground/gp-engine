@@ -11,6 +11,7 @@
 #include "algorithms/Find.hpp"
 #include "algorithms/FindLast.hpp"
 #include "algorithms/Reverse.hpp"
+#include "algorithms/SmallSort.hpp"
 #include "algorithms/Sort.hpp"
 #include "algorithms/StableSort.hpp"
 #include "algorithms/Unique.hpp"
@@ -2318,7 +2319,7 @@ public:
     constexpr void stableSort(InCompare comp) noexcept
     {
         Vector scratch = makeEmptySibling();
-        if (m_size > gp::algorithm::kStableSortLeafCount)
+        if (m_size > gp::algorithm::kSmallSortMaxCount<InT>)
         {
             scratch.reserve(m_size / 2u);
         }

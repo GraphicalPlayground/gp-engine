@@ -258,17 +258,6 @@
     #define GP_FORCEINLINE_HINT GP_FORCEINLINE
 #endif
 
-/// @section Branch prediction hint.
-/// @note Marks a condition as a coin flip, asking for a conditional move instead of a branch. Optimizers otherwise turn
-///       hand-written branchless selections back into branches. No effect on compilers without the builtin.
-#ifndef GP_UNPREDICTABLE
-    #if GP_COMPILER_CLANG
-        #define GP_UNPREDICTABLE(condition) __builtin_unpredictable(condition)
-    #else
-        #define GP_UNPREDICTABLE(condition) (condition)
-    #endif
-#endif
-
 /// @section Abstract keyword.
 /// @note  On MSVC/Apple, 'abstract' is a compiler extension for abstract classes.
 ///        On other platforms it is left empty; use pure virtual '= 0' directly.

@@ -98,7 +98,8 @@ public:
     {
         if consteval
         {
-            const gp::UInt32 prev = m_state.fetchAnd(~kSharedMutexWriterLockedBit, gp::MemoryOrder::Release);
+            [[maybe_unused]] const gp::UInt32 prev =
+                m_state.fetchAnd(~kSharedMutexWriterLockedBit, gp::MemoryOrder::Release);
             GP_ASSERT(
                 (prev & kSharedMutexWriterLockedBit) != 0u,
                 "SharedMutex::unlock() called when exclusive writer lock is not held."
@@ -180,7 +181,7 @@ public:
     {
         if consteval
         {
-            const gp::UInt32 prev = m_state.fetchSub(kSharedMutexOneReader, gp::MemoryOrder::Release);
+            [[maybe_unused]] const gp::UInt32 prev = m_state.fetchSub(kSharedMutexOneReader, gp::MemoryOrder::Release);
             GP_ASSERT(
                 (prev & kSharedMutexReaderCountMask) > 0u,
                 "SharedMutex::unlockShared() called when no shared readers hold the lock."
