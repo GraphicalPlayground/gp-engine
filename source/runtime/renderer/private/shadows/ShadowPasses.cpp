@@ -15,8 +15,10 @@
 #include "shaders/RDGShaderParameterMacros.hpp"
 #include "shadows/vsm/VsmCache.hpp"
 #include "shadows/vsm/VsmClipmap.hpp"
+#include "shadows/vsm/VsmPageMarking.hpp"
 #include "shadows/vsm/VsmPagePool.hpp"
 #include "shadows/vsm/VsmPageRaster.hpp"
+#include "templates/NumericLimits.hpp"
 #include "views/ViewDesc.hpp"
 #include "virtualgeometry/ClusterDagViews.hpp"
 
@@ -168,13 +170,13 @@ void DeferredRenderer::addShadowPasses(
                 const math::Vector3F camPos{ shadedView->cameraPosition[0],
                                              shadedView->cameraPosition[1],
                                              shadedView->cameraPosition[2] };
-                const Float32 baseHalfExtent = gp::math::max(settings.shadowMaxDistance * 0.25f, 4.0f);
+                const Float32 baseHalfExtent = getVsmBaseHalfExtent(settings.shadowMaxDistance);
                 static_cast<void>(updateVsmSceneLights(
                     *renderer.m_vsmPagePool,
                     sunDir,
                     camPos,
                     baseHalfExtent,
-                    kShadowCascadeCount,
+                    kVsmClipmapCount,
                     renderer.m_vsmClipmapStates,
                     shadedView->analyticLights
                 ));
@@ -195,51 +197,38 @@ void DeferredRenderer::addShadowPasses(
                 gp::math::min(renderer.m_lastVsmMarkFeedback.stats.uniquePagesMarked, kVsmMaxFeedbackPages);
             if (feedbackPageCount > 0u)
             {
-                constexpr gp::UInt32 kMaxNewVsmPagesPerFrame = 32u;
-                const gp::UInt32 poolCapacity = renderer.m_vsmPagePool->getStats().maxPhysicalPages;
-                gp::Vector<VsmPageCoord> pendingNewPages{};
-                requestedPages.reserve(feedbackPageCount);
-                pendingNewPages.reserve(kMaxNewVsmPagesPerFrame);
-
-                // Push already-allocated pages FIRST so LRU touches keep every visible resident page pinned before
-                // allocating any unmapped pages, preventing intra-frame cascade eviction.
-                for (gp::UInt32 i = 0u; i < feedbackPageCount; ++i)
+                // shortcut: every block draws the whole caster list, so few fit in a frame; raise this once blocks cull
+                // their own casters.
+                constexpr gp::UInt32 kMaxNewVsmBlocksPerFrame = 12u;
+                // Frames until a bias change shows in the feedback.
+                constexpr gp::UInt64 kLevelBiasHoldFrames = 8u;
+                if (builder.getFrameIndex() >= renderer.m_vsmLevelBiasHoldFrame)
                 {
-                    const gp::UInt32 packed = renderer.m_lastVsmMarkFeedback.packedPages[i];
-                    if (!isVsmMarkedPageVisValid(packed))
+                    const gp::UInt32 levelBias = updateVsmLevelBias(
+                        renderer.m_vsmLevelBias,
+                        renderer.m_lastVsmMarkFeedback.stats.uniquePagesMarked,
+                        viewData.vsmMaxPhysicalPages
+                    );
+                    if (levelBias != renderer.m_vsmLevelBias)
                     {
-                        continue;
-                    }
-                    VsmPageCoord coord{};
-                    coord.vsmId = unpackVsmMarkedPageVsmId(packed);
-                    coord.pageX = static_cast<gp::UInt16>(unpackVsmMarkedPageX(packed));
-                    coord.pageY = static_cast<gp::UInt16>(unpackVsmMarkedPageY(packed));
-                    const gp::UInt32 entry =
-                        renderer.m_vsmPagePool->getPageTableEntry(coord.vsmId, coord.pageX, coord.pageY);
-                    if ((entry & static_cast<gp::UInt32>(VsmPageFlags::Allocated)) != 0u)
-                    {
-                        requestedPages.pushBack(coord);
-                    }
-                    else if (static_cast<gp::UInt32>(pendingNewPages.size()) < kMaxNewVsmPagesPerFrame)
-                    {
-                        pendingNewPages.pushBack(coord);
+                        renderer.m_vsmLevelBias = levelBias;
+                        renderer.m_vsmLevelBiasHoldFrame = builder.getFrameIndex() + kLevelBiasHoldFrames;
                     }
                 }
-                for (const VsmPageCoord& newCoord: pendingNewPages)
-                {
-                    if (static_cast<gp::UInt32>(requestedPages.size()) >= poolCapacity)
-                    {
-                        break;
-                    }
-                    requestedPages.pushBack(newCoord);
-                }
+                selectVsmPagesForFrame(
+                    *renderer.m_vsmPagePool,
+                    gp::ConstVectorView<gp::UInt32>(renderer.m_lastVsmMarkFeedback.packedPages, feedbackPageCount),
+                    kVsmClipmapCount,
+                    kMaxNewVsmBlocksPerFrame,
+                    requestedPages
+                );
             }
             else if (shadedView != nullptr)
             {
                 const math::Vector3F camPos{ shadedView->cameraPosition[0],
                                              shadedView->cameraPosition[1],
                                              shadedView->cameraPosition[2] };
-                collectCameraClipmapPages(*renderer.m_vsmPagePool, camPos, kShadowCascadeCount, requestedPages);
+                collectCameraClipmapPages(*renderer.m_vsmPagePool, camPos, kVsmClipmapCount, requestedPages);
             }
             if (!requestedPages.isEmpty())
             {
@@ -255,6 +244,13 @@ void DeferredRenderer::addShadowPasses(
             {
                 dirtyPages.pushBack(rec);
             }
+            // Pages of one block follow each other, so each block is drawn once.
+            dirtyPages.sort(
+                [](const VsmDirtyPageRecord& a, const VsmDirtyPageRecord& b) -> bool
+            {
+                return getVsmPageBlockKey(a.vsmId, a.pageX, a.pageY) < getVsmPageBlockKey(b.vsmId, b.pageX, b.pageY);
+            }
+            );
             renderer.m_vsmPagePool->commitDirtyPagesRendered();
             static_cast<void>(renderer.m_vsmPagePool->syncPageTableToGpu());
 
@@ -277,11 +273,12 @@ void DeferredRenderer::addShadowPasses(
                     createSceneGeometryViews(builder, culling, renderer.m_materialSampler.get());
                 const gp::ConstVectorView<VsmProjectionData> projections = renderer.m_vsmPagePool->getProjections();
 
+                constexpr gp::UInt32 kBlockSize = kVsmPageBlockDim * kVsmPageSize;
                 const gp::rhi::resource::TextureDesc pageDepthDesc =
                     TextureCreateDesc::create2D(
                         "VsmDirtyPageDepth",
-                        static_cast<gp::Int32>(kVsmPageSize),
-                        static_cast<gp::Int32>(kVsmPageSize),
+                        static_cast<gp::Int32>(kBlockSize),
+                        static_cast<gp::Int32>(kBlockSize),
                         gp::rhi::PixelFormat::D32_Float
                     )
                         .setFlags(TextureCreateFlags::DepthStencilTargetable | TextureCreateFlags::ShaderResource)
@@ -299,86 +296,95 @@ void DeferredRenderer::addShadowPasses(
                     (vsmFrame.arraySliceCount > 1u) ? kVsmPhysicalSliceStatic : kVsmPhysicalSliceDynamic;
 
                 gp::UInt32 vsmPagesSkippedBySpatialHash = 0u;
+                gp::UInt32 drawnBlock = NumericLimits<gp::UInt32>::max();
                 for (const VsmDirtyPageRecord& dirty: dirtyPages)
                 {
                     if (dirty.vsmId >= static_cast<gp::UInt32>(projections.size()))
                     {
                         continue;
                     }
-                    const math::Matrix4x4F pageViewProj =
-                        makeVsmPageViewProjection(projections[dirty.vsmId], dirty.pageX, dirty.pageY);
-                    if (renderer.m_sceneCullingExtension.isEnabled())
+                    const gp::UInt32 block = getVsmPageBlockKey(dirty.vsmId, dirty.pageX, dirty.pageY);
+                    if (block != drawnBlock)
                     {
-                        const SpatialHashCullingVolume pageVolume = SpatialHashCullingVolume::fromViewProjection(
-                            pageViewProj, dirty.vsmId, dirty.physicalPageIndex
-                        );
-                        if (!renderer.m_sceneCullingExtension.getGrid().hasAnyIntersection(pageVolume))
+                        drawnBlock = block;
+                        const math::Matrix4x4F blockViewProj =
+                            makeVsmPageBlockViewProjection(projections[dirty.vsmId], dirty.pageX, dirty.pageY);
+                        // A block without casters is still cleared: its slots hold the shadows of their last owners.
+                        bool hasCasters = true;
+                        if (renderer.m_sceneCullingExtension.isEnabled())
                         {
-                            ++vsmPagesSkippedBySpatialHash;
-                            continue;
+                            const SpatialHashCullingVolume blockVolume = SpatialHashCullingVolume::fromViewProjection(
+                                blockViewProj, dirty.vsmId, dirty.physicalPageIndex
+                            );
+                            if (!renderer.m_sceneCullingExtension.getGrid().hasAnyIntersection(blockVolume))
+                            {
+                                ++vsmPagesSkippedBySpatialHash;
+                                hasCasters = false;
+                            }
                         }
-                    }
-                    // Use the widest shadow cascade's culled draw list so VSM clipmap pages never miss casters culled
-                    // out of narrower CSM cascades.
-                    const gp::UInt32 cascadeIdx = kShadowCascadeCount - 1u;
-                    GeometryPassData pagePassData{};
-                    pagePassData.resources = passResources;
-                    pagePassData.view = shadedView;
-                    pagePassData.viewProjection = pageViewProj;
-                    pagePassData.pipeline =
-                        useClusterDagShadowsVsm ? renderer.m_clusterShadowPipeline : renderer.m_shadowPipeline;
-                    pagePassData.vertexShader =
-                        useClusterDagShadowsVsm ? settings.shaders.clusterGeometryVS : settings.shaders.depthPrePassVS;
-                    pagePassData.pixelShader = settings.shaders.depthPrePassPS;
-                    pagePassData.indirectArgs = vsmArgs;
-                    pagePassData.indirectCounts = vsmCounts;
-                    pagePassData.viewSlot = 1u + cascadeIdx;
-                    pagePassData.countSlot =
-                        useClusterDagShadowsVsm ? getClusterDagViewCountSlot(1u + cascadeIdx) : (1u + cascadeIdx);
-                    pagePassData.indirectViewStride =
-                        useClusterDagShadowsVsm ? culling.maxVisibleClusters : culling.indirectViewStride;
-                    pagePassData.width = kVsmPageSize;
-                    pagePassData.height = kVsmPageSize;
-                    pagePassData.useClusterPath = useClusterDagShadowsVsm;
-                    pagePassData.geometry = vsmSceneViews;
-                    if (useClusterDagShadowsVsm)
-                    {
-                        createClusterGeometryViews(builder, culling, vsmArgs, false, pagePassData.geometry);
-                    }
+                        // The last cascade's list is culled against the coarsest clipmap level (`shadowCullViewProj`).
+                        const gp::UInt32 cascadeIdx = kShadowCascadeCount - 1u;
+                        GeometryPassData pagePassData{};
+                        pagePassData.resources = passResources;
+                        pagePassData.view = hasCasters ? shadedView : nullptr;
+                        pagePassData.viewProjection = blockViewProj;
+                        pagePassData.pipeline =
+                            useClusterDagShadowsVsm ? renderer.m_clusterShadowPipeline : renderer.m_shadowPipeline;
+                        pagePassData.vertexShader = useClusterDagShadowsVsm ? settings.shaders.clusterGeometryVS
+                                                                            : settings.shaders.depthPrePassVS;
+                        pagePassData.pixelShader = settings.shaders.depthPrePassPS;
+                        pagePassData.indirectArgs = vsmArgs;
+                        pagePassData.indirectCounts = vsmCounts;
+                        pagePassData.viewSlot = 1u + cascadeIdx;
+                        pagePassData.countSlot =
+                            useClusterDagShadowsVsm ? getClusterDagViewCountSlot(1u + cascadeIdx) : (1u + cascadeIdx);
+                        pagePassData.indirectViewStride =
+                            useClusterDagShadowsVsm ? culling.maxVisibleClusters : culling.indirectViewStride;
+                        pagePassData.width = kBlockSize;
+                        pagePassData.height = kBlockSize;
+                        pagePassData.useClusterPath = useClusterDagShadowsVsm;
+                        pagePassData.geometry = vsmSceneViews;
+                        if (useClusterDagShadowsVsm)
+                        {
+                            createClusterGeometryViews(builder, culling, vsmArgs, false, pagePassData.geometry);
+                        }
 
-                    static_cast<void>(builder.addPass<GeometryPassData>(
-                        "VsmPageRaster",
-                        RDGPassFlags::Raster,
-                        [pageDepthTex, vsmArgs, vsmCounts, &pagePassData](
-                            RDGPassBuilder& passBuilder, GeometryPassData& passData
-                        ) -> void
-                    {
-                        static_cast<void>(passBuilder.useIndirectArgsBuffer(vsmArgs));
-                        static_cast<void>(passBuilder.useIndirectArgsBuffer(vsmCounts));
-                        static_cast<void>(passBuilder.writeDepthStencil(
-                            pageDepthTex,
-                            RenderTargetLoadAction::Clear,
-                            RenderTargetStoreAction::Store,
-                            RenderTargetLoadAction::NoAction,
-                            RenderTargetStoreAction::NoAction,
-                            gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop
-                        ));
-                        passData = pagePassData;
-                        declareSceneGeometry(passBuilder, passData);
-                    },
-                        [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
-                    {
-                        if (passData.view != nullptr)
+                        static_cast<void>(builder.addPass<GeometryPassData>(
+                            "VsmPageRaster",
+                            RDGPassFlags::Raster,
+                            [pageDepthTex, vsmArgs, vsmCounts, &pagePassData](
+                                RDGPassBuilder& passBuilder, GeometryPassData& passData
+                            ) -> void
                         {
-                            drawSceneGeometry(ctx, passData);
+                            static_cast<void>(passBuilder.useIndirectArgsBuffer(vsmArgs));
+                            static_cast<void>(passBuilder.useIndirectArgsBuffer(vsmCounts));
+                            static_cast<void>(passBuilder.writeDepthStencil(
+                                pageDepthTex,
+                                RenderTargetLoadAction::Clear,
+                                RenderTargetStoreAction::Store,
+                                RenderTargetLoadAction::NoAction,
+                                RenderTargetStoreAction::NoAction,
+                                gp::rhi::resource::ExclusiveDepthStencil::kDepthWriteStencilNop
+                            ));
+                            passData = pagePassData;
+                            declareSceneGeometry(passBuilder, passData);
+                        },
+                            [](const RDGPassExecutionContext& ctx, const GeometryPassData& passData) -> void
+                        {
+                            if (passData.view != nullptr)
+                            {
+                                drawSceneGeometry(ctx, passData);
+                            }
                         }
+                        ));
                     }
-                    ));
 
                     VsmPageCommitParams commitParams{};
                     commitParams.globals.commitParams[0] = dirty.physicalPageIndex;
                     commitParams.globals.commitParams[1] = vsmFrame.atlasPagesX;
                     commitParams.globals.commitParams[2] = targetSlice;
+                    commitParams.globals.commitParams[3] = ((dirty.pageX % kVsmPageBlockDim) * kVsmPageSize) |
+                                                           (((dirty.pageY % kVsmPageBlockDim) * kVsmPageSize) << 16u);
                     commitParams.gPageDepth = pageDepthTex;
                     commitParams.gPhysicalPagePool = poolUav;
                     static_cast<void>(gp::rdg::addComputePass(
