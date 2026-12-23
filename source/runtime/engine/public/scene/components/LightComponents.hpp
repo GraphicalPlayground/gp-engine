@@ -6,6 +6,7 @@
 
 #include "component/ComponentMacros.hpp"
 #include "CoreMinimal.hpp"
+#include "scene/components/TransformComponents.hpp"
 #include "scene/GpuLight.hpp"
 #include "scene/RenderSceneTypes.hpp"
 
@@ -26,6 +27,24 @@ struct LightComponent
 };
 
 GP_ECS_COMPONENT(LightComponent);
+
+/// @brief Where a directional light stands in the sky, in degrees.
+struct SkyAngles
+{
+    Float32 elevation{ 0.0f };   //<! Height above the horizon: -90 (nadir) to 90 (zenith).
+    Float32 azimuth{ 0.0f };     //<! Heading around +Y: 0 is +Z, 90 is +X; -180 to 180.
+};
+
+/// @brief Measures where a directional light stands in the sky.
+/// @note Straight up or down, the azimuth comes from the local X axis, so it survives the poles.
+/// @param[in] local Transform of the light, whose -Z axis is where its light travels.
+/// @return Elevation and azimuth of the light, relative to its parent.
+[[nodiscard]] GP_ENGINE_API SkyAngles getSkyAngles(const LocalTransform& local) noexcept;
+
+/// @brief Rotates a directional light to a place in the sky, without roll; position and scale are kept.
+/// @param[in,out] local Transform of the light.
+/// @param[in] angles Elevation and azimuth, relative to its parent.
+GP_ENGINE_API void setSkyAngles(LocalTransform& local, const SkyAngles& angles) noexcept;
 
 /// @brief The `RenderScene` light created for an entity; added by `RenderSyncSystem`, never by gameplay code.
 struct RenderLightLink
