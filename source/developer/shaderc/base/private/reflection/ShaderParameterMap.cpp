@@ -3,10 +3,10 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "reflection/ShaderParameterMap.hpp"
+#include "algorithms/BinarySearch.hpp"
 #include "hashing/Fnv1a.hpp"
 #include "reflection/ShaderReflectionData.hpp"
 #include "shaders/ShaderParameters.hpp"
-#include <algorithm>
 #include <utility>
 
 namespace gp::shaderc
@@ -114,15 +114,16 @@ const ShaderParameterBinding* ShaderParameterMap::find(const gp::StringView name
     }
 
     const gp::UInt64 targetHash = hashParameterName(name);
-    const ShaderParameterBinding* const it = std::lower_bound(
-        m_entries.begin(),
-        m_entries.end(),
+    const gp::USize index = gp::algorithm::lowerBound(
+        m_entries.data(),
+        m_entries.size(),
         targetHash,
         [](const ShaderParameterBinding& entry, const gp::UInt64 hashVal) noexcept -> bool
     {
         return entry.nameHash < hashVal;
     }
     );
+    const ShaderParameterBinding* const it = m_entries.begin() + index;
 
     for (const ShaderParameterBinding* cursor = it; (cursor != m_entries.end()) && (cursor->nameHash == targetHash);
          ++cursor)
@@ -142,15 +143,16 @@ const ShaderParameterBinding* ShaderParameterMap::findByHash(const gp::UInt64 na
         return nullptr;
     }
 
-    const ShaderParameterBinding* const it = std::lower_bound(
-        m_entries.begin(),
-        m_entries.end(),
+    const gp::USize index = gp::algorithm::lowerBound(
+        m_entries.data(),
+        m_entries.size(),
         nameHash,
         [](const ShaderParameterBinding& entry, const gp::UInt64 hashVal) noexcept -> bool
     {
         return entry.nameHash < hashVal;
     }
     );
+    const ShaderParameterBinding* const it = m_entries.begin() + index;
 
     if ((it != m_entries.end()) && (it->nameHash == nameHash))
     {
