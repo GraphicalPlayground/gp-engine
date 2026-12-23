@@ -45,6 +45,7 @@
 #include "shadows/vsm/VsmProjection.hpp"
 #include "visbuffer/shading/ShadingBinPasses.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
+#include <bit>
 
 namespace gp::renderer::deferred
 {
@@ -391,6 +392,7 @@ void DeferredRenderer::addLightingPasses(
             viewData,
             *renderer.m_vsmPagePool,
             sceneDepth,
+            renderer.m_vsmLevelBias,
             *vsmFrame,
             renderer.m_vsmMarkStatsReadback
         );
@@ -403,7 +405,7 @@ void DeferredRenderer::addLightingPasses(
                 makeTargetDesc("VsmShadowMask", width, height, gp::rhi::PixelFormat::R16_Float, kStorage)
             );
             const gp::UInt32 clipmapCount =
-                gp::math::min(vsmFrame->activeVirtualMapCount, DeferredRenderer::kShadowCascadeCount);
+                gp::math::min(vsmFrame->activeVirtualMapCount, DeferredRenderer::kVsmClipmapCount);
             const gp::UInt32 maxPageEntries = renderer.m_vsmPagePool->getStats().maxVirtualMaps * kVsmPagesPerMap;
             const math::Vector3F sunDir{ shadedView->sunDirection[0],
                                          shadedView->sunDirection[1],
@@ -511,6 +513,7 @@ void DeferredRenderer::addLightingPasses(
     atmosphereInputs.invViewProj = invJitteredVP;
     atmosphereInputs.linearClampSampler = renderer.m_clampLinearSampler.get();
     atmosphereInputs.hasView = hasView;
+    atmosphereInputs.preExposure = viewData.preExposure;
     if (hasView)
     {
         gp::memory::copyMemory(
@@ -584,6 +587,7 @@ void DeferredRenderer::addLightingPasses(
         binInputs.height = height;
         binInputs.shadowMapSize = shadowMapSize;
         binInputs.hasView = hasView;
+        binInputs.preExposure = viewData.preExposure;
         binInputs.enableShadows = settings.enableShadows;
         binInputs.shadedView = shadedView;
         binInputs.settings = &settings;
@@ -723,6 +727,7 @@ void DeferredRenderer::addLightingPasses(
         shadeGlobals.targetSize[2] = useVsmShadowMask ? 1u : 0u;
         shadeGlobals.shadeParams[1] = maxTilesPerBin;
         shadeGlobals.shadeParams[2] = culling.gpuSceneFrame;
+        shadeGlobals.shadeParams[3] = std::bit_cast<gp::UInt32>(viewData.preExposure);
         shadeGlobals.lightGrid = lightGrid.params;
         // When P6.5 stochastic shadowed many-lights owns direct local lighting, suppress unshadowed LightGrid locals
         // so point/spot lights are not double-counted (directional sun remains evaluated here).
@@ -854,6 +859,7 @@ void DeferredRenderer::addLightingPasses(
         globals.targetSize[0] = width;
         globals.targetSize[1] = height;
         globals.targetSize[2] = useVsmShadowMask ? 1u : 0u;
+        globals.targetSize[3] = std::bit_cast<gp::UInt32>(viewData.preExposure);
         globals.lightGrid = lightGrid.params;
         const bool stochasticOwnsLocalLights =
             requiresGiSceneState(viewData.giMethod) && settings.enableStochasticManyLights &&
@@ -1093,6 +1099,7 @@ void DeferredRenderer::addLightingPasses(
                 gp::memory::copyMemory(
                     globals.cameraPosition, shadedView->cameraPosition, sizeof(shadedView->cameraPosition)
                 );
+                globals.cameraPosition[3] = viewData.preExposure;
                 gp::memory::copyMemory(globals.sunDirection, viewData.sky.proceduralSun, sizeof(globals.sunDirection));
                 globals.atmosphere = atmosphere.params;
                 globals.viewportAndFrame[0] = width;
