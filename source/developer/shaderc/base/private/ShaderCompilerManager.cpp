@@ -251,20 +251,10 @@ gp::USize ShaderCompilerManager::compileBatch(
         ShaderCacheKey key{};
         const bool keyValid = computeCacheKey(requests[i], version, key);
 
-        gp::USize matchedUnique = static_cast<gp::USize>(-1);
-        if (keyValid)
-        {
-            for (gp::USize u = 0u; u < uniqueKeys.size(); ++u)
-            {
-                if (uniqueKeys[u].isValid() && (uniqueKeys[u] == key))
-                {
-                    matchedUnique = u;
-                    break;
-                }
-            }
-        }
-
-        if (matchedUnique != static_cast<gp::USize>(-1))
+        // Requests without a valid key are never coalesced, even with each other.
+        const gp::USize matchedUnique =
+            (keyValid && key.isValid()) ? uniqueKeys.indexOf(key) : gp::Vector<ShaderCacheKey>::npos;
+        if (matchedUnique != gp::Vector<ShaderCacheKey>::npos)
         {
             requestToUniqueSlot[i] = matchedUnique;
             m_batchDeduplicated.fetchAdd(1ULL, gp::MemoryOrder::Relaxed);

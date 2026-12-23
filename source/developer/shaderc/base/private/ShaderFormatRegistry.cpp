@@ -107,10 +107,7 @@ gp::UInt32 ShaderFormatRegistry::getRegisteredCount() const noexcept
 void ShaderFormatRegistry::clear() noexcept
 {
     gp::thread::UniqueLock<gp::thread::SharedMutex> lock(m_mutex);
-    for (gp::USize i = 0u; i < kShaderTargetFormatCount; ++i)
-    {
-        m_formats[i] = nullptr;
-    }
+    m_formats.fill(nullptr);
     m_registeredCount = 0u;
 }
 

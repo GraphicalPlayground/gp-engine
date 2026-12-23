@@ -61,12 +61,9 @@ ShaderPermutationDimension ShaderPermutationDimension::makeSparseValues(
     // Reject duplicate sparse values to preserve bijective encode/decode semantics.
     for (gp::USize i = 0u; i < values.size(); ++i)
     {
-        for (gp::USize j = i + 1u; j < values.size(); ++j)
+        if (values.dropFirst(i + 1u).contains(values[i]))
         {
-            if (values[i] == values[j])
-            {
-                return ShaderPermutationDimension{};
-            }
+            return ShaderPermutationDimension{};
         }
     }
 
@@ -140,15 +137,15 @@ bool ShaderPermutationDimension::encodeValue(const gp::Int32 value, gp::UInt32& 
     }
 
     case ShaderPermutationDimensionKind::SparseValues:
-        for (gp::USize i = 0u; i < m_sparseValues.size(); ++i)
+    {
+        const gp::USize index = m_sparseValues.indexOf(value);
+        if (index == gp::Vector<gp::Int32>::npos)
         {
-            if (m_sparseValues[i] == value)
-            {
-                outValueIndex = static_cast<gp::UInt32>(i);
-                return true;
-            }
+            return false;
         }
-        return false;
+        outValueIndex = static_cast<gp::UInt32>(index);
+        return true;
+    }
 
     default:
         break;
