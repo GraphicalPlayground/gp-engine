@@ -120,19 +120,20 @@ void makeParityViewProj(gp::Float32 (&outVP)[16]) noexcept
 
 }   // namespace
 
-/// @brief Verifies `r.Cluster.UseMeshShaders` CVar is registered, defaults to false, and toggles cleanly.
+/// @brief Verifies `r.Cluster.UseMeshShaders` CVar is registered, defaults to true, and toggles cleanly.
 TEST(ClusterRasterTest, CVarTogglesClusterMeshShaders)
 {
     gp::console::IConsoleVariable* const var =
         gp::console::IConsoleManager::get().findConsoleVariable("r.Cluster.UseMeshShaders");
     ASSERT_NE(var, nullptr);
     const bool original = var->getBool();
-    EXPECT_FALSE(original);
+    EXPECT_TRUE(original);
 
     (void)var->set(true);
     EXPECT_TRUE(var->getBool());
     (void)var->set(false);
     EXPECT_FALSE(var->getBool());
+    static_cast<void>(var->set(original));
 }
 
 /// @brief Live Vulkan parity test: rasterizes two overlapping meshlets via both the universal vertex-pulling baseline
