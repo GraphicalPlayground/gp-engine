@@ -43,7 +43,7 @@ public:
     RDGTextureHandle visibilityBuffer{};
     RDGTextureHandle shadowCascades[DeferredRenderer::kShadowCascadeCount]{};
     RDGTextureHandle vsmShadowMask{};
-    bool useVsmShadowMask{ false };
+    gp::UInt32 shadeFlags{ 0u };   ///< Bit 0: read the VSM shadow mask, bit 1: GI replaces the sky light.
     RDGTextureHandle ssaoBlurred{};
     RDGTextureHandle skyIBL{};
     RDGTextureHandle energyLut{};   ///< Layered BSDF energy tables (`EnergyConservationLut`).

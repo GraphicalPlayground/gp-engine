@@ -276,7 +276,7 @@ void addVisBufferShadingBinPasses(gp::rdg::RDGBuilder& builder, const VisBufferS
     globals.shadowParams[3] = static_cast<gp::Float32>(kIBLQuadrantSize);
     globals.targetSize[0] = inputs.width;
     globals.targetSize[1] = inputs.height;
-    globals.targetSize[2] = inputs.useVsmShadowMask ? 1u : 0u;
+    globals.targetSize[2] = inputs.shadeFlags;
     globals.lightGrid = inputs.lightGrid->params;
     globals.exposure[0] = inputs.preExposure;
     globals.shadeParams[2] = culling.gpuSceneFrame;
