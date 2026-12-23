@@ -29,6 +29,7 @@ public:
     };   ///< Clusters per partitioned group (4..8 recommended).
     Float32 meshletConeWeight{ 0.25f };   ///< Normal-cone weight passed to `meshopt_buildMeshlets`.
     Float32 simplifyRatio{ 0.5f };        ///< Target triangle retention per DAG level (default 50%).
+    Float32 normalWeight{ 0.5f };         ///< Error of a unit normal change, as a fraction of the group's extent.
 };
 
 /// @brief Complete offline Cluster DAG ready for serialization into `asset::ChunkType::ClusterDag` or CPU LOD
@@ -61,13 +62,16 @@ public:
 /// @param[in] triangleMaterialSlots Optional per-triangle material slot (`indices.size() / 3`), or empty for slot 0.
 /// @param[in] settings DAG cooker parameters.
 /// @param[out] outDag Receives the constructed Cluster DAG.
+/// @param[in] normals Unit vertex normals (one per position), or empty. With normals, the error of a cluster includes
+///            how much its shading changed, not only how far its surface moved.
 /// @return True on success, or false if inputs are malformed.
 [[nodiscard]] GP_COOKER_MESH_API bool buildClusterDag(
     gp::ConstVectorView<rendercore::VertexPosition> positions,
     gp::ConstVectorView<UInt32> indices,
     gp::ConstVectorView<UInt32> triangleMaterialSlots,
     const ClusterDagCookSettings& settings,
-    ClusterDagData& outDag
+    ClusterDagData& outDag,
+    gp::ConstVectorView<math::Vector3F> normals = {}
 ) noexcept;
 
 /// @brief Serializes `dag` into the binary payload format stored in `asset::ChunkType::ClusterDag`.

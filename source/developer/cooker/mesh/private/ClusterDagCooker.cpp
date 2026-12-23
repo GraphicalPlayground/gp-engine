@@ -6,6 +6,8 @@
 #include "maths/base/Arithmetic.hpp"
 #include "memory/Memory.hpp"
 #include "meshoptimizer.h"
+#include "templates/NumericLimits.hpp"
+#include "TriangleDistance.hpp"
 #include <cmath>
 
 namespace gp::cooker
@@ -111,6 +113,158 @@ static_assert(sizeof(ClusterDagPoolCounts) == 8u);
         }
     }
     return result;
+}
+
+/// @brief Finds the width of the connected piece each triangle belongs to.
+/// @details The width is the surface divided by the longest extent: the side of a square panel, the thickness of a bar.
+///          Losing the whole piece is not a larger error than that, however far away the next surface is.
+/// @param[in] positions Mesh-local vertex positions.
+/// @param[in] indices Triangle indices; corners at the same position are connected.
+/// @param[out] outWidths Receives one width per triangle, in mesh units.
+void computePieceWidths(
+    const gp::ConstVectorView<rendercore::VertexPosition> positions,
+    const gp::ConstVectorView<UInt32> indices,
+    gp::Vector<Float32>& outWidths
+) noexcept
+{
+    // Weld by position: sort the corners, then join each one to the first corner of its position.
+    gp::Vector<UInt32> corners{};
+    gp::Vector<UInt32> parents{};
+    corners.reserve(indices.size());
+    parents.reserve(indices.size());
+    for (UInt32 i = 0u; i < indices.size(); ++i)
+    {
+        corners.pushBack(i);
+        parents.pushBack(i - i % 3u);
+    }
+    corners.sort(
+        [positions, indices](const UInt32 a, const UInt32 b) -> bool
+    {
+        const rendercore::VertexPosition& pa = positions[indices[a]];
+        const rendercore::VertexPosition& pb = positions[indices[b]];
+        return (pa.x != pb.x) ? (pa.x < pb.x) : ((pa.y != pb.y) ? (pa.y < pb.y) : (pa.z < pb.z));
+    }
+    );
+    const auto findRoot = [&parents](UInt32 node) -> UInt32
+    {
+        while (parents[node] != node)
+        {
+            parents[node] = parents[parents[node]];
+            node = parents[node];
+        }
+        return node;
+    };
+    for (USize i = 1u; i < corners.size(); ++i)
+    {
+        const rendercore::VertexPosition& pa = positions[indices[corners[i - 1u]]];
+        const rendercore::VertexPosition& pb = positions[indices[corners[i]]];
+        if (pa.x == pb.x && pa.y == pb.y && pa.z == pb.z)
+        {
+            parents[findRoot(corners[i])] = findRoot(corners[i - 1u]);
+        }
+    }
+
+    struct Piece
+    {
+        Vec3 min{ gp::NumericLimits<Float32>::max() };
+        Vec3 max{ -gp::NumericLimits<Float32>::max() };
+        Float32 area{ 0.0f };
+    };
+
+    gp::Vector<Piece> pieces{};
+    pieces.resize(indices.size(), Piece{});
+    for (UInt32 t = 0u; t < indices.size(); t += 3u)
+    {
+        Piece& piece = pieces[findRoot(t)];
+        Vec3 points[3]{};
+        for (UInt32 k = 0u; k < 3u; ++k)
+        {
+            const rendercore::VertexPosition& p = positions[indices[t + k]];
+            points[k] = Vec3{ p.x, p.y, p.z };
+            piece.min = Vec3{ gp::math::min(piece.min.x, p.x),
+                              gp::math::min(piece.min.y, p.y),
+                              gp::math::min(piece.min.z, p.z) };
+            piece.max = Vec3{ gp::math::max(piece.max.x, p.x),
+                              gp::math::max(piece.max.y, p.y),
+                              gp::math::max(piece.max.z, p.z) };
+        }
+        const Vec3 areaNormal = (points[1] - points[0]).cross(points[2] - points[0]);
+        piece.area += 0.5f * gp::math::sqrt(areaNormal.dot(areaNormal));
+    }
+
+    outWidths.clear();
+    outWidths.reserve(indices.size() / 3u);
+    for (UInt32 t = 0u; t < indices.size(); t += 3u)
+    {
+        const Piece& piece = pieces[findRoot(t)];
+        const Vec3 diagonal = piece.max - piece.min;
+        const Float32 extent = gp::math::sqrt(diagonal.dot(diagonal));
+        outWidths.pushBack((extent > 0.0f) ? piece.area / extent : 0.0f);
+    }
+}
+
+/// @brief Largest distance from points spread over triangles `from` to the surface of triangles `to`.
+/// @param[in] positions Mesh-local vertex positions.
+/// @param[in] from Triangle indices to sample.
+/// @param[in] to Triangle indices to measure against; may be empty when `limits` is not.
+/// @param[in] limits Largest distance each triangle of `from` may report, or empty for no limit.
+/// @return Largest distance found, in mesh units.
+[[nodiscard]] Float32 measureSurfaceDistance(
+    const gp::ConstVectorView<rendercore::VertexPosition> positions,
+    const gp::ConstVectorView<UInt32> from,
+    const gp::ConstVectorView<UInt32> to,
+    const gp::ConstVectorView<Float32> limits
+) noexcept
+{
+    constexpr UInt32 kSteps = 4u;   // 15 points per triangle.
+    const auto getPoint = [positions](const UInt32 index) -> math::Vector3<Float64>
+    {
+        const rendercore::VertexPosition& p = positions[index];
+        return math::Vector3<Float64>{ static_cast<Float64>(p.x),
+                                       static_cast<Float64>(p.y),
+                                       static_cast<Float64>(p.z) };
+    };
+    Float64 largestSq = 0.0;
+    USize nearest = 0u;
+    for (USize f = 0u; f < from.size(); f += 3u)
+    {
+        const Float64 limit =
+            static_cast<Float64>(limits.isEmpty() ? gp::NumericLimits<Float32>::max() : limits[f / 3u]);
+        const math::Vector3<Float64> a = getPoint(from[f]);
+        const math::Vector3<Float64> ab = getPoint(from[f + 1u]) - a;
+        const math::Vector3<Float64> ac = getPoint(from[f + 2u]) - a;
+        for (UInt32 k = 0u; k < (kSteps + 1u) * (kSteps + 1u); ++k)
+        {
+            const UInt32 u = k % (kSteps + 1u);
+            const UInt32 v = k / (kSteps + 1u);
+            if (u + v > kSteps)
+            {
+                continue;
+            }
+            const math::Vector3<Float64> point =
+                a + ab * (static_cast<Float64>(u) / kSteps) + ac * (static_cast<Float64>(v) / kSteps);
+            // Start at the last nearest triangle, and stop once the point cannot raise the maximum.
+            Float64 closestSq = limit * limit;
+            const USize start = nearest;
+            for (USize t = 0u; t < to.size() && closestSq > largestSq; t += 3u)
+            {
+                const USize tri = (start + t) % to.size();
+                ClosestFeature feature = ClosestFeature::Face;
+                const math::Vector3<Float64> delta =
+                    point - closestPointOnTriangle(
+                                point, getPoint(to[tri]), getPoint(to[tri + 1u]), getPoint(to[tri + 2u]), feature
+                            );
+                const Float64 distanceSq = delta.dot(delta);
+                if (distanceSq < closestSq)
+                {
+                    closestSq = distanceSq;
+                    nearest = tri;
+                }
+            }
+            largestSq = gp::math::max(largestSq, closestSq);
+        }
+    }
+    return static_cast<Float32>(gp::math::sqrt(largestSq));
 }
 
 /// @brief Builds meshlets from a triangle index list and appends them to `outDag` + `outWorking`.
@@ -399,7 +553,8 @@ bool buildClusterDag(
     const gp::ConstVectorView<UInt32> indices,
     const gp::ConstVectorView<UInt32> triangleMaterialSlots,
     const ClusterDagCookSettings& settings,
-    ClusterDagData& outDag
+    ClusterDagData& outDag,
+    const gp::ConstVectorView<math::Vector3F> normals
 ) noexcept
 {
     outDag = ClusterDagData{};
@@ -414,6 +569,10 @@ bool buildClusterDag(
         return false;
     }
     if (settings.targetGroupSize < 2u || settings.simplifyRatio <= 0.0f || settings.simplifyRatio >= 1.0f)
+    {
+        return false;
+    }
+    if (!normals.isEmpty() && normals.size() != positions.size())
     {
         return false;
     }
@@ -500,6 +659,10 @@ bool buildClusterDag(
     // count)` range! We build into a fresh ordered cluster storage as each level's groups are finalized.
     const Float32 simplifyScale =
         meshopt_simplifyScale(&positions[0u].x, positions.size(), sizeof(rendercore::VertexPosition));
+
+    const Float32 normalWeights[3] = { settings.normalWeight, settings.normalWeight, settings.normalWeight };
+    const Float32* const normalData = normals.isEmpty() ? nullptr : &normals[0u].x;
+    const USize normalComponents = normals.isEmpty() ? 0u : 3u;
 
     UInt16 lodLevel = 0u;
     UInt32 activeTargetGroupSize = settings.targetGroupSize;
@@ -630,13 +793,18 @@ bool buildClusterDag(
 
             const UInt32 simplifyOptions =
                 meshopt_SimplifyLockBorder | meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute;
-            USize outIndexCount = meshopt_simplify(
+            USize outIndexCount = meshopt_simplifyWithAttributes(
                 simplifiedIndices.data(),
                 groupIndices.data(),
                 groupIndices.size(),
                 &positions[0u].x,
                 positions.size(),
                 sizeof(rendercore::VertexPosition),
+                normalData,
+                sizeof(math::Vector3F),
+                normalWeights,
+                normalComponents,
+                nullptr,
                 targetIndexCount,
                 rendercore::kClusterDagInfiniteError,
                 simplifyOptions,
@@ -651,13 +819,18 @@ bool buildClusterDag(
             if (pg.clusterCount > 1u && outIndexCount > stallThreshold)
             {
                 Float32 unlockedError = 0.0f;
-                const USize unlockedCount = meshopt_simplify(
+                const USize unlockedCount = meshopt_simplifyWithAttributes(
                     simplifiedIndices.data(),
                     groupIndices.data(),
                     groupIndices.size(),
                     &positions[0u].x,
                     positions.size(),
                     sizeof(rendercore::VertexPosition),
+                    normalData,
+                    sizeof(math::Vector3F),
+                    normalWeights,
+                    normalComponents,
+                    nullptr,
                     targetIndexCount,
                     rendercore::kClusterDagInfiniteError,
                     meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute,
@@ -747,6 +920,16 @@ bool buildClusterDag(
             }
 
             simplifiedIndices.resize(outIndexCount);
+
+            // The simplifier reports the distance to the planes of the source triangles, which stays near zero when a
+            // flat wall loses a piece or a window gets covered. Measure the real distance, both ways.
+            gp::Vector<Float32> pieceWidths{};
+            computePieceWidths(positions, groupIndices, pieceWidths);
+            const Float32 surfaceError = gp::math::max(
+                measureSurfaceDistance(positions, groupIndices, simplifiedIndices, pieceWidths),
+                measureSurfaceDistance(positions, simplifiedIndices, groupIndices, {})
+            );
+            simpError = gp::math::max(simpError, surfaceError);
 
             // Conservative strictly monotonic parent error: `parentError > maxChildError`.
             Float32 parentError = rendercore::makeMonotonicParentError(simpError, maxChildError);
