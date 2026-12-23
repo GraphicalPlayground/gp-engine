@@ -222,7 +222,7 @@ bool CliApplication::onInitialize() noexcept
     world.add(sun, engine::WorldTransform{});
     engine::LightComponent sunLight{};
     sunLight.type = renderer::GpuLightType::Directional;
-    sunLight.intensity = 2.0f;
+    sunLight.intensity = engine::kSunIlluminanceLux;
     world.add(sun, sunLight);
 
     // The second directional light is the moon: full, so opposite the sun, and below the horizon by day.
@@ -239,8 +239,7 @@ bool CliApplication::onInitialize() noexcept
     world.add(moon, engine::WorldTransform{});
     engine::LightComponent moonLight{};
     moonLight.type = renderer::GpuLightType::Directional;
-    // Brighter than the real one, 400000 times dimmer than the sun, so that nights show without auto exposure.
-    moonLight.intensity = 0.02f;
+    moonLight.intensity = engine::kFullMoonIlluminanceLux;
     world.add(moon, moonLight);
 
     gp::FixedString<255> line{};

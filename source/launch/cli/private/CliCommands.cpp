@@ -87,6 +87,7 @@ constexpr SettingField<bool> kBoolSettings[] = {
     {          "enableShaderPrint",          &DRS::enableShaderPrint, false, true },
     { "enableGiHardwareRayTracing", &DRS::enableGiHardwareRayTracing, false, true },
     { "enableStochasticManyLights", &DRS::enableStochasticManyLights, false, true },
+    {        "useNeutralToneCurve",        &DRS::useNeutralToneCurve, false, true },
 };
 
 constexpr gp::Float32 kFloatMax = gp::NumericLimits<gp::Float32>::max();
