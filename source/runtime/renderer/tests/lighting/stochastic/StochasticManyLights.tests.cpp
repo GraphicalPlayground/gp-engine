@@ -266,6 +266,8 @@ TEST(StochasticManyLightsGpuTest, OneThousandShadowedLightsEvaluateAtFixedPerPix
         inputs.gbufferNormal = normalTex;
         inputs.gbufferMatParams = matTex;
         inputs.velocity = velTex;
+        inputs.prevSceneDepth = depthTex;
+        inputs.hasPrevViewProj = true;
         inputs.materialAov = materialAovTex;
         inputs.materialTable = builder.importExternalBuffer(
             "Materials", st.materialBuf, rhi::sync::ResourceAccess::SRVCompute, rhi::sync::ResourceAccess::SRVCompute
@@ -281,6 +283,7 @@ TEST(StochasticManyLightsGpuTest, OneThousandShadowedLightsEvaluateAtFixedPerPix
         inputs.lightsBuffer = lightsHandle;
         inputs.lightCount = 1024u;
         inputs.viewProj = st.vp;
+        inputs.prevViewProj = st.vp;
         inputs.invViewProj = st.invVp;
         inputs.cameraPosition = math::Vector3F(0.0f, 3.0f, -6.0f);
         inputs.width = 64u;
