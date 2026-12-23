@@ -549,19 +549,7 @@ void AssetStreamer::finalizeBlobAndAcquireDeps(AssetRecord& record) noexcept
             return;
         }
 
-        bool duplicate = false;
-        for (USize j = 0u; j < uniqueDeps.size(); ++j)
-        {
-            if (uniqueDeps[j] == depId)
-            {
-                duplicate = true;
-                break;
-            }
-        }
-        if (!duplicate)
-        {
-            uniqueDeps.pushBack(depId);
-        }
+        uniqueDeps.pushBackUnique(depId);
     }
 
     const AssetId recordId = record.id;
@@ -611,16 +599,7 @@ bool AssetStreamer::wouldCreateCycle(const AssetId fromId, const AssetId targetI
             return true;
         }
 
-        bool seen = false;
-        for (USize i = 0u; i < visited.size(); ++i)
-        {
-            if (visited[i] == current)
-            {
-                seen = true;
-                break;
-            }
-        }
-        if (seen)
+        if (visited.contains(current))
         {
             continue;
         }
