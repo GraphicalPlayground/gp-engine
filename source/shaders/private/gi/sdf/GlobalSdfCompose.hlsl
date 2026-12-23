@@ -14,7 +14,7 @@ uint4 gAtlasParams;    ///< x = atlasEdgeBricks, y = unused, z = unused, w = unu
 [[vk::binding(3, 0)]] StructuredBuffer<uint> gIndirectionTable;
 [[vk::binding(4, 0)]] Texture3D<float> gBrickAtlas;
 [[vk::binding(5, 0)]] SamplerState gLinearClampSampler;
-[[vk::binding(6, 0)]] RWTexture3D<float> gGlobalSdfVolume;
+[[vk::binding(6, 0)]] [[vk::image_format("r16f")]] RWTexture3D<float> gGlobalSdfVolume;
 
 [numthreads(4, 4, 4)]
 void composeSlabCS(uint3 dispatchThreadId : SV_DispatchThreadID)
