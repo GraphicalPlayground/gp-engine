@@ -3,6 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "ClusterDagCooker.hpp"
+#include "containers/maps/Map.hpp"
+#include "CookParallel.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "memory/Memory.hpp"
 #include "meshoptimizer.h"
@@ -375,6 +377,320 @@ void extractClusterTriangles(
     }
 }
 
+/// @brief Inputs shared by every group of one DAG level.
+struct GroupSimplifyInput
+{
+public:
+    const ClusterDagData& dag;   ///< Clusters of this level and below; read-only while the groups run.
+    const gp::ConstVectorView<rendercore::VertexPosition> meshPositions;
+    const gp::ConstVectorView<math::Vector3F> meshNormals;   ///< One per position, or empty.
+    const ClusterDagCookSettings& settings;
+    UInt16 lodLevel{ 0u };
+    bool isFinalMerge{ false };
+};
+
+/// @brief One simplified group and the parent clusters it was split into.
+struct GroupSimplifyResult
+{
+public:
+    rendercore::ClusterGroup group{};
+    ClusterDagData parents{};   ///< Only the cluster arrays; offsets are relative to this result.
+    gp::Vector<WorkingCluster> parentWorking{};
+};
+
+/// @brief Simplifies one group of clusters and splits the result into parent clusters.
+/// @details Works on a compact copy of the group's own vertices. `meshopt_buildMeshlets` and `meshopt_simplifySloppy`
+///          take time proportional to the vertex count they are given, so passing the whole mesh for each of its groups
+///          makes the cook quadratic (minutes for a mesh with millions of vertices).
+/// @param[in] input Level inputs.
+/// @param[in] clusters Clusters of the group.
+/// @param[in] materialSlot Material of the parent clusters.
+/// @param[in] groupIndex Index the group will have in the DAG.
+/// @param[out] outResult Receives the group and its parent clusters.
+void simplifyGroup(
+    const GroupSimplifyInput& input,
+    const gp::ConstVectorView<WorkingCluster> clusters,
+    const UInt32 materialSlot,
+    const UInt32 groupIndex,
+    GroupSimplifyResult& outResult
+) noexcept
+{
+    const ClusterDagData& dag = input.dag;
+    const ClusterDagCookSettings& settings = input.settings;
+    const bool isFinalMerge = input.isFinalMerge;
+
+    gp::Vector<UInt32> groupIndices{};
+    gp::Vector<LocalSphere> childErrorSpheres{};
+    gp::Vector<LocalSphere> childMeshletSpheres{};
+    childErrorSpheres.reserve(clusters.size());
+    childMeshletSpheres.reserve(clusters.size());
+    Float32 maxChildError = 0.0f;
+    for (const WorkingCluster& wc: clusters)
+    {
+        extractClusterTriangles(dag, wc.clusterIndex, groupIndices);
+        childErrorSpheres.pushBack(wc.errorSphere);
+        const rendercore::MeshletBounds& mb = dag.clusterBounds[wc.clusterIndex];
+        childMeshletSpheres.pushBack(LocalSphere{ mb.center, mb.radius });
+        maxChildError = gp::math::max(maxChildError, wc.error);
+    }
+
+    // Compact the vertices in first-use order; `groupIndices` becomes group-local.
+    gp::Vector<UInt32> meshVertices{};
+    gp::Vector<rendercore::VertexPosition> positions{};
+    gp::Vector<math::Vector3F> normals{};
+    gp::Map<UInt32, UInt32> localVertices{};
+    for (UInt32& index: groupIndices)
+    {
+        const auto entry = localVertices.tryEmplace(index, static_cast<UInt32>(meshVertices.size()));
+        if (entry.second)
+        {
+            meshVertices.pushBack(index);
+            positions.pushBack(input.meshPositions[index]);
+            if (!input.meshNormals.isEmpty())
+            {
+                normals.pushBack(input.meshNormals[index]);
+            }
+        }
+        index = entry.first->second;
+    }
+    const Float32 simplifyScale =
+        meshopt_simplifyScale(&positions[0u].x, positions.size(), sizeof(rendercore::VertexPosition));
+    const Float32 normalWeights[3] = { settings.normalWeight, settings.normalWeight, settings.normalWeight };
+    const Float32* const normalData = normals.isEmpty() ? nullptr : &normals[0u].x;
+    const USize normalComponents = normals.isEmpty() ? 0u : 3u;
+
+    const LocalSphere groupBounds = computeEnclosingSphere(childMeshletSpheres);
+    const LocalSphere groupErrorSphere = computeEnclosingSphere(childErrorSpheres);
+
+    // Simplify the group's interior by `simplifyRatio` (50%) with `meshopt_SimplifyLockBorder`.
+    const USize srcTriCount = groupIndices.size() / 3u;
+    const USize targetTriCount =
+        isFinalMerge
+            ? gp::math::min<USize>(
+                  static_cast<USize>(rendercore::kMaxMeshletTriangles),
+                  gp::math::max<USize>(
+                      1u, static_cast<USize>(static_cast<Float32>(srcTriCount) * settings.simplifyRatio)
+                  )
+              )
+            : gp::math::max<USize>(1u, static_cast<USize>(static_cast<Float32>(srcTriCount) * settings.simplifyRatio));
+    const USize targetIndexCount = targetTriCount * 3u;
+
+    gp::Vector<UInt32> simplifiedIndices{};
+    simplifiedIndices.resize(groupIndices.size(), 0u);
+    Float32 simpError = 0.0f;
+
+    const UInt32 simplifyOptions = meshopt_SimplifyLockBorder | meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute;
+    USize outIndexCount = meshopt_simplifyWithAttributes(
+        simplifiedIndices.data(),
+        groupIndices.data(),
+        groupIndices.size(),
+        &positions[0u].x,
+        positions.size(),
+        sizeof(rendercore::VertexPosition),
+        normalData,
+        sizeof(math::Vector3F),
+        normalWeights,
+        normalComponents,
+        nullptr,
+        targetIndexCount,
+        rendercore::kClusterDagInfiniteError,
+        simplifyOptions,
+        &simpError
+    );
+
+    // Real-world glTF assets (flat-shaded architecture, UV seams, foliage, multi-material islands) have high
+    // border-edge ratios where `meshopt_SimplifyLockBorder` cannot reduce triangle count. If a multi-cluster
+    // group stalled (> 75% of input triangles left), relax border locking, then fall back to `simplifySloppy`
+    // so the DAG is strictly guaranteed to converge in O(log N) levels with conservative monotonic error.
+    const USize stallThreshold = (groupIndices.size() * 3u) / 4u;
+    if (clusters.size() > 1u && outIndexCount > stallThreshold)
+    {
+        Float32 unlockedError = 0.0f;
+        const USize unlockedCount = meshopt_simplifyWithAttributes(
+            simplifiedIndices.data(),
+            groupIndices.data(),
+            groupIndices.size(),
+            &positions[0u].x,
+            positions.size(),
+            sizeof(rendercore::VertexPosition),
+            normalData,
+            sizeof(math::Vector3F),
+            normalWeights,
+            normalComponents,
+            nullptr,
+            targetIndexCount,
+            rendercore::kClusterDagInfiniteError,
+            meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute,
+            &unlockedError
+        );
+        if (unlockedCount >= 3u && unlockedCount < outIndexCount)
+        {
+            outIndexCount = unlockedCount;
+            simpError = gp::math::max(simpError, unlockedError);
+        }
+    }
+    if (clusters.size() > 1u && outIndexCount > stallThreshold)
+    {
+        Float32 sloppyRelError = 0.0f;
+        const USize sloppyCount = meshopt_simplifySloppy(
+            simplifiedIndices.data(),
+            groupIndices.data(),
+            groupIndices.size(),
+            &positions[0u].x,
+            positions.size(),
+            sizeof(rendercore::VertexPosition),
+            nullptr,
+            targetIndexCount,
+            1.0f,
+            &sloppyRelError
+        );
+        if (sloppyCount >= 3u && sloppyCount < outIndexCount)
+        {
+            outIndexCount = sloppyCount;
+            simpError = gp::math::max(simpError, sloppyRelError * simplifyScale);
+        }
+        else
+        {
+            // Guaranteed convergence fallback for pathological disconnected soups.
+            const USize cappedCount = gp::math::max<USize>(3u, (targetIndexCount / 3u) * 3u);
+            if (outIndexCount > cappedCount)
+            {
+                gp::memory::copyMemory(simplifiedIndices.data(), groupIndices.data(), cappedCount * sizeof(UInt32));
+                outIndexCount = cappedCount;
+                simpError = gp::math::max(simpError, groupBounds.radius);
+            }
+        }
+    }
+
+    // If this is the final root merge and simplification still exceeds 1 meshlet's triangle or vertex budget
+    // (e.g. open mesh or disconnected islands), relax with `meshopt_simplifySloppy` to guarantee convergence
+    // to 1 root cluster while keeping conservative error.
+    const USize maxSingleRootTris = static_cast<USize>(rendercore::kMaxMeshletVertices) / 3u;
+    if (isFinalMerge && outIndexCount > maxSingleRootTris * 3u)
+    {
+        // Count unique vertices referenced by `simplifiedIndices` to see if it already fits in 1 meshlet.
+        gp::Vector<UInt32> uniqueVerts{};
+        uniqueVerts.assign(simplifiedIndices.data(), outIndexCount);
+        static_cast<void>(uniqueVerts.sortAndDeduplicate());
+        const USize uniqueVertCount = uniqueVerts.size();
+        if (outIndexCount > static_cast<USize>(rendercore::kMaxMeshletTriangles) * 3u ||
+            uniqueVertCount > rendercore::kMaxMeshletVertices)
+        {
+            Float32 sloppyRelError = 0.0f;
+            const USize sloppyCount = meshopt_simplifySloppy(
+                simplifiedIndices.data(),
+                groupIndices.data(),
+                groupIndices.size(),
+                &positions[0u].x,
+                positions.size(),
+                sizeof(rendercore::VertexPosition),
+                nullptr,
+                maxSingleRootTris * 3u,
+                1.0f,
+                &sloppyRelError
+            );
+            if (sloppyCount >= 3u && sloppyCount <= maxSingleRootTris * 3u)
+            {
+                outIndexCount = sloppyCount;
+                simpError = gp::math::max(simpError, sloppyRelError * simplifyScale);
+            }
+            else
+            {
+                // Guaranteed fallback: retain first `maxSingleRootTris` triangles with conservative sphere
+                // error.
+                outIndexCount = gp::math::min<USize>(outIndexCount, maxSingleRootTris * 3u);
+                simpError = gp::math::max(simpError, groupBounds.radius * 2.0f);
+            }
+        }
+    }
+
+    simplifiedIndices.resize(outIndexCount);
+
+    // The simplifier reports the distance to the planes of the source triangles, which stays near zero when a
+    // flat wall loses a piece or a window gets covered. Measure the real distance, both ways.
+    gp::Vector<Float32> pieceWidths{};
+    computePieceWidths(positions, groupIndices, pieceWidths);
+    const Float32 surfaceError = gp::math::max(
+        measureSurfaceDistance(positions, groupIndices, simplifiedIndices, pieceWidths),
+        measureSurfaceDistance(positions, simplifiedIndices, groupIndices, {})
+    );
+    simpError = gp::math::max(simpError, surfaceError);
+
+    // Conservative strictly monotonic parent error: `parentError > maxChildError`.
+    Float32 parentError = rendercore::makeMonotonicParentError(simpError, maxChildError);
+    if (parentError <= maxChildError)
+    {
+        parentError =
+            (maxChildError > 0.0f) ? std::nextafter(maxChildError, rendercore::kClusterDagInfiniteError) : 1e-6f;
+    }
+
+    // Enclosing parent sphere must contain BOTH `groupErrorSphere` and `groupBounds` so screen-space projected
+    // error is guaranteed monotonically non-decreasing up the DAG for every camera position!
+    const LocalSphere parentSphere = mergeSpheres(groupBounds, groupErrorSphere);
+
+    // Record the group descriptor (`firstCluster` will be compacted cleanly after this level).
+    rendercore::ClusterGroup cg{};
+    cg.boundsCenter = groupBounds.center;
+    cg.boundsRadius = groupBounds.radius;
+    cg.parentBoundsCenter = parentSphere.center;
+    cg.parentBoundsRadius = parentSphere.radius;
+    cg.clusterError = maxChildError;
+    cg.parentError = parentError;
+    cg.firstCluster = 0u;   // Assigned below when compacting this level's cluster slice.
+    cg.clusterCount = static_cast<UInt16>(clusters.size());
+    cg.lodLevel = input.lodLevel;
+    outResult.group = cg;
+
+    // Re-split simplified triangles into parent clusters for the next level, back on mesh vertices.
+    appendMeshletsFromTriangles(
+        positions,
+        simplifiedIndices,
+        materialSlot,
+        rendercore::MeshletFlags::None,
+        settings.meshletConeWeight,
+        groupIndex,
+        parentError,
+        &parentSphere,
+        outResult.parents,
+        outResult.parentWorking
+    );
+    for (UInt32& vertex: outResult.parents.clusterVertices)
+    {
+        vertex = meshVertices[vertex];
+    }
+}
+
+/// @brief Appends the parent clusters of one group to the DAG and to the next level.
+/// @param[in] result Simplified group.
+/// @param[in,out] ioDag DAG receiving the group and its parent clusters.
+/// @param[in,out] ioNextLevel Next level's working clusters.
+void appendGroup(
+    const GroupSimplifyResult& result, ClusterDagData& ioDag, gp::Vector<WorkingCluster>& ioNextLevel
+) noexcept
+{
+    const UInt32 firstCluster = static_cast<UInt32>(ioDag.clusters.size());
+    const UInt32 firstVertex = static_cast<UInt32>(ioDag.clusterVertices.size());
+    const UInt32 firstTriangleByte = static_cast<UInt32>(ioDag.clusterTriangles.size());
+    const ClusterDagData& parents = result.parents;
+
+    ioDag.groups.pushBack(result.group);
+    for (rendercore::Meshlet cluster: parents.clusters)
+    {
+        cluster.vertexOffset += firstVertex;
+        cluster.triangleOffset += firstTriangleByte;
+        ioDag.clusters.pushBack(cluster);
+    }
+    ioDag.clusterBounds.append(parents.clusterBounds.data(), parents.clusterBounds.size());
+    ioDag.clusterSourceGroups.append(parents.clusterSourceGroups.data(), parents.clusterSourceGroups.size());
+    ioDag.clusterVertices.append(parents.clusterVertices.data(), parents.clusterVertices.size());
+    ioDag.clusterTriangles.append(parents.clusterTriangles.data(), parents.clusterTriangles.size());
+    for (WorkingCluster working: result.parentWorking)
+    {
+        working.clusterIndex += firstCluster;
+        ioNextLevel.pushBack(working);
+    }
+}
+
 /// @brief Builds a top-down 4-wide BVH (`ClusterHierarchyNode`s) over `outDag.groups` with root at `nodes[0]`.
 void buildHierarchyBvh(ClusterDagData& outDag) noexcept
 {
@@ -554,7 +870,8 @@ bool buildClusterDag(
     const gp::ConstVectorView<UInt32> triangleMaterialSlots,
     const ClusterDagCookSettings& settings,
     ClusterDagData& outDag,
-    const gp::ConstVectorView<math::Vector3F> normals
+    const gp::ConstVectorView<math::Vector3F> normals,
+    gp::thread::JobSystem* const jobSystem
 ) noexcept
 {
     outDag = ClusterDagData{};
@@ -657,13 +974,6 @@ bool buildClusterDag(
 
     // Reorder `outDag.clusters` per group so each `ClusterGroup` owns a contiguous `[firstCluster, firstCluster +
     // count)` range! We build into a fresh ordered cluster storage as each level's groups are finalized.
-    const Float32 simplifyScale =
-        meshopt_simplifyScale(&positions[0u].x, positions.size(), sizeof(rendercore::VertexPosition));
-
-    const Float32 normalWeights[3] = { settings.normalWeight, settings.normalWeight, settings.normalWeight };
-    const Float32* const normalData = normals.isEmpty() ? nullptr : &normals[0u].x;
-    const USize normalComponents = normals.isEmpty() ? 0u : 3u;
-
     UInt16 lodLevel = 0u;
     UInt32 activeTargetGroupSize = settings.targetGroupSize;
     constexpr UInt16 kMaxDagLevels = 32u;
@@ -736,243 +1046,33 @@ bool buildClusterDag(
         // If partitioning produced a single group covering all remaining clusters, allow full root convergence.
         const bool isFinalMerge = (partResult.groups.size() == 1u);
 
-        gp::Vector<WorkingCluster> nextLevel{};
-        for (USize g = 0u; g < partResult.groups.size(); ++g)
+        // Groups only read this level, so they simplify in parallel; appending in group order keeps the DAG identical
+        // whatever the thread count.
+        const GroupSimplifyInput groupInput{ outDag, positions, normals, settings, lodLevel, isFinalMerge };
+        const UInt32 firstGroup = static_cast<UInt32>(outDag.groups.size());
+        gp::Vector<GroupSimplifyResult> groupResults{};
+        groupResults.resize(partResult.groups.size());
+        cookInParallel(
+            jobSystem,
+            static_cast<UInt32>(partResult.groups.size()),
+            gp::thread::kMaxParallelForBatches,
+            [&groupInput, &partResult, &currentLevel, &groupResults, firstGroup](const UInt32 g) -> void
         {
             const ClusterPartitionGroup& pg = partResult.groups[g];
-            const UInt32 groupIndex = static_cast<UInt32>(outDag.groups.size());
-
-            // Compact the group's clusters into a contiguous slice at the end of `outDag.clusters` so
-            // `ClusterGroup::firstCluster` + `clusterCount` is always contiguous!
-            // Note: leaf clusters already sit in `outDag.clusters`; we copy/append them in group order only if
-            // non-contiguous, or better: record group's contiguous range by compacting into `orderedClusters` at the
-            // end. Even cleaner: append the group's clusters in contiguous order right now? No, we can swap-reorder in
-            // place or maintain contiguous ranges per level! Let's reorder the current level's contiguous slice
-            // in-place!
-            gp::Vector<UInt32> groupIndices{};
-            gp::Vector<LocalSphere> childErrorSpheres{};
-            gp::Vector<LocalSphere> childMeshletSpheres{};
-            childErrorSpheres.reserve(pg.clusterCount);
-            childMeshletSpheres.reserve(pg.clusterCount);
-            Float32 maxChildError = 0.0f;
-
+            gp::Vector<WorkingCluster> clusters{};
+            clusters.reserve(pg.clusterCount);
             for (UInt32 k = 0u; k < pg.clusterCount; ++k)
             {
-                const WorkingCluster& wc = currentLevel[partResult.groupedClusterIndices[pg.firstCluster + k]];
-                extractClusterTriangles(outDag, wc.clusterIndex, groupIndices);
-                childErrorSpheres.pushBack(wc.errorSphere);
-                const rendercore::MeshletBounds& mb = outDag.clusterBounds[wc.clusterIndex];
-                childMeshletSpheres.pushBack(LocalSphere{ mb.center, mb.radius });
-                if (wc.error > maxChildError)
-                {
-                    maxChildError = wc.error;
-                }
+                clusters.pushBack(currentLevel[partResult.groupedClusterIndices[pg.firstCluster + k]]);
             }
+            simplifyGroup(groupInput, clusters, pg.materialSlot, firstGroup + g, groupResults[g]);
+        }
+        );
 
-            const LocalSphere groupBounds = computeEnclosingSphere(childMeshletSpheres);
-            const LocalSphere groupErrorSphere = computeEnclosingSphere(childErrorSpheres);
-
-            // Simplify the group's interior by `simplifyRatio` (50%) with `meshopt_SimplifyLockBorder`.
-            const USize srcTriCount = groupIndices.size() / 3u;
-            const USize targetTriCount =
-                isFinalMerge
-                    ? gp::math::min<USize>(
-                          static_cast<USize>(rendercore::kMaxMeshletTriangles),
-                          gp::math::max<USize>(
-                              1u, static_cast<USize>(static_cast<Float32>(srcTriCount) * settings.simplifyRatio)
-                          )
-                      )
-                    : gp::math::max<USize>(
-                          1u, static_cast<USize>(static_cast<Float32>(srcTriCount) * settings.simplifyRatio)
-                      );
-            const USize targetIndexCount = targetTriCount * 3u;
-
-            gp::Vector<UInt32> simplifiedIndices{};
-            simplifiedIndices.resize(groupIndices.size(), 0u);
-            Float32 simpError = 0.0f;
-
-            const UInt32 simplifyOptions =
-                meshopt_SimplifyLockBorder | meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute;
-            USize outIndexCount = meshopt_simplifyWithAttributes(
-                simplifiedIndices.data(),
-                groupIndices.data(),
-                groupIndices.size(),
-                &positions[0u].x,
-                positions.size(),
-                sizeof(rendercore::VertexPosition),
-                normalData,
-                sizeof(math::Vector3F),
-                normalWeights,
-                normalComponents,
-                nullptr,
-                targetIndexCount,
-                rendercore::kClusterDagInfiniteError,
-                simplifyOptions,
-                &simpError
-            );
-
-            // Real-world glTF assets (flat-shaded architecture, UV seams, foliage, multi-material islands) have high
-            // border-edge ratios where `meshopt_SimplifyLockBorder` cannot reduce triangle count. If a multi-cluster
-            // group stalled (> 75% of input triangles left), relax border locking, then fall back to `simplifySloppy`
-            // so the DAG is strictly guaranteed to converge in O(log N) levels with conservative monotonic error.
-            const USize stallThreshold = (groupIndices.size() * 3u) / 4u;
-            if (pg.clusterCount > 1u && outIndexCount > stallThreshold)
-            {
-                Float32 unlockedError = 0.0f;
-                const USize unlockedCount = meshopt_simplifyWithAttributes(
-                    simplifiedIndices.data(),
-                    groupIndices.data(),
-                    groupIndices.size(),
-                    &positions[0u].x,
-                    positions.size(),
-                    sizeof(rendercore::VertexPosition),
-                    normalData,
-                    sizeof(math::Vector3F),
-                    normalWeights,
-                    normalComponents,
-                    nullptr,
-                    targetIndexCount,
-                    rendercore::kClusterDagInfiniteError,
-                    meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute,
-                    &unlockedError
-                );
-                if (unlockedCount >= 3u && unlockedCount < outIndexCount)
-                {
-                    outIndexCount = unlockedCount;
-                    simpError = gp::math::max(simpError, unlockedError);
-                }
-            }
-            if (pg.clusterCount > 1u && outIndexCount > stallThreshold)
-            {
-                Float32 sloppyRelError = 0.0f;
-                const USize sloppyCount = meshopt_simplifySloppy(
-                    simplifiedIndices.data(),
-                    groupIndices.data(),
-                    groupIndices.size(),
-                    &positions[0u].x,
-                    positions.size(),
-                    sizeof(rendercore::VertexPosition),
-                    nullptr,
-                    targetIndexCount,
-                    1.0f,
-                    &sloppyRelError
-                );
-                if (sloppyCount >= 3u && sloppyCount < outIndexCount)
-                {
-                    outIndexCount = sloppyCount;
-                    simpError = gp::math::max(simpError, sloppyRelError * simplifyScale);
-                }
-                else
-                {
-                    // Guaranteed convergence fallback for pathological disconnected soups.
-                    const USize cappedCount = gp::math::max<USize>(3u, (targetIndexCount / 3u) * 3u);
-                    if (outIndexCount > cappedCount)
-                    {
-                        gp::memory::copyMemory(
-                            simplifiedIndices.data(), groupIndices.data(), cappedCount * sizeof(UInt32)
-                        );
-                        outIndexCount = cappedCount;
-                        simpError = gp::math::max(simpError, groupBounds.radius);
-                    }
-                }
-            }
-
-            // If this is the final root merge and simplification still exceeds 1 meshlet's triangle or vertex budget
-            // (e.g. open mesh or disconnected islands), relax with `meshopt_simplifySloppy` to guarantee convergence
-            // to 1 root cluster while keeping conservative error.
-            const USize maxSingleRootTris = static_cast<USize>(rendercore::kMaxMeshletVertices) / 3u;
-            if (isFinalMerge && outIndexCount > maxSingleRootTris * 3u)
-            {
-                // Count unique vertices referenced by `simplifiedIndices` to see if it already fits in 1 meshlet.
-                gp::Vector<UInt32> uniqueVerts{};
-                uniqueVerts.assign(simplifiedIndices.data(), outIndexCount);
-                static_cast<void>(uniqueVerts.sortAndDeduplicate());
-                const USize uniqueVertCount = uniqueVerts.size();
-                if (outIndexCount > static_cast<USize>(rendercore::kMaxMeshletTriangles) * 3u ||
-                    uniqueVertCount > rendercore::kMaxMeshletVertices)
-                {
-                    Float32 sloppyRelError = 0.0f;
-                    const USize sloppyCount = meshopt_simplifySloppy(
-                        simplifiedIndices.data(),
-                        groupIndices.data(),
-                        groupIndices.size(),
-                        &positions[0u].x,
-                        positions.size(),
-                        sizeof(rendercore::VertexPosition),
-                        nullptr,
-                        maxSingleRootTris * 3u,
-                        1.0f,
-                        &sloppyRelError
-                    );
-                    if (sloppyCount >= 3u && sloppyCount <= maxSingleRootTris * 3u)
-                    {
-                        outIndexCount = sloppyCount;
-                        simpError = gp::math::max(simpError, sloppyRelError * simplifyScale);
-                    }
-                    else
-                    {
-                        // Guaranteed fallback: retain first `maxSingleRootTris` triangles with conservative sphere
-                        // error.
-                        outIndexCount = gp::math::min<USize>(outIndexCount, maxSingleRootTris * 3u);
-                        simpError = gp::math::max(simpError, groupBounds.radius * 2.0f);
-                    }
-                }
-            }
-
-            simplifiedIndices.resize(outIndexCount);
-
-            // The simplifier reports the distance to the planes of the source triangles, which stays near zero when a
-            // flat wall loses a piece or a window gets covered. Measure the real distance, both ways.
-            gp::Vector<Float32> pieceWidths{};
-            computePieceWidths(positions, groupIndices, pieceWidths);
-            const Float32 surfaceError = gp::math::max(
-                measureSurfaceDistance(positions, groupIndices, simplifiedIndices, pieceWidths),
-                measureSurfaceDistance(positions, simplifiedIndices, groupIndices, {})
-            );
-            simpError = gp::math::max(simpError, surfaceError);
-
-            // Conservative strictly monotonic parent error: `parentError > maxChildError`.
-            Float32 parentError = rendercore::makeMonotonicParentError(simpError, maxChildError);
-            if (parentError <= maxChildError)
-            {
-                parentError = (maxChildError > 0.0f)
-                                  ? std::nextafter(maxChildError, rendercore::kClusterDagInfiniteError)
-                                  : 1e-6f;
-            }
-
-            // Enclosing parent sphere must contain BOTH `groupErrorSphere` and `groupBounds` so screen-space projected
-            // error is guaranteed monotonically non-decreasing up the DAG for every camera position!
-            const LocalSphere parentSphere = mergeSpheres(groupBounds, groupErrorSphere);
-
-            // Record the group descriptor (`firstCluster` will be compacted cleanly after this level).
-            rendercore::ClusterGroup cg{};
-            cg.boundsCenter = groupBounds.center;
-            cg.boundsRadius = groupBounds.radius;
-            cg.parentBoundsCenter = parentSphere.center;
-            cg.parentBoundsRadius = parentSphere.radius;
-            cg.clusterError = maxChildError;
-            cg.parentError = parentError;
-            cg.firstCluster = 0u;   // Assigned below when compacting this level's cluster slice.
-            cg.clusterCount = static_cast<UInt16>(pg.clusterCount);
-            cg.lodLevel = lodLevel;
-            outDag.groups.pushBack(cg);
-
-            // Re-split simplified triangles into parent clusters for the next level.
-            if (!simplifiedIndices.isEmpty())
-            {
-                appendMeshletsFromTriangles(
-                    positions,
-                    simplifiedIndices,
-                    pg.materialSlot,
-                    rendercore::MeshletFlags::None,
-                    settings.meshletConeWeight,
-                    groupIndex,
-                    parentError,
-                    &parentSphere,
-                    outDag,
-                    nextLevel
-                );
-            }
+        gp::Vector<WorkingCluster> nextLevel{};
+        for (const GroupSimplifyResult& result: groupResults)
+        {
+            appendGroup(result, outDag, nextLevel);
         }
 
         // Reorder this level's clusters in-place so every `ClusterGroup` created on this level owns a contiguous

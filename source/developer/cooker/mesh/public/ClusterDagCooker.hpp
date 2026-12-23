@@ -14,6 +14,13 @@
 #include "geometry/Meshlet.hpp"
 #include "geometry/VertexStreams.hpp"
 
+namespace gp::thread
+{
+
+class JobSystem;
+
+}   // namespace gp::thread
+
 namespace gp::cooker
 {
 
@@ -64,6 +71,7 @@ public:
 /// @param[out] outDag Receives the constructed Cluster DAG.
 /// @param[in] normals Unit vertex normals (one per position), or empty. With normals, the error of a cluster includes
 ///            how much its shading changed, not only how far its surface moved.
+/// @param[in,out] jobSystem Job system simplifying the groups of a level in parallel, or nullptr. The DAG is the same.
 /// @return True on success, or false if inputs are malformed.
 [[nodiscard]] GP_COOKER_MESH_API bool buildClusterDag(
     gp::ConstVectorView<rendercore::VertexPosition> positions,
@@ -71,7 +79,8 @@ public:
     gp::ConstVectorView<UInt32> triangleMaterialSlots,
     const ClusterDagCookSettings& settings,
     ClusterDagData& outDag,
-    gp::ConstVectorView<math::Vector3F> normals = {}
+    gp::ConstVectorView<math::Vector3F> normals = {},
+    gp::thread::JobSystem* jobSystem = nullptr
 ) noexcept;
 
 /// @brief Serializes `dag` into the binary payload format stored in `asset::ChunkType::ClusterDag`.
