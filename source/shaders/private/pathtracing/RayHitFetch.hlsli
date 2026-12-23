@@ -25,6 +25,11 @@ static const uint kRayHitInvalidTextureIndex = 0xFFFFFFFFu;
 [[vk::ext_capability(5437)]]
 [[vk::ext_instruction(5345)]]
 int rayQueryGetIntersectionClusterIdNV([[vk::ext_reference]] RayQuery<RAY_FLAG_FORCE_OPAQUE> q, int committed);
+
+[[vk::ext_extension("SPV_NV_cluster_acceleration_structure")]]
+[[vk::ext_capability(5437)]]
+[[vk::ext_instruction(5345)]]
+int rayQueryGetIntersectionClusterIdNV([[vk::ext_reference]] RayQuery<RAY_FLAG_NONE> q, int committed);
 #endif
 
 /// Committed hit's triangle in its BLAS geometry, as `reconstructRayHitSurfaceBda` reads it from `Index32`.
@@ -40,6 +45,28 @@ uint getCommittedRayHitPrimitiveIndex(RayQuery<RAY_FLAG_FORCE_OPAQUE> q)
 #endif
 }
 
+/// `getCommittedRayHitPrimitiveIndex` for a query that may meet alpha-masked triangles.
+uint getCommittedRayHitPrimitiveIndex(RayQuery<RAY_FLAG_NONE> q)
+{
+#if GP_RT_CLUSTER_OPS
+    const int clusterId = rayQueryGetIntersectionClusterIdNV(q, 1);
+    return q.CommittedPrimitiveIndex() + (clusterId >= 0 ? uint(clusterId) : 0u);
+#else
+    return q.CommittedPrimitiveIndex();
+#endif
+}
+
+/// Same for the candidate triangle an alpha test has to decide on.
+uint getCandidateRayHitPrimitiveIndex(RayQuery<RAY_FLAG_NONE> q)
+{
+#if GP_RT_CLUSTER_OPS
+    const int clusterId = rayQueryGetIntersectionClusterIdNV(q, 0);
+    return q.CandidatePrimitiveIndex() + (clusterId >= 0 ? uint(clusterId) : 0u);
+#else
+    return q.CandidatePrimitiveIndex();
+#endif
+}
+
 /// Reconstructed surface geometry at a ray-triangle intersection point.
 struct RayHitSurface
 {
@@ -50,6 +77,7 @@ struct RayHitSurface
     float4 worldTangent;
     float2 uv;
     float  uvPerWorldUnit;    // UV length one world unit spans on the triangle: turns a ray cone into a texture footprint.
+    float  worldArea;         // World-space area of the triangle.
     uint   materialIndex;
 };
 
@@ -171,6 +199,7 @@ RayHitSurface reconstructRayHitSurfaceForLodBda(
     const float2 uvEdge2 = uv0[2] - uv0[0];
     const float uvArea = abs(uvEdge1.x * uvEdge2.y - uvEdge1.y * uvEdge2.x);
     surf.uvPerWorldUnit = (gLenSq > 1e-12f) ? sqrt(uvArea * rsqrt(gLenSq)) : 0.0f;
+    surf.worldArea = 0.5f * sqrt(gLenSq);
     surf.materialIndex = instance.materialIndex;
     return surf;
 }
