@@ -525,6 +525,7 @@ void DeferredRenderer::addOutputPasses(
             grading.contrast = settings.colorContrast;
             grading.gain = settings.colorGain;
             grading.gamma = settings.colorGamma;
+            grading.useNeutralToneCurve = settings.useNeutralToneCurve;
             grading.peakWhites =
                 isHighDynamicRange(encoding) ? settings.displayPeakNits / tonemapGlobals.params[2] : 1.0f;
             tonemap.gColorLut = addCombineLutsPass(
