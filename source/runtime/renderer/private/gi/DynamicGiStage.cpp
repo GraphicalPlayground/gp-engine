@@ -878,6 +878,7 @@ void addDynamicGiAndStochasticLightingStage(
         {
             rayLights.sky = skyIBL;
         }
+        rayLights.energyLut = viewData.energyLut;
         rayLights.firstLocalLight = lightCounts.directionalCount;
         rayLights.localLightCount = totalLightCount - gp::math::min(totalLightCount, lightCounts.directionalCount);
         addGiEmissiveDrawsPass(builder, *renderer.m_gpuScene, renderer.m_giEmissiveDraws, rayLights);
@@ -961,6 +962,7 @@ void addDynamicGiAndStochasticLightingStage(
         reflInputs.sceneDepth = sceneDepth;
         reflInputs.worldNormal = gbufferB;
         reflInputs.metallicRoughness = gbufferC;
+        reflInputs.materialAov = builder.getBlackboard().get<SceneTextures>().materialAov;
         reflInputs.sceneColorPrev = prevSceneColor;
         reflInputs.velocity = velocityBuffer;
         reflInputs.prevSceneDepth = prevSceneDepth;
@@ -982,9 +984,6 @@ void addDynamicGiAndStochasticLightingStage(
         reflInputs.frameIndex = frameIndex;
         const bool useReflHwrt = useHwrt && settings.shaders.giReflectionTraceHwrtCS.isValid();
         reflInputs.maxRoughness = settings.giReflectionMaxRoughness;
-        reflInputs.stochasticTileBitmask = feData.isValid() ? feData.tileBitmask : gp::rdg::RDGBufferHandle{};
-        reflInputs.stochasticTileCountX = feData.isValid() ? feData.tileCountX : 0u;
-        reflInputs.stochasticTileCountY = feData.isValid() ? feData.tileCountY : 0u;
         reflInputs.globalSdfAtlas = globalSdfVolume;
         reflInputs.sdfLevelCount = globalSdfLevelCount;
         for (gp::UInt32 lv = 0u; lv < globalSdfLevelCount; ++lv)
@@ -998,7 +997,7 @@ void addDynamicGiAndStochasticLightingStage(
         reflInputs.linearWrapSampler = renderer.m_materialSampler.get();
         reflInputs.instanceData = useReflHwrt ? instanceDataBuf : gp::rdg::RDGBufferHandle{};
         reflInputs.worldFromLocal = useReflHwrt ? worldFromLocalBuf : gp::rdg::RDGBufferHandle{};
-        reflInputs.materialTable = useReflHwrt ? culling.materialTable : gp::rdg::RDGBufferHandle{};
+        reflInputs.materialTable = culling.materialTable;
         reflInputs.linearClampSampler = renderer.m_clampLinearSampler.get();
         reflInputs.geometryPool = geometryPoolBda;
         reflInputs.instanceCapacity = culling.gpuSceneCapacity;
