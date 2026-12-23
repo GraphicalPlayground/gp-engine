@@ -60,16 +60,16 @@ struct GeometryPoolDesc
 {
     /// @brief Elements per arena, indexed by `GeometryArena`. `MeshletBounds`, `ClusterSourceGroup`, and
     ///        `ClusterPageFixup` are ignored: all follow `Meshlet`.
-    /// @details `MeshletTriangle` counts 4-byte units (`kMeshletTriangleAlignment`). Sized for large AAA scenes
-    ///          (e.g. BistroExterior ~2.9M verts / ~8.5M indices + LODs + DAGs): 8M vertices for
-    ///          Position/Tangent/UV0/UV1, 2M Color, 2M Skin, 16M Index16, 16M Index32, 1M meshlets (discrete + DAG),
-    ///          32M meshlet vertices, 64 MiB meshlet triangles, 256K DAG nodes, and 256K DAG groups. Skinned instances
-    ///          also take `2 * vertexCount` positions and `vertexCount` tangent frames each (`SkinningSceneExtension`).
-    /// @note Meshlet vertices outgrow the vertex count: meshlets repeat shared vertices and the DAG adds every LOD
-    ///       level. Bistro needs ~17.9M, past the old 16M.
-    UInt32 capacities[kGeometryArenaCount]{ 1u << 23u, 1u << 23u, 1u << 23u, 1u << 23u, 1u << 21u, 1u << 21u,
-                                            1u << 24u, 1u << 24u, 1u << 20u, 0u,        1u << 25u, 1u << 24u,
-                                            1u << 18u, 1u << 18u, 0u,        0u };
+    /// @details `MeshletTriangle` counts 4-byte units (`kMeshletTriangleAlignment`). Sized for about twice
+    ///          the NewSponza scene with curtains and ivy, which needs 12.8M vertices, 23M `Index16`, 38M `Index32`,
+    ///          610K meshlets (discrete + DAG), ~36M meshlet vertices, ~128 MiB meshlet triangles, and 135K DAG groups.
+    ///          Skinned instances also take `2 * vertexCount` positions and `vertexCount` tangent frames each
+    ///          (`SkinningSceneExtension`), and ray tracing cuts take `Index32` ranges (`ClusterRayTracing`).
+    /// @note A capacity is only address space on devices with reserved buffers: memory follows the meshes.
+    ///       shortcut: other devices back all ~1.9 GiB at creation; grow the arenas by copy when one must be supported.
+    UInt32 capacities[kGeometryArenaCount]{ 1u << 25u, 1u << 25u, 1u << 25u, 1u << 25u, 1u << 21u, 1u << 21u,
+                                            1u << 25u, 1u << 26u, 1u << 21u, 0u,        1u << 26u, 1u << 26u,
+                                            1u << 18u, 1u << 19u, 0u,        0u };
 
     /// @brief Most live meshes per arena (`OffsetAllocator` node budget).
     UInt32 maxAllocations{ 1u << 15u };
