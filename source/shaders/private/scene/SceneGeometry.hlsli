@@ -27,6 +27,7 @@ struct VSOutput
     float2 uv                          : TEXCOORD1;
     float4 worldTangent                : TEXCOORD2;
     nointerpolation uint materialIndex : TEXCOORD3;
+    float3 worldPosition               : TEXCOORD4;
 };
 
 VSOutput mainVS(VSInput input)
@@ -35,15 +36,16 @@ VSOutput mainVS(VSInput input)
     const PackedTransform3x4 worldFromLocal = gWorldFromLocal[input.drawIndex];
     const uint4 streams = instance.vertexOffsets;
     const float3 position = loadVertexPosition(gVertexPositions, streams.x + input.vertexId);
-    const TangentFrame frame = loadVertexTangentFrame(gVertexTangentFrames, streams.y + input.vertexId);
+    const TangentFrame frame =
+        transformTangentFrame(worldFromLocal, loadVertexTangentFrame(gVertexTangentFrames, streams.y + input.vertexId));
     VSOutput output;
     // `precise`: the velocity pass rebuilds this position and depth-tests it with `Equal`.
     precise const float4 worldPosition = float4(transformPoint(worldFromLocal, position), 1.0f);
     output.position = mul(uViewProj, worldPosition);
-    // Model matrix (not its inverse-transpose): exact for uniform scales used by glTF assets.
-    output.worldNormal = transformVector(worldFromLocal, frame.normal);
-    output.worldTangent = float4(transformVector(worldFromLocal, frame.tangent), frame.bitangentSign);
+    output.worldNormal = frame.normal;
+    output.worldTangent = float4(frame.tangent, frame.bitangentSign);
     output.uv = loadVertexUV(gVertexUV0, streams.z + input.vertexId, instance.uv0ScaleBias);
     output.materialIndex = instance.materialIndex;
+    output.worldPosition = worldPosition.xyz;
     return output;
 }
