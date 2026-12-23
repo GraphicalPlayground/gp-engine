@@ -121,6 +121,33 @@ void encodeAndCheckSize(const math::PixelFormat format, const gp::Vector<Float32
 
 }   // namespace
 
+// The BC7 library fills a global table on first use and marks it ready too early: worker threads that started together
+// encoded garbage. Only the first BC7 encode of a process can show it, so this test must stay the first BC7 test.
+TEST(TextureEncodeTest, BC7FirstUseFromManyThreadsMatchesSerialOutput)
+{
+    constexpr UInt32 kSize = 256u;
+    gp::Vector<Float32> texels{};
+    for (UInt32 i = 0u; i < kSize * kSize; ++i)
+    {
+        const Float32 green = 0.35f + 0.3f * static_cast<Float32>(i % kSize + i / kSize) / (2.0f * kSize);
+        const Float32 texel[4]{ 0.75f, green, 0.25f, 1.0f };
+        texels.append(texel, 4u);
+    }
+
+    gp::thread::JobSystemDesc desc{};
+    desc.workerThreadCount = 8u;
+    gp::thread::JobSystem jobSystem{};
+    ASSERT_EQ(jobSystem.initialize(desc), gp::thread::JobSystemResult::Success);
+    gp::Vector<UInt8> parallel{};
+    gp::Vector<UInt8> serial{};
+    constexpr math::PixelFormat kFormat = math::PixelFormat::BC7_UNorm;
+    ASSERT_TRUE(encodeTexels(texels.data(), kSize, kSize, kFormat, false, parallel, 0.1f, &jobSystem));
+    ASSERT_TRUE(encodeTexels(texels.data(), kSize, kSize, kFormat, false, serial, 0.1f, nullptr));
+    ASSERT_EQ(parallel.size(), serial.size());
+    EXPECT_EQ(gp::memory::compareMemory(parallel.data(), serial.data(), serial.size()), 0);
+    jobSystem.shutdown();
+}
+
 TEST(TextureEncodeTest, BC7MeetsQualityBar)
 {
     const gp::Vector<Float32> texels = makeTestImage();
