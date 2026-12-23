@@ -25,6 +25,7 @@
 #include "gi/sdf/GlobalSdfClipmap.hpp"
 #include "gi/sdf/MeshSdfAtlas.hpp"
 #include "gi/surfacecache/SurfaceCacheAtlas.hpp"
+#include "gi/tracing/GiRayLights.hpp"
 #include "hotreload/IRenderFeatureModule.hpp"
 #include "lighting/stochastic/StochasticLightingFrontEnd.hpp"
 #include "lighting/stochastic/StochasticManyLights.hpp"
@@ -372,6 +373,9 @@ struct DeferredRendererShaders
     ///        optional).
     gp::rdg::ShaderAssetHandle vsmProjectCS{};
 
+    /// @brief `vsmProjectCS` that traces rays toward the sun where no clipmap level reaches (SM 6.6, optional).
+    gp::rdg::ShaderAssetHandle vsmProjectHwrtCS{};
+
     /// @brief Virtual Shadow Map dirty-page depth commit compute shader (`VsmPageCommit.hlsl:commitPageCS`, optional).
     gp::rdg::ShaderAssetHandle vsmPageCommitCS{};
 
@@ -557,6 +561,11 @@ struct DeferredRendererSettings
 
     /// @brief Gamma applied after the tone curve; above 1 lifts the midtones.
     gp::Float32 colorGamma{ 1.0f };
+
+    /// @brief Shows colors as lit and only rolls off highlights, instead of the filmic tone curve.
+    /// @details For comparisons with photos or path traced references; pair it with a fixed exposure
+    ///          (`ExposureMode::Manual`).
+    bool useNeutralToneCurve{ false };
 
     /// @brief Luminance in nits of paper white on a high dynamic range display.
     gp::Float32 displayPaperWhiteNits{ 200.0f };
@@ -818,13 +827,14 @@ class GP_RENDERER_API DeferredRenderer final : public gp::rdg::IRenderFeatureMod
 {
 public:
     /// @brief Layout version of `DeferredRendererSettings`; bump it whenever the struct changes.
-    static constexpr gp::UInt32 kSettingsVersion = 24u;
+    static constexpr gp::UInt32 kSettingsVersion = 26u;
 
     /// @brief Number of directional shadow cascades rendered per frame.
     static constexpr gp::UInt32 kShadowCascadeCount = ShadowData::kCascadeCount;
 
     /// @brief Directional clipmap levels of the virtual shadow maps, each twice as wide as the one before.
-    static constexpr gp::UInt32 kVsmClipmapCount = 6u;
+    /// @details With the default `shadowMaxDistance` the last level reaches 1120 m from the camera.
+    static constexpr gp::UInt32 kVsmClipmapCount = kVsmMaxClipmapLevels;
 
     /// @brief Maximum mip levels generated in a single compute dispatch by `BuildHZB` (`4096x4096` down to `1x1`).
     static constexpr gp::UInt32 kMaxHzbMipCount = gp::renderer::kMaxHzbMipCount;
@@ -1429,6 +1439,9 @@ private:
     /// @brief Virtual Shadow Map SMRT contact-hardening projection compute pipeline (`VsmProjection.hlsl`).
     gp::rdg::PipelineHandle m_vsmProjectPipeline{};
 
+    /// @brief `m_vsmProjectPipeline` with ray traced shadows past the clipmaps.
+    gp::rdg::PipelineHandle m_vsmProjectHwrtPipeline{};
+
     /// @brief Temporal anti-aliasing compute pipeline.
     gp::rdg::PipelineHandle m_taaPipeline{};
 
@@ -1526,6 +1539,9 @@ private:
 
     /// @brief Raster lights packed at graph build and copied to the GPU by `RasterLights` (capacity kept per frame).
     gp::Vector<GpuLight> m_rasterLightStaging{};
+
+    /// @brief Emissive draws uploaded for GI ray hits; kept until the graph has run.
+    gp::Vector<GiEmissiveDraw> m_giEmissiveDraws{};
 
     /// @brief Extracted `R32G32B32A32_Float` path tracing temporal history texture from the previous frame.
     gp::rdg::RDGPooledTextureHandle m_ptHistory{};

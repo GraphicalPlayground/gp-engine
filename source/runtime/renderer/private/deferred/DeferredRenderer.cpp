@@ -845,6 +845,10 @@ bool DeferredRenderer::ensurePipelines() noexcept
     {
         m_vsmProjectPipeline = cache.registerComputePipeline(m_settings.shaders.vsmProjectCS);
     }
+    if (m_settings.shaders.vsmProjectHwrtCS.isValid())
+    {
+        m_vsmProjectHwrtPipeline = cache.registerComputePipeline(m_settings.shaders.vsmProjectHwrtCS);
+    }
     if (m_settings.shaders.pathTraceLiveCS.isValid())
     {
         m_pathTraceLivePipeline = cache.registerComputePipeline(m_settings.shaders.pathTraceLiveCS);
@@ -954,6 +958,7 @@ bool DeferredRenderer::ensurePipelines() noexcept
                                              m_vsmCacheInvalidatePipeline,
                                              m_vsmPageCommitPipeline,
                                              m_vsmProjectPipeline,
+                                             m_vsmProjectHwrtPipeline,
                                              m_pathTraceLivePipeline,
                                              m_shaderPrintLinesPipeline,
                                              m_shaderPrintGlyphsPipeline,
@@ -1198,6 +1203,7 @@ void DeferredRenderer::releasePipelines() noexcept
         static_cast<void>(cache.unregisterPipeline(m_vsmCacheInvalidatePipeline));
         static_cast<void>(cache.unregisterPipeline(m_vsmPageCommitPipeline));
         static_cast<void>(cache.unregisterPipeline(m_vsmProjectPipeline));
+        static_cast<void>(cache.unregisterPipeline(m_vsmProjectHwrtPipeline));
         static_cast<void>(cache.unregisterPipeline(m_pathTraceLivePipeline));
         static_cast<void>(cache.unregisterPipeline(m_shaderPrintLinesPipeline));
         static_cast<void>(cache.unregisterPipeline(m_shaderPrintGlyphsPipeline));
@@ -1321,6 +1327,7 @@ void DeferredRenderer::releasePipelines() noexcept
     m_vsmCacheInvalidatePipeline = PipelineHandle{};
     m_vsmPageCommitPipeline = PipelineHandle{};
     m_vsmProjectPipeline = PipelineHandle{};
+    m_vsmProjectHwrtPipeline = PipelineHandle{};
     m_pathTraceLivePipeline = PipelineHandle{};
     m_shaderPrintLinesPipeline = PipelineHandle{};
     m_shaderPrintGlyphsPipeline = PipelineHandle{};
