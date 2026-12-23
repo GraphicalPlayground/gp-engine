@@ -529,9 +529,7 @@ private:
     /// @param[in] instruction `TextureSample` instruction.
     void emitTextureSample(const IrInstruction& instruction) noexcept
     {
-        const bool isColor = instruction.aux == static_cast<UInt8>(MaterialTextureSampleMode::Color);
         const IrValueId uv = instruction.operands[0];
-        m_out.append(isColor ? "decodeMaterialSrgb(" : "");
         if (m_isDual[uv] != 0u)
         {
             m_out.append(
@@ -556,7 +554,6 @@ private:
             appendRef(uv, false);
             m_out += ')';
         }
-        m_out.append(isColor ? ")" : "");
     }
 
     const IrFunction& m_function;
