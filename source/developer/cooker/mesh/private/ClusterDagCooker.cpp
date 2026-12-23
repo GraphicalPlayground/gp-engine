@@ -923,20 +923,7 @@ bool buildClusterDag(
         gp::Vector<UInt32> uniqueMaterials{};
         for (USize t = 0u; t < triCount; ++t)
         {
-            const UInt32 slot = triangleMaterialSlots[t];
-            bool found = false;
-            for (USize m = 0u; m < uniqueMaterials.size(); ++m)
-            {
-                if (uniqueMaterials[m] == slot)
-                {
-                    found = true;
-                    break;
-                }
-            }
-            if (!found)
-            {
-                uniqueMaterials.pushBack(slot);
-            }
+            uniqueMaterials.pushBackUnique(triangleMaterialSlots[t]);
         }
         gp::Vector<UInt32> matIndices{};
         for (USize m = 0u; m < uniqueMaterials.size(); ++m)

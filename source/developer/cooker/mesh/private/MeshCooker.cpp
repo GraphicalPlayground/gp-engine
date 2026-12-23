@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "MeshCooker.hpp"
+#include "algorithms/Fill.hpp"
 #include "ClusterDagCooker.hpp"
 #include "ClusterPageCooker.hpp"
 #include "geometry/MeshLayout.hpp"
@@ -603,10 +604,7 @@ void emitLod(
         const MeshSection& section = streams.sections[lod0.firstSection + s];
         const UInt32 firstTri = (section.firstIndex - lod0.firstIndex) / 3u;
         const UInt32 triCount = section.indexCount / 3u;
-        for (UInt32 t = 0u; t < triCount; ++t)
-        {
-            lod0TriangleMaterials[firstTri + t] = section.materialSlot;
-        }
+        gp::algorithm::fill(lod0TriangleMaterials.data() + firstTri, triCount, section.materialSlot);
     }
 
     gp::Vector<math::Vector3F> lod0Normals{};

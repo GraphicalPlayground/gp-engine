@@ -195,20 +195,7 @@ bool partitionClusters(
         gp::Vector<UInt32> uniqueMaterials{};
         for (USize i = 0u; i < clusterCount; ++i)
         {
-            const UInt32 slot = meshlets[i].materialSlot;
-            bool found = false;
-            for (USize m = 0u; m < uniqueMaterials.size(); ++m)
-            {
-                if (uniqueMaterials[m] == slot)
-                {
-                    found = true;
-                    break;
-                }
-            }
-            if (!found)
-            {
-                uniqueMaterials.pushBack(slot);
-            }
+            uniqueMaterials.pushBackUnique(meshlets[i].materialSlot);
         }
 
         gp::Vector<UInt32> bucket{};
