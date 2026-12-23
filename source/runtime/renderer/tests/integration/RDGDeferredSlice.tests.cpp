@@ -94,6 +94,7 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     DeferredRenderer* const renderer = addRenderer();
     ASSERT_NE(renderer, nullptr);
     renderer->getRendererSettings() = DeferredRendererSettings{ 64u, 48u };
+    renderer->getRendererSettings().useVisibilityBuffer = false;   // Checks the legacy GBuffer passes by name.
     EXPECT_EQ(
         m_host.getPassRegistry().getPassCount(gp::rdg::RDGHost::makeFeatureId(kFeatureName)),
         DeferredRenderer::kFeatureStageCount
@@ -134,6 +135,7 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     const gp::rdg::RDGPassHandle autoExposure = findPass(builder, "AutoExposure");
     const gp::rdg::RDGPassHandle bloomDown = findPass(builder, "BloomDownsample");
     const gp::rdg::RDGPassHandle bloomUp = findPass(builder, "BloomUpsample");
+    const gp::rdg::RDGPassHandle localExposure = findPass(builder, "LocalExposureBlur");
     const gp::rdg::RDGPassHandle tonemap = findPass(builder, "Tonemap");
     ASSERT_TRUE(sceneUpload.isValid() && sceneScatter.isValid());
     ASSERT_TRUE(instanceCull.isValid() && buildHzbPass1.isValid() && instanceCullPass2.isValid());
@@ -143,7 +145,7 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     ASSERT_TRUE(rasterLights.isValid() && gridCount.isValid() && gridPrefixSum.isValid() && gridScatter.isValid());
     ASSERT_TRUE(bentNormalAo.isValid() && lighting.isValid());
     ASSERT_TRUE(taa.isValid() && histClear.isValid() && hist.isValid() && autoExposure.isValid());
-    ASSERT_TRUE(bloomDown.isValid() && bloomUp.isValid() && tonemap.isValid());
+    ASSERT_TRUE(bloomDown.isValid() && bloomUp.isValid() && localExposure.isValid() && tonemap.isValid());
 
     const gp::rdg::RDGCompiledGraph& graph = builder.getCompiledGraph();
     EXPECT_EQ(graph.passOrder[DeferredRenderer::kPassCount - 1u], tonemap.getIndex());
@@ -217,7 +219,13 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     EXPECT_TRUE(builder.getPassDependents(gridScatter).contains(lighting.getIndex()));
     EXPECT_TRUE(builder.getPassDependents(rasterLights).contains(lighting.getIndex()));
 
-    // Feature 4: Async histogram + auto-exposure overlap graphics bloom; all join into Tonemap.
+    // Histogram, auto-exposure, local exposure and bloom all run on the async compute queue and join into Tonemap.
+    const gp::rdg::RDGPassHandle asyncPasses[3] = { bloomDown, bloomUp, localExposure };
+    for (const gp::rdg::RDGPassHandle pass: asyncPasses)
+    {
+        EXPECT_NE(builder.getPassNode(pass)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
+    }
+    EXPECT_TRUE(builder.getPassDependents(localExposure).contains(tonemap.getIndex()));
     EXPECT_NE(builder.getPassNode(histClear)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
     EXPECT_NE(builder.getPassNode(hist)->flags & gp::rdg::RDGPassFlags::AsyncCompute, gp::rdg::RDGPassFlags::None);
     EXPECT_NE(
@@ -228,8 +236,11 @@ TEST_P(RDGDeferredSliceTest, DepthGBufferAsyncCullLightingTonemapReachTheSwapcha
     EXPECT_TRUE(builder.getPassDependents(hist).contains(autoExposure.getIndex()));
     EXPECT_TRUE(builder.getPassDependents(autoExposure).contains(tonemap.getIndex()));
     EXPECT_TRUE(builder.getPassDependents(taa).contains(bloomDown.getIndex()));
-    EXPECT_TRUE(builder.getPassDependents(bloomDown).contains(bloomUp.getIndex()));
-    EXPECT_TRUE(builder.getPassDependents(bloomUp).contains(tonemap.getIndex()));
+    // Six levels down, five blends back up: the first downsample feeds the last blend, which feeds Tonemap.
+    const gp::rdg::RDGPassHandle lastBloomUp =
+        gp::rdg::RDGPassHandle::make(tonemap.getIndex() - 1u, builder.getGraphEpoch());
+    EXPECT_TRUE(builder.getPassDependents(bloomDown).contains(lastBloomUp.getIndex()));
+    EXPECT_TRUE(builder.getPassDependents(lastBloomUp).contains(tonemap.getIndex()));
 
     // Frame 0 executes and extracts TAA + exposure histories; frames 1..3 re-import and rotate them.
     EXPECT_TRUE(m_host.endFrame(nullptr, m_hasViewport));

@@ -7,7 +7,7 @@
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandListImmediate.hpp"
 #include "commands/CommandTypes.hpp"
-#include "containers/arrays/Vector.hpp"
+#include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "core/ResourceEnums.hpp"
 #include "culling/HzbPyramid.hpp"
 #include "deferred/DeferredRenderer.hpp"
@@ -28,7 +28,7 @@
 #include "views/ShaderResourceView.hpp"   // IWYU pragma: keep
 #include "views/UnorderedAccessView.hpp"
 #include "views/ViewDesc.hpp"
-#include <cmath>
+#include <cmath>   // IWYU pragma: keep
 #include <gtest/gtest.h>
 
 namespace gp::renderer::tests
@@ -287,6 +287,7 @@ TEST_P(RDGTwoPassOcclusionGraphTest, TwoPassLoopOrdersPass1HzbCullPass2AndFinalH
         static_cast<DeferredRenderer*>(m_host.addFeatureModule(m_rhi.getModuleManager(), kTwoPassFeatureName));
     ASSERT_NE(renderer, nullptr);
     renderer->getRendererSettings() = DeferredRendererSettings{ 128u, 64u };
+    renderer->getRendererSettings().useVisibilityBuffer = false;   // Checks the legacy GBuffer passes by name.
 
     gp::rdg::RDGBuilder& builder = m_host.beginFrame();
     ASSERT_EQ(builder.compile().status, gp::rdg::RDGCompileStatus::Success);
