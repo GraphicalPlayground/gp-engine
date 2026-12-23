@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "shaders/VulkanShaderFactory.hpp"
+#include "algorithms/BinarySearch.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
 #include "hashing/Crc32.hpp"
 #include "logging/LogMacros.hpp"
@@ -30,23 +31,14 @@ constexpr shader::ShaderFrequency kGraphicsStageFrequencies[VulkanShaderFactory:
 template <typename InEntry>
 [[nodiscard]] gp::USize lowerBound(const gp::Vector<InEntry>& entries, const gp::UInt64 key) noexcept
 {
-    gp::USize first = 0u;
-    gp::USize count = static_cast<gp::USize>(entries.size());
-    while (count > 0u)
+    return gp::algorithm::partitionPoint(
+        entries.data(),
+        entries.size(),
+        [key](const InEntry& entry) -> bool
     {
-        const gp::USize half = count / 2u;
-        const gp::USize middle = first + half;
-        if (entries[middle].key < key)
-        {
-            first = middle + 1u;
-            count -= half + 1u;
-        }
-        else
-        {
-            count = half;
-        }
+        return entry.key < key;
     }
-    return first;
+    );
 }
 
 }   // namespace
