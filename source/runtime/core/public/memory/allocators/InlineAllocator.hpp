@@ -10,6 +10,7 @@
 #include "memory/allocators/HeapAllocator.hpp"
 #include "memory/Memory.hpp"
 #include "memory/MemoryBase.hpp"
+#include <type_traits>
 #include <utility>
 
 namespace gp::memory
@@ -42,7 +43,7 @@ class InlineAllocator
     );
 
 private:
-    alignas(InAlignment) gp::UInt8 m_inlineBuffer[InCapacityBytes]{};
+    alignas(InAlignment) gp::UInt8 m_inlineBuffer[InCapacityBytes];
     gp::USize m_inlineOffset{ 0u };
     GP_NO_UNIQUE_ADDRESS InFallbackAllocator m_fallbackAllocator{};
 
@@ -53,13 +54,20 @@ public:
 
 public:
     /// @brief Default-constructs the inline allocator and its fallback allocator.
-    constexpr InlineAllocator() noexcept = default;
+    /// @note The buffer is deliberately left uninitialized: zero-filling it would cost a full `memset` for every
+    ///       short-lived container. Constant evaluation must still zero it, because it forbids indeterminate bytes.
+    constexpr InlineAllocator() noexcept
+    {
+        zeroBufferInConstantEvaluation();
+    }
 
     /// @brief Constructs the inline allocator with an explicit fallback allocator instance.
     /// @param[in] fallbackAllocator Fallback allocator to copy or move into this instance.
     constexpr explicit InlineAllocator(InFallbackAllocator fallbackAllocator) noexcept
         : m_fallbackAllocator(std::move(fallbackAllocator))
-    {}
+    {
+        zeroBufferInConstantEvaluation();
+    }
 
     /// @brief Copying or moving an `InlineAllocator` directly is disabled because active container pointers may point
     /// into `m_inlineBuffer`.
@@ -329,6 +337,19 @@ public:
     [[nodiscard]] constexpr bool operator==(const InlineAllocator& rhs) const noexcept
     {
         return this == &rhs;
+    }
+
+private:
+    /// @brief Zeroes the inline buffer during constant evaluation only; does nothing at runtime.
+    constexpr void zeroBufferInConstantEvaluation() noexcept
+    {
+        if (std::is_constant_evaluated())
+        {
+            for (gp::UInt8& byte: m_inlineBuffer)
+            {
+                byte = 0u;
+            }
+        }
     }
 };
 

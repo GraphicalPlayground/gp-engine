@@ -10,6 +10,7 @@
 #include "memory/allocators/AllocatorTypes.hpp"
 #include "memory/Memory.hpp"
 #include "memory/MemoryBase.hpp"
+#include <type_traits>
 
 namespace gp::memory
 {
@@ -35,7 +36,7 @@ public:
     static constexpr gp::UInt32 kBufferAlignment = InAlignment;
 
 private:
-    alignas(InAlignment) gp::UInt8 m_buffer[InCapacityBytes]{};
+    alignas(InAlignment) gp::UInt8 m_buffer[InCapacityBytes];
     gp::USize m_offset{ 0u };
     AllocatorStats m_stats{ .allocatedBytes = 0u,
                             .peakAllocatedBytes = 0u,
@@ -46,7 +47,18 @@ private:
 
 public:
     /// @brief Constructs an empty fixed-buffer allocator with cursor at offset `0`.
-    constexpr FixedBufferAllocator() noexcept = default;
+    /// @note The buffer is deliberately left uninitialized: zero-filling it would cost a full `memset` for every
+    ///       short-lived container. Constant evaluation must still zero it, because it forbids indeterminate bytes.
+    constexpr FixedBufferAllocator() noexcept
+    {
+        if (std::is_constant_evaluated())
+        {
+            for (gp::UInt8& byte: m_buffer)
+            {
+                byte = 0u;
+            }
+        }
+    }
 
     /// @brief Copying or moving a fixed-buffer allocator is disabled because external pointers reference `m_buffer`
     /// directly.
