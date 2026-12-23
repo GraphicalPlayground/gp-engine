@@ -5,8 +5,9 @@
 // Bakes color grading and the tone curve into one 32 x 32 x 32 table (async compute). Runs only when a setting changes.
 // Input: exposed scene color. Output: light on the display, 1 is paper white; above 1 only on an HDR display.
 //
-// The tone curve is the fitted ACES reference and output transform of Stephen Hill. On an HDR display its shoulder is
-// opened up by the exact inverse of an extended Reinhard display map, so mapping the HDR picture back to paper white
+// The default tone curve is the fitted ACES reference and output transform of Stephen Hill; the neutral one leaves
+// colors as they are and only rolls off highlights, so a picture can be compared with a photo or another renderer. On an
+// HDR display its shoulder is opened up by the exact inverse of an extended Reinhard display map, so mapping the HDR picture back to paper white
 // gives the SDR picture: both displays show one grade.
 
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
@@ -14,6 +15,7 @@
 
 float4 uWhiteBalance;   // rgb: gain per cone response, w: saturation.
 float4 uGrade;          // x: contrast around middle gray, y: gain, z: gamma, w: peak of the display / paper white.
+float4 uCurve;          // x: 1 for the neutral tone curve, 0 for the filmic one, yzw: unused.
 
 [[vk::binding(1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> gOutLut;
 
@@ -54,6 +56,25 @@ float3 applyAces(float3 color)
     return saturate(mul(kAcesOutput, a / b));
 }
 
+// The neutral curve shows light up to this share of paper white unchanged.
+static const float kNeutralShoulderStart = 0.8f;
+
+/// Neutral tone curve: rolls the brightest channel off toward 1 and scales the others with it, which keeps the hue;
+/// far above white the color fades to white, as film and eyes show it.
+float3 applyNeutral(float3 color)
+{
+    const float peak = max(color.r, max(color.g, color.b));
+    if (peak <= kNeutralShoulderStart)
+    {
+        return color;
+    }
+    const float range = 1.0f - kNeutralShoulderStart;
+    const float excess = peak - kNeutralShoulderStart;
+    const float mappedPeak = 1.0f - range * range / (excess + range);
+    const float fade = 1.0f - rcp(0.15f * (peak - mappedPeak) + 1.0f);
+    return lerp(color * (mappedPeak / peak), mappedPeak.xxx, fade);
+}
+
 // Light below this share of paper white is the same on every display.
 static const float kShoulderStart = 0.5f;
 
@@ -75,6 +96,6 @@ void mainCS(uint3 entry : SV_DispatchThreadID)
     color = max(mul(kConesToRec709, mul(kRec709ToCones, color) * uWhiteBalance.rgb), 0.0f);
     color = max(lerp(computeLuminance(color).xxx, color, uWhiteBalance.w), 0.0f);
     color = kMiddleGray * pow(color / kMiddleGray, uGrade.x) * uGrade.y;
-    const float3 sdr = pow(applyAces(color), 1.0f / uGrade.z);
+    const float3 sdr = pow((uCurve.x > 0.5f) ? applyNeutral(color) : applyAces(color), 1.0f / uGrade.z);
     gOutLut[entry] = float4(encodeColorLutOutput(expandToPeak(sdr, uGrade.w)), 1.0f);
 }

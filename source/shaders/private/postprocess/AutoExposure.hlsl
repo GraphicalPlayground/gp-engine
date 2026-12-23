@@ -20,6 +20,17 @@ float4 uParams2;   // x: fixed EV100, y: 1 to use it, 0 to meter the scene, zw: 
 // Metering: the average luminance lands on 18% gray, so `2^EV100 = L / (0.18 * 1.2)`.
 static const float kMeteredLuminanceAtEV0 = 0.18f * 1.2f;
 
+// Eyes see a night street darker than a noon one: below this level the picture darkens by a share of every stop.
+static const float kFullBrightnessEV100 = 12.0f;
+static const float kDarkeningPerStop = 0.15f;
+static const float kMaxDarkening = 2.5f;
+
+/// Exposure the metered level asks for, in stops: darker scenes stay darker on screen.
+float keepNightDark(float meteredEV100)
+{
+    return meteredEV100 + clamp((kFullBrightnessEV100 - meteredEV100) * kDarkeningPerStop, 0.0f, kMaxDarkening);
+}
+
 float exposureScaleFromEV100(float ev100)
 {
     return 1.0f / (1.2f * exp2(ev100));
@@ -55,7 +66,7 @@ void mainCS(uint groupIndex : SV_GroupIndex)
         const float normalizedBin = saturate((weightedBin - 1.0f) / float(GP_HISTOGRAM_BIN_COUNT - 2u));
         const float avgLogLum = uParams0.x + normalizedBin * uParams0.y;
         const bool isFixed = uParams2.y > 0.5f;
-        float ev100 = isFixed ? uParams2.x : clamp(avgLogLum - log2(kMeteredLuminanceAtEV0), uParams1.x, uParams1.y);
+        float ev100 = isFixed ? uParams2.x : clamp(keepNightDark(avgLogLum - log2(kMeteredLuminanceAtEV0)), uParams1.x, uParams1.y);
         // A frame without one lit pixel says nothing about the light: keep the last exposure.
         if (!isFixed && uParams0.w > 0.5f)
         {
