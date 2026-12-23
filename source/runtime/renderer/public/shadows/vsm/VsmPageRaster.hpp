@@ -54,6 +54,14 @@ static_assert(std::is_trivially_copyable_v<VsmHwRasterParams>);
 [[nodiscard]] GP_RENDERER_API math::Matrix4x4F
     makeVsmPageViewProjection(const VsmProjectionData& vsmProj, UInt32 pageX, UInt32 pageY) noexcept;
 
+/// @brief Same as `makeVsmPageViewProjection`, for a whole block of `kVsmPageBlockDim` x `kVsmPageBlockDim` pages.
+/// @param[in] vsmProj Full virtual shadow map projection.
+/// @param[in] pageX X coordinate of any page of the block.
+/// @param[in] pageY Y coordinate of any page of the block.
+/// @return Matrix mapping world points inside the block to NDC `[-1, 1]^2`.
+[[nodiscard]] GP_RENDERER_API math::Matrix4x4F
+    makeVsmPageBlockViewProjection(const VsmProjectionData& vsmProj, UInt32 pageX, UInt32 pageY) noexcept;
+
 /// @brief Packs one dirty VSM page into a `rendercore::PackedView` for multi-view virtual geometry traversal (P3.1).
 /// @param[in] vsmProj Owning virtual shadow map projection.
 /// @param[in] dirtyPage Dirty page record (`vsmId`, `physicalPageIndex`, `pageX`, `pageY`).

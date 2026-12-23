@@ -8,6 +8,7 @@
 #include "shadows/vsm/VsmPageRaster.hpp"
 #include "culling/CullingViewParams.hpp"
 #include "maths/base/Arithmetic.hpp"
+#include "scene/GpuMatrixPacking.hpp"
 #include "virtualgeometry/ClusterDagViews.hpp"
 
 namespace gp::renderer
@@ -16,29 +17,26 @@ namespace gp::renderer
 namespace
 {
 
-/// @brief Unpacks a column-major GPU `Float32[16]` matrix (`[col * 4 + row]`) into row-major `Matrix4x4F`.
-/// @param[in] colMajor 16 floats in column-major order.
-/// @return Equivalent row-major `Matrix4x4F`.
-[[nodiscard]] math::Matrix4x4F fromGpuColumnMajor(const Float32 colMajor[16]) noexcept
+/// @brief Zooms one tile of a virtual shadow map split into `tilesPerSide` x `tilesPerSide` tiles to full NDC.
+/// @param[in] vsmProj Full virtual shadow map projection.
+/// @param[in] tileX Tile X coordinate, clamped to the map.
+/// @param[in] tileY Tile Y coordinate, clamped to the map.
+/// @param[in] tilesPerSide Tiles along each axis.
+/// @return Matrix mapping world points inside the tile to NDC `[-1, 1]^2`.
+[[nodiscard]] math::Matrix4x4F makeVsmTileViewProjection(
+    const VsmProjectionData& vsmProj, const UInt32 tileX, const UInt32 tileY, const UInt32 tilesPerSide
+) noexcept
 {
-    math::Matrix4x4F m{};
-    m.m00 = colMajor[0];
-    m.m10 = colMajor[1];
-    m.m20 = colMajor[2];
-    m.m30 = colMajor[3];
-    m.m01 = colMajor[4];
-    m.m11 = colMajor[5];
-    m.m21 = colMajor[6];
-    m.m31 = colMajor[7];
-    m.m02 = colMajor[8];
-    m.m12 = colMajor[9];
-    m.m22 = colMajor[10];
-    m.m32 = colMajor[11];
-    m.m03 = colMajor[12];
-    m.m13 = colMajor[13];
-    m.m23 = colMajor[14];
-    m.m33 = colMajor[15];
-    return m;
+    const Float32 dim = static_cast<Float32>(tilesPerSide);
+    const Float32 px = static_cast<Float32>(gp::math::min(tileX, tilesPerSide - 1u));
+    const Float32 py = static_cast<Float32>(gp::math::min(tileY, tilesPerSide - 1u));
+
+    // Zoom virtual UV `[px/dim, (px+1)/dim] x [py/dim, (py+1)/dim]` into NDC `[-1, 1] x [-1, 1]`.
+    const Float32 tx = dim - 1.0f - 2.0f * px;
+    const Float32 ty = 2.0f * py + 1.0f - dim;
+    const math::Matrix4x4F tileZoom =
+        math::Matrix4x4F::translation(tx, ty, 0.0f) * math::Matrix4x4F::scale(dim, dim, 1.0f);
+    return tileZoom * rendercore::fromGpuColumnMajor(vsmProj.viewProj);
 }
 
 }   // namespace
@@ -46,16 +44,15 @@ namespace
 math::Matrix4x4F
     makeVsmPageViewProjection(const VsmProjectionData& vsmProj, const UInt32 pageX, const UInt32 pageY) noexcept
 {
-    const Float32 dim = static_cast<Float32>(kVsmPageTableDim);
-    const Float32 px = static_cast<Float32>(gp::math::min(pageX, kVsmPageTableDim - 1u));
-    const Float32 py = static_cast<Float32>(gp::math::min(pageY, kVsmPageTableDim - 1u));
+    return makeVsmTileViewProjection(vsmProj, pageX, pageY, kVsmPageTableDim);
+}
 
-    // Zoom virtual UV `[px/dim, (px+1)/dim] x [py/dim, (py+1)/dim]` into NDC `[-1, 1] x [-1, 1]`.
-    const Float32 tx = dim - 1.0f - 2.0f * px;
-    const Float32 ty = 2.0f * py + 1.0f - dim;
-    const math::Matrix4x4F pageZoom =
-        math::Matrix4x4F::translation(tx, ty, 0.0f) * math::Matrix4x4F::scale(dim, dim, 1.0f);
-    return pageZoom * fromGpuColumnMajor(vsmProj.viewProj);
+math::Matrix4x4F
+    makeVsmPageBlockViewProjection(const VsmProjectionData& vsmProj, const UInt32 pageX, const UInt32 pageY) noexcept
+{
+    return makeVsmTileViewProjection(
+        vsmProj, pageX / kVsmPageBlockDim, pageY / kVsmPageBlockDim, kVsmPageTableDim / kVsmPageBlockDim
+    );
 }
 
 rendercore::PackedView makeVsmDirtyPagePackedView(
