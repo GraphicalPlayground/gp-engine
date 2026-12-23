@@ -88,9 +88,9 @@ void convertTransitionToBarriersImpl(
     // Presize every array.
     if (!context.settings.useMemoryBarrierOpt)
     {
-        outBarriers.bufferBarriers.reserve(outBarriers.bufferBarriers.size() + numBuffers);
+        outBarriers.bufferBarriers.reserveAdditional(numBuffers);
     }
-    outBarriers.imageBarriers.reserve(outBarriers.imageBarriers.size() + numTextures);
+    outBarriers.imageBarriers.reserveAdditional(numTextures);
 
     for (const sync::TransitionInfo& info: data.transitionInfos)
     {

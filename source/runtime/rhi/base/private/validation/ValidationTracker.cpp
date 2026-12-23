@@ -25,6 +25,7 @@
 #include "validation/ValidationTypes.hpp"
 #include "views/UnorderedAccessView.hpp"
 #include "views/ViewDesc.hpp"
+#include <utility>
 
 namespace gp::rhi::validation
 {
@@ -1041,34 +1042,12 @@ void UniformBufferResource::validateLifeTime(
 
 void OperationsList::append(const OperationsList& other) noexcept
 {
-    if (other.m_ops.isEmpty())
-    {
-        return;
-    }
-    m_ops.reserve(m_ops.size() + other.m_ops.size());
-    for (const Operation& op: other.m_ops)
-    {
-        m_ops.emplaceBack(op);
-    }
+    m_ops.append(other.m_ops);
 }
 
 void OperationsList::appendMove(OperationsList&& other) noexcept
 {
-    if (other.m_ops.isEmpty())
-    {
-        return;
-    }
-    if (m_ops.isEmpty())
-    {
-        m_ops = static_cast<gp::Vector<Operation>&&>(other.m_ops);
-        return;
-    }
-    m_ops.reserve(m_ops.size() + other.m_ops.size());
-    for (Operation& op: other.m_ops)
-    {
-        m_ops.emplaceBack(static_cast<Operation&&>(op));
-    }
-    other.m_ops.clear();
+    m_ops.append(std::move(other.m_ops));
 }
 
 Tracker::Tracker(const sync::PipelineStage pipeline) noexcept

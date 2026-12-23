@@ -130,7 +130,7 @@ void downgradeBarrierArray(
     VkPipelineStageFlags& mergedDstStageMask
 ) noexcept
 {
-    targetArray.reserve(targetArray.size() + srcArray.size());
+    targetArray.reserveAdditional(srcArray.size());
     for (const auto& srcBarrier: srcArray)
     {
         auto& dstBarrier = targetArray.emplaceBack();
