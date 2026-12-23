@@ -21,7 +21,7 @@
 float4x4 uInvViewProj;
 CascadeShadowParams uCascadeShadow;   // `params.w`: SkyIBL quadrant texels.
 float4 uCameraPosition;     // xyz: eye, w: ambient intensity.
-uint4 uTargetSize;          // xy: target width and height in pixels.
+uint4 uTargetSize;          // xy: target width and height in pixels, z: VSM shadow mask on, w: asfloat pre-exposure.
 LightGridParams uLightGrid;
 
 [[vk::binding(1)]] Texture2D<float4> gGBufferA;
@@ -63,7 +63,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
         const float3 viewDir = normalize(farPoint - uCameraPosition.xyz);
         const float2 skyUV = getIBLAtlasUV(octahedralEncode(viewDir), 0u, uCascadeShadow.params.w);
         const float3 sky = gSkyIBL.SampleLevel(gLinearClampSampler, skyUV, 0.0f).rgb;
-        gSceneColor[pixel] = float4(sky, 1.0f);
+        gSceneColor[pixel] = float4(applyPreExposure(sky, asfloat(uTargetSize.w)), 1.0f);
         return;
     }
 
@@ -164,5 +164,5 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
         uCameraPosition.w;
     color += ambient + emissive;
 
-    gSceneColor[pixel] = float4(color, 1.0f);
+    gSceneColor[pixel] = float4(applyPreExposure(color, asfloat(uTargetSize.w)), 1.0f);
 }
