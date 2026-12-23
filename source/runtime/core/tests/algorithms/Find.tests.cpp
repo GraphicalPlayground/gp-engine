@@ -19,6 +19,20 @@ TYPED_TEST_SUITE(FindTest, FindTypes);
 /// @brief Places the match at every position, so the block scan and the scalar tail are both covered.
 TYPED_TEST(FindTest, ReturnsFirstMatchAtEveryPosition)
 {
+    // Short lengths take different paths (scalar, one or two registers): check a lone match in each.
+    for (gp::USize count = 1u; count <= 140u; ++count)
+    {
+        TypeParam shortItems[141u]{};
+        shortItems[count] = static_cast<TypeParam>(7);
+        ASSERT_EQ(find(shortItems, count, static_cast<TypeParam>(7)), count);
+        for (gp::USize i = 0u; i < count; ++i)
+        {
+            shortItems[i] = static_cast<TypeParam>(7);
+            ASSERT_EQ(find(shortItems, count, static_cast<TypeParam>(7)), i);
+            shortItems[i] = static_cast<TypeParam>(0);
+        }
+    }
+
     constexpr gp::USize kCount = 200u;
     TypeParam items[kCount]{};
     const TypeParam value = static_cast<TypeParam>(7);
