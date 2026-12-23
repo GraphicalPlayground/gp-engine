@@ -19,6 +19,7 @@ struct VSOutput
     float2 uv                          : TEXCOORD1;
     float4 worldTangent                : TEXCOORD2;
     nointerpolation uint materialIndex : TEXCOORD3;
+    float3 worldPosition               : TEXCOORD4;
 };
 
 float4x4 uViewProj;
@@ -42,16 +43,18 @@ VSOutput evaluateClusterVertex(
 {
     const uint4 streams = instance.vertexOffsets;
     const float3 position = loadVertexPosition(gVertexPositions, streams.x + meshLocalVertexId);
-    const TangentFrame frame = loadVertexTangentFrame(gVertexTangentFrames, streams.y + meshLocalVertexId);
+    const TangentFrame frame =
+        transformTangentFrame(worldFromLocal, loadVertexTangentFrame(gVertexTangentFrames, streams.y + meshLocalVertexId));
 
     VSOutput output;
     // `precise`: matches `ClusterVelocity.hlsl` bit-for-bit for the `Equal` depth test.
     precise const float4 worldPosition = float4(transformPoint(worldFromLocal, position), 1.0f);
     output.position = mul(uViewProj, worldPosition);
-    output.worldNormal = transformVector(worldFromLocal, frame.normal);
-    output.worldTangent = float4(transformVector(worldFromLocal, frame.tangent), frame.bitangentSign);
+    output.worldNormal = frame.normal;
+    output.worldTangent = float4(frame.tangent, frame.bitangentSign);
     output.uv = loadVertexUV(gVertexUV0, streams.z + meshLocalVertexId, instance.uv0ScaleBias);
     output.materialIndex = instance.materialIndex;
+    output.worldPosition = worldPosition.xyz;
     return output;
 }
 
