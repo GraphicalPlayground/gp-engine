@@ -4,7 +4,9 @@
 
 #pragma once
 
+#include "algorithms/AlgorithmConcepts.hpp"
 #include "CoreMinimal.hpp"
+#include <type_traits>
 
 namespace gp::algorithm
 {
@@ -29,6 +31,8 @@ template <typename InT, typename InPredicate>
 }
 
 /// @brief Counts the elements equal to `value`.
+/// @details For builtin types, accumulates in counters as wide as the elements and widens them once per chunk. Adding
+///          straight into a 64-bit counter would leave a SIMD register room for 2 elements instead of 16 bytes.
 /// @tparam InT Element type.
 /// @param[in] data Range to scan.
 /// @param[in] count Number of elements in the range.
@@ -37,14 +41,32 @@ template <typename InT, typename InPredicate>
 template <typename InT>
 [[nodiscard]] constexpr gp::USize count(const InT* const data, const gp::USize count, const InT& value) noexcept
 {
-    return algorithm::countIf(
-        data,
-        count,
-        [&value](const InT& element) -> bool
+    gp::USize matches = 0u;
+    gp::USize i = 0u;
+    if constexpr (IsBlockComparable<InT> && sizeof(InT) < sizeof(gp::USize))
     {
-        return element == value;
+        using CounterType = std::
+            conditional_t<sizeof(InT) == 1u, gp::UInt8, std::conditional_t<sizeof(InT) == 2u, gp::UInt16, gp::UInt32>>;
+        // Three cache lines of bytes: the longest whole number of lines a UInt8 counter cannot overflow on.
+        constexpr gp::USize kChunkCount = 192u;
+
+        const InT localValue = value;
+        for (; count - i >= kChunkCount; i += kChunkCount)
+        {
+            CounterType chunkMatches = 0u;
+            for (gp::USize j = 0u; j < kChunkCount; ++j)
+            {
+                chunkMatches = static_cast<CounterType>(chunkMatches + ((data[i + j] == localValue) ? 1u : 0u));
+            }
+            matches += chunkMatches;
+        }
     }
-    );
+
+    for (; i < count; ++i)
+    {
+        matches += (data[i] == value) ? 1u : 0u;
+    }
+    return matches;
 }
 
 }   // namespace gp::algorithm
