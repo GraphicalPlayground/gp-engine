@@ -5,17 +5,14 @@
 #pragma once
 
 #include "algorithms/AlgorithmConcepts.hpp"
-#include "algorithms/InsertionSort.hpp"
+#include "algorithms/Select.hpp"
+#include "algorithms/SmallSort.hpp"
 #include "CoreMinimal.hpp"
-#include "platforms/base/Platform.hpp"
 #include <memory>
 #include <utility>
 
 namespace gp::algorithm
 {
-
-/// @brief Range length up to which `stableSort` insertion-sorts and needs no scratch.
-inline constexpr gp::USize kStableSortLeafCount = 16u;
 
 /// @brief Sorts according to `compare`, keeping equivalent elements in their original order.
 /// @details Top-down merge sort. Only the left half of each merge is moved out, so the scratch is half the input, and
@@ -29,9 +26,9 @@ inline constexpr gp::USize kStableSortLeafCount = 16u;
 template <typename InT, typename InCompare>
 constexpr void stableSort(InT* const data, const gp::USize count, InT* const scratch, InCompare&& compare) noexcept
 {
-    if (count <= kStableSortLeafCount)
+    if (count <= kSmallSortMaxCount<InT>)
     {
-        algorithm::insertionSort(data, count, compare);
+        algorithm::smallSort(data, count, compare);
         return;
     }
 
@@ -57,7 +54,7 @@ constexpr void stableSort(InT* const data, const gp::USize count, InT* const scr
         const bool isRightSmaller = compare(data[right], scratch[left]);
         if constexpr (IsCheapToCopy<InT>)
         {
-            const InT* const source = GP_UNPREDICTABLE(isRightSmaller) ? data + right : scratch + left;
+            const InT* const source = algorithm::select<const InT*>(isRightSmaller, data + right, scratch + left);
             data[out] = *source;
             right += static_cast<gp::USize>(isRightSmaller);
             left += static_cast<gp::USize>(!isRightSmaller);
