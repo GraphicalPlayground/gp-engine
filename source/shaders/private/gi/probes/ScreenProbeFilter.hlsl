@@ -3,7 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 // P6.1 Screen Probe Spatial Filtering & Full-Resolution Temporal Interpolation.
-// - `spatialFilterCS`: bilateral 3x3 probe-to-probe filtering in the octahedral radiance atlas.
+// - `spatialFilterCS`: bilateral 3x3 probe-to-probe filtering in the octahedral radiance atlas, repeated with wider steps.
 // - `interpolateGiCS`: integrates cosine-weighted irradiance from the 4 nearest screen probes
 //   using plane-distance & normal weights, then temporally filters against motion-reprojected history.
 
@@ -12,7 +12,7 @@
 
 float4x4 uInvViewProj;
 uint4 uScreenAndGridDims;   // xy = screen width/height, zw = probesX/probesY
-uint4 uFilterAndHistory;    // x = hasHistory, y = frameIndex, z = spatialRadius
+uint4 uFilterAndHistory;    // x = hasHistory, y = frameIndex, z = spatialRadius, w = probes between two samples
 float4 uBlendAndClamp;      // x = temporalAlpha, y = planeTolerance, z = normalMinDot, w = clampRadius
 float4x4 uInvPrevViewProj;
 
@@ -28,6 +28,9 @@ static const float kMovingFrames = 4.0f;
 [[vk::binding(1)]] StructuredBuffer<ScreenProbeHeaderGpu> gUniformProbes;
 [[vk::binding(2)]] Texture2D<float4> gProbeRadianceAtlas;
 [[vk::binding(3)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gFilteredProbeAtlas;
+
+// Cosine of the widest angle between a cell and a neighbor's hit seen from this probe: about the width of a cell.
+static const float kMinHitAlignment = 0.9f;
 
 [numthreads(GP_SCREEN_PROBE_OCT_RES, GP_SCREEN_PROBE_OCT_RES, 1)]
 void spatialFilterCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
@@ -50,16 +53,22 @@ void spatialFilterCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadI
     const float3 centerPos = center.worldPosAndDepth.xyz;
     const float3 centerNormal = normalize(center.normalAndPackedCoord.xyz);
     const int radius = int(min(uFilterAndHistory.z, 2u));
+    const int probeStep = int(max(uFilterAndHistory.w, 1u));
+    // A cell this probe did not trace has no distance of its own.
+    const float4 own = gProbeRadianceAtlas.Load(int3(atlasCoord, 0));
+    const float centerHitT = (own.w >= 0.0f) ? own.w : kMaxHalfFloat;
+    const float3 cellDirection = screenProbeOctDecode((float2(localId.xy) + 0.5f) / float(GP_SCREEN_PROBE_OCT_RES));
 
     float3 sumRadiance = float3(0.0f, 0.0f, 0.0f);
     float sumHitT = 0.0f;
+    float sumSquaredLight = 0.0f;
     float weightSum = 0.0f;
 
     for (int dy = -radius; dy <= radius; ++dy)
     {
         for (int dx = -radius; dx <= radius; ++dx)
         {
-            const int2 nbCoord = int2(probeCoord) + int2(dx, dy);
+            const int2 nbCoord = int2(probeCoord) + int2(dx, dy) * probeStep;
             if (nbCoord.x < 0 || nbCoord.y < 0 || nbCoord.x >= int(uScreenAndGridDims.z) ||
                 nbCoord.y >= int(uScreenAndGridDims.w))
             {
@@ -71,16 +80,16 @@ void spatialFilterCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadI
             {
                 continue;
             }
-            const float w = (dx == 0 && dy == 0)
-                                ? 1.0f
-                                : computeProbeBilateralWeight(
-                                      centerPos,
-                                      centerNormal,
-                                      nb.worldPosAndDepth.xyz,
-                                      normalize(nb.normalAndPackedCoord.xyz),
-                                      uBlendAndClamp.y * 4.0f,
-                                      uBlendAndClamp.z
-                                  );
+            float w = (dx == 0 && dy == 0)
+                          ? 1.0f
+                          : computeProbeBilateralWeight(
+                                centerPos,
+                                centerNormal,
+                                nb.worldPosAndDepth.xyz,
+                                normalize(nb.normalAndPackedCoord.xyz),
+                                uBlendAndClamp.y * 4.0f,
+                                uBlendAndClamp.z
+                            );
             if (w <= 1e-4f)
             {
                 continue;
@@ -90,14 +99,35 @@ void spatialFilterCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadI
             {
                 continue;   // Below that probe's surface: not traced.
             }
+            if (dx != 0 || dy != 0)
+            {
+                // What the neighbor saw in this cell lies elsewhere from here when it is close: contact light stays local.
+                const float3 toHit = nb.worldPosAndDepth.xyz + cellDirection * min(sampleVal.w, centerHitT) - centerPos;
+                const float alignment = dot(toHit, cellDirection) / max(length(toHit), 1e-4f);
+                w *= saturate((alignment - kMinHitAlignment) / (1.0f - kMinHitAlignment));
+            }
             sumRadiance += sampleVal.rgb * w;
             sumHitT += sampleVal.w * w;
+            const float light = dot(sampleVal.rgb, 1.0f);
+            sumSquaredLight += light * light * w;
             weightSum += w;
         }
     }
 
-    gFilteredProbeAtlas[atlasCoord] =
-        (weightSum > 1e-4f) ? (float4(sumRadiance, sumHitT) / weightSum) : float4(0.0f, 0.0f, 0.0f, -1.0f);
+    if (weightSum <= 1e-4f)
+    {
+        gFilteredProbeAtlas[atlasCoord] = float4(0.0f, 0.0f, 0.0f, -1.0f);
+        return;
+    }
+    float4 filtered = float4(sumRadiance, sumHitT) / weightSum;
+    if (probeStep > 1 && own.w >= 0.0f)
+    {
+        // Far probes only help where rays disagree: averaging steady light over a wide area would blur its shape.
+        const float mean = dot(filtered.rgb, 1.0f);
+        const float relativeVariance = max(sumSquaredLight / weightSum - mean * mean, 0.0f) / max(mean * mean, 1e-12f);
+        filtered = lerp(own, filtered, saturate(relativeVariance));
+    }
+    gFilteredProbeAtlas[atlasCoord] = filtered;
 }
 
 #else
@@ -221,8 +251,9 @@ void interpolateGiCS(uint3 dispatchId : SV_DispatchThreadID, uint localIndex : S
             const float4 light = gFilteredProbeAtlas.Load(int3(probeCells[i] + cell, 0));
             if (light.w >= 0.0f)
             {
-                probeIrradiance[i] += float4(light.rgb, 1.0f) * weight;
-                probeSpecular[i] += float4(light.rgb, 1.0f) * lobeWeight;
+                const float4 radiance = float4(light.rgb / kGiStorageScale, 1.0f);
+                probeIrradiance[i] += radiance * weight;
+                probeSpecular[i] += radiance * lobeWeight;
             }
         }
     }

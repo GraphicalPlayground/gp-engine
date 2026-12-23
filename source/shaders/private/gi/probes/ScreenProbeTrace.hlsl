@@ -62,6 +62,7 @@ uint4 uRayLightParams;      // x = first local light, y = local light count, z =
 [[vk::binding(16)]] StructuredBuffer<GpuLight> gLights;
 [[vk::binding(17)]] StructuredBuffer<GiEmissiveDraw> gEmissiveDraws;
 [[vk::binding(18)]] Texture2D<float4> gSkyIBL;
+[[vk::binding(19)]] Texture2DArray<float2> gEnergyLut;   // Layered BSDF energy tables.
 #endif
 
 // A probe stands for a whole tile, and its neighbors for leaves in front and behind, so it accepts more than a pixel.
@@ -282,9 +283,9 @@ void traceProbesCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
         {
             // Not clamped to the new ray: one ray often finds no light, and would cut the history of a lit cell to black.
             // Old light is gone after about eight frames anyway.
-            radiance = lerp(prev.rgb, radiance, 0.25f);
+            radiance = lerp(prev.rgb / kGiStorageScale, radiance, 0.25f);
         }
     }
 
-    gProbeRadianceAtlas[atlasCoord] = float4(radiance, hit ? hitT : maxDist);
+    gProbeRadianceAtlas[atlasCoord] = float4(min(radiance * kGiStorageScale, kMaxHalfFloat), hit ? hitT : maxDist);
 }
