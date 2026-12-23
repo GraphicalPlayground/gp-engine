@@ -18,7 +18,7 @@ float4x4 uInvViewProj;
 float4 uCameraPosAndAmbient;   // xyz = camera world pos, w = ambientIntensity
 float4 uIblAndWeights;         // x = skyIBLQuadrantSize, y = giDiffuseScale, z = giReflectionScale, w = stochasticLightBlend
 uint4 uTargetSizeAndFlags;     // xy = width/height, z = hasReflections, w = hasStochasticLights
-float4 uReflParams;            // x = maxRoughness, yzw = reserved
+float4 uReflParams;            // x = maxRoughness, y = pre-exposure of the scene color, zw = reserved
 
 [[vk::binding(1)]] Texture2D<float> gSceneDepth;
 [[vk::binding(2)]] Texture2D<float4> gGBufferA;
@@ -88,7 +88,7 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
     const float3 baseDiffuse = environment.diffuse * skyDiffuse * ao * ambientIntensity;
     const float3 baseSpecular = environment.specular * skySpec * specAO * ambientIntensity;
 
-    float3 color = gSceneColorHDR[pixel].rgb;
+    float3 color = gSceneColorHDR[pixel].rgb / uReflParams.y;
 
     // 1. Replace flat diffuse SkyIBL with P6.1 Screen-Probe multi-bounce diffuse GI.
     const float3 probeIrradiance = gScreenProbeDiffuseGI.Load(int3(pixel, 0)).rgb;
@@ -116,5 +116,5 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
         color = lerp(color, color + stochasticDirect, saturate(uIblAndWeights.w));
     }
 
-    gSceneColorHDR[pixel] = float4(max(color, 0.0f), 1.0f);
+    gSceneColorHDR[pixel] = float4(applyPreExposure(max(color, 0.0f), uReflParams.y), 1.0f);
 }
