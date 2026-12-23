@@ -6,11 +6,14 @@
 // Preserves crisp mirror reflections (`roughness <= mirrorRoughnessEps`) while applying a roughness-scaled
 // bilateral 3x3 spatial filter + variance-clamped temporal accumulation to glossy reflections.
 
+#include "/Engine/Shaders/private/deferred/HistoryReprojection.hlsli"
 #include "/Engine/Shaders/private/gi/reflections/GiReflectionCommon.hlsli"
 
 uint4 uDimsAndHistory;   // xy = width/height, z = hasHistory, w = frameIndex
 float4 uFilterParams;    // x = temporalAlpha, y = depthTol, z = normalMinDot, w = maxRoughness
 float4 uClampParams;     // x = varianceClampK, y = mirrorRoughnessEps
+float4x4 uInvViewProj;
+float4x4 uInvPrevViewProj;
 
 [[vk::binding(1)]] Texture2D<float> gSceneDepth;
 [[vk::binding(2)]] Texture2D<float4> gWorldNormal;
@@ -19,6 +22,7 @@ float4 uClampParams;     // x = varianceClampK, y = mirrorRoughnessEps
 [[vk::binding(5)]] Texture2D<float4> gRawReflections;
 [[vk::binding(6)]] Texture2D<float4> gPrevReflections;
 [[vk::binding(7)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutReflections;
+[[vk::binding(8)]] Texture2D<float> gPrevSceneDepth;
 
 [numthreads(8, 8, 1)]
 void denoiseReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
@@ -99,12 +103,15 @@ void denoiseReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
         const float2 screenSize = float2(uDimsAndHistory.xy);
         const float2 uv = (float2(pixel) + 0.5f) / screenSize;
         const float2 velocity = gVelocity.Load(int3(pixel, 0));
-        const float2 prevUv = uv - velocity;
         const float speed = length(velocity);
         const bool isMirror = (roughness <= uClampParams.y);
-        if (all(prevUv >= 0.0f) && all(prevUv < 1.0f) && (!isMirror || speed < 1e-4f))
+        const float3 worldPos = reconstructWorldPosition(pixel, screenSize, centerDepth, uInvViewProj);
+        int2 prevPx;
+        if ((!isMirror || speed < 1e-4f) &&
+            findPreviousSurfacePixel(
+                uv - velocity, screenSize, worldPos, centerN, gPrevSceneDepth, uInvPrevViewProj, prevPx
+            ))
         {
-            const int2 prevPx = clamp(int2(prevUv * screenSize), int2(0, 0), int2(uDimsAndHistory.xy) - 1);
             const float3 prevRad = gPrevReflections.Load(int3(prevPx, 0)).rgb;
             const float3 clampLo = max(mean - stddev * uClampParams.x, 0.0f);
             const float3 clampHi = mean + stddev * uClampParams.x + 0.02f;

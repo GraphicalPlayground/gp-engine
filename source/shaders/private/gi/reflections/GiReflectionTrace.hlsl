@@ -13,6 +13,7 @@
 #include "/Engine/Shaders/private/lighting/stochastic/StochasticLightingCommon.hlsli"
 #if defined(GP_GI_ENABLE_HWRT)
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
+#include "/Engine/Shaders/private/gi/tracing/GiRaySunVisibility.hlsli"
 #include "/Engine/Shaders/private/pathtracing/RayHitFetch.hlsli"
 #else
 #include "/Engine/Shaders/private/visbuffer/VisBufferResolve.hlsli"
@@ -24,8 +25,8 @@ float4x4 uPrevViewProj;
 float4 uCameraPosAndMaxT;   // xyz = camera world pos, w = maxTraceDistance
 uint4 uDimsAndFrame;        // xy = width/height, z = frameIndex, w = tlasIndex (0xFFFFFFFF if none)
 float4 uSkyAndRoughness;    // xyz = sky radiance, w = maxRoughness
-float4 uSunDirection;       // xyz = unit sun direction, w = unused
-float4 uSunIrradiance;      // rgb = sun illuminance at the camera, w = unused
+float4 uSunDirection;       // xyz = unit sun direction, w = 1 / pre-exposure of the previous scene color
+float4 uSunIrradiance;      // rgb = sun illuminance at the camera, w = brightest radiance a ray may return
 float4 uGroundRadiance;     // rgb = radiance of the far ground, w = unused
 uint4 uSceneCounts;         // x = instanceCount, y = materialCount, z = stochasticTileCountX (0=off), w = stochasticTileCountY
 GeometryPoolBda uGeometryPool;
@@ -50,6 +51,7 @@ Clipmap3DLevelParams uSdfLevels[GP_CLIPMAP_3D_MAX_LEVELS];
 [[vk::binding(12)]] StructuredBuffer<SurfaceCacheCardGpu> gSurfaceCacheCards;
 [[vk::binding(13)]] Texture2D<float4> gSurfaceCacheFinalLighting;
 [[vk::binding(14)]] SamplerState gLinearWrapSampler;
+[[vk::binding(15)]] Texture2D<float> gPrevSceneDepth;
 
 [numthreads(8, 8, 1)]
 void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
@@ -133,10 +135,11 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
         }
 
         const float depthDelta = sceneDepth - ndc.z;
-        const float thickness = max(0.002f, sceneDepth * 0.06f);
+        // Relative: depth is about near / distance, so a fixed band would accept anything behind far surfaces.
+        const float thickness = sceneDepth * 0.06f;
         if (depthDelta > 0.0f && depthDelta < thickness)
         {
-            // Reproject hit point into previous frame's screen space; fall through to HWRT if off-screen last frame.
+            // Reproject hit point into previous frame's screen space; fall through to HWRT if it was not visible.
             const float4 prevClip = mul(uPrevViewProj, float4(samplePos, 1.0f));
             if (prevClip.w > 1e-5f)
             {
@@ -145,9 +148,13 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
                 if (all(prevUv >= 0.0f) && all(prevUv < 1.0f))
                 {
                     const int2 prevPx = clamp(int2(prevUv * screenSize), int2(0, 0), int2(uDimsAndFrame.xy) - 1);
-                    radiance = min(gSceneColorPrev.Load(int3(prevPx, 0)).rgb, float3(12.0f, 12.0f, 12.0f));
-                    hitT = t;
-                    hit = true;
+                    const float prevDepth = prevClip.z / prevClip.w;
+                    if (abs(gPrevSceneDepth.Load(int3(prevPx, 0)) - prevDepth) < prevDepth * 0.06f)
+                    {
+                        radiance = min(gSceneColorPrev.Load(int3(prevPx, 0)).rgb * uSunDirection.w, uSunIrradiance.w);
+                        hitT = t;
+                        hit = true;
+                    }
                 }
             }
             break;
@@ -162,7 +169,8 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
         rtRay.Origin = rayStart;
         rtRay.Direction = R;
         rtRay.TMin = 0.04f;
-        rtRay.TMax = maxDist;
+        // `maxDist` limits the screen march only: a wall past it must not turn into open sky.
+        rtRay.TMax = GP_GI_RAY_LENGTH;
 
         RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
         q.TraceRayInline(gTLAS[NonUniformResourceIndex(uDimsAndFrame.w)], RAY_FLAG_NONE, 0xFFu, rtRay);
@@ -188,17 +196,30 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
                 if (mat.textures0.x != 0xFFFFFFFFu)
                 {
                     const float3 texRgb = gBindlessTextures[NonUniformResourceIndex(mat.textures0.x)]
-                                              .SampleLevel(gLinearClampSampler, hitSurf.uv, 1.0f)
+                                              .SampleLevel(gLinearWrapSampler, hitSurf.uv, 1.0f)
                                               .rgb;
                     baseCol *= pow(max(texRgb, 0.0f), 2.2f);
                 }
                 const float metallic = saturate(mat.materialParams.x);
                 const float3 surfAlbedo = lerp(baseCol, baseCol * 0.35f, metallic);
-                const float3 emissive = mat.emissiveOcclusion.xyz;
+                float3 emissive = mat.emissiveOcclusion.xyz;
+                if (mat.textures1.x != 0xFFFFFFFFu)
+                {
+                    const float3 emissiveRgb = gBindlessTextures[NonUniformResourceIndex(mat.textures1.x)]
+                                                   .SampleLevel(gLinearWrapSampler, hitSurf.uv, 1.0f)
+                                                   .rgb;
+                    emissive *= pow(max(emissiveRgb, 0.0f), 2.2f);
+                }
                 const float3 sunDir = normalize(uSunDirection.xyz);
                 const float ndl = saturate(dot(hitN, sunDir));
                 const float hemi = saturate(hitN.y * 0.5f + 0.5f);
-                const float3 directSun = uSunIrradiance.rgb * (ndl / 3.14159265f);
+                float3 directSun = uSunIrradiance.rgb * (ndl / 3.14159265f);
+                if (ndl > 0.0f && any(uSunIrradiance.rgb > 0.0f))
+                {
+                    directSun *= traceGiHitSunVisibility(
+                        gTLAS[NonUniformResourceIndex(uDimsAndFrame.w)], hitSurf.worldPosition, hitN, sunDir
+                    );
+                }
                 const float3 groundAmbient = float3(0.10f, 0.09f, 0.08f) * getRelativeSkyBrightness(uSkyAndRoughness.xyz);
                 const float3 skyAmbient = lerp(groundAmbient, uSkyAndRoughness.xyz, hemi) * 0.70f;
                 float3 multiBounce = float3(0.0f, 0.0f, 0.0f);
@@ -214,7 +235,7 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
                                   ) *
                                   0.35f;
                 }
-                radiance = min(surfAlbedo * (directSun + skyAmbient + multiBounce) + emissive, float3(12.0f, 12.0f, 12.0f));
+                radiance = min(surfAlbedo * (directSun + skyAmbient + multiBounce) + emissive, uSunIrradiance.w);
                 hitT = q.CommittedRayT();
             }
         }
@@ -251,7 +272,7 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
             const float hemi = saturate(sdfTrace.hitNormal.y * 0.5f + 0.5f);
             const float3 groundAmbient = float3(0.08f, 0.07f, 0.06f) * getRelativeSkyBrightness(uSkyAndRoughness.xyz);
             const float3 fallbackAmb = lerp(groundAmbient, uSkyAndRoughness.xyz, hemi) * 0.55f;
-            radiance = min(max(scRad, fallbackAmb), float3(12.0f, 12.0f, 12.0f));
+            radiance = min(max(scRad, fallbackAmb), uSunIrradiance.w);
             hitT = sdfTrace.hitT;
         }
     }
