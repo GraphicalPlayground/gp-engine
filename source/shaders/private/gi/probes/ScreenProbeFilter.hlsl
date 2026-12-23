@@ -7,12 +7,21 @@
 // - `interpolateGiCS`: integrates cosine-weighted irradiance from the 4 nearest screen probes
 //   using plane-distance & normal weights, then temporally filters against motion-reprojected history.
 
+#include "/Engine/Shaders/private/deferred/HistoryReprojection.hlsli"
 #include "/Engine/Shaders/private/gi/probes/ScreenProbeCommon.hlsli"
 
 float4x4 uInvViewProj;
 uint4 uScreenAndGridDims;   // xy = screen width/height, zw = probesX/probesY
 uint4 uFilterAndHistory;    // x = hasHistory, y = frameIndex, z = spatialRadius
 float4 uBlendAndClamp;      // x = temporalAlpha, y = planeTolerance, z = normalMinDot, w = clampRadius
+float4x4 uInvPrevViewProj;
+
+// Frames of light a still pixel averages: probe noise drifts in patches, which a short history lets through.
+static const float kMaxStillFrames = 50.0f;
+// History kept when the light changes, so old light leaves quickly.
+static const float kChangedFrames = 12.0f;
+// Weight, in frames, of what was gathered in motion once the pixel stops.
+static const float kMovingFrames = 4.0f;
 
 #if defined(GP_PROBE_ENTRY_SPATIAL_FILTER)
 
@@ -77,14 +86,18 @@ void spatialFilterCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadI
                 continue;
             }
             const float4 sampleVal = gProbeRadianceAtlas.Load(int3(uint2(nbCoord) * GP_SCREEN_PROBE_OCT_RES + localId.xy, 0));
+            if (sampleVal.w < 0.0f)
+            {
+                continue;   // Below that probe's surface: not traced.
+            }
             sumRadiance += sampleVal.rgb * w;
             sumHitT += sampleVal.w * w;
             weightSum += w;
         }
     }
 
-    const float invW = 1.0f / max(weightSum, 1e-4f);
-    gFilteredProbeAtlas[atlasCoord] = float4(sumRadiance * invW, sumHitT * invW);
+    gFilteredProbeAtlas[atlasCoord] =
+        (weightSum > 1e-4f) ? (float4(sumRadiance, sumHitT) / weightSum) : float4(0.0f, 0.0f, 0.0f, -1.0f);
 }
 
 #else
@@ -96,6 +109,7 @@ void spatialFilterCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadI
 [[vk::binding(5)]] Texture2D<float4> gFilteredProbeAtlas;
 [[vk::binding(6)]] Texture2D<float4> gPrevDiffuseGi;
 [[vk::binding(7)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutDiffuseGi;
+[[vk::binding(8)]] Texture2D<float> gPrevSceneDepth;
 
 /// @brief Integrates cosine-weighted diffuse irradiance from one probe's 8x8 octahedral cell.
 float3 integrateProbeIrradiance(uint2 probeCoord, float3 surfaceNormal)
@@ -113,9 +127,12 @@ float3 integrateProbeIrradiance(uint2 probeCoord, float3 surfaceNormal)
             const float ndl = saturate(dot(surfaceNormal, dir));
             if (ndl > 0.0f)
             {
-                const float3 rad = gFilteredProbeAtlas.Load(int3(baseCoord + uint2(x, y), 0)).rgb;
-                irradiance += rad * ndl;
-                weightSum += ndl;
+                const float4 cell = gFilteredProbeAtlas.Load(int3(baseCoord + uint2(x, y), 0));
+                if (cell.w >= 0.0f)
+                {
+                    irradiance += cell.rgb * ndl;
+                    weightSum += ndl;
+                }
             }
         }
     }
@@ -178,27 +195,34 @@ void interpolateGiCS(uint3 dispatchId : SV_DispatchThreadID)
     float3 currentGi = (totalWeight > 1e-5f) ? (accumIrradiance / totalWeight) : float3(0.0f, 0.0f, 0.0f);
 
     // Temporal accumulation with motion-vector reprojection (`velocity = currentUV - prevUV`) and soft clamping.
+    // Alpha counts the frames a pixel has averaged.
+    float frameCount = 1.0f;
     if (uFilterAndHistory.x != 0u)
     {
         const float2 uv = (float2(pixel) + 0.5f) / screenSize;
         const float2 motion = gVelocity.Load(int3(pixel, 0));
-        const float2 prevUv = uv - motion;
-        if (all(prevUv >= 0.0f) && all(prevUv < 1.0f))
+        int2 prevPixel;
+        if (findPreviousSurfacePixel(
+                uv - motion, screenSize, worldPos, normal, gPrevSceneDepth, uInvPrevViewProj, prevPixel
+            ))
         {
-            const int2 prevPixel = clamp(int2(prevUv * screenSize), int2(0, 0), int2(uScreenAndGridDims.xy) - 1);
-            const float3 prevGi = gPrevDiffuseGi.Load(int3(prevPixel, 0)).rgb;
+            const float4 prevGiAndCount = gPrevDiffuseGi.Load(int3(prevPixel, 0));
+            const float3 prevGi = prevGiAndCount.rgb;
             const float3 clampMin = currentGi * 0.25f;
-            const float3 clampMax = max(currentGi * uBlendAndClamp.w + 0.05f, currentGi + 0.05f);
+            const float3 clampMax = currentGi * uBlendAndClamp.w + 0.0005f;
             const float3 clampedPrev = clamp(prevGi, clampMin, clampMax);
             const float speed = length(motion);
             const float motionBoost = saturate(speed * 16.0f);
-            const float baseAlpha = (speed < 1e-4f) ? min(saturate(uBlendAndClamp.x), 0.08f) : saturate(uBlendAndClamp.x);
+            const bool isStill = speed < 1e-4f;
+            const float maxFrames = all(clampedPrev == prevGi) ? kMaxStillFrames : kChangedFrames;
+            frameCount = min(prevGiAndCount.w + 1.0f, isStill ? maxFrames : kMovingFrames);
+            const float baseAlpha = isStill ? (1.0f / frameCount) : saturate(uBlendAndClamp.x);
             const float alpha = lerp(baseAlpha, 0.75f, motionBoost);
             currentGi = lerp(clampedPrev, currentGi, alpha);
         }
     }
 
-    gOutDiffuseGi[pixel] = float4(max(currentGi, 0.0f), 1.0f);
+    gOutDiffuseGi[pixel] = float4(max(currentGi, 0.0f), frameCount);
 }
 
 #endif

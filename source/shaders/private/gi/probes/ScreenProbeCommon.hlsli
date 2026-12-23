@@ -18,6 +18,14 @@ struct ScreenProbeHeaderGpu
     float4 normalAndPackedCoord;   ///< xyz = unit world normal, w = asfloat(px | (py << 16)).
 };
 
+/// @brief Returns the pixel a uniform probe sits on in the given frame, jittered inside its 16x16 tile.
+uint2 getScreenProbePixel(uint2 probeCoord, uint frameIndex, uint2 screenSize)
+{
+    const uint jitterX = ((frameIndex * 5u + probeCoord.x * 3u) & 7u) + 4u;
+    const uint jitterY = ((frameIndex * 7u + probeCoord.y * 5u) & 7u) + 4u;
+    return min(probeCoord * GP_SCREEN_PROBE_SPACING + uint2(jitterX, jitterY), screenSize - 1u);
+}
+
 /// @brief Decodes a normalized octahedral coordinate `octUv` in `[0, 1]^2` into a unit 3D direction.
 float3 screenProbeOctDecode(float2 octUv)
 {
@@ -68,15 +76,6 @@ float computeProbeBilateralWeight(
     float planeWeight = exp(-planeDist / max(planeTolerance, 1e-3f));
     float normalWeight = pow(saturate(normalDot), 4.0f);
     return planeWeight * normalWeight;
-}
-
-/// @brief Computes the combined BRDF x lighting importance-sampling PDF for a probe octahedral texel.
-float computeBrdfLightingPdf(float3 rayDir, float3 surfaceNormal, float3 prevRadiance)
-{
-    float brdfWeight = max(dot(surfaceNormal, rayDir), 0.02f) / kPi;
-    float lum = dot(max(prevRadiance, 0.0f), float3(0.2126f, 0.7152f, 0.0722f));
-    float lightingWeight = 0.25f + lum;
-    return max(brdfWeight * lightingWeight, 1e-4f);
 }
 
 #endif   // GP_SCREEN_PROBE_COMMON_HLSLI

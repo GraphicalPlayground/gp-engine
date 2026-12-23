@@ -54,10 +54,7 @@ void placeProbesCS(uint3 dispatchId : SV_DispatchThreadID)
         }
     }
 
-    // Halton-like jittered offset within the 16x16 tile.
-    const uint jitterX = ((uAdaptiveAndFrame.y * 5u + probeCoord.x * 3u) & 7u) + 4u;
-    const uint jitterY = ((uAdaptiveAndFrame.y * 7u + probeCoord.y * 5u) & 7u) + 4u;
-    const uint2 centerPixel = min(probeCoord * GP_SCREEN_PROBE_SPACING + uint2(jitterX, jitterY), screenSize - 1u);
+    const uint2 centerPixel = getScreenProbePixel(probeCoord, uAdaptiveAndFrame.y, screenSize);
 
     const float depth = gSceneDepth.Load(int3(centerPixel, 0));
     ScreenProbeHeaderGpu header;
