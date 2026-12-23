@@ -7,6 +7,7 @@
 #include "/Engine/RenderCore/lighting/BRDF.hlsli"
 #include "/Engine/RenderCore/lighting/LightEvaluation.hlsli"
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
+#include "/Engine/Shaders/private/deferred/HistoryReprojection.hlsli"
 #include "/Engine/Shaders/private/materials/MaterialClosures.hlsli"
 
 #define GP_STOCHASTIC_LIGHTS_SPP 2u
@@ -23,6 +24,7 @@ float4x4 uInvViewProj;
 float4 uCameraPosAndAlpha;   // xyz = camera pos, w = temporalAlpha
 uint4 uDimsAndHistory;       // xy = width/height, z = hasHistory, w = lightCount
 float4 uClampParams;         // x = depthTol, y = normalMinDot, z = clampK
+float4x4 uInvPrevViewProj;
 
 [[vk::binding(1)]] Texture2D<float> gSceneDepth;
 [[vk::binding(2)]] Texture2D<float4> gGBufferA;
@@ -37,6 +39,7 @@ float4 uClampParams;         // x = depthTol, y = normalMinDot, z = clampK
 [[vk::binding(11)]] SamplerState gLinearClampSampler;
 [[vk::binding(12)]] StructuredBuffer<GpuMaterial> gMaterialTable;
 [[vk::binding(13)]] Texture2D<uint2> gAovMaterial;   // `MaterialClosures.hlsli`.
+[[vk::binding(14)]] Texture2D<float> gPrevSceneDepth;
 
 [numthreads(8, 8, 1)]
 void shadeAndDenoiseCS(uint3 dispatchId : SV_DispatchThreadID)
@@ -91,10 +94,11 @@ void shadeAndDenoiseCS(uint3 dispatchId : SV_DispatchThreadID)
     {
         const float2 uv = (float2(pixel) + 0.5f) / screenSize;
         const float2 velocity = gVelocity.Load(int3(pixel, 0));
-        const float2 prevUv = uv - velocity;
-        if (all(prevUv >= 0.0f) && all(prevUv < 1.0f))
+        int2 prevPx;
+        if (findPreviousSurfacePixel(
+                uv - velocity, screenSize, worldPos, N, gPrevSceneDepth, uInvPrevViewProj, prevPx
+            ))
         {
-            const int2 prevPx = clamp(int2(prevUv * screenSize), int2(0, 0), int2(uDimsAndHistory.xy) - 1);
             const float3 prevCol = gPrevDirectLighting.Load(int3(prevPx, 0)).rgb;
             const float3 clampHi = max(directRadiance * (1.0f + uClampParams.z) + 0.1f, float3(0.1f, 0.1f, 0.1f));
             const float3 clampedPrev = clamp(prevCol, float3(0.0f, 0.0f, 0.0f), clampHi);
