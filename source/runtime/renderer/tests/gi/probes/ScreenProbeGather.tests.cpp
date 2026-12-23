@@ -12,9 +12,12 @@
 #include "gi/probes/ScreenProbeTypes.hpp"
 #include "hotreload/RDGPassRegistry.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
+#include "maths/simd/packing/PackVector4F.hpp"
 #include "maths/vector/Vector3.hpp"
+#include "maths/vector/Vector4.hpp"
 #include "reflection/ShaderReflectionBridge.hpp"
 #include "resources/TextureCreateDesc.hpp"
+#include "resources/TextureInitializer.hpp"
 #include "RHIPixelFormat.hpp"
 #include "shaders/RDGShaderBindingTable.hpp"
 #include "shaders/RuntimePSOCache.hpp"
@@ -50,6 +53,30 @@ namespace
         res.codeHash,
         table
     );
+}
+
+/// @brief Reads the red channel of one pixel of an `R16G16B16A16_Float` texture.
+/// @param[in] texture Texture to read; the GPU must be idle.
+/// @param[in] x Pixel column.
+/// @param[in] y Pixel row.
+/// @return Red value, or `-1` when the texture could not be locked.
+[[nodiscard]] Float32 readRed(rhi::resource::Texture* const texture, const UInt32 x, const UInt32 y) noexcept
+{
+    rhi::command::CommandListImmediate& cmdList = rhi::command::getImmediateCommandList();
+    rhi::resource::TextureLockArgs lockArgs{};
+    lockArgs.texture = texture;
+    lockArgs.mipIndex = 0u;
+    lockArgs.lockMode = rhi::resource::ResourceLockMode::ReadOnly;
+    const rhi::resource::TextureLockResult locked = cmdList.lockTexture(lockArgs);
+    if (locked.data == nullptr)
+    {
+        return -1.0f;
+    }
+    const UInt16* const row =
+        reinterpret_cast<const UInt16*>(static_cast<const UInt8*>(locked.data) + static_cast<USize>(y) * locked.stride);
+    const Float32 red = simd::detail::halfToFloat(row[x * 4u]);
+    cmdList.unlockTexture(lockArgs);
+    return red;
 }
 
 }   // namespace
@@ -124,7 +151,7 @@ TEST(ScreenProbeGatherGpuTest, PlaceTraceFilterInterpolateAndBentNormalAoRunClea
     const math::Matrix4x4F view = math::Matrix4x4F::lookAtLH(
         math::Vector3F(0.0f, 2.0f, -4.0f), math::Vector3F(0.0f, 1.0f, 0.0f), math::Vector3F(0.0f, 1.0f, 0.0f)
     );
-    const math::Matrix4x4F vp = view * proj;
+    const math::Matrix4x4F vp = proj * view;
     math::Matrix4x4F invVp = math::Matrix4x4F::identity();
     static_cast<void>(vp.tryInverse(invVp));
 
@@ -135,6 +162,8 @@ TEST(ScreenProbeGatherGpuTest, PlaceTraceFilterInterpolateAndBentNormalAoRunClea
         ScreenProbeHistory* history{ nullptr };
         UInt32* frameCounter{ nullptr };
         bool* sawValidHistory{ nullptr };
+        Float32 lightRadiance{ 1.0f };   ///< Radiance every ray returns this frame, on screen or in the sky.
+        Float32 prevDepth{ 0.5f };       ///< Depth the whole screen had last frame.
         math::Matrix4x4F vp{};
         math::Matrix4x4F invVp{};
         rdg::ShaderAssetHandle placeShader{};
@@ -211,8 +240,24 @@ TEST(ScreenProbeGatherGpuTest, PlaceTraceFilterInterpolateAndBentNormalAoRunClea
         );
 
         static_cast<void>(rdg::addClearUavPass(builder, depthTex, math::Vector4<Float32>(0.5f, 0.0f, 0.0f, 0.0f)));
-        static_cast<void>(rdg::addClearUavPass(builder, normalTex, math::Vector4<Float32>(0.5f, 1.0f, 0.5f, 1.0f)));
-        static_cast<void>(rdg::addClearUavPass(builder, colorPrevTex, math::Vector4<Float32>(0.8f, 0.2f, 0.1f, 1.0f)));
+        // A constant depth is a plane that faces the camera, so the encoded normal points back along the view
+        // direction.
+        static_cast<void>(
+            rdg::addClearUavPass(builder, normalTex, math::Vector4<Float32>(0.5f, 0.6213f, 0.0149f, 1.0f))
+        );
+        static_cast<void>(rdg::addClearUavPass(
+            builder, colorPrevTex, math::Vector4<Float32>(st.lightRadiance, st.lightRadiance, st.lightRadiance, 1.0f)
+        ));
+        const rdg::RDGTextureHandle prevDepthTex = builder.createTexture(
+            "TestPrevDepth",
+            rhi::resource::TextureCreateDesc::create2D(
+                "TestPrevDepth", static_cast<Int32>(kW), static_cast<Int32>(kH), rhi::PixelFormat::R32_Float
+            )
+                .setFlags(kFlags)
+        );
+        static_cast<void>(
+            rdg::addClearUavPass(builder, prevDepthTex, math::Vector4<Float32>(st.prevDepth, 0.0f, 0.0f, 0.0f))
+        );
         static_cast<void>(rdg::addClearUavPass(builder, velTex, math::Vector4<Float32>(0.0f, 0.0f, 0.0f, 0.0f)));
 
         ScreenProbeGatherInputs gatherInputs{};
@@ -220,6 +265,13 @@ TEST(ScreenProbeGatherGpuTest, PlaceTraceFilterInterpolateAndBentNormalAoRunClea
         gatherInputs.worldNormal = normalTex;
         gatherInputs.sceneColorPrev = colorPrevTex;
         gatherInputs.velocity = velTex;
+        gatherInputs.prevSceneDepth = prevDepthTex;
+        gatherInputs.prevViewProj = st.vp;
+        gatherInputs.hasPrevViewProj = true;
+        for (Float32& channel: gatherInputs.skyRadiance)
+        {
+            channel = st.lightRadiance;
+        }
         gatherInputs.viewProj = st.vp;
         gatherInputs.invViewProj = st.invVp;
         gatherInputs.width = kW;
@@ -264,15 +316,31 @@ TEST(ScreenProbeGatherGpuTest, PlaceTraceFilterInterpolateAndBentNormalAoRunClea
         &state
     );
 
-    for (UInt32 f = 0u; f < 2u; ++f)
+    // Light alternates between bright and dim. A surface that stays visible blends its history in; one that was covered
+    // (last frame's depth is nearer) must show the new light alone, or it keeps an image of the cover.
+    constexpr Float32 kBright = 4.0f;
+    constexpr Float32 kDim = 1.0f;
+    constexpr Float32 kSameDepth = 0.5f;
+    constexpr Float32 kCoverDepth = 0.9f;
+    const Float32 lights[4] = { kBright, kDim, kBright, kDim };
+    const Float32 prevDepths[4] = { kSameDepth, kSameDepth, kCoverDepth, kCoverDepth };
+    Float32 results[4]{};
+    for (UInt32 f = 0u; f < 4u; ++f)
     {
         frameCounter = f;
+        state.lightRadiance = lights[f];
+        state.prevDepth = prevDepths[f];
         static_cast<void>(host.beginFrame());
         ASSERT_TRUE(host.endFrame(nullptr, false));
         rhi::command::getImmediateCommandList().blockUntilGPUIdle(true);
+        results[f] = readRed(history.getCurrentDiffuseGi(), 32u, 32u);
         history.advanceFrame();
     }
 
+    EXPECT_NEAR(results[0], kBright, 0.05f);
+    EXPECT_GT(results[1], kDim * 1.3f) << "A surface visible in both frames must keep its history.";
+    EXPECT_NEAR(results[2], kBright, 0.05f) << "An uncovered surface must drop its history.";
+    EXPECT_NEAR(results[3], kDim, 0.05f) << "An uncovered surface must drop its history.";
     EXPECT_TRUE(sawValidHistory);
     history.release();
     host.getPassRegistry().unregisterFeature(featureId);
