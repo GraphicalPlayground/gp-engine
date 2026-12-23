@@ -27,6 +27,7 @@ namespace deferred
 /// @param[in] viewData Current frame view contract.
 /// @param[in] pool Active VSM physical page pool supplying projections and table capacity.
 /// @param[in] sceneDepth Finalized scene depth (`D32_Float`, including exported VisBuffer depth).
+/// @param[in] levelBias Clipmap levels added to every pixel's choice (`updateVsmLevelBias`).
 /// @param[in,out] vsmFrame Blackboard VSM frame data updated with `markedPagesVis` and `markStats`.
 /// @param[in,out] statsReadback Non-blocking readback ring for `VsmMarkFeedback`.
 void addVsmPageMarkingPasses(
@@ -36,6 +37,7 @@ void addVsmPageMarkingPasses(
     const DeferredViewData& viewData,
     const VsmPhysicalPagePool& pool,
     RDGTextureHandle sceneDepth,
+    gp::UInt32 levelBias,
     VsmFrameData& vsmFrame,
     gp::rdg::RDGReadbackRing<VsmMarkFeedback>& statsReadback
 ) noexcept;
