@@ -9,6 +9,7 @@
 #include "format/AssetBlobValidation.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "memory/Memory.hpp"
+#include "threading/jobs/JobSystem.hpp"
 #include <cmath>   // IWYU pragma: keep
 #include <gtest/gtest.h>
 
@@ -356,6 +357,30 @@ TEST(ClusterDagCookerTest, SerializesAndRoundTripsThroughAssetBlobClusterDagChun
         ),
         0
     );
+}
+
+/// @brief Verifies the DAG does not depend on the thread count.
+TEST(ClusterDagCookerTest, ParallelBuildMatchesSerialBuild)
+{
+    gp::Vector<rendercore::VertexPosition> positions{};
+    gp::Vector<UInt32> indices{};
+    makeWeldedIcosphere(5u, positions, indices);
+
+    gp::thread::JobSystemDesc desc{};
+    desc.workerThreadCount = 4u;
+    gp::thread::JobSystem jobSystem{};
+    ASSERT_EQ(jobSystem.initialize(desc), gp::thread::JobSystemResult::Success);
+    ClusterDagData serial{};
+    ClusterDagData parallel{};
+    ASSERT_TRUE(buildClusterDag(positions, indices, {}, ClusterDagCookSettings{}, serial));
+    ASSERT_TRUE(buildClusterDag(positions, indices, {}, ClusterDagCookSettings{}, parallel, {}, &jobSystem));
+    jobSystem.shutdown();
+
+    gp::Vector<UInt8> serialBytes{};
+    gp::Vector<UInt8> parallelBytes{};
+    ASSERT_TRUE(serializeClusterDag(serial, serialBytes));
+    ASSERT_TRUE(serializeClusterDag(parallel, parallelBytes));
+    EXPECT_TRUE(serialBytes == parallelBytes);
 }
 
 /// @brief A flat surface with varying normals loses no shape when simplified, so only normals can report its error.
