@@ -152,4 +152,37 @@ TEST(SceneInstantiatorTest, SpotLightKeepsItsConesRangeAndPhysicalIntensity)
     EXPECT_FLOAT_EQ(light->spotCosOuter, 0.85f);
 }
 
+TEST(SceneInstantiatorTest, LightWithoutRangeReachesAsFarAsItCanBeSeen)
+{
+    asset::SceneEntity rows[2]{};
+    rows[0].lightIndex = 0;
+    rows[1].lightIndex = 1;
+    asset::SceneLight lights[2]{};
+    lights[0].type = asset::SceneLightType::Point;
+    lights[0].intensity = 800.0f;   // Candela: 0.01 lux at 283 m.
+    lights[0].range = 0.0f;         // The file gave no range.
+    lights[1].type = asset::SceneLightType::Point;
+    lights[1].intensity = 0.0f;
+    lights[1].range = 0.0f;
+
+    asset::SceneBlobView scene{};
+    scene.entities = gp::ConstVectorView<asset::SceneEntity>(rows);
+    scene.lights = gp::ConstVectorView<asset::SceneLight>(lights);
+
+    ecs::World world{};
+    RenderAssetBridge bridge(nullptr);
+    gp::Vector<ecs::Entity> entities{};
+    spawnSceneEntities(scene, bridge, world, entities);
+    ASSERT_EQ(entities.size(), 2u);
+
+    const LightComponent* const bright = world.get<LightComponent>(entities[0]);
+    ASSERT_NE(bright, nullptr);
+    EXPECT_NEAR(bright->range, 282.84f, 0.01f);
+    EXPECT_NEAR(bright->intensity / (bright->range * bright->range), 0.01f, 1e-5f);
+
+    const LightComponent* const dark = world.get<LightComponent>(entities[1]);
+    ASSERT_NE(dark, nullptr);
+    EXPECT_FLOAT_EQ(dark->range, LightComponent{}.range);
+}
+
 }   // namespace gp::engine::tests
