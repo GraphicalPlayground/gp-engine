@@ -6,6 +6,9 @@
 
 #include "algorithms/AlgorithmConcepts.hpp"
 #include "CoreMinimal.hpp"
+#include "maths/simd/avx2/WordKernels.hpp"
+#include "maths/simd/SimdDispatch.hpp"
+#include <bit>
 #include <type_traits>
 
 namespace gp::algorithm
@@ -41,6 +44,15 @@ template <typename InT, typename InPredicate>
 template <typename InT>
 [[nodiscard]] constexpr gp::USize count(const InT* const data, const gp::USize count, const InT& value) noexcept
 {
+    if constexpr (IsWordComparable<InT>)
+    {
+        if (!std::is_constant_evaluated() && simd::g_isAvx2Available &&
+            count * sizeof(InT) >= simd::avx2::kMinSizeInBytes)
+        {
+            return simd::avx2::count(data, count, std::bit_cast<WordOf<InT>>(value));
+        }
+    }
+
     gp::USize matches = 0u;
     gp::USize i = 0u;
     if constexpr (IsBlockComparable<InT> && sizeof(InT) < sizeof(gp::USize))
