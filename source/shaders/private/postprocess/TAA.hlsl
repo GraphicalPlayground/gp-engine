@@ -167,7 +167,11 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID)
     // The count restarts when anything moves over the pixel or its light changes: what is left behind is clamped in full.
     const bool isTrusted = isStill && frameCount >= kTrustedFrames;
     const float3 historyYCoCg = lerp(unclampedYCoCg, clampedYCoCg, isTrusted ? kTrustedClamp : 1.0f);
-    const float3 blendedYCoCg = lerp(historyYCoCg, currentYCoCg, alpha);
-    const float3 resolved = inverseTonemapKaris(yCoCgToRgb(blendedYCoCg));
+    // The tone curve hides flicker in motion but darkens a highlight that the jitter moves in and out of the pixel. A still
+    // pixel gives every frame the same small weight, so it averages the light itself.
+    const float3 history = max(inverseTonemapKaris(yCoCgToRgb(historyYCoCg)), 0.0f);
+    const float3 resolved = isTrusted
+                                ? lerp(history, current, alpha)
+                                : inverseTonemapKaris(yCoCgToRgb(lerp(historyYCoCg, currentYCoCg, alpha)));
     gOutputColor[pixel] = float4(resolved, frameCount);
 }
