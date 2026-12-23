@@ -58,6 +58,7 @@ public:
     SkyCaptureInputs sky{};                                         ///< Sky to render.
     math::Matrix4x4F invViewProj{ math::Matrix4x4F::identity() };   ///< Clip to world, jittered like the scene.
     Float32 cameraPosition[3]{};                                    ///< World-space eye.
+    Float32 preExposure{ 1.0f };                                    ///< Factor the lit scene color is stored with.
     rhi::pipeline::SamplerState* linearClampSampler{ nullptr };     ///< Sampler of every table.
     bool hasView{ false };                                          ///< False: only a black sky is declared.
 };

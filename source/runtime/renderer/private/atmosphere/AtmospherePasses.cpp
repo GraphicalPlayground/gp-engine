@@ -163,6 +163,7 @@ GP_END_SHADER_PARAMS()
     globals.atmosphere = inputs.sky.atmosphere;
     rendercore::toGpuColumnMajor(inputs.invViewProj, globals.invViewProj);
     gp::memory::copyMemory(globals.cameraPosition, inputs.cameraPosition, sizeof(inputs.cameraPosition));
+    globals.cameraPosition[3] = inputs.preExposure;
     globals.targetSize[0] = width;
     globals.targetSize[1] = height;
     globals.targetSize[2] = writesSky ? 1u : 0u;
