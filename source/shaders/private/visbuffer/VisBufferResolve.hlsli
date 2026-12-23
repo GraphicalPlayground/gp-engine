@@ -262,7 +262,8 @@ VisBufferTriangle fetchVisBufferTriangleBda(
     {
         const uint vid = (corner == 0u) ? vIds.x : ((corner == 1u) ? vIds.y : vIds.z);
         const float3 localPos = loadVertexPositionBda(pool.positions, streams.x + vid);
-        const TangentFrame frame = loadVertexTangentFrameBda(pool.tangentFrames, streams.y + vid);
+        const TangentFrame frame =
+            transformTangentFrame(worldFromLocal, loadVertexTangentFrameBda(pool.tangentFrames, streams.y + vid));
 
         precise const float3 worldPos = transformPoint(worldFromLocal, localPos);
         tri.localPos[corner] = localPos;
@@ -271,8 +272,8 @@ VisBufferTriangle fetchVisBufferTriangleBda(
                                        : loadVertexPositionBda(pool.positions, streams.x + vid + skinningOffset);
         tri.worldPos[corner] = worldPos;
         tri.clipPos[corner] = mul(viewProj, float4(worldPos, 1.0f));
-        tri.worldNormal[corner] = transformVector(worldFromLocal, frame.normal);
-        tri.worldTangent[corner] = float4(transformVector(worldFromLocal, frame.tangent), frame.bitangentSign);
+        tri.worldNormal[corner] = frame.normal;
+        tri.worldTangent[corner] = float4(frame.tangent, frame.bitangentSign);
         tri.uv0[corner] = loadVertexUVBda(pool.uv0, streams.z + vid, instance.uv0ScaleBias);
     }
     return tri;
@@ -307,15 +308,16 @@ VisBufferTriangle fetchPagedVisBufferTriangle(
         const uint localVert = (corner == 0u) ? local0 : ((corner == 1u) ? local1 : local2);
         const uint pageVert = m.vertexOffset + localVert;
         const float3 localPos = loadPageVertexPosition(pagePool, pageBase, hdr, quant, pageVert);
-        const TangentFrame frame = loadPageVertexTangentFrame(pagePool, pageBase, hdr, pageVert);
+        const TangentFrame frame =
+            transformTangentFrame(worldFromLocal, loadPageVertexTangentFrame(pagePool, pageBase, hdr, pageVert));
 
         precise const float3 worldPos = transformPoint(worldFromLocal, localPos);
         tri.localPos[corner] = localPos;
         tri.prevLocalPos[corner] = localPos;   // Paged clusters are rigid: a skinned instance never pages.
         tri.worldPos[corner] = worldPos;
         tri.clipPos[corner] = mul(viewProj, float4(worldPos, 1.0f));
-        tri.worldNormal[corner] = transformVector(worldFromLocal, frame.normal);
-        tri.worldTangent[corner] = float4(transformVector(worldFromLocal, frame.tangent), frame.bitangentSign);
+        tri.worldNormal[corner] = frame.normal;
+        tri.worldTangent[corner] = float4(frame.tangent, frame.bitangentSign);
         tri.uv0[corner] = loadPageVertexUV0(pagePool, pageBase, hdr, pageVert, uvScaleBias);
     }
     return tri;

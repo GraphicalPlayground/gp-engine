@@ -16,6 +16,7 @@
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/Shaders/private/lighting/LightGridCommon.hlsli"
 #include "/Engine/Shaders/private/materials/MaterialClosures.hlsli"
+#include "/Engine/Shaders/private/materials/ShadingNormal.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisBufferResolve.hlsli"
 
 float4x4 uViewProj;
@@ -150,7 +151,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
     // Sample material maps from the bindless heap using analytic `SampleGrad`.
     const float4 baseColorSample = sampleBindlessGrad(material.textures0.x, surf.uv, surf.uvDdx, surf.uvDdy);
-    const float3 albedo = decodeSRGB(baseColorSample.rgb) * material.baseColorFactor.rgb;
+    const float3 albedo = baseColorSample.rgb * material.baseColorFactor.rgb;
 
     const float4 metallicRoughness = sampleBindlessGrad(material.textures0.y, surf.uv, surf.uvDdx, surf.uvDdy);
     const float metallic = saturate(metallicRoughness.b * material.materialParams.x);
@@ -163,7 +164,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     if (activeBin == GP_VIS_SHADING_MODEL_EMISSIVE || activeBin == GP_VIS_SHADING_MODEL_EXTENDED)
     {
         const float3 emissiveSample =
-            decodeSRGB(sampleBindlessGrad(material.textures1.x, surf.uv, surf.uvDdx, surf.uvDdy).rgb);
+            sampleBindlessGrad(material.textures1.x, surf.uv, surf.uvDdx, surf.uvDdy).rgb;
         emissive = emissiveSample * material.emissiveOcclusion.xyz;
     }
 
@@ -200,6 +201,10 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const float3 toEye = uCameraPosition.xyz - worldPos;
     const float cameraDist = length(toEye);
     const float3 V = toEye / max(cameraDist, 0.0001f);
+    const float3 facePlane = cross(tri.worldPos[1] - tri.worldPos[0], tri.worldPos[2] - tri.worldPos[0]);
+    const float side = getFacingSide(facePlane, geomN, V);
+    N = turnNormalToViewer(N, side, V);
+    const bool isDoubleSided = (material.textures2AndFlags.y & GP_MATERIAL_FLAG_DOUBLE_SIDED) != 0u;
 
     // Only the `ExtendedPbr` tile bin holds layered closures; the other bins never read the closure cache line.
     MaterialSlab slab = makeMaterialSlab(albedo, metallic, roughness);
@@ -248,7 +253,8 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                 );
             }
         }
-        color += evaluateMaterialLayers(layers, V, lightSample.L, gEnergyLut, gLinearClampSampler) * lightSample.irradiance * shadow;
+        color += evaluateMaterialLayers(layers, V, lightSample.L, gEnergyLut, gLinearClampSampler) * lightSample.irradiance *
+                 (shadow * getSheetVisibility(isDoubleSided, geomN * side, lightSample.L));
     }
 
     // Point and spot lights listed by the froxel holding this pixel.
@@ -258,7 +264,8 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         const LightRadiance lightSample = evaluateLightRadiance(gLights[gLightGridIndices[cellRange.x + slot]], worldPos);
         if (any(lightSample.irradiance > 0.0f))
         {
-            color += evaluateMaterialLayers(layers, V, lightSample.L, gEnergyLut, gLinearClampSampler) * lightSample.irradiance;
+            color += evaluateMaterialLayers(layers, V, lightSample.L, gEnergyLut, gLinearClampSampler) * lightSample.irradiance *
+                     getSheetVisibility(isDoubleSided, geomN * side, lightSample.L);
         }
     }
 
@@ -280,13 +287,13 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     }
     const float specAO = computeSpecularAO(NoV, ao, roughness);
 
-    // Global illumination brings the light of the base lobes itself. Adding the sky here to subtract it there would leave
+    // Global illumination brings the light of every lobe itself. Adding the sky here to subtract it there would leave
     // the rounding error of a noon sky in every dark room.
     const float skyWeight = ((uTargetSize.z & 2u) != 0u) ? 0.0f : 1.0f;
     const float3 ambient =
-        ((environment.diffuse * diffuseIrradiance * ao + environment.specular * specularRadiance * specAO) * skyWeight +
-         coatRadiance * specAO) *
-        uCameraPosition.w;
+        (environment.diffuse * diffuseIrradiance * ao +
+         (environment.specular * specularRadiance + coatRadiance) * specAO) *
+        (skyWeight * uCameraPosition.w);
     color += ambient + emissive;
 
     // Analytic screen-space motion vectors (matches `Velocity.hlsl:mainPS` unjittered UV delta).

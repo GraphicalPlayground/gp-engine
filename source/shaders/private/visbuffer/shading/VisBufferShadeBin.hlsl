@@ -23,6 +23,7 @@
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 #include "/Engine/Shaders/private/lighting/LightGridCommon.hlsli"
 #include "/Engine/Shaders/private/materials/MaterialClosures.hlsli"
+#include "/Engine/Shaders/private/materials/ShadingNormal.hlsli"
 #include "/Engine/Shaders/private/visbuffer/VisBufferResolve.hlsli"
 #include "/Engine/Shaders/private/visbuffer/shading/ShadingBinCommon.hlsli"
 
@@ -263,7 +264,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
     const float3 emissive = materialOutputs.emissive;
 #else
     const float4 baseColorSample = sampleBindlessGrad(material.textures0.x, surf.uv, surf.uvDdx, surf.uvDdy);
-    const float3 albedo = decodeSRGB(baseColorSample.rgb) * material.baseColorFactor.rgb;
+    const float3 albedo = baseColorSample.rgb * material.baseColorFactor.rgb;
 
     const float4 metallicRoughness = sampleBindlessGrad(material.textures0.y, surf.uv, surf.uvDdx, surf.uvDdy);
     const float metallic = saturate(metallicRoughness.b * material.materialParams.x);
@@ -276,7 +277,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
     if (kSpecHasEmissive != 0u || kSpecHasExtendedPbr != 0u || kSpecFallbackMaterial != 0u)
     {
         const float3 emissiveSample =
-            decodeSRGB(sampleBindlessGrad(material.textures1.x, surf.uv, surf.uvDdx, surf.uvDdy).rgb);
+            sampleBindlessGrad(material.textures1.x, surf.uv, surf.uvDdx, surf.uvDdy).rgb;
         emissive = emissiveSample * material.emissiveOcclusion.xyz;
     }
 #endif
@@ -317,6 +318,10 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
     const float3 toEye = uCameraPosition.xyz - worldPos;
     const float cameraDist = length(toEye);
     const float3 V = toEye / max(cameraDist, 0.0001f);
+    const float3 facePlane = cross(tri.worldPos[1] - tri.worldPos[0], tri.worldPos[2] - tri.worldPos[0]);
+    const float side = getFacingSide(facePlane, geomN, V);
+    N = turnNormalToViewer(N, side, V);
+    const bool isDoubleSided = (material.textures2AndFlags.y & GP_MATERIAL_FLAG_DOUBLE_SIDED) != 0u;
 
     // The 1-slab fast bin never reads the closure cache line.
     MaterialSlab slab = makeMaterialSlab(albedo, metallic, roughness);
@@ -363,7 +368,8 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
                 );
             }
         }
-        color += evaluateMaterialLayers(layers, V, lightSample.L, gEnergyLut, gLinearClampSampler) * lightSample.irradiance * shadow;
+        color += evaluateMaterialLayers(layers, V, lightSample.L, gEnergyLut, gLinearClampSampler) * lightSample.irradiance *
+                 (shadow * getSheetVisibility(isDoubleSided, geomN * side, lightSample.L));
     }
 
     const uint2 cellRange = gLightGridCells[computeLightGridCellIndexAtPixel(uLightGrid, pixel, worldPos)];
@@ -372,7 +378,8 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
         const LightRadiance lightSample = evaluateLightRadiance(gLights[gLightGridIndices[cellRange.x + slot]], worldPos);
         if (any(lightSample.irradiance > 0.0f))
         {
-            color += evaluateMaterialLayers(layers, V, lightSample.L, gEnergyLut, gLinearClampSampler) * lightSample.irradiance;
+            color += evaluateMaterialLayers(layers, V, lightSample.L, gEnergyLut, gLinearClampSampler) * lightSample.irradiance *
+                     getSheetVisibility(isDoubleSided, geomN * side, lightSample.L);
         }
     }
 
@@ -393,13 +400,13 @@ void mainCS(uint3 groupId : SV_GroupID, uint groupThreadIndex : SV_GroupIndex)
     }
     const float specAO = computeSpecularAO(NoV, ao, roughness);
 
-    // Global illumination brings the light of the base lobes itself. Adding the sky here to subtract it there would leave
+    // Global illumination brings the light of every lobe itself. Adding the sky here to subtract it there would leave
     // the rounding error of a noon sky in every dark room.
     const float skyWeight = ((uTargetSize.z & 2u) != 0u) ? 0.0f : 1.0f;
     const float3 ambient =
-        ((environment.diffuse * diffuseIrradiance * ao + environment.specular * specularRadiance * specAO) * skyWeight +
-         coatRadiance * specAO) *
-        uCameraPosition.w;
+        (environment.diffuse * diffuseIrradiance * ao +
+         (environment.specular * specularRadiance + coatRadiance) * specAO) *
+        (skyWeight * uCameraPosition.w);
     color += ambient + emissive;
 #if GP_COMPILED_MATERIAL && GP_MATERIAL_SHADING_MODEL == GP_MATERIAL_SHADING_MODEL_UNLIT
     color = emissive;   // Unlit: the emissive output is the color; the compiler drops the lighting above.
