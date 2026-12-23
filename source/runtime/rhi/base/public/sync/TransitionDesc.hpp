@@ -559,33 +559,8 @@ struct TransitionCreateInfo
     /// @return True when pipeline masks, flags, and every transition and aliasing entry match.
     [[nodiscard]] constexpr bool operator==(const TransitionCreateInfo& rhs) const noexcept
     {
-        if (srcPipelines != rhs.srcPipelines || dstPipelines != rhs.dstPipelines || flags != rhs.flags)
-        {
-            return false;
-        }
-
-        if (transitionInfos.size() != rhs.transitionInfos.size() || aliasingInfos.size() != rhs.aliasingInfos.size())
-        {
-            return false;
-        }
-
-        for (gp::USize i = 0u; i < transitionInfos.size(); ++i)
-        {
-            if (transitionInfos[i] != rhs.transitionInfos[i])
-            {
-                return false;
-            }
-        }
-
-        for (gp::USize i = 0u; i < aliasingInfos.size(); ++i)
-        {
-            if (aliasingInfos[i] != rhs.aliasingInfos[i])
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return srcPipelines == rhs.srcPipelines && dstPipelines == rhs.dstPipelines && flags == rhs.flags &&
+               transitionInfos == rhs.transitionInfos && aliasingInfos == rhs.aliasingInfos;
     }
 };
 

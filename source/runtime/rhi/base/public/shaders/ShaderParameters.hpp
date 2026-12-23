@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "algorithms/Equal.hpp"
+#include "algorithms/Find.hpp"
 #include "containers/arrays/Array.hpp"
 #include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
@@ -670,14 +672,8 @@ public:
     [[nodiscard]] resource::UniformBuffer*
         findUniformBuffer(const resource::UniformBufferStaticSlot slot) const noexcept
     {
-        for (gp::UInt32 i = 0u; i < m_entryCount; ++i)
-        {
-            if (m_slots[i] == slot)
-            {
-                return m_uniformBuffers[i];
-            }
-        }
-        return nullptr;
+        const gp::USize index = gp::algorithm::find(m_slots.data(), m_entryCount, slot);
+        return (index != m_entryCount) ? m_uniformBuffers[index] : nullptr;
     }
 
     /// @brief Populates a dense slot-indexed `outBindings` table from this sparse set.
@@ -705,18 +701,9 @@ public:
     /// @return True when every `(slot, uniformBuffer)` entry matches.
     [[nodiscard]] bool operator==(const UniformBufferStaticBindings& rhs) const noexcept
     {
-        if (m_entryCount != rhs.m_entryCount)
-        {
-            return false;
-        }
-        for (gp::UInt32 i = 0u; i < m_entryCount; ++i)
-        {
-            if (m_slots[i] != rhs.m_slots[i] || m_uniformBuffers[i] != rhs.m_uniformBuffers[i])
-            {
-                return false;
-            }
-        }
-        return true;
+        return m_entryCount == rhs.m_entryCount &&
+               gp::algorithm::equal(m_slots.data(), rhs.m_slots.data(), m_entryCount) &&
+               gp::algorithm::equal(m_uniformBuffers.data(), rhs.m_uniformBuffers.data(), m_entryCount);
     }
 
 private:

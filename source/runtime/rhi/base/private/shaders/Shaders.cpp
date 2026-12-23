@@ -57,15 +57,9 @@ bool Shader::isExcludedFromSpecialization(
 
     for (const ShaderSpecializationExclusion& entry: m_specializationExclusions)
     {
-        if (entry.bindPoint == bindPoint)
+        if (entry.bindPoint == bindPoint && entry.specializationHashes.contains(specializationHash))
         {
-            for (const gp::UInt32 excludedHash: entry.specializationHashes)
-            {
-                if (excludedHash == specializationHash)
-                {
-                    return true;
-                }
-            }
+            return true;
         }
     }
 

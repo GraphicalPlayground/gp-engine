@@ -785,19 +785,7 @@ gp::String BreadcrumbState::dumpActiveBreadcrumbs(const bool includeFinishedAndN
     gp::Vector<BreadcrumbQueueId> queues{};
     for (const RecordedNodeState& entry: m_entries)
     {
-        bool exists = false;
-        for (const BreadcrumbQueueId& q: queues)
-        {
-            if (q == entry.queue)
-            {
-                exists = true;
-                break;
-            }
-        }
-        if (!exists)
-        {
-            queues.emplaceBack(entry.queue);
-        }
+        queues.pushBackUnique(entry.queue);
     }
 
     gp::String output{};

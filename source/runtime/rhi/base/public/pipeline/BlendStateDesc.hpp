@@ -187,21 +187,8 @@ public:
     /// @return True when flags and all `kMaxSimultaneousRenderTargets` slots match.
     [[nodiscard]] constexpr bool operator==(const BlendStateDesc& rhs) const noexcept
     {
-        if (useIndependentRenderTargetBlendStates != rhs.useIndependentRenderTargetBlendStates ||
-            useAlphaToCoverage != rhs.useAlphaToCoverage)
-        {
-            return false;
-        }
-
-        for (gp::USize i = 0u; i < kMaxSimultaneousRenderTargets; ++i)
-        {
-            if (renderTargets[i] != rhs.renderTargets[i])
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return useIndependentRenderTargetBlendStates == rhs.useIndependentRenderTargetBlendStates &&
+               useAlphaToCoverage == rhs.useAlphaToCoverage && renderTargets == rhs.renderTargets;
     }
 
     /// @brief Computes a 64-bit hash across flags and all render target slots for state caching.

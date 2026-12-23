@@ -96,6 +96,8 @@ TEST(RHIResourceSnapshotTests, TrackedResourcesAreCapturedAndSummarized)
         const gp::String summary = dumpResourceMemorySummary(10);
         EXPECT_NE(summary.view().find("TestSceneColor"), gp::StringView::npos);
         EXPECT_NE(summary.view().find("TestScenePrimitives"), gp::StringView::npos);
+        // Largest first: the 512 KiB texture precedes the 8 KiB buffer.
+        EXPECT_LT(summary.view().find("TestSceneColor"), summary.view().find("TestScenePrimitives"));
     }
 
     resource::ResourceDeletionQueue::flushPendingDeletes(true);

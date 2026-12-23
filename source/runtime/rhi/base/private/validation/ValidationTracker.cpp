@@ -2,6 +2,7 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "algorithms/Fill.hpp"
 #include "containers/arrays/Vector.hpp"
 #include "containers/strings/String.hpp"
 #include "containers/views/StringView.hpp"
@@ -287,10 +288,7 @@ ViewIdentity::ViewIdentity(resource::ViewableResource* const targetResource, con
 
 void StaticUniformBuffers::reset() noexcept
 {
-    for (gp::UInt32 i = 0u; i < kMaxUniformBufferStaticSlots; ++i)
-    {
-        bindings[i] = nullptr;
-    }
+    gp::algorithm::fill<resource::UniformBuffer*>(bindings, kMaxUniformBufferStaticSlots, nullptr);
     inRenderPass = false;
 }
 
@@ -323,10 +321,7 @@ void StaticUniformBuffers::validateShaderUniformBuffer(
 
 void StageBoundUniformBuffers::reset() noexcept
 {
-    for (gp::UInt32 i = 0u; i < kMaxBoundSlots; ++i)
-    {
-        buffers[i] = nullptr;
-    }
+    gp::algorithm::fill<resource::UniformBuffer*>(buffers, kMaxBoundSlots, nullptr);
     boundMask = 0u;
 }
 
@@ -1136,10 +1131,7 @@ void Tracker::setTrackedAccess(
 
 void Tracker::clearUAVState(const UAVMode mode) noexcept
 {
-    for (gp::UInt32 slot = 0u; slot < kMaxSimultaneousUAVs; ++slot)
-    {
-        m_boundUAVs[static_cast<gp::UInt32>(mode)][slot] = BoundUAVSlot{};
-    }
+    gp::algorithm::fill(m_boundUAVs[static_cast<gp::UInt32>(mode)], kMaxSimultaneousUAVs, BoundUAVSlot{});
 }
 
 void Tracker::dispatchOrDrawBarrier(const UAVMode mode) noexcept
@@ -1448,16 +1440,7 @@ void Tracker::resetAllPipelines() noexcept
             {
                 continue;
             }
-            bool alreadyFreed = false;
-            for (const Fence* const seen: freedFences)
-            {
-                if (seen == fence)
-                {
-                    alreadyFreed = true;
-                    break;
-                }
-            }
-            if (!alreadyFreed)
+            if (!freedFences.contains(fence))
             {
                 freedFences.emplaceBack(fence);
                 if (gp::memory::Malloc* const alloc = gp::memory::getGlobalMalloc(); alloc != nullptr)

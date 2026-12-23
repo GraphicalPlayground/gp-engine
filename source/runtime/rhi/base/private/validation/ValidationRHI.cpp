@@ -137,15 +137,7 @@ void registerTrackedBvh(const void* const ptr) noexcept
         return;
     }
     gp::thread::UniqueLock<gp::thread::Mutex> lock(getTrackedBvhMutex());
-    auto& set = getTrackedBvhSet();
-    for (const void* const entry: set)
-    {
-        if (entry == ptr)
-        {
-            return;
-        }
-    }
-    set.pushBack(ptr);
+    getTrackedBvhSet().pushBackUnique(ptr);
 }
 
 [[nodiscard]] bool isTrackedBvh(const void* const ptr) noexcept
@@ -155,14 +147,7 @@ void registerTrackedBvh(const void* const ptr) noexcept
         return false;
     }
     gp::thread::UniqueLock<gp::thread::Mutex> lock(getTrackedBvhMutex());
-    for (const void* const entry: getTrackedBvhSet())
-    {
-        if (entry == ptr)
-        {
-            return true;
-        }
-    }
-    return false;
+    return getTrackedBvhSet().contains(ptr);
 }
 
 [[nodiscard]] validation::ResourceIdentity resolveTransitionIdentity(const sync::TransitionInfo& info) noexcept

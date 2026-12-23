@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "validation/ValidationContext.hpp"
+#include "algorithms/Fill.hpp"
 #include "commands/CommandEnums.hpp"
 #include "core/RHIStrings.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
@@ -805,10 +806,7 @@ void ValidationContext::resetContextState() noexcept
     m_boundUniformBuffers.resetAll();
     m_stateTracker.clearUAVState(validation::UAVMode::Graphics);
     m_stateTracker.clearUAVState(validation::UAVMode::Compute);
-    for (gp::UInt32 i = 0u; i < kMaxVertexElementCount; ++i)
-    {
-        m_vertexStreams[i] = VertexStreamBinding{};
-    }
+    gp::algorithm::fill(m_vertexStreams, kMaxVertexElementCount, VertexStreamBinding{});
 }
 
 void ValidationContext::setExecutingCommandList(command::CommandListBase* const cmdList) noexcept
@@ -1892,10 +1890,7 @@ void ValidationContext::endRenderPass() noexcept
     m_staticUniformBuffers.inRenderPass = false;
     m_boundGraphicsPSO = nullptr;
     m_stateTracker.clearUAVState(validation::UAVMode::Graphics);
-    for (gp::UInt32 i = 0u; i < kMaxVertexElementCount; ++i)
-    {
-        m_vertexStreams[i] = VertexStreamBinding{};
-    }
+    gp::algorithm::fill(m_vertexStreams, kMaxVertexElementCount, VertexStreamBinding{});
 
     m_innerContext->endRenderPass();
 }

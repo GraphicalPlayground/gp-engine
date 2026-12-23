@@ -494,16 +494,13 @@ gp::String dumpResourceMemorySummary(const gp::Int32 maxResourcesToList) noexcep
     gp::Vector<ResourceStats> stats{};
     getTrackedResourceStats(stats);
 
-    // Insertion-sort descending by sizeInBytes (avoiding STL algorithms/allocations).
-    for (gp::USize i = 1u; i < stats.size(); ++i)
+    // Largest first; stable, so resources of equal size keep their tracking order.
+    stats.stableSort(
+        [](const ResourceStats& lhs, const ResourceStats& rhs) -> bool
     {
-        for (gp::USize j = i; j > 0u && stats[j].sizeInBytes > stats[j - 1u].sizeInBytes; --j)
-        {
-            ResourceStats temp = static_cast<ResourceStats&&>(stats[j]);
-            stats[j] = static_cast<ResourceStats&&>(stats[j - 1u]);
-            stats[j - 1u] = static_cast<ResourceStats&&>(temp);
-        }
+        return lhs.sizeInBytes > rhs.sizeInBytes;
     }
+    );
 
     gp::UInt64 totalBytes = 0u;
     for (const ResourceStats& stat: stats)

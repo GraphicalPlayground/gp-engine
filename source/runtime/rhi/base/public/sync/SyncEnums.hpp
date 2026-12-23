@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "algorithms/Equal.hpp"
 #include "CoreMinimal.hpp"
 #include "templates/Enums.hpp"
 
@@ -341,14 +342,7 @@ public:
     /// @return True when every pipeline slot compares equal.
     [[nodiscard]] constexpr bool operator==(const PipelineArray& rhs) const noexcept
     {
-        for (gp::UInt32 i = 0u; i < kPipelineStageCount; ++i)
-        {
-            if (!(m_elements[i] == rhs.m_elements[i]))
-            {
-                return false;
-            }
-        }
-        return true;
+        return gp::algorithm::equal(m_elements, rhs.m_elements, kPipelineStageCount);
     }
 
 private:
