@@ -4,8 +4,8 @@
 
 #pragma once
 
+#include "algorithms/Select.hpp"
 #include "CoreMinimal.hpp"
-#include "platforms/base/Platform.hpp"
 
 namespace gp::algorithm
 {
@@ -28,7 +28,7 @@ template <typename InT, typename InPredicate>
     while (remaining > 1u)
     {
         const gp::USize half = remaining / 2u;
-        base = GP_UNPREDICTABLE(isBefore(data[base + half - 1u])) ? base + half : base;
+        base = algorithm::select(isBefore(data[base + half - 1u]), base + half, base);
         remaining -= half;
     }
     return base + ((remaining == 1u && isBefore(data[base])) ? 1u : 0u);
