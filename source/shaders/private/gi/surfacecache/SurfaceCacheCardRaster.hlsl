@@ -45,7 +45,8 @@ CardVSOutput captureCardVS(VSInput input)
     const SceneInstanceData instance = gInstanceData[input.drawIndex];
     const PackedTransform3x4 worldFromLocal = gWorldFromLocal[input.drawIndex];
     const uint4 streams = instance.vertexOffsets;
-    const TangentFrame frame = loadVertexTangentFrame(gVertexTangentFrames, streams.y + input.vertexId);
+    const TangentFrame frame =
+        transformTangentFrame(worldFromLocal, loadVertexTangentFrame(gVertexTangentFrames, streams.y + input.vertexId));
     const float3 cardNormal = normalize(cross(uCardAxisXAndHalfWidth.xyz, uCardAxisYAndHalfHeight.xyz));
 
     CardVSOutput output;
@@ -59,8 +60,8 @@ CardVSOutput captureCardVS(VSInput input)
         0.5f + 0.5f * dot(delta, cardNormal) / uCardCenterAndHalfDepth.w,
         1.0f
     );
-    output.worldNormal = transformVector(worldFromLocal, frame.normal);
-    output.worldTangent = float4(transformVector(worldFromLocal, frame.tangent), frame.bitangentSign);
+    output.worldNormal = frame.normal;
+    output.worldTangent = float4(frame.tangent, frame.bitangentSign);
     output.uv = loadVertexUV(gVertexUV0, streams.z + input.vertexId, instance.uv0ScaleBias);
     output.materialIndex = instance.materialIndex;
     output.cardNormalAndTime = float4(cardNormal, uCaptureParams.x);
@@ -86,7 +87,7 @@ CardPSOutput captureCardPS(CardVSOutput input)
     const float3 vertexNormal =
         (normalLength > 1e-4f) ? input.worldNormal / normalLength : input.cardNormalAndTime.xyz;
     const float3 normal = getSurfaceShadingNormal(
-        vertexNormal, input.worldTangent, surface.tangentNormal, input.cardNormalAndTime.xyz
+        vertexNormal, input.worldTangent, vertexNormal, surface.tangentNormal, input.cardNormalAndTime.xyz
     );
 
     CardPSOutput output;
