@@ -20,6 +20,9 @@ inline constexpr UInt32 kScreenProbeSpacing = 16u;
 /// @brief Octahedral directional resolution per screen probe (`8x8` directions = 64 rays per probe).
 inline constexpr UInt32 kScreenProbeOctRes = 8u;
 
+/// @brief Spatial filter passes. Each doubles the step between the probes it averages: three reach 7 probes each way.
+inline constexpr UInt32 kScreenProbeFilterPassCount = 3u;
+
 /// @brief Maximum adaptive refinement probes appended per frame on geometric discontinuities.
 inline constexpr UInt32 kScreenProbeMaxAdaptiveCount = 4096u;
 
@@ -102,7 +105,7 @@ struct alignas(16) ScreenProbeFilterParamsGpu
 {
     Float32 invViewProj[16]{};       ///< Column-major inverse view-projection matrix.
     UInt32 screenAndGridDims[4]{};   ///< `xy` = screen width/height, `zw` = uniform probesX/probesY.
-    UInt32 filterAndHistory[4]{};    ///< `x` = hasHistory, `y` = frameIndex, `z` = spatialRadius, `w` = reserved.
+    UInt32 filterAndHistory[4]{};    ///< `x` = hasHistory, `y` = frameIndex, `z` = spatialRadius, `w` = probe step.
     Float32 blendAndClamp[4]{
         0.12f, 0.05f, 0.70f, 4.0f
     };   ///< `x`=temporalAlpha, `y`=planeTol, `z`=normalDot, `w`=clamp.

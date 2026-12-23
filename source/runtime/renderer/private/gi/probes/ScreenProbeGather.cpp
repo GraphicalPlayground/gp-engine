@@ -113,6 +113,7 @@ GP_TEXTURE(gPrevSceneDepth)
 GP_SRV_BUFFER(gLights)
 GP_SRV_BUFFER(gEmissiveDraws)
 GP_TEXTURE(gSkyIBL)
+GP_TEXTURE(gEnergyLut)
 GP_END_SHADER_PARAMS()
 
 GP_BEGIN_SHADER_PARAMS(ScreenProbeSpatialFilterParams)
@@ -389,10 +390,6 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
         );
     }
 
-    const rdg::RDGTextureHandle filteredAtlas = builder.createTexture(
-        "ScreenProbeFilteredAtlas", makeStorage2DDesc("ScreenProbeFilteredAtlas", atlasW, atlasH)
-    );
-
     const rhi::view::ViewDesc uniformUavDesc =
         makeStructuredUavDesc(static_cast<UInt32>(sizeof(ScreenProbeHeaderGpu)), uniformProbeCount);
     const rhi::view::ViewDesc adaptiveUavDesc =
@@ -521,6 +518,7 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
     traceParams.globals.rayLightParams[2] = inputs.rayLights.emissiveDrawCount;
     traceParams.globals.rayLightParams[3] = inputs.rayLights.sky.isValid() ? kSkyCaptureQuadrantSize : 0u;
     traceParams.gSkyIBL = inputs.rayLights.sky.isValid() ? inputs.rayLights.sky : inputs.sceneDepth;
+    traceParams.gEnergyLut = inputs.rayLights.energyLut;
     if (inputs.rayLights.isValid())
     {
         traceParams.gLights = builder.createSRV(
@@ -583,7 +581,7 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
         rdg::RDGPassFlags::AsyncCompute
     ));
 
-    // Pass 3: Spatial probe-to-probe filtering (plane-distance weighted 3x3 probe neighborhood).
+    // Pass 3: Spatial probe-to-probe filtering: 3x3 probes per pass, twice as far apart in each.
     ScreenProbeSpatialFilterParams spatialParams{};
     rendercore::toGpuColumnMajor(inputs.invViewProj, spatialParams.globals.invViewProj);
     spatialParams.globals.screenAndGridDims[0] = inputs.width;
@@ -595,17 +593,25 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
     spatialParams.globals.filterAndHistory[2] = 1u;
     rendercore::toGpuColumnMajor(invPrevViewProj, spatialParams.globals.invPrevViewProj);
     spatialParams.gUniformProbes = builder.createSRV(uniformProbes, uniformSrvDesc);
-    spatialParams.gProbeRadianceAtlas = probeAtlas;
-    spatialParams.gFilteredProbeAtlas = builder.createUAV(filteredAtlas, tex2dUavDesc);
 
-    static_cast<void>(rdg::addComputePass(
-        builder,
-        "ScreenProbeSpatialFilter",
-        spatialParams,
-        inputs.filterShader,
-        rdg::RDGGroupCount{ probesX, probesY, 1u },
-        rdg::RDGPassFlags::AsyncCompute
-    ));
+    rdg::RDGTextureHandle filteredAtlas = probeAtlas;
+    for (UInt32 pass = 0u; pass < kScreenProbeFilterPassCount; ++pass)
+    {
+        spatialParams.globals.filterAndHistory[3] = 1u << pass;
+        spatialParams.gProbeRadianceAtlas = filteredAtlas;
+        filteredAtlas = builder.createTexture(
+            "ScreenProbeFilteredAtlas", makeStorage2DDesc("ScreenProbeFilteredAtlas", atlasW, atlasH)
+        );
+        spatialParams.gFilteredProbeAtlas = builder.createUAV(filteredAtlas, tex2dUavDesc);
+        static_cast<void>(rdg::addComputePass(
+            builder,
+            "ScreenProbeSpatialFilter",
+            spatialParams,
+            inputs.filterShader,
+            rdg::RDGGroupCount{ probesX, probesY, 1u },
+            rdg::RDGPassFlags::AsyncCompute
+        ));
+    }
 
     // Pass 4: Full-res bilateral probe interpolation + temporal reprojection filter.
     ScreenProbeInterpolateParams interpParams{};
