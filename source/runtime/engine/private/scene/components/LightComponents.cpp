@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "scene/components/LightComponents.hpp"
+#include "maths/base/Arithmetic.hpp"
 #include "maths/base/Constants.hpp"
 #include "maths/simd/quat/QuatF.hpp"
 #include "maths/simd/vector/Vector4F.hpp"
@@ -20,7 +21,15 @@ constexpr Float32 kRadiansPerDegree = math::Constants<Float32>::pi / 180.0f;
 /// @brief Horizontal length under which a unit direction counts as vertical.
 constexpr Float32 kVerticalEpsilon = 1.0e-3f;
 
+/// @brief Illuminance, in lux, under which a light authored without a range is dropped.
+constexpr Float32 kLightCutoffLux = 0.01f;
+
 }   // namespace
+
+Float32 computeUnboundedLightRange(const Float32 intensity) noexcept
+{
+    return gp::math::max(std::sqrt(gp::math::max(intensity, 0.0f) / kLightCutoffLux), LightComponent{}.range);
+}
 
 SkyAngles getSkyAngles(const LocalTransform& local) noexcept
 {

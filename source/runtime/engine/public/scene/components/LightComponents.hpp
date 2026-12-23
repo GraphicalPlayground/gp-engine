@@ -13,6 +13,17 @@
 namespace gp::engine
 {
 
+/// @brief Illuminance of the sun above the atmosphere, in lux; clear air lets about 100000 of them reach the ground.
+inline constexpr Float32 kSunIlluminanceLux = 128000.0f;
+
+/// @brief Illuminance of the full moon above the atmosphere, in lux.
+inline constexpr Float32 kFullMoonIlluminanceLux = 0.32f;
+
+/// @brief Range of a light authored without one: where it has faded to 0.01 lux, a tenth of a moonlit night.
+/// @param[in] intensity Luminous intensity in candela.
+/// @return Range in meters, at least the default of `LightComponent`.
+[[nodiscard]] GP_ENGINE_API Float32 computeUnboundedLightRange(Float32 intensity) noexcept;
+
 /// @brief A light placed by its `WorldTransform`: position from the translation, direction along local -Z.
 /// @details Physical units: `intensity` is candela for point and spot lights (irradiance falls off as `1 / d^2`) and
 ///          lux for directional lights (irradiance arrives unchanged). Shaders use it as-is, no conversion.
