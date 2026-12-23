@@ -183,10 +183,9 @@ void addGiEmissiveCandidates(
         float3 radiance = material.emissiveOcclusion.xyz;
         if (material.textures1.x != 0xFFFFFFFFu)
         {
-            const float3 texel = bindlessTextures[NonUniformResourceIndex(material.textures1.x)]
-                                     .SampleLevel(wrapSampler, emitter.uv, 2.0f)
-                                     .rgb;
-            radiance *= pow(max(texel, 0.0f), 2.2f);
+            radiance *= bindlessTextures[NonUniformResourceIndex(material.textures1.x)]
+                            .SampleLevel(wrapSampler, emitter.uv, 2.0f)
+                            .rgb;
         }
 
         const float3 toEmitter = emitter.worldPosition - position;

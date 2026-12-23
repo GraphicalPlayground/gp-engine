@@ -9,7 +9,7 @@
 #ifndef GP_GI_RAY_BOUNCE_HLSLI
 #define GP_GI_RAY_BOUNCE_HLSLI
 
-#include "/Engine/RenderCore/lighting/BRDF.hlsli"
+#include "/Engine/Shaders/private/materials/MaterialClosures.hlsli"
 
 /// True when the candidate triangle is there at this point: a leaf card is mostly holes.
 /// shortcut: reads the alpha of the base color texture only; masks computed by a compiled material graph count as solid.
@@ -73,15 +73,6 @@ float3 sampleGiSky(float3 direction, float3 skyRadiance, float3 groundRadiance)
     return min(gSkyIBL.SampleLevel(gLinearClampSampler, uv, 0.0f).rgb, uSunIrradiance.w);
 }
 
-/// Cosine-weighted direction around `normal`.
-float3 sampleGiHitDirection(float3 normal, inout uint rng)
-{
-    const float cosTheta = 1.0f - 2.0f * nextGiRayRandom(rng);
-    const float phi = 6.28318531f * nextGiRayRandom(rng);
-    const float sinTheta = sqrt(saturate(1.0f - cosTheta * cosTheta));
-    return normalize(normal * 1.0001f + float3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta));
-}
-
 /// Color of a material texture at a ray hit, in linear light; white without one.
 float3 sampleGiHitTexture(uint textureIndex, float2 uv, float mip)
 {
@@ -89,9 +80,7 @@ float3 sampleGiHitTexture(uint textureIndex, float2 uv, float mip)
     {
         return float3(1.0f, 1.0f, 1.0f);
     }
-    const float3 texel =
-        gBindlessTextures[NonUniformResourceIndex(textureIndex)].SampleLevel(gLinearWrapSampler, uv, mip).rgb;
-    return pow(max(texel, 0.0f), 2.2f);
+    return gBindlessTextures[NonUniformResourceIndex(textureIndex)].SampleLevel(gLinearWrapSampler, uv, mip).rgb;
 }
 
 /// Smoothest surface a hit is lit as: sharper highlights are found by so few rays that they only flicker.
@@ -126,28 +115,17 @@ GiHitMaterial loadGiHitMaterial(GpuMaterial material, float2 uv, float mip)
     return hit;
 }
 
-/// Part of the light arriving from all around that a hit surface sends on: the diffuse base plus the specular reflection on
-/// top, which for a metal is all of its color. shortcut: spreads the reflection evenly, so a mirror seen by a ray shows blurred surroundings; trace
-/// its lobe when reflections of polished metal in other reflections matter.
-float3 getGiHitAlbedo(float3 baseColor, float metallic)
-{
-    const float3 specular = lerp(float3(0.04f, 0.04f, 0.04f), baseColor, metallic);
-    return saturate(baseColor * (1.0f - metallic) * (1.0f - specular) + specular);
-}
-
 /// Light a hit reflects toward `V` from the sun, one local light and one emitter. `hitSide` is the triangle's own normal on
 /// the side that was hit.
 float3 reflectGiHitLights(
-    GiHitMaterial material, float3 hitPos, float3 hitNormal, float3 hitSide, float3 V, inout uint rng
+    MaterialLayersContext layers, float3 hitPos, float3 hitNormal, float3 hitSide, float3 V, inout uint rng
 )
 {
     float3 radiance = float3(0.0f, 0.0f, 0.0f);
     const float3 sunDir = normalize(uSunDirection.xyz);
     if (dot(hitNormal, sunDir) > 0.0f && any(uSunIrradiance.rgb > 0.0f))
     {
-        radiance = evaluateBRDF(
-                       hitNormal, V, sunDir, material.baseColor, material.metallic, material.roughness, uSunIrradiance.rgb
-                   ) *
+        radiance = evaluateMaterialLayers(layers, V, sunDir, gEnergyLut, gLinearClampSampler) * uSunIrradiance.rgb *
                    traceGiVisibility(hitPos, hitSide, sunDir, GP_GI_RAY_LENGTH);
     }
     GiLightReservoir localLight = makeGiLightReservoir();
@@ -162,15 +140,10 @@ float3 reflectGiHitLights(
         // itself.
         const float3 irradiance =
             resolveGiLightReservoir(localLight) / max(dot(hitNormal, localLight.L), 1e-4f);
-        radiance += evaluateBRDF(
-                        hitNormal, V, localLight.L, material.baseColor, material.metallic, material.roughness, irradiance
-                    ) *
+        radiance += evaluateMaterialLayers(layers, V, localLight.L, gEnergyLut, gLinearClampSampler) * irradiance *
                     traceGiVisibility(hitPos, hitSide, localLight.L, localLight.distance * 0.999f - 0.01f);
     }
-    // Rough metal also passes light on between its own facets, which the single-bounce lobe leaves out.
-    const float3 f0 = lerp(float3(kDielectricF0, kDielectricF0, kDielectricF0), material.baseColor, material.metallic);
-    const float lobeEnergy = envBRDFApprox(float3(1.0f, 1.0f, 1.0f), material.roughness, saturate(dot(hitNormal, V))).x;
-    return radiance * (1.0f + f0 * (1.0f / clamp(lobeEnergy, 0.1f, 1.0f) - 1.0f));
+    return radiance;
 }
 
 /// Follows a ray from surface to surface until it leaves the scene or dies out. `mip` is the texture detail at the hits.
@@ -234,9 +207,24 @@ bool traceGiPath(
                               ((dot(surface.worldNormal, ray.Direction) > 0.0f) ? -1.0f : 1.0f);
         const float3 side = surface.geometricNormal *
                             ((dot(surface.geometricNormal, ray.Direction) > 0.0f) ? -1.0f : 1.0f);
-        gathered +=
-            throughput * reflectGiHitLights(hitMaterial, surface.worldPosition, normal, side, -ray.Direction, rng);
-        const float3 albedo = getGiHitAlbedo(hitMaterial.baseColor, hitMaterial.metallic);
+        const float3 tangent = getMaterialAnisotropyTangent(
+            material, surface.worldTangent.xyz, cross(normal, surface.worldTangent.xyz) * surface.worldTangent.w
+        );
+        const MaterialLayersContext layers = prepareMaterialLayers(
+            makeMaterialSlabFromTable(material, hitMaterial.baseColor, hitMaterial.metallic, hitMaterial.roughness), normal,
+            -ray.Direction, tangent, gEnergyLut, gLinearClampSampler
+        );
+        gathered += throughput * reflectGiHitLights(layers, surface.worldPosition, normal, side, -ray.Direction, rng);
+        // The next ray follows the lobes of the surface: a mirror seen by a ray shows its own surroundings.
+        float pdf;
+        const float3 lobeRandom = float3(nextGiRayRandom(rng), nextGiRayRandom(rng), nextGiRayRandom(rng));
+        const float3 nextDirection = sampleMaterialLayers(layers, -ray.Direction, lobeRandom, pdf);
+        if (pdf <= 0.0f)
+        {
+            break;
+        }
+        const float3 albedo =
+            evaluateMaterialLayers(layers, -ray.Direction, nextDirection, gEnergyLut, gLinearClampSampler) / pdf;
         throughput *= albedo;
 
         // Dark surfaces rarely go on, and count more when they do: the mean stays right for fewer rays.
@@ -247,7 +235,7 @@ bool traceGiPath(
         }
         throughput /= survival;
         ray.Origin = surface.worldPosition + side * kGiRaySurfaceOffset;
-        ray.Direction = sampleGiHitDirection(normal, rng);
+        ray.Direction = nextDirection;
     }
     radiance = min(gathered, uSunIrradiance.w);
     return true;
