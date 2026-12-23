@@ -181,14 +181,6 @@ float4 sampleMaterialTextureLevel(uint bindlessIndex, float2 uv)
     return gBindlessTextures[NonUniformResourceIndex(bindlessIndex)].SampleLevel(gMaterialSampler, uv, 0.0f);
 }
 
-/// sRGB to linear, as `DeferredCommon.hlsli:decodeSRGB` (color textures are bound with UNORM views).
-float4 decodeMaterialSrgb(float4 srgbColor)
-{
-    const float3 low = srgbColor.rgb / 12.92f;
-    const float3 high = pow((srgbColor.rgb + 0.055f) / 1.055f, 2.4f);
-    return float4(lerp(high, low, step(srgbColor.rgb, 0.04045f)), srgbColor.a);
-}
-
 /// Two-channel tangent-space normal map to a unit vector, as the uber shader decodes it (`128` is zero).
 float3 unpackMaterialNormalMap(float2 encoded)
 {

@@ -334,6 +334,27 @@ float3 transformVector(PackedTransform3x4 transform, float3 direction)
     );
 }
 
+/// Transforms a vertex tangent frame to world space. The normal is unit length; the tangent is not normalized.
+/// Normals follow the cofactor matrix, which stays perpendicular to the surface under an uneven scale. A mirroring
+/// transform reverses the cross product, so the bitangent sign flips with it.
+TangentFrame transformTangentFrame(PackedTransform3x4 transform, TangentFrame frame)
+{
+    const float3 cofactor0 = cross(transform.rows[1].xyz, transform.rows[2].xyz);
+    const float3 cofactor1 = cross(transform.rows[2].xyz, transform.rows[0].xyz);
+    const float3 cofactor2 = cross(transform.rows[0].xyz, transform.rows[1].xyz);
+    const float handedness = (dot(transform.rows[0].xyz, cofactor0) < 0.0f) ? -1.0f : 1.0f;
+    const float3 normal =
+        float3(dot(cofactor0, frame.normal), dot(cofactor1, frame.normal), dot(cofactor2, frame.normal)) * handedness;
+    const float lengthSquared = dot(normal, normal);
+
+    TangentFrame worldFrame;
+    // A zero scale on one axis has no normal: keep the local one rather than a NaN.
+    worldFrame.normal = (lengthSquared > 0.0f) ? normal * rsqrt(lengthSquared) : frame.normal;
+    worldFrame.tangent = transformVector(transform, frame.tangent);
+    worldFrame.bitangentSign = frame.bitangentSign * handedness;
+    return worldFrame;
+}
+
 // Buffer Device Address (BDA) helpers (Vulkan 1.2+ / SPIR-V 1.4+ PhysicalStorageBuffer).
 // `vk::RawBufferLoad<T>` / `vk::RawBufferStore<T>` dereference 64-bit GPU virtual addresses returned by
 // `gp::rhi::resource::Buffer::getDeviceAddress()`.
