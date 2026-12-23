@@ -11,7 +11,7 @@ namespace gp::algorithm
 {
 
 /// @brief Sorts a small range in place, keeping equivalent elements in order (stable).
-/// @note O(n^2): the fastest choice up to a few dozen elements, and the leaf case of `sort` and `stableSort`.
+/// @note O(n^2): meant for a few elements, or nearly sorted input. `smallSort` picks it when it is the best choice.
 /// @tparam InT Element type.
 /// @tparam InCompare Strict weak ordering `(const InT&, const InT&) -> bool`.
 /// @param[in,out] data Range to sort.
