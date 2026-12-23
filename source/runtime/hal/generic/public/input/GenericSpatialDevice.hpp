@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "algorithms/Fill.hpp"
 #include "CoreMinimal.hpp"
 #include "GenericHAL.hpp"
 #include "input/IInputDevice.hpp"
@@ -111,10 +112,7 @@ public:
     /// @copydoc IInputDevice::reset()
     constexpr void reset() noexcept override
     {
-        for (gp::UInt32 i = 0u; i < kMaxTouchContacts; ++i)
-        {
-            m_touchContacts[i] = TouchContactPoint{};
-        }
+        gp::algorithm::fill(m_touchContacts, kMaxTouchContacts, TouchContactPoint{});
         m_penState = PenStateSnapshot{};
         m_accelerometer = SensorReading{};
         m_gyroscope = SensorReading{};

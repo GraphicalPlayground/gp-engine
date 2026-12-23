@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "algorithms/Fill.hpp"
 #include "CoreMinimal.hpp"
 #include "GenericHAL.hpp"
 #include "input/IKeyboard.hpp"
@@ -117,18 +118,9 @@ public:
     /// @copydoc IInputDevice::reset()
     constexpr void reset() noexcept override
     {
-        for (gp::UInt32 i = 0u; i < kMaxScancodes; ++i)
-        {
-            m_scancodes[i] = ButtonStateFlags::None;
-        }
-        for (gp::UInt32 i = 0u; i < kMaxKeycodeSlots; ++i)
-        {
-            m_keycodes[i] = ButtonStateFlags::None;
-        }
-        for (gp::UInt32 i = 0u; i < kOverflowKeycodeCapacity; ++i)
-        {
-            m_overflowKeycodes[i] = OverflowKeyEntry{};
-        }
+        gp::algorithm::fill(m_scancodes, kMaxScancodes, ButtonStateFlags::None);
+        gp::algorithm::fill(m_keycodes, kMaxKeycodeSlots, ButtonStateFlags::None);
+        gp::algorithm::fill(m_overflowKeycodes, kOverflowKeycodeCapacity, OverflowKeyEntry{});
         m_modifiers = KeyModifier::None;
     }
 

@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "algorithms/Fill.hpp"
 #include "CoreMinimal.hpp"
 #include "GenericHAL.hpp"
 #include "input/IGamepad.hpp"
@@ -137,10 +138,7 @@ public:
     constexpr void reset() noexcept override
     {
         releaseAllInputs();
-        for (gp::UInt32 i = 0u; i < kMaxGamepadButtons; ++i)
-        {
-            m_buttons[i] = ButtonStateFlags::None;
-        }
+        gp::algorithm::fill(m_buttons, kMaxGamepadButtons, ButtonStateFlags::None);
         m_accelerometer = SensorReading{};
         m_gyroscope = SensorReading{};
         m_deviceId = kInvalidInputDeviceId;
