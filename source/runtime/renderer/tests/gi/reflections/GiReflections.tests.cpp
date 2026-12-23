@@ -161,7 +161,10 @@ TEST(GiReflectionsGpuTest, MirrorAndGlossyTraceWithSpatiotemporalDenoiseRunsOnVu
         inputs.metallicRoughness = mrTex;
         inputs.sceneColorPrev = colorPrev;
         inputs.velocity = velTex;
+        inputs.prevSceneDepth = depthTex;
+        inputs.hasPrevViewProj = true;
         inputs.viewProj = st.vp;
+        inputs.prevViewProj = st.vp;
         inputs.invViewProj = st.invVp;
         inputs.cameraPosition = math::Vector3F(0.0f, 2.0f, -4.0f);
         inputs.width = 64u;
