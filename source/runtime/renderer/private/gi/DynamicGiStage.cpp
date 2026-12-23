@@ -19,7 +19,9 @@
 #include "gi/reflections/GiReflections.hpp"
 #include "gi/sdf/MeshSdfTypes.hpp"
 #include "gi/surfacecache/SurfaceCacheCardPass.hpp"
+#include "gi/tracing/GiRayLights.hpp"
 #include "gi/translucency/TranslucencyVolume.hpp"
+#include "lighting/lightgrid/LightGrid.hpp"
 #include "lighting/stochastic/StochasticLightingFrontEnd.hpp"
 #include "lighting/stochastic/StochasticManyLights.hpp"
 #include "maths/vector/Vector3.hpp"
@@ -27,6 +29,7 @@
 #include "resources/GpuResourceManager.hpp"
 #include "resources/MaterialDesc.hpp"
 #include "resources/RDGResourcePool.hpp"
+#include "resources/RDGResourceResolver.hpp"
 #include "scene/GpuMatrixPacking.hpp"
 #include "shaders/RDGShaderParameterMacros.hpp"
 #include "views/ViewDesc.hpp"
@@ -37,14 +40,70 @@ namespace gp::renderer::deferred
 namespace
 {
 
-constexpr gp::UInt32 kSkyIblQuadrantSize = 128u;
-
 /// @brief Most instances owning cards. The count fits the atlas (6 cards each, 64 pages): more owners than pages would
 ///        evict and recapture each other every frame.
 constexpr gp::UInt32 kMaxSurfaceCacheLiveInstances = 10u;
 
 /// @brief Brightest radiance a GI or reflection ray may return, as a multiple of display white.
 constexpr gp::Float32 kMaxRayWhites = 128.0f;
+
+/// @brief Pass data of the emissive draw upload.
+struct GiEmissiveDrawsPassData
+{
+    gp::rdg::RDGBufferHandle buffer{};
+    const GiEmissiveDraw* source{ nullptr };
+    gp::UInt32 count{ 0u };
+};
+
+/// @brief Lists the draws that emit light and uploads them for the GI ray hits.
+/// @param[in,out] builder Graph the pass is added to.
+/// @param[in] gpuScene Synchronized GPU Scene.
+/// @param[in,out] staging Storage of the list until the graph has run.
+/// @param[in,out] rayLights Receives the buffer and its count.
+void addGiEmissiveDrawsPass(
+    gp::rdg::RDGBuilder& builder, const GpuScene& gpuScene, gp::Vector<GiEmissiveDraw>& staging, GiRayLights& rayLights
+) noexcept
+{
+    collectGiEmissiveDraws(gpuScene, staging);
+    const gp::UInt32 count = static_cast<gp::UInt32>(staging.size());
+    constexpr gp::UInt32 kStride = static_cast<gp::UInt32>(sizeof(GiEmissiveDraw));
+    gp::rhi::resource::BufferDesc desc{};
+    desc.size = gp::math::max(count, 1u) * kStride;
+    desc.stride = kStride;
+    desc.usage =
+        gp::rhi::resource::BufferUsageFlags::StructuredBuffer | gp::rhi::resource::BufferUsageFlags::ShaderResource;
+    const gp::rdg::RDGBufferHandle buffer = builder.createBuffer("GiEmissiveDraws", desc);
+    rayLights.emissiveDraws = buffer;
+    rayLights.emissiveDrawCount = count;
+
+    const GiEmissiveDraw* const source = staging.data();
+    static_cast<void>(builder.addPass<GiEmissiveDrawsPassData>(
+        "GiEmissiveDraws",
+        gp::rdg::RDGPassFlags::Copy,
+        [buffer, source, count](gp::rdg::RDGPassBuilder& passBuilder, GiEmissiveDrawsPassData& passData) -> void
+    {
+        static_cast<void>(passBuilder.writeBuffer(buffer, gp::rhi::sync::ResourceAccess::CopyDest));
+        passData.buffer = buffer;
+        passData.source = source;
+        passData.count = count;
+    },
+        [](const gp::rdg::RDGPassExecutionContext& ctx, const GiEmissiveDrawsPassData& passData) -> void
+    {
+        gp::rhi::resource::Buffer* const target = ctx.resources.getBuffer(passData.buffer);
+        if (target == nullptr || passData.count == 0u)
+        {
+            return;
+        }
+        const gp::UInt32 bytes = passData.count * static_cast<gp::UInt32>(sizeof(GiEmissiveDraw));
+        void* const mapped = ctx.cmdList.lockBuffer(target, 0u, bytes, gp::rhi::resource::ResourceLockMode::WriteOnly);
+        if (mapped != nullptr)
+        {
+            gp::memory::copyMemory(mapped, passData.source, bytes);
+            ctx.cmdList.unlockBuffer(target);
+        }
+    }
+    ));
+}
 
 /// @brief `$Globals` of `GlobalSdfCompose.hlsl` (112 bytes).
 struct alignas(16) GlobalSdfComposeGlobals
@@ -177,7 +236,6 @@ GP_TEXTURE(gGBufferA)
 GP_TEXTURE(gGBufferB)
 GP_TEXTURE(gGBufferC)
 GP_TEXTURE(gBentNormalAO)
-GP_TEXTURE(gSkyIBL)
 GP_SAMPLER(gLinearClampSampler)
 GP_TEXTURE(gScreenProbeDiffuseGI)
 GP_TEXTURE(gGiReflections)
@@ -186,9 +244,21 @@ GP_UAV_TEXTURE(gSceneColorHDR)
 GP_TEXTURE(gEnergyLut)
 GP_SRV_BUFFER(gMaterialTable)
 GP_TEXTURE(gAovMaterial)
+GP_TEXTURE(gRoughSpecular)
 GP_END_SHADER_PARAMS()
 
 }   // namespace
+
+bool replacesSkyLight(gp::rdg::RDGBuilder& builder) noexcept
+{
+    const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
+    const GiFrameData* const giFrame = builder.getBlackboard().tryGet<GiFrameData>();
+    const DeferredRendererShaders& shaders = viewData.settings.shaders;
+    return !viewData.usePathTracing && viewData.view != nullptr && giFrame != nullptr && giFrame->isActive &&
+           shaders.screenProbePlaceCS.isValid() && shaders.screenProbeTraceCS.isValid() &&
+           shaders.screenProbeFilterCS.isValid() && shaders.screenProbeInterpolateCS.isValid() &&
+           shaders.dynamicGiCompositeCS.isValid();
+}
 
 void addDynamicGiAndStochasticLightingStage(
     gp::rdg::RDGBuilder& builder,
@@ -207,7 +277,7 @@ void addDynamicGiAndStochasticLightingStage(
 {
     const DeferredViewData& viewData = builder.getBlackboard().get<DeferredViewData>();
     const GiFrameData* const giFrame = builder.getBlackboard().tryGet<GiFrameData>();
-    if (viewData.usePathTracing || viewData.view == nullptr || giFrame == nullptr || !giFrame->isActive)
+    if (!replacesSkyLight(builder))
     {
         return;
     }
@@ -215,13 +285,6 @@ void addDynamicGiAndStochasticLightingStage(
     const DeferredRendererSettings& settings = viewData.settings;
     const PassResources& passResources = viewData.resources;
     const ShadedView& view = *viewData.view;
-    if (!settings.shaders.screenProbePlaceCS.isValid() || !settings.shaders.screenProbeTraceCS.isValid() ||
-        !settings.shaders.screenProbeFilterCS.isValid() || !settings.shaders.screenProbeInterpolateCS.isValid() ||
-        !settings.shaders.dynamicGiCompositeCS.isValid())
-    {
-        return;
-    }
-
     GP_RDG_EVENT_SCOPE(builder, "DynamicGI");
 
     const gp::UInt32 width = viewData.width;
@@ -237,7 +300,17 @@ void addDynamicGiAndStochasticLightingStage(
     }
     const math::Vector3F cameraPos(view.cameraPosition[0], view.cameraPosition[1], view.cameraPosition[2]);
     const CullingData& culling = builder.getBlackboard().get<CullingData>();
-    const gp::rdg::RDGBufferHandle instanceDataBuf = culling.getGpuScene(GpuSceneBuffer::InstanceData);
+    // Hits resolve against the instances the TLAS was built from: the GPU scene's copy follows the raster's LOD, so a
+    // ray would read another triangle than the one it hit.
+    gp::rhi::resource::Buffer* const hitInstances = renderer.m_rayTracingSceneExtension.getHitInstanceBuffer();
+    const gp::rdg::RDGBufferHandle instanceDataBuf = (hitInstances != nullptr)
+                                                         ? builder.importExternalBuffer(
+                                                               "GiRayHitInstances",
+                                                               hitInstances,
+                                                               gp::rhi::sync::ResourceAccess::SRVCompute,
+                                                               gp::rhi::sync::ResourceAccess::SRVCompute
+                                                           )
+                                                         : gp::rdg::RDGBufferHandle{};
     const gp::rdg::RDGBufferHandle worldFromLocalBuf = culling.getGpuScene(GpuSceneBuffer::WorldFromLocal);
     const GeometryPoolAddresses geometryPoolBda = (view.resources != nullptr)
                                                       ? view.resources->getGeometryPool().getBufferDeviceAddresses()
@@ -304,7 +377,8 @@ void addDynamicGiAndStochasticLightingStage(
     {
         StochasticLightingFrontEndInputs feInputs{};
         feInputs.sceneDepth = sceneDepth;
-        feInputs.normalRoughness = gbufferB;
+        feInputs.worldNormal = gbufferB;
+        feInputs.metallicRoughness = gbufferC;
         feInputs.fullWidth = width;
         feInputs.fullHeight = height;
         feInputs.reflectionRoughnessThreshold = settings.giReflectionMaxRoughness;
@@ -677,7 +751,7 @@ void addDynamicGiAndStochasticLightingStage(
                     radParams.globals.skyRadianceAndRayBias[2] = skyRadiance[2];
                     radParams.globals.skyRadianceAndRayBias[3] = 0.10f;
                     radParams.globals.maxTraceDistAndClamp[0] = 24.0f;
-                    radParams.globals.maxTraceDistAndClamp[1] = 6.0f;
+                    radParams.globals.maxTraceDistAndClamp[1] = maxRayRadiance;
                     for (gp::UInt32 lv = 0u; lv < globalSdfLevelCount; ++lv)
                     {
                         radParams.globals.levels[lv] = globalSdfLevels[lv];
@@ -793,10 +867,27 @@ void addDynamicGiAndStochasticLightingStage(
         }
     }
 
+    // Rays that hit geometry sample local lights and emissive meshes there.
+    GiRayLights rayLights{};
+    if (useHwrt && renderer.m_gpuScene != nullptr)
+    {
+        const RasterLightCounts lightCounts = countRasterLights(view.analyticLights);
+        rayLights.lights = lightsBuffer;
+        // The procedural sky's capture shows the sun's disk, and surfaces get the sun as a light already.
+        if (viewData.sky.atmosphere.isEnabled != 0u)
+        {
+            rayLights.sky = skyIBL;
+        }
+        rayLights.firstLocalLight = lightCounts.directionalCount;
+        rayLights.localLightCount = totalLightCount - gp::math::min(totalLightCount, lightCounts.directionalCount);
+        addGiEmissiveDrawsPass(builder, *renderer.m_gpuScene, renderer.m_giEmissiveDraws, rayLights);
+    }
+
     // 3. P6.1: Adaptive screen-probe gather (Place -> Trace -> SpatialFilter -> Interpolate + Temporal).
     ScreenProbeGatherInputs spInputs{};
     spInputs.sceneDepth = sceneDepth;
     spInputs.worldNormal = gbufferB;
+    spInputs.metallicRoughness = gbufferC;
     spInputs.sceneColorPrev = prevSceneColor;
     spInputs.velocity = velocityBuffer;
     spInputs.prevSceneDepth = prevSceneDepth;
@@ -826,6 +917,7 @@ void addDynamicGiAndStochasticLightingStage(
     }
     spInputs.surfaceCacheCards = surfaceCacheCardsBuf;
     spInputs.surfaceCacheAtlas = surfaceCacheFinalTex;
+    spInputs.rayLights = rayLights;
     spInputs.surfaceCacheCardCount = surfaceCacheCardCount;
     spInputs.linearWrapSampler = renderer.m_materialSampler.get();
     spInputs.radianceCacheAtlas = rcData.isValid() ? rcData.probeRadianceAtlas : gp::rdg::RDGTextureHandle{};
@@ -901,6 +993,7 @@ void addDynamicGiAndStochasticLightingStage(
         }
         reflInputs.surfaceCacheCards = surfaceCacheCardsBuf;
         reflInputs.surfaceCacheAtlas = surfaceCacheFinalTex;
+        reflInputs.rayLights = rayLights;
         reflInputs.surfaceCacheCardCount = surfaceCacheCardCount;
         reflInputs.linearWrapSampler = renderer.m_materialSampler.get();
         reflInputs.instanceData = useReflHwrt ? instanceDataBuf : gp::rdg::RDGBufferHandle{};
@@ -1003,8 +1096,6 @@ void addDynamicGiAndStochasticLightingStage(
         comp.globals.cameraPosAndAmbient[0] = cameraPos.x;
         comp.globals.cameraPosAndAmbient[1] = cameraPos.y;
         comp.globals.cameraPosAndAmbient[2] = cameraPos.z;
-        comp.globals.cameraPosAndAmbient[3] = view.ambientIntensity;
-        comp.globals.iblAndWeights[0] = static_cast<gp::Float32>(kSkyIblQuadrantSize);
         comp.globals.iblAndWeights[1] = settings.giDiffuseIntensity;
         comp.globals.iblAndWeights[2] = settings.giReflectionIntensity;
         comp.globals.iblAndWeights[3] = settings.enableStochasticManyLights ? settings.stochasticManyLightsBlend : 0.0f;
@@ -1020,7 +1111,6 @@ void addDynamicGiAndStochasticLightingStage(
         comp.gGBufferB = gbufferB;
         comp.gGBufferC = gbufferC;
         comp.gBentNormalAO = bentNormalAo;
-        comp.gSkyIBL = skyIBL;
         comp.gEnergyLut = viewData.energyLut;
         comp.gMaterialTable = builder.createSRV(
             culling.materialTable,
@@ -1029,6 +1119,7 @@ void addDynamicGiAndStochasticLightingStage(
         comp.gAovMaterial = builder.getBlackboard().get<SceneTextures>().materialAov;
         comp.gLinearClampSampler = renderer.m_clampLinearSampler.get();
         comp.gScreenProbeDiffuseGI = probeData.indirectDiffuse;
+        comp.gRoughSpecular = probeData.roughSpecular;
         comp.gGiReflections = reflData.isValid() ? reflData.denoisedReflections : probeData.indirectDiffuse;
         comp.gStochasticDirectLighting =
             manyLightsData.isValid() ? manyLightsData.directLighting : probeData.indirectDiffuse;
