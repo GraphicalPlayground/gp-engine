@@ -33,6 +33,7 @@ struct ColorGrading
     gp::Float32 gain{ 1.0f };             ///< Multiplier before the tone curve.
     gp::Float32 gamma{ 1.0f };            ///< Above 1 lifts the midtones after the tone curve.
     gp::Float32 peakWhites{ 1.0f };       ///< Peak of the display as a multiple of paper white; 1 in standard range.
+    bool useNeutralToneCurve{ false };    ///< Colors stay as lit up to 80% of white, instead of the filmic curve.
 };
 
 /// @brief Gain per cone response that makes light of the given color temperature show as white.
