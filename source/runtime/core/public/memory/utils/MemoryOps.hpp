@@ -7,7 +7,9 @@
 #include "concepts/Concepts.hpp"
 #include "CoreMinimal.hpp"
 #include "memory/Memory.hpp"
+#include <memory>
 #include <new>   // IWYU pragma: keep
+#include <type_traits>
 #include <utility>
 
 namespace gp::memory
@@ -151,6 +153,110 @@ GP_FORCEINLINE_HINT void constructItems(void* destination, const InSourceType* s
             ::new (static_cast<void*>(destElement + i)) InDestinationType(source[i]);
         }
     }
+}
+
+/// @brief Copy-constructs `count` copies of `value` into uninitialized memory.
+/// @details Trivially copyable values are first copied to a local. A `const InElementType&` may alias the destination,
+///          which forces the compiler to reload it after every store and blocks vectorization; a local cannot alias.
+/// @tparam InElementType Element type to construct.
+/// @tparam InSizeType Integral count type.
+/// @param[out] destination Uninitialized destination buffer (or live trivially copyable elements to overwrite).
+/// @param[in] count Number of elements to construct.
+/// @param[in] value Prototype value. Must not live inside `destination` unless trivially copyable.
+template <typename InElementType, concepts::IsIntegral InSizeType>
+GP_FORCEINLINE_HINT constexpr void
+    fillConstructItems(InElementType* const destination, const InSizeType count, const InElementType& value) noexcept
+{
+    if constexpr (concepts::IsBitwiseCopyable<InElementType>)
+    {
+        const InElementType localValue(value);
+        for (InSizeType i = 0; i < count; ++i)
+        {
+            std::construct_at(destination + i, localValue);
+        }
+    }
+    else
+    {
+        for (InSizeType i = 0; i < count; ++i)
+        {
+            std::construct_at(destination + i, value);
+        }
+    }
+}
+
+/// @brief Checks whether two ranges of `count` elements are equal.
+/// @details Compiles to a single `compareMemory` for `IsBitwiseComparable` types, otherwise compares element-wise.
+/// @tparam InElementType Element type to compare.
+/// @tparam InSizeType Integral count type.
+/// @param[in] lhs First range.
+/// @param[in] rhs Second range.
+/// @param[in] count Number of elements in each range.
+/// @return True if every pair of elements compares equal (also when `count == 0`).
+template <typename InElementType, concepts::IsIntegral InSizeType>
+[[nodiscard]] GP_FORCEINLINE_HINT constexpr bool
+    equalItems(const InElementType* const lhs, const InElementType* const rhs, const InSizeType count) noexcept
+{
+    if constexpr (concepts::IsBitwiseComparable<InElementType>)
+    {
+        if (!std::is_constant_evaluated())
+        {
+            return count == 0 ||
+                   gp::memory::compareMemory(lhs, rhs, static_cast<gp::USize>(count) * sizeof(InElementType)) == 0;
+        }
+    }
+
+    for (InSizeType i = 0; i < count; ++i)
+    {
+        if (!(lhs[i] == rhs[i]))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// @brief Finds the first element equal to `value`.
+/// @details A loop that exits on the first match cannot be auto-vectorized. For builtin types, this tests one 64-byte
+///          block at a time without branching (which vectorizes on every compiler), and only scans element by element
+///          inside the block that matched and in the tail.
+/// @tparam InElementType Element type to compare.
+/// @tparam InSizeType Integral count type.
+/// @param[in] elements Range to search.
+/// @param[in] count Number of elements in the range.
+/// @param[in] value Value to search for.
+/// @return Index of the first match, or `count` if there is none.
+template <typename InElementType, concepts::IsIntegral InSizeType>
+[[nodiscard]] constexpr InSizeType
+    findItem(const InElementType* const elements, const InSizeType count, const InElementType& value) noexcept
+{
+    InSizeType i = 0;
+    if constexpr (concepts::IsBitwiseComparable<InElementType> || std::is_floating_point_v<InElementType>)
+    {
+        constexpr InSizeType kBlockCount = static_cast<InSizeType>(64u / sizeof(InElementType));
+        const InElementType localValue = value;
+        for (; count - i >= kBlockCount; i += kBlockCount)
+        {
+            const InElementType* const block = elements + i;
+            bool hasMatch = false;
+            for (InSizeType j = 0; j < kBlockCount; ++j)
+            {
+                hasMatch |= (block[j] == localValue);
+            }
+            if (hasMatch)
+            {
+                break;
+            }
+        }
+    }
+
+    for (; i < count; ++i)
+    {
+        if (elements[i] == value)
+        {
+            return i;
+        }
+    }
+    return count;
 }
 
 /// @brief Move-constructs a range of elements into uninitialized memory from a mutable source range.
