@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "logging/Logger.hpp"
+#include "algorithms/Fill.hpp"
 #include "console/AutoConsoleVariable.hpp"
 #include "console/ConsoleEnums.hpp"
 #include "console/ConsoleTypes.hpp"
@@ -317,10 +318,7 @@ void Logger::clearSinks() noexcept
     flushSinksLocked();
 
     const gp::UInt32 currentCount = m_sinkCount.load(gp::MemoryOrder::Relaxed);
-    for (gp::UInt32 i = 0u; i < currentCount; ++i)
-    {
-        m_sinks[i] = nullptr;
-    }
+    gp::algorithm::fill<ILogSink*>(m_sinks, currentCount, nullptr);
     m_sinkCount.store(0u, gp::MemoryOrder::Release);
     releaseDispatchLock();
 }
