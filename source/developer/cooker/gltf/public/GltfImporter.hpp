@@ -16,7 +16,7 @@ class CookContext;
 class ManifestWriter;
 
 /// @brief Version of the glTF importer's material and scene output; bump it when either layout changes.
-inline constexpr UInt32 kGltfImporterVersion = 5u;
+inline constexpr UInt32 kGltfImporterVersion = 6u;
 
 /// @brief Cooks a glTF 2.0 file and everything it references into the context's derived-data cache.
 /// @details One source file becomes several assets, each named by a URI fragment of the source URI:

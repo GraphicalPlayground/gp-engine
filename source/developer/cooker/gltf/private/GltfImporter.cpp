@@ -4,12 +4,15 @@
 
 #include "GltfImporter.hpp"
 #include "AssetBlobWriter.hpp"
+#include "containers/maps/Map.hpp"
 #include "CookContext.hpp"
+#include "CookParallel.hpp"
 #include "DerivedDataCache.hpp"
 #include "format/MaterialBlob.hpp"
 #include "format/SceneBlob.hpp"
 #include "geometry/VertexPacking.hpp"
 #include "GltfMaterialShader.hpp"
+#include "GltfMaterialTextures.hpp"
 #include "hashing/XxHash.hpp"
 #include "ImageDescription.hpp"
 #include "logging/LogMacros.hpp"
@@ -40,6 +43,9 @@ GP_DEFINE_LOG_CATEGORY_INLINE(LogGltfImporter, gp::log::LogLevel::Info, gp::log:
 
 /// @brief Marks a missing image in an ORM pair.
 constexpr UInt32 kNoImage = ~0u;
+
+/// @brief Most assets cooked at once. A 4K texture takes ~0.5 GiB while it cooks.
+constexpr UInt32 kMaxCookLanes = 6u;
 
 /// @brief Converts a `std::string_view` coming out of fastgltf into an engine view (no copy).
 /// @param[in] view Standard view.
@@ -98,7 +104,7 @@ struct ImportContext
     CookContext* context{ nullptr };              //<! Platform, ids and cache.
     DerivedDataCache* cache{ nullptr };           //<! Output cache.
     ManifestWriter* manifest{ nullptr };          //<! Output manifest.
-    gp::Vector<gp::Vector<UInt8>> imageFiles{};   //<! Encoded bytes of each image, read on first use.
+    gp::Vector<gp::Vector<UInt8>> imageFiles{};   //<! Encoded bytes of each file image (`loadImageFiles`).
 };
 
 /// @brief Replaces every external (`uri`) buffer of the asset with bytes read through the VFS.
@@ -161,11 +167,35 @@ struct ImportContext
     return hasher.finalize();
 }
 
+/// @brief Reads the file of every image that lives in one. An image that cannot be read stays empty.
+/// @param[in,out] import Import state; receives `imageFiles`.
+void loadImageFiles(ImportContext& import) noexcept
+{
+    const UInt32 imageCount = static_cast<UInt32>(import.asset->images.size());
+    import.imageFiles.resize(imageCount);
+    cookInParallel(
+        import.context->getJobSystem(),
+        imageCount,
+        kMaxCookLanes,
+        [&import](const UInt32 imageIndex) -> void
+    {
+        const fastgltf::sources::URI* const uriSource =
+            std::get_if<fastgltf::sources::URI>(&import.asset->images[imageIndex].data);
+        if (uriSource != nullptr && uriSource->uri->isLocalPath())
+        {
+            gp::String imageUri(import.baseDirectoryUri);
+            imageUri.append(toStringView(uriSource->uri->path()));
+            static_cast<void>(readFile(imageUri.view(), import.imageFiles[imageIndex]));
+        }
+    }
+    );
+}
+
 /// @brief Returns the encoded (PNG / JPEG / TGA) bytes of a glTF image, wherever they live.
-/// @param[in,out] import Import state; external files are read once and kept.
+/// @param[in] import Import state, after `loadImageFiles`.
 /// @param[in] imageIndex Image index.
 /// @return The bytes, or an empty view if the image has no readable data.
-[[nodiscard]] gp::ConstVectorView<UInt8> getEncodedImage(ImportContext& import, const UInt32 imageIndex) noexcept
+[[nodiscard]] gp::ConstVectorView<UInt8> getEncodedImage(const ImportContext& import, const UInt32 imageIndex) noexcept
 {
     const fastgltf::Asset& asset = *import.asset;
     if (imageIndex >= asset.images.size())
@@ -174,18 +204,9 @@ struct ImportContext
     }
     const fastgltf::Image& image = asset.images[imageIndex];
     std::span<const std::byte> encoded{};
-    if (const fastgltf::sources::URI* const uriSource = std::get_if<fastgltf::sources::URI>(&image.data))
+    if (std::holds_alternative<fastgltf::sources::URI>(image.data))
     {
-        gp::Vector<UInt8>& file = import.imageFiles[imageIndex];
-        if (file.isEmpty())
-        {
-            gp::String imageUri(import.baseDirectoryUri);
-            imageUri.append(toStringView(uriSource->uri->path()));
-            if (!uriSource->uri->isLocalPath() || !readFile(imageUri.view(), file))
-            {
-                return {};
-            }
-        }
+        const gp::Vector<UInt8>& file = import.imageFiles[imageIndex];
         return gp::ConstVectorView<UInt8>(file.data(), file.size());
     }
     if (const fastgltf::sources::Array* const arraySource = std::get_if<fastgltf::sources::Array>(&image.data))
@@ -201,17 +222,18 @@ struct ImportContext
     return gp::ConstVectorView<UInt8>(reinterpret_cast<const UInt8*>(encoded.data()), encoded.size());
 }
 
-/// @brief Looks a blob up in the cache; on a miss builds it, stores it, and lists it in the manifest either way.
-/// @param[in,out] import Import state.
+/// @brief Makes sure an up-to-date blob is in the cache, building it on a miss.
+/// @note Safe to call concurrently for different ids.
+/// @param[in] import Import state.
 /// @param[in] type Asset type.
 /// @param[in] id Asset id.
 /// @param[in] sourceHash Cache key of the inputs.
 /// @param[in] cookerVersion Version of the code that builds the blob.
 /// @param[in] buildBlob `(gp::Vector<UInt8>& outBlob) -> bool`, called on a miss only.
-/// @return True if the blob is in the cache and listed.
+/// @return True if the blob is in the cache.
 template <typename InBuild>
 [[nodiscard]] bool cookCached(
-    ImportContext& import,
+    const ImportContext& import,
     const asset::AssetType type,
     const asset::AssetId id,
     const UInt64 sourceHash,
@@ -220,40 +242,49 @@ template <typename InBuild>
 ) noexcept
 {
     gp::Vector<UInt8> blob{};
-    if (!import.cache->tryLoad(id, type, sourceHash, cookerVersion, blob))
-    {
-        if (!buildBlob(blob) || !import.cache->store(type, gp::ConstVectorView<UInt8>(blob.data(), blob.size())))
-        {
-            return false;
-        }
-    }
+    return import.cache->tryLoad(id, type, sourceHash, cookerVersion, blob) ||
+           (buildBlob(blob) && import.cache->store(type, gp::ConstVectorView<UInt8>(blob.data(), blob.size())));
+}
+
+/// @brief Lists a cached blob in the manifest.
+/// @param[in,out] import Import state.
+/// @param[in] type Asset type.
+/// @param[in] id Asset id.
+/// @return False if the id is already listed as something else.
+[[nodiscard]] bool listInManifest(ImportContext& import, const asset::AssetType type, const asset::AssetId id) noexcept
+{
     return import.manifest->add(id, type, import.cache->makeBlobUri(id, type).view());
 }
 
-/// @brief Cooks one texture: a single image, or an occlusion + metallic-roughness pair packed into ORM.
-/// @param[in,out] import Import state.
-/// @param[in] uri Sub-asset URI of the texture.
-/// @param[in] usage Texture usage.
-/// @param[in] imageIndex Image cooked as-is, or the occlusion image of an ORM pair (`kNoImage` if absent).
-/// @param[in] roughnessMetallicIndex Metallic-roughness image of an ORM pair, `kNoImage` otherwise.
-/// @param[in] isOcclusionRoughnessMetallic True to pack the pair.
-/// @return The texture id, or `kInvalidAssetId` if it could not be cooked (the material then uses a fallback).
-[[nodiscard]] asset::AssetId cookTextureAsset(
-    ImportContext& import,
-    const gp::StringView uri,
-    const rendercore::TextureUsage usage,
-    const UInt32 imageIndex,
-    const UInt32 roughnessMetallicIndex,
-    const bool isOcclusionRoughnessMetallic
-) noexcept
+/// @brief One texture to cook: a single image, or an occlusion + metallic-roughness pair packed into ORM.
+struct TextureRequest
 {
-    const asset::AssetId id = import.context->registerAsset(uri);
-    const gp::ConstVectorView<UInt8> first = getEncodedImage(import, imageIndex);
-    const gp::ConstVectorView<UInt8> second = getEncodedImage(import, roughnessMetallicIndex);
+public:
+    gp::String uri{};           //<! Sub-asset URI; materials that use the same images the same way share it.
+    rendercore::TextureUsage usage{ rendercore::TextureUsage::BaseColor };
+    UInt32 image{ kNoImage };   //<! Image cooked as-is, or the occlusion image of an ORM pair.
+    UInt32 roughnessMetallicImage{ kNoImage };   //<! Metallic-roughness image of an ORM pair.
+    bool isOcclusionRoughnessMetallic{ false };
+};
+
+/// @brief Cooks one texture.
+/// @note Safe to call concurrently for different ids.
+/// @param[in] import Import state.
+/// @param[in] request What to cook.
+/// @param[in] id Registered id of `request.uri`.
+/// @return False if it could not be cooked (the material then uses a fallback).
+[[nodiscard]] bool
+    cookTextureAsset(const ImportContext& import, const TextureRequest& request, const asset::AssetId id) noexcept
+{
+    const gp::StringView uri = request.uri.view();
+    const rendercore::TextureUsage usage = request.usage;
+    const bool isOcclusionRoughnessMetallic = request.isOcclusionRoughnessMetallic;
+    const gp::ConstVectorView<UInt8> first = getEncodedImage(import, request.image);
+    const gp::ConstVectorView<UInt8> second = getEncodedImage(import, request.roughnessMetallicImage);
     if (id == asset::kInvalidAssetId || (first.isEmpty() && second.isEmpty()))
     {
         GP_LOG_WARNING(LogGltfImporter, "glTF: texture '{}' has no readable image.", uri);
-        return asset::kInvalidAssetId;
+        return false;
     }
 
     TextureCookSettings settings{};
@@ -341,9 +372,8 @@ template <typename InBuild>
     if (!isCooked)
     {
         GP_LOG_WARNING(LogGltfImporter, "glTF: texture '{}' could not be cooked.", uri);
-        return asset::kInvalidAssetId;
     }
-    return id;
+    return isCooked;
 }
 
 /// @brief Returns the image of a glTF texture reference, or `kNoImage`.
@@ -359,43 +389,371 @@ template <typename InBuild>
     return static_cast<UInt32>(*asset.textures[textureIndex].imageIndex);
 }
 
-/// @brief Cooks a single-image texture slot, named by image and usage so materials sharing an image share the asset.
-/// @param[in,out] import Import state.
+/// @brief Builds the request of a single-image slot, named by image and usage so materials share the asset.
+/// @param[in] import Import state.
 /// @param[in] textureIndex glTF texture index.
 /// @param[in] usage Texture usage.
 /// @param[in] usageName URI suffix of the usage.
-/// @return The texture id, or `kInvalidAssetId`.
-[[nodiscard]] asset::AssetId cookImageSlot(
-    ImportContext& import,
+/// @return The request; its URI is empty when the texture has no image.
+[[nodiscard]] TextureRequest makeImageRequest(
+    const ImportContext& import,
     const std::size_t textureIndex,
     const rendercore::TextureUsage usage,
     const gp::StringView usageName
 ) noexcept
 {
-    const UInt32 imageIndex = getTextureImage(*import.asset, textureIndex);
-    if (imageIndex == kNoImage)
+    TextureRequest request{};
+    request.usage = usage;
+    request.image = getTextureImage(*import.asset, textureIndex);
+    if (request.image != kNoImage)
     {
-        return asset::kInvalidAssetId;
+        request.uri = makeSubAssetUri(import.sourceUri, "image", request.image);
+        request.uri.append(".");
+        request.uri.append(usageName);
     }
-    gp::String uri = makeSubAssetUri(import.sourceUri, "image", imageIndex);
-    uri.append(".");
-    uri.append(usageName);
-    return cookTextureAsset(import, uri.view(), usage, imageIndex, kNoImage, false);
+    return request;
 }
 
-/// @brief Cooks one material and the textures it references.
-/// @param[in,out] import Import state.
+/// @brief Lists the texture each slot of a material needs.
+/// @param[in] import Import state.
+/// @param[in] material glTF material.
+/// @param[out] outRequests One request per `MaterialTextureSlot`; an empty URI marks an unused slot.
+void getTextureRequests(
+    const ImportContext& import,
+    const fastgltf::Material& material,
+    TextureRequest (&outRequests)[asset::kMaterialTextureSlotCount]
+) noexcept
+{
+    constexpr UInt32 kBaseColor = static_cast<UInt32>(asset::MaterialTextureSlot::BaseColor);
+    constexpr UInt32 kOrm = static_cast<UInt32>(asset::MaterialTextureSlot::OcclusionRoughnessMetallic);
+    constexpr UInt32 kNormal = static_cast<UInt32>(asset::MaterialTextureSlot::Normal);
+    constexpr UInt32 kEmissive = static_cast<UInt32>(asset::MaterialTextureSlot::Emissive);
+    if (material.pbrData.baseColorTexture.has_value())
+    {
+        outRequests[kBaseColor] = makeImageRequest(
+            import, material.pbrData.baseColorTexture->textureIndex, rendercore::TextureUsage::BaseColor, "basecolor"
+        );
+    }
+    if (material.emissiveTexture.has_value())
+    {
+        outRequests[kEmissive] = makeImageRequest(
+            import, material.emissiveTexture->textureIndex, rendercore::TextureUsage::BaseColor, "basecolor"
+        );
+    }
+    if (material.normalTexture.has_value())
+    {
+        outRequests[kNormal] =
+            makeImageRequest(import, material.normalTexture->textureIndex, rendercore::TextureUsage::Normal, "normal");
+    }
+
+    // Occlusion shares a texture with roughness and metalness: read through other UVs it would darken random places.
+    const bool hasOcclusion = material.occlusionTexture.has_value() &&
+                              getUvMapping(*material.occlusionTexture) == getMaterialUvMapping(material);
+    const UInt32 occlusionImage =
+        hasOcclusion ? getTextureImage(*import.asset, material.occlusionTexture->textureIndex) : kNoImage;
+    const UInt32 roughnessMetallicImage =
+        material.pbrData.metallicRoughnessTexture.has_value()
+            ? getTextureImage(*import.asset, material.pbrData.metallicRoughnessTexture->textureIndex)
+            : kNoImage;
+    if (occlusionImage != kNoImage || roughnessMetallicImage != kNoImage)
+    {
+        TextureRequest& orm = outRequests[kOrm];
+        orm.usage = rendercore::TextureUsage::Mask;
+        orm.image = occlusionImage;
+        orm.roughnessMetallicImage = roughnessMetallicImage;
+        orm.isOcclusionRoughnessMetallic = true;
+        orm.uri = gp::String(import.sourceUri);
+        orm.uri.append("#orm");
+        const auto appendImage = [&orm](const UInt32 image) -> void
+        {
+            if (image == kNoImage)
+            {
+                orm.uri.append("x");
+            }
+            else
+            {
+                appendIndex(orm.uri, image);
+            }
+        };
+        appendImage(occlusionImage);
+        orm.uri.append(".");
+        appendImage(roughnessMetallicImage);
+    }
+}
+
+/// @brief Cooks every texture the materials use.
+/// @param[in,out] import Import state, after `loadImageFiles`.
+/// @param[out] outTextures Receives one id per slot of each material (`kInvalidAssetId`: unused or not cooked).
+void cookTextures(ImportContext& import, gp::Vector<asset::AssetId>& outTextures) noexcept
+{
+    // Ids are registered here, in order: neither the context nor the manifest is thread-safe.
+    gp::Vector<TextureRequest> requests{};
+    gp::Vector<asset::AssetId> ids{};
+    gp::Map<asset::AssetId, UInt32> requestOfId{};
+    gp::Vector<UInt32> requestOfSlot{};
+    for (const fastgltf::Material& material: import.asset->materials)
+    {
+        TextureRequest slots[asset::kMaterialTextureSlotCount]{};
+        getTextureRequests(import, material, slots);
+        for (const TextureRequest& slot: slots)
+        {
+            if (slot.uri.isEmpty())
+            {
+                requestOfSlot.pushBack(kNoImage);
+                continue;
+            }
+            const asset::AssetId id = import.context->registerAsset(slot.uri.view());
+            const auto entry = requestOfId.tryEmplace(id, static_cast<UInt32>(requests.size()));
+            requestOfSlot.pushBack(entry.first->second);
+            if (entry.second)
+            {
+                requests.pushBack(slot);
+                ids.pushBack(id);
+            }
+        }
+    }
+
+    gp::Vector<UInt8> isCooked{};   // Not `bool`: each byte is written by another lane.
+    isCooked.resize(requests.size(), 0u);
+    cookInParallel(
+        import.context->getJobSystem(),
+        static_cast<UInt32>(requests.size()),
+        kMaxCookLanes,
+        [&import, &requests, &ids, &isCooked](const UInt32 index) -> void
+    {
+        isCooked[index] = cookTextureAsset(import, requests[index], ids[index]) ? 1u : 0u;
+    }
+    );
+
+    for (USize index = 0u; index < requests.size(); ++index)
+    {
+        if (isCooked[index] == 0u || !listInManifest(import, asset::AssetType::Texture, ids[index]))
+        {
+            ids[index] = asset::kInvalidAssetId;
+        }
+    }
+    for (const UInt32 request: requestOfSlot)
+    {
+        outTextures.pushBack(request != kNoImage ? ids[request] : asset::kInvalidAssetId);
+    }
+}
+
+/// @brief Decodes the image of an optional texture reference.
+/// @param[in] import Import state.
+/// @param[in] info Texture reference, or null.
+/// @param[in] colorSpace Color space of the slot.
+/// @param[out] outImage Receives the image.
+/// @return False without a texture or when it cannot be decoded.
+[[nodiscard]] bool decodeTexture(
+    const ImportContext& import,
+    const fastgltf::TextureInfo* const info,
+    const ImageColorSpace colorSpace,
+    ImageDescription& outImage
+) noexcept
+{
+    const UInt32 imageIndex = info != nullptr ? getTextureImage(*import.asset, info->textureIndex) : kNoImage;
+    const gp::ConstVectorView<UInt8> encoded = getEncodedImage(import, imageIndex);
+    return !encoded.isEmpty() && decodeImage(encoded, colorSpace, outImage);
+}
+
+/// @brief Returns a pointer to an optional's value, or null.
+/// @tparam InOptional fastgltf optional type.
+/// @param[in] value Optional.
+/// @return Pointer into `value`.
+template <typename InOptional>
+[[nodiscard]] const fastgltf::TextureInfo* toPointer(const InOptional& value) noexcept
+{
+    return value.has_value() ? &*value : nullptr;
+}
+
+/// @brief Textures of the layered closures, in a fixed order.
+struct ClosureTextures
+{
+public:
+    const fastgltf::TextureInfo* clearcoat{ nullptr };              //<! R: coverage.
+    const fastgltf::TextureInfo* clearcoatRoughness{ nullptr };     //<! G: roughness.
+    const fastgltf::TextureInfo* sheenColor{ nullptr };             //<! sRGB color.
+    const fastgltf::TextureInfo* sheenRoughness{ nullptr };         //<! A: roughness.
+    const fastgltf::TextureInfo* anisotropy{ nullptr };             //<! RG: direction, B: strength.
+    const fastgltf::TextureInfo* iridescence{ nullptr };            //<! R: coverage.
+    const fastgltf::TextureInfo* iridescenceThickness{ nullptr };   //<! G: position in the thickness range.
+};
+
+/// @brief Collects the closure textures of a material.
+/// @param[in] material glTF material.
+/// @return Null for each absent texture.
+[[nodiscard]] ClosureTextures getClosureTextures(const fastgltf::Material& material) noexcept
+{
+    ClosureTextures textures{};
+    if (material.clearcoat)
+    {
+        textures.clearcoat = toPointer(material.clearcoat->clearcoatTexture);
+        textures.clearcoatRoughness = toPointer(material.clearcoat->clearcoatRoughnessTexture);
+    }
+    if (material.sheen)
+    {
+        textures.sheenColor = toPointer(material.sheen->sheenColorTexture);
+        textures.sheenRoughness = toPointer(material.sheen->sheenRoughnessTexture);
+    }
+    if (material.anisotropy)
+    {
+        textures.anisotropy = toPointer(material.anisotropy->anisotropyTexture);
+    }
+    if (material.iridescence)
+    {
+        textures.iridescence = toPointer(material.iridescence->iridescenceTexture);
+        textures.iridescenceThickness = toPointer(material.iridescence->iridescenceThicknessTexture);
+    }
+    return textures;
+}
+
+/// @brief Hashes the encoded closure textures of a material.
+/// @param[in] import Import state.
+/// @param[in] material glTF material.
+/// @return The hash.
+[[nodiscard]] UInt64 hashClosureTextures(const ImportContext& import, const fastgltf::Material& material) noexcept
+{
+    const ClosureTextures textures = getClosureTextures(material);
+    const fastgltf::TextureInfo* const slots[]{ textures.clearcoat,           textures.clearcoatRoughness,
+                                                textures.sheenColor,          textures.sheenRoughness,
+                                                textures.anisotropy,          textures.iridescence,
+                                                textures.iridescenceThickness };
+    hashing::XxHash64 hasher{};
+    for (const fastgltf::TextureInfo* const slot: slots)
+    {
+        const UInt32 imageIndex = slot != nullptr ? getTextureImage(*import.asset, slot->textureIndex) : kNoImage;
+        const gp::ConstVectorView<UInt8> encoded = getEncodedImage(import, imageIndex);
+        const UInt64 size = encoded.size();
+        hasher.update(&size, sizeof(size));
+        hasher.update(encoded.data(), encoded.size());
+    }
+    return hasher.finalize();
+}
+
+/// @brief Multiplies the closure factors by the mean of their textures.
+/// @details shortcut: a closure keeps one value over the whole material, because the material table has no closure
+///          texture slots; add them (and per-pixel closure values to the G-buffer) when a scene needs the pattern.
+/// @param[in] import Import state.
+/// @param[in] material glTF material.
+/// @param[in,out] ioData Record whose closure factors are scaled.
+void foldClosureTextures(
+    const ImportContext& import, const fastgltf::Material& material, asset::MaterialBlobData& ioData
+) noexcept
+{
+    const ClosureTextures textures = getClosureTextures(material);
+    ImageDescription image{};
+    if (decodeTexture(import, textures.clearcoat, ImageColorSpace::Linear, image))
+    {
+        ioData.clearcoatFactor *= computeMeanTexel(image).x;
+    }
+    if (decodeTexture(import, textures.clearcoatRoughness, ImageColorSpace::Linear, image))
+    {
+        ioData.clearcoatRoughnessFactor *= computeMeanTexel(image).y;
+    }
+    if (decodeTexture(import, textures.sheenColor, ImageColorSpace::SRGB, image))
+    {
+        const math::Vector4<Float32> mean = computeMeanTexel(image);
+        for (UInt32 channel = 0u; channel < 3u; ++channel)
+        {
+            ioData.sheenColorFactor[channel] *= mean[static_cast<Int32>(channel)];
+        }
+    }
+    if (decodeTexture(import, textures.sheenRoughness, ImageColorSpace::Linear, image))
+    {
+        ioData.sheenRoughnessFactor *= computeMeanTexel(image).w;
+    }
+    if (decodeTexture(import, textures.anisotropy, ImageColorSpace::Linear, image))
+    {
+        // The mean direction shortens when threads run different ways: a weave has no single stretched highlight.
+        const math::Vector4<Float32> mean = computeMeanTexel(image);
+        const Float32 x = mean.x * 2.0f - 1.0f;
+        const Float32 y = mean.y * 2.0f - 1.0f;
+        ioData.anisotropyStrength *= mean.z * gp::math::min(gp::math::sqrt(x * x + y * y), 1.0f);
+        ioData.anisotropyRotation += std::atan2(y, x);
+    }
+    if (decodeTexture(import, textures.iridescence, ImageColorSpace::Linear, image))
+    {
+        ioData.iridescenceFactor *= computeMeanTexel(image).x;
+    }
+    if (decodeTexture(import, textures.iridescenceThickness, ImageColorSpace::Linear, image))
+    {
+        const Float32 thinnest = static_cast<Float32>(material.iridescence->iridescenceThicknessMinimum);
+        ioData.iridescenceThickness = thinnest + (ioData.iridescenceThickness - thinnest) * computeMeanTexel(image).y;
+    }
+}
+
+/// @brief Warns when a texture slot needs other UVs than the ones baked into the mesh.
+/// @param[in] material glTF material.
+/// @param[in] baked Mapping baked into the mesh.
+/// @param[in] uri Material URI for the message.
+void warnAboutUvMappings(
+    const fastgltf::Material& material, const GltfUvMapping& baked, const gp::StringView uri
+) noexcept
+{
+    const auto check = [&baked, uri](const fastgltf::TextureInfo* const info, const char* const effect) -> void
+    {
+        if (info != nullptr && !(getUvMapping(*info) == baked))
+        {
+            GP_LOG_WARNING(LogGltfImporter, "glTF: '{}' {}: only one UV set and transform is supported.", uri, effect);
+        }
+    };
+    check(toPointer(material.occlusionTexture), "loses its occlusion map");
+    check(toPointer(material.normalTexture), "stretches its normal map");
+    check(toPointer(material.pbrData.metallicRoughnessTexture), "stretches its metallic-roughness map");
+    check(toPointer(material.emissiveTexture), "stretches its emissive map");
+}
+
+/// @brief Warns about base colors and metalness real surfaces do not have.
+/// @param[in] import Import state.
+/// @param[in] material glTF material.
+/// @param[in] data Cooked record (factors).
+/// @param[in] uri Material URI for the message.
+void warnAboutImplausibleValues(
+    const ImportContext& import,
+    const fastgltf::Material& material,
+    const asset::MaterialBlobData& data,
+    const gp::StringView uri
+) noexcept
+{
+    ImageDescription baseColor{};
+    ImageDescription roughnessMetallic{};
+    static_cast<void>(
+        decodeTexture(import, toPointer(material.pbrData.baseColorTexture), ImageColorSpace::SRGB, baseColor)
+    );
+    static_cast<void>(decodeTexture(
+        import, toPointer(material.pbrData.metallicRoughnessTexture), ImageColorSpace::Linear, roughnessMetallic
+    ));
+    const MaterialPlausibility shares = measureMaterialPlausibility(data, baseColor, roughnessMetallic);
+    const auto warn = [uri](const Float32 share, const char* const problem) -> void
+    {
+        if (share > kImplausibleShare)
+        {
+            GP_LOG_WARNING(
+                LogGltfImporter, "glTF: '{}' has {} on {}% of it.", uri, problem, static_cast<UInt32>(share * 100.0f)
+            );
+        }
+    };
+    warn(shares.tooDarkShare, "a base color below 0.02, darker than charcoal,");
+    warn(shares.tooBrightShare, "a base color above 0.9, brighter than snow,");
+    warn(shares.partialMetalShare, "metalness between 0.1 and 0.9, neither metal nor non-metal,");
+}
+
+/// @brief Cooks one material.
+/// @note Safe to call concurrently for different materials.
+/// @param[in] import Import state, after `loadImageFiles`.
 /// @param[in] materialIndex glTF material index.
-/// @return The material id, or `kInvalidAssetId`.
-[[nodiscard]] asset::AssetId cookMaterialAsset(ImportContext& import, const USize materialIndex) noexcept
+/// @param[in] id Registered id of the material.
+/// @param[in] textures Id of each of its `MaterialTextureSlot`s.
+/// @return False if the blob could not be built or stored.
+[[nodiscard]] bool cookMaterialAsset(
+    const ImportContext& import,
+    const USize materialIndex,
+    const asset::AssetId id,
+    const gp::ConstVectorView<asset::AssetId> textures
+) noexcept
 {
     const fastgltf::Material& material = import.asset->materials[materialIndex];
     const gp::String uri = makeSubAssetUri(import.sourceUri, "material", materialIndex);
-    const asset::AssetId id = import.context->registerAsset(uri.view());
-    if (id == asset::kInvalidAssetId)
-    {
-        return asset::kInvalidAssetId;
-    }
 
     asset::MaterialBlobData data{};
     for (UInt32 channel = 0u; channel < 4u; ++channel)
@@ -415,7 +773,7 @@ template <typename InBuild>
                                                                         : asset::MaterialAlphaMode::Opaque;
     data.isDoubleSided = material.doubleSided ? 1u : 0u;
 
-    // Layered BSDF closures: factors only (shortcut: closure textures are dropped, cook them when a scene needs them).
+    // Layered BSDF closures: factors here, the mean of their textures when the blob is built (`foldClosureTextures`).
     if (material.clearcoat.has_value())
     {
         data.clearcoatFactor = static_cast<Float32>(material.clearcoat->clearcoatFactor);
@@ -436,81 +794,42 @@ template <typename InBuild>
     }
     if (material.iridescence.has_value())
     {
-        // Without the thickness texture the film sits at the range maximum (the extension's untextured value).
+        // Without a thickness texture the film sits at the range maximum (the extension's untextured value).
         data.iridescenceFactor = static_cast<Float32>(material.iridescence->iridescenceFactor);
         data.iridescenceIor = static_cast<Float32>(material.iridescence->iridescenceIor);
         data.iridescenceThickness = static_cast<Float32>(material.iridescence->iridescenceThicknessMaximum);
     }
 
-    constexpr UInt32 kBaseColor = static_cast<UInt32>(asset::MaterialTextureSlot::BaseColor);
-    constexpr UInt32 kOrm = static_cast<UInt32>(asset::MaterialTextureSlot::OcclusionRoughnessMetallic);
-    constexpr UInt32 kNormal = static_cast<UInt32>(asset::MaterialTextureSlot::Normal);
-    constexpr UInt32 kEmissive = static_cast<UInt32>(asset::MaterialTextureSlot::Emissive);
-    if (material.pbrData.baseColorTexture.has_value())
+    for (UInt32 slot = 0u; slot < asset::kMaterialTextureSlotCount; ++slot)
     {
-        data.textures[kBaseColor] = cookImageSlot(
-            import, material.pbrData.baseColorTexture->textureIndex, rendercore::TextureUsage::BaseColor, "basecolor"
-        );
-    }
-    if (material.emissiveTexture.has_value())
-    {
-        data.textures[kEmissive] = cookImageSlot(
-            import, material.emissiveTexture->textureIndex, rendercore::TextureUsage::BaseColor, "basecolor"
-        );
+        data.textures[slot] = textures[slot];
     }
     if (material.normalTexture.has_value())
     {
         data.normalScale = static_cast<Float32>(material.normalTexture->scale);
-        data.textures[kNormal] =
-            cookImageSlot(import, material.normalTexture->textureIndex, rendercore::TextureUsage::Normal, "normal");
     }
-
-    const UInt32 occlusionImage = material.occlusionTexture.has_value()
-                                      ? getTextureImage(*import.asset, material.occlusionTexture->textureIndex)
-                                      : kNoImage;
-    const UInt32 roughnessMetallicImage =
-        material.pbrData.metallicRoughnessTexture.has_value()
-            ? getTextureImage(*import.asset, material.pbrData.metallicRoughnessTexture->textureIndex)
-            : kNoImage;
     if (material.occlusionTexture.has_value())
     {
         data.occlusionStrength = static_cast<Float32>(material.occlusionTexture->strength);
     }
-    if (occlusionImage != kNoImage || roughnessMetallicImage != kNoImage)
-    {
-        gp::String ormUri(import.sourceUri);
-        ormUri.append("#orm");
-        const auto appendImage = [&ormUri](const UInt32 image) -> void
-        {
-            if (image == kNoImage)
-            {
-                ormUri.append("x");
-            }
-            else
-            {
-                appendIndex(ormUri, image);
-            }
-        };
-        appendImage(occlusionImage);
-        ormUri.append(".");
-        appendImage(roughnessMetallicImage);
-        data.textures[kOrm] = cookTextureAsset(
-            import, ormUri.view(), rendercore::TextureUsage::Mask, occlusionImage, roughnessMetallicImage, true
-        );
-    }
+    warnAboutUvMappings(material, getMaterialUvMapping(material), uri.view());
 
-    // The graph is a pure function of `data` (and `kGltfImporterVersion`), so `data` alone keys the cache.
+    // The graph is a pure function of `data` (and `kGltfImporterVersion`); the closure textures only add their means.
+    const UInt64 closureHash = hashClosureTextures(import, material);
     const UInt64 sourceHash = import.context->makeSourceHash(
-        gp::ConstVectorView<UInt8>(reinterpret_cast<const UInt8*>(&data), sizeof(data)), {}
+        gp::ConstVectorView<UInt8>(reinterpret_cast<const UInt8*>(&data), sizeof(data)),
+        gp::ConstVectorView<UInt8>(reinterpret_cast<const UInt8*>(&closureHash), sizeof(closureHash))
     );
-    const bool isCooked = cookCached(
+    return cookCached(
         import,
         asset::AssetType::Material,
         id,
         sourceHash,
         kGltfImporterVersion,
-        [&data, id, sourceHash](gp::Vector<UInt8>& outBlob) -> bool
+        [&import, &material, &data, &uri, id, sourceHash](gp::Vector<UInt8>& outBlob) -> bool
     {
+        foldClosureTextures(import, material, data);
+        warnAboutImplausibleValues(import, material, data, uri.view());
         AssetBlobWriter writer(asset::AssetType::Material, id, sourceHash, kGltfImporterVersion);
         for (const asset::AssetId texture: data.textures)
         {
@@ -529,7 +848,6 @@ template <typename InBuild>
         return true;
     }
     );
-    return isCooked ? id : asset::kInvalidAssetId;
 }
 
 /// @brief Reads one float attribute of a primitive into `ioValues`, after the vertices already there.
@@ -573,7 +891,8 @@ bool appendAttribute(
 }
 
 /// @brief Converts the triangle primitives of one glTF mesh into a mesh description, one section per primitive.
-/// @details An attribute is kept only if every kept primitive has it, so each array stays empty or full.
+/// @details An array is empty when no primitive has the attribute; a primitive without it gets zeros, which the mesh
+///          cooker reads as missing normals and tangents. `uv0` holds the UVs the material's textures read.
 /// @param[in] asset Parsed asset with every buffer resolved.
 /// @param[in] mesh glTF mesh.
 /// @param[out] outDescription Receives the geometry.
@@ -609,7 +928,7 @@ bool appendAttribute(
         }
         else
         {
-            outDescription.normals.resize(vertexBase + vertexCount, math::Vector3<Float32>{ 0.0f, 1.0f, 0.0f });
+            outDescription.normals.resize(vertexBase + vertexCount, math::Vector3<Float32>{ 0.0f, 0.0f, 0.0f });
         }
         if (appendAttribute<fastgltf::math::fvec4>(asset, primitive, "TANGENT", vertexCount, outDescription.tangents))
         {
@@ -617,11 +936,20 @@ bool appendAttribute(
         }
         else
         {
-            outDescription.tangents.resize(vertexBase + vertexCount, math::Vector4<Float32>{ 1.0f, 0.0f, 0.0f, 1.0f });
+            outDescription.tangents.resize(vertexBase + vertexCount, math::Vector4<Float32>{ 0.0f, 0.0f, 0.0f, 0.0f });
         }
-        if (appendAttribute<fastgltf::math::fvec2>(asset, primitive, "TEXCOORD_0", vertexCount, outDescription.uv0))
+        const bool hasMaterial =
+            primitive.materialIndex.has_value() && *primitive.materialIndex < asset.materials.size();
+        const GltfUvMapping uvMapping =
+            hasMaterial ? getMaterialUvMapping(asset.materials[*primitive.materialIndex]) : GltfUvMapping{};
+        const std::string_view uvName = uvMapping.texCoord == 1u ? "TEXCOORD_1" : "TEXCOORD_0";
+        if (appendAttribute<fastgltf::math::fvec2>(asset, primitive, uvName, vertexCount, outDescription.uv0))
         {
             anyUV0 = true;
+            for (USize i = vertexBase; i < vertexBase + vertexCount; ++i)
+            {
+                outDescription.uv0[i] = uvMapping.apply(outDescription.uv0[i]);
+            }
         }
         else
         {
@@ -673,6 +1001,10 @@ bool appendAttribute(
         outDescription.triangleSections.resize(
             outDescription.indices.size() / 3u, static_cast<UInt32>(outSectionMaterials.size())
         );
+        if (hasMaterial && asset.materials[*primitive.materialIndex].doubleSided)
+        {
+            outDescription.doubleSidedSlots.pushBack(static_cast<UInt32>(outSectionMaterials.size()));
+        }
         outSectionMaterials.pushBack(
             primitive.materialIndex.has_value() ? static_cast<UInt32>(*primitive.materialIndex) : kNoImage
         );
@@ -720,9 +1052,18 @@ void readNodeTransform(const fastgltf::Node& node, asset::SceneEntity& outEntity
         outEntity.translation[axis] = static_cast<Float32>(trs.translation[axis]);
         outEntity.scale[axis] = static_cast<Float32>(trs.scale[axis]);
     }
+    // Exporters round quaternions to a few decimals, and the engine's matrices need a unit one.
+    Float32 lengthSquared = 0.0f;
     for (UInt32 component = 0u; component < 4u; ++component)
     {
         outEntity.rotation[component] = static_cast<Float32>(trs.rotation[component]);
+        lengthSquared += outEntity.rotation[component] * outEntity.rotation[component];
+    }
+    const Float32 length = gp::math::sqrt(lengthSquared);
+    for (UInt32 component = 0u; component < 4u; ++component)
+    {
+        const Float32 identity = component == 3u ? 1.0f : 0.0f;
+        outEntity.rotation[component] = length > 0.0f ? outEntity.rotation[component] / length : identity;
     }
 }
 
@@ -949,7 +1290,7 @@ void readNodeTransform(const fastgltf::Node& node, asset::SceneEntity& outEntity
         return true;
     }
     );
-    return isCooked ? id : asset::kInvalidAssetId;
+    return isCooked && listInManifest(import, asset::AssetType::Scene, id) ? id : asset::kInvalidAssetId;
 }
 
 }   // namespace
@@ -1005,7 +1346,6 @@ asset::AssetId importGltf(const gp::StringView sourceUri, CookContext& context, 
     import.context = &context;
     import.cache = context.getDerivedDataCache();
     import.manifest = &manifest;
-    import.imageFiles.resize(static_cast<USize>(asset.images.size()));
 
     gp::Vector<gp::Vector<UInt8>> bufferStorage{};
     if (!loadExternalBuffers(asset, import.baseDirectoryUri, bufferStorage))
@@ -1015,10 +1355,42 @@ asset::AssetId importGltf(const gp::StringView sourceUri, CookContext& context, 
     }
     import.documentHash = hashDocument(asset, gp::ConstVectorView<UInt8>(jsonBytes.data(), jsonBytes.size()));
 
+    loadImageFiles(import);
+    gp::Vector<asset::AssetId> materialTextures{};
+    cookTextures(import, materialTextures);
+
+    // Assets cook in parallel into a flag each; ids and manifest rows are added in order on this thread.
+    gp::Vector<UInt8> isCooked{};
     gp::Vector<asset::AssetId> materialIds{};
-    for (USize materialIndex = 0u; materialIndex < asset.materials.size(); ++materialIndex)
+    const UInt32 materialCount = static_cast<UInt32>(asset.materials.size());
+    for (USize materialIndex = 0u; materialIndex < materialCount; ++materialIndex)
     {
-        materialIds.pushBack(cookMaterialAsset(import, materialIndex));
+        materialIds.pushBack(context.registerAsset(makeSubAssetUri(sourceUri, "material", materialIndex).view()));
+    }
+    isCooked.resize(materialCount, 0u);
+    cookInParallel(
+        context.getJobSystem(),
+        materialCount,
+        kMaxCookLanes,
+        [&import, &materialIds, &materialTextures, &isCooked](const UInt32 index) -> void
+    {
+        const gp::ConstVectorView<asset::AssetId> textures(
+            materialTextures.data() + static_cast<USize>(index) * asset::kMaterialTextureSlotCount,
+            asset::kMaterialTextureSlotCount
+        );
+        isCooked[index] = materialIds[index] != asset::kInvalidAssetId &&
+                                  cookMaterialAsset(import, index, materialIds[index], textures)
+                              ? 1u
+                              : 0u;
+    }
+    );
+    for (USize materialIndex = 0u; materialIndex < materialCount; ++materialIndex)
+    {
+        if (isCooked[materialIndex] == 0u ||
+            !listInManifest(import, asset::AssetType::Material, materialIds[materialIndex]))
+        {
+            materialIds[materialIndex] = asset::kInvalidAssetId;
+        }
     }
 
     const MeshCookSettings meshSettings{};
@@ -1026,31 +1398,41 @@ asset::AssetId importGltf(const gp::StringView sourceUri, CookContext& context, 
         gp::ConstVectorView<UInt8>(reinterpret_cast<const UInt8*>(&import.documentHash), sizeof(UInt64)),
         gp::ConstVectorView<UInt8>(reinterpret_cast<const UInt8*>(&meshSettings), sizeof(meshSettings))
     );
+    const UInt32 meshCount = static_cast<UInt32>(asset.meshes.size());
     gp::Vector<asset::AssetId> meshIds{};
     gp::Vector<gp::Vector<UInt32>> meshSectionMaterials{};
-    meshIds.resize(static_cast<USize>(asset.meshes.size()), asset::kInvalidAssetId);
-    meshSectionMaterials.resize(static_cast<USize>(asset.meshes.size()));
-    for (USize meshIndex = 0u; meshIndex < asset.meshes.size(); ++meshIndex)
+    for (USize meshIndex = 0u; meshIndex < meshCount; ++meshIndex)
     {
-        const gp::String uri = makeSubAssetUri(sourceUri, "mesh", meshIndex);
-        const asset::AssetId id = context.registerAsset(uri.view());
+        meshIds.pushBack(context.registerAsset(makeSubAssetUri(sourceUri, "mesh", meshIndex).view()));
+    }
+    meshSectionMaterials.resize(meshCount);
+    isCooked.clear();
+    isCooked.resize(meshCount, 0u);
+    cookInParallel(
+        context.getJobSystem(),
+        meshCount,
+        kMaxCookLanes,
+        [&import, &meshSettings, &meshIds, &meshSectionMaterials, &isCooked, meshHash](const UInt32 index) -> void
+    {
+        const asset::AssetId id = meshIds[index];
         MeshDescription description{};
         if (id == asset::kInvalidAssetId ||
-            !buildMeshDescription(asset, asset.meshes[meshIndex], description, meshSectionMaterials[meshIndex]))
+            !buildMeshDescription(*import.asset, import.asset->meshes[index], description, meshSectionMaterials[index]))
         {
-            GP_LOG_WARNING(LogGltfImporter, "glTF: mesh {} of '{}' has no triangles.", meshIndex, sourceUri);
-            continue;
+            GP_LOG_WARNING(LogGltfImporter, "glTF: mesh {} of '{}' has no triangles.", index, import.sourceUri);
+            return;
         }
-        const bool isCooked = cookCached(
+        gp::thread::JobSystem* const jobSystem = import.context->getJobSystem();
+        const bool isMeshCooked = cookCached(
             import,
             asset::AssetType::Mesh,
             id,
             meshHash,
             kMeshCookerVersion,
-            [&description, &meshSettings, id, meshHash](gp::Vector<UInt8>& outBlob) -> bool
+            [&description, &meshSettings, jobSystem, id, meshHash](gp::Vector<UInt8>& outBlob) -> bool
         {
             AssetBlobWriter writer(asset::AssetType::Mesh, id, meshHash, kMeshCookerVersion);
-            if (!cookMesh(description, meshSettings, writer))
+            if (!cookMesh(description, meshSettings, writer, jobSystem))
             {
                 return false;
             }
@@ -1058,12 +1440,19 @@ asset::AssetId importGltf(const gp::StringView sourceUri, CookContext& context, 
             return true;
         }
         );
-        if (!isCooked)
+        if (!isMeshCooked)
         {
-            GP_LOG_WARNING(LogGltfImporter, "glTF: mesh {} of '{}' could not be cooked.", meshIndex, sourceUri);
-            continue;
+            GP_LOG_WARNING(LogGltfImporter, "glTF: mesh {} of '{}' could not be cooked.", index, import.sourceUri);
         }
-        meshIds[meshIndex] = id;
+        isCooked[index] = isMeshCooked ? 1u : 0u;
+    }
+    );
+    for (USize meshIndex = 0u; meshIndex < meshCount; ++meshIndex)
+    {
+        if (isCooked[meshIndex] == 0u || !listInManifest(import, asset::AssetType::Mesh, meshIds[meshIndex]))
+        {
+            meshIds[meshIndex] = asset::kInvalidAssetId;
+        }
     }
 
     const asset::AssetId sceneId = cookSceneAsset(import, meshIds, meshSectionMaterials, materialIds);
