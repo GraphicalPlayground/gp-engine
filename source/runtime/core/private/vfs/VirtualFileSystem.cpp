@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "vfs/VirtualFileSystem.hpp"
+#include "algorithms/Sort.hpp"
 #include "console/AutoConsoleVariable.hpp"
 #include "console/ConsoleEnums.hpp"
 #include "console/ConsoleTypes.hpp"
@@ -52,6 +53,17 @@ struct VfsGlobalState
     return s_state;
 }
 
+/// @brief Orders two mounts of one scheme: highest priority first, then most recently registered first.
+/// @param[in] lhs Left mount slot.
+/// @param[in] rhs Right mount slot.
+/// @return True when `lhs` is resolved before `rhs`.
+[[nodiscard]] static bool isMountResolvedBefore(const MountTableSlot& lhs, const MountTableSlot& rhs) noexcept
+{
+    const gp::UInt16 lhsPriority = static_cast<gp::UInt16>(lhs.priority);
+    const gp::UInt16 rhsPriority = static_cast<gp::UInt16>(rhs.priority);
+    return (lhsPriority != rhsPriority) ? (lhsPriority > rhsPriority) : (lhs.registrationOrder > rhs.registrationOrder);
+}
+
 /// @brief Gathers active mount slots matching `normalizedScheme` sorted in descending priority order (and descending
 ///        registration order as a tie-breaker so later mounts at the same priority win).
 /// @param[in] state Reference to `VfsGlobalState` (caller must hold shared or exclusive `state.mutex`).
@@ -73,32 +85,14 @@ struct VfsGlobalState
         }
     }
 
-    // Insertion sort by descending priority, then descending registrationOrder (most recent mount wins ties).
-    for (gp::USize i = 1u; i < count; ++i)
+    gp::algorithm::sort(
+        outIndices,
+        count,
+        [&state](const gp::USize lhs, const gp::USize rhs) -> bool
     {
-        const gp::USize keyIdx = outIndices[i];
-        const gp::UInt16 keyPrio = static_cast<gp::UInt16>(state.mounts[keyIdx].priority);
-        const gp::UInt32 keyOrder = state.mounts[keyIdx].registrationOrder;
-
-        gp::USize j = i;
-        while (j > 0u)
-        {
-            const gp::USize prevIdx = outIndices[j - 1u];
-            const gp::UInt16 prevPrio = static_cast<gp::UInt16>(state.mounts[prevIdx].priority);
-            const gp::UInt32 prevOrder = state.mounts[prevIdx].registrationOrder;
-
-            if (keyPrio > prevPrio || (keyPrio == prevPrio && keyOrder > prevOrder))
-            {
-                outIndices[j] = prevIdx;
-                --j;
-            }
-            else
-            {
-                break;
-            }
-        }
-        outIndices[j] = keyIdx;
+        return isMountResolvedBefore(state.mounts[lhs], state.mounts[rhs]);
     }
+    );
 
     return count;
 }
@@ -410,12 +404,9 @@ gp::Expected<ParsedUri, VfsError> VirtualFileSystem::parseUri(const gp::StringVi
     }
 
     // Reject drive specifiers or embedded colons inside the relative sub-path (e.g. "game://C:/Windows")
-    for (gp::USize i = 0u; i < rawSubPath.size(); ++i)
+    if (rawSubPath.contains(':'))
     {
-        if (rawSubPath[i] == ':')
-        {
-            return gp::makeUnexpected(VfsError::SandboxEscapeViolation);
-        }
+        return gp::makeUnexpected(VfsError::SandboxEscapeViolation);
     }
 
     gp::PathBuffer collapsed(rawSubPath);
@@ -725,37 +716,18 @@ gp::USize VirtualFileSystem::enumerateMounts(
         }
     }
 
-    // Sort deterministically by ascending scheme name, then descending priority, then descending registration order.
-    for (gp::USize i = 1u; i < count; ++i)
+    // Sort deterministically by ascending scheme name, then in resolution order.
+    gp::algorithm::sort(
+        matchingIndices,
+        count,
+        [&state](const gp::USize lhs, const gp::USize rhs) -> bool
     {
-        const gp::USize keyIdx = matchingIndices[i];
-        const detail::MountTableSlot& keySlot = state.mounts[keyIdx];
-        const gp::UInt16 keyPrio = static_cast<gp::UInt16>(keySlot.priority);
-
-        gp::USize j = i;
-        while (j > 0u)
-        {
-            const gp::USize prevIdx = matchingIndices[j - 1u];
-            const detail::MountTableSlot& prevSlot = state.mounts[prevIdx];
-            const gp::Int32 schemeCmp = keySlot.scheme.view().compare(prevSlot.scheme.view());
-            const gp::UInt16 prevPrio = static_cast<gp::UInt16>(prevSlot.priority);
-
-            const bool shouldComeBefore =
-                (schemeCmp < 0) ||
-                (schemeCmp == 0 && (keyPrio > prevPrio ||
-                                    (keyPrio == prevPrio && keySlot.registrationOrder > prevSlot.registrationOrder)));
-            if (shouldComeBefore)
-            {
-                matchingIndices[j] = prevIdx;
-                --j;
-            }
-            else
-            {
-                break;
-            }
-        }
-        matchingIndices[j] = keyIdx;
+        const detail::MountTableSlot& lhsSlot = state.mounts[lhs];
+        const detail::MountTableSlot& rhsSlot = state.mounts[rhs];
+        const gp::Int32 schemeOrder = lhsSlot.scheme.view().compare(rhsSlot.scheme.view());
+        return (schemeOrder != 0) ? (schemeOrder < 0) : detail::isMountResolvedBefore(lhsSlot, rhsSlot);
     }
+    );
 
     gp::USize visited = 0u;
     MountPointDesc desc{};
