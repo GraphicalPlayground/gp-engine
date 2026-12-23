@@ -147,7 +147,7 @@ bool MeshSdfAtlas::registerMeshSdf(
     // Append remapped mip-0 indirection table entries.
     const UInt32 firstIndirection = static_cast<UInt32>(m_indirectionTable.size());
     const UInt64 cellCount = mip0.getIndirectionCellCount();
-    m_indirectionTable.reserve(m_indirectionTable.size() + static_cast<USize>(cellCount));
+    m_indirectionTable.reserveAdditional(static_cast<USize>(cellCount));
     for (UInt64 c = 0ULL; c < cellCount; ++c)
     {
         UInt32 localBrick = rendercore::kMeshSdfInvalidBrick;

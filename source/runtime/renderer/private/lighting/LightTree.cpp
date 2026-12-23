@@ -9,7 +9,7 @@
 #include "resources/BufferCreateDesc.hpp"
 #include "scene/RenderScene.hpp"
 #include <algorithm>
-#include <cmath>
+#include <cmath>   // IWYU pragma: keep
 
 namespace gp::renderer
 {
@@ -173,12 +173,7 @@ void LightTreeManager::releaseGpuBuffers() noexcept
 
 void LightTreeManager::addAnalyticLightsFromScene(const RenderScene& scene) noexcept
 {
-    const gp::ConstVectorView<GpuLight> lights = scene.getLights();
-    m_analyticLights.reserve(m_analyticLights.size() + lights.size());
-    for (const GpuLight& light: lights)
-    {
-        m_analyticLights.pushBack(light);
-    }
+    m_analyticLights.append(scene.getLights());
 }
 
 void LightTreeManager::addAnalyticLight(const GpuLight& light) noexcept
