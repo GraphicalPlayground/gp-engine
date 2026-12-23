@@ -15,6 +15,7 @@
 #include "/Engine/Shaders/private/gi/surfacecache/SurfaceCacheCommon.hlsli"
 #if defined(GP_GI_ENABLE_HWRT)
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
+#include "/Engine/Shaders/private/gi/tracing/GiRayLocalLights.hlsli"
 #include "/Engine/Shaders/private/gi/tracing/GiRaySunVisibility.hlsli"
 #include "/Engine/Shaders/private/pathtracing/RayHitFetch.hlsli"
 #else
@@ -35,6 +36,8 @@ RadianceCacheParamsGpu uRadianceCache;
 uint4 uSdfAndScParams;      // x = sdfLevelCount, y = surfaceCacheCardCount, z = sdfMaxSteps, w = reserved
 Clipmap3DLevelParams uSdfLevels[GP_CLIPMAP_3D_MAX_LEVELS];
 float4x4 uInvPrevViewProj;
+uint4 uRayLightParams;      // x = first local light, y = local light count, z = emissive draw count,
+                            // w = texels per sky capture quadrant (0: none)
 
 [[vk::binding(1)]] StructuredBuffer<ScreenProbeHeaderGpu> gUniformProbes;
 [[vk::binding(2)]] Texture2D<float> gSceneDepth;
@@ -52,45 +55,26 @@ float4x4 uInvPrevViewProj;
 [[vk::binding(10)]] SamplerState gLinearClampSampler;
 [[vk::binding(11)]] Texture3D<float> gGlobalSdfVolume;
 [[vk::binding(12)]] StructuredBuffer<SurfaceCacheCardGpu> gSurfaceCacheCards;
-[[vk::binding(13)]] Texture2D<float4> gSurfaceCacheFinalLighting;
+[[vk::binding(13)]] Texture2D<float4> gSurfaceCacheLighting;
 [[vk::binding(14)]] SamplerState gLinearWrapSampler;
 [[vk::binding(15)]] Texture2D<float> gPrevSceneDepth;
+#if defined(GP_GI_ENABLE_HWRT)
+[[vk::binding(16)]] StructuredBuffer<GpuLight> gLights;
+[[vk::binding(17)]] StructuredBuffer<GiEmissiveDraw> gEmissiveDraws;
+[[vk::binding(18)]] Texture2D<float4> gSkyIBL;
+#endif
 
 // A probe stands for a whole tile, and its neighbors for leaves in front and behind, so it accepts more than a pixel.
 static const float kProbeHistoryPlaneTolerance = 0.05f;
 
-/// Reads the previous scene color at a ray hit that is visible now and was last frame; leaves `radiance` alone otherwise.
-void readVisibleHitRadiance(float3 hitPos, inout float3 radiance)
-{
-    const float2 screenSize = float2(uScreenAndGridDims.xy);
-    const int2 maxPixel = int2(uScreenAndGridDims.xy) - 1;
-    const float4 clip = mul(uViewProj, float4(hitPos, 1.0f));
-    const float4 prevClip = mul(uPrevViewProj, float4(hitPos, 1.0f));
-    if (clip.w <= 1e-5f || prevClip.w <= 1e-5f)
-    {
-        return;
-    }
-    const float3 ndc = clip.xyz / clip.w;
-    const float2 prevNdc = prevClip.xy / prevClip.w;
-    if (any(abs(ndc.xy) >= 1.0f) || any(abs(prevNdc) >= 1.0f))
-    {
-        return;
-    }
-    const float2 uv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
-    const float sceneDepth = gSceneDepth.Load(int3(clamp(int2(uv * screenSize), int2(0, 0), maxPixel), 0));
-    if (abs(sceneDepth - ndc.z) > ndc.z * 0.02f)
-    {
-        return;
-    }
-    const float2 prevUv = float2(prevNdc.x * 0.5f + 0.5f, 0.5f - prevNdc.y * 0.5f);
-    const int2 prevPixel = clamp(int2(prevUv * screenSize), int2(0, 0), maxPixel);
-    const float prevDepth = prevClip.z / prevClip.w;
-    if (abs(gPrevSceneDepth.Load(int3(prevPixel, 0)) - prevDepth) > prevDepth * 0.02f)
-    {
-        return;
-    }
-    radiance = min(gSceneColorPrev.Load(int3(prevPixel, 0)).rgb * uSunDirection.w, uSunIrradiance.w);
-}
+#if defined(GP_GI_ENABLE_HWRT)
+#define kGiTlasIndex uTraceAndFrame.w
+#define kGiSceneCounts uSceneCountsAndRc
+#include "/Engine/Shaders/private/gi/tracing/GiRayBounce.hlsli"
+#endif
+
+// Directions a cell chooses its ray from: 8 bring the light of every height within about 5 % of the exact cosine.
+static const uint kCellCandidates = 8u;
 
 [numthreads(GP_SCREEN_PROBE_OCT_RES, GP_SCREEN_PROBE_OCT_RES, 1)]
 void traceProbesCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
@@ -117,10 +101,31 @@ void traceProbesCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
     // Stratified jitter inside this octahedral cell; skip below-horizon directions.
     const float jx = screenProbeHash(uint3(atlasCoord, uTraceAndFrame.x * 2u));
     const float jy = screenProbeHash(uint3(atlasCoord, uTraceAndFrame.x * 2u + 1u));
-    const float2 jitteredUv = (float2(localId.xy) + float2(jx, jy)) / float(GP_SCREEN_PROBE_OCT_RES);
-    const float3 rayDir = screenProbeOctDecode(jitteredUv);
+    // A cell reaches over many degrees and the filter weighs it as a whole, so its rays follow the cosine themselves: evenly
+    // spread rays would count light just above the horizon up to five times. One of a few candidates is kept by its weight.
+    float3 rayDir = surfaceNormal;
+    float candidateWeightSum = 0.0f;
+    float pick = screenProbeHash(uint3(atlasCoord.yx, uTraceAndFrame.x * 2u + 1u));
+    for (uint candidate = 0u; candidate < kCellCandidates; ++candidate)
+    {
+        const float2 jitter = frac(float2(jx, jy) + float(candidate) * float2(0.7548777f, 0.5698403f));
+        const float3 direction =
+            screenProbeOctDecode((float2(localId.xy) + jitter) / float(GP_SCREEN_PROBE_OCT_RES));
+        const float candidateWeight = getScreenProbeCosineWeight(direction, surfaceNormal);
+        candidateWeightSum += candidateWeight;
+        const float share = (candidateWeight > 0.0f) ? (candidateWeight / candidateWeightSum) : 0.0f;
+        if (pick < share)
+        {
+            rayDir = direction;
+            pick /= share;
+        }
+        else
+        {
+            pick = (pick - share) / max(1.0f - share, 1e-6f);
+        }
+    }
 
-    if (dot(rayDir, surfaceNormal) <= 0.0f)
+    if (candidateWeightSum <= 0.0f)
     {
         // Not traced, which is not black: the negative distance tells every reader to skip the cell.
         gProbeRadianceAtlas[atlasCoord] = float4(0.0f, 0.0f, 0.0f, -1.0f);
@@ -200,83 +205,13 @@ void traceProbesCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
     // Off-screen world-space fallback via inline hardware RayQuery against the live TLAS + RayHitFetch.
     if (!hit && uTraceAndFrame.w != 0xFFFFFFFFu && uSceneCountsAndRc.x > 0u)
     {
-        RayDesc rtRay;
-        rtRay.Origin = rayStart;
-        rtRay.Direction = rayDir;
-        rtRay.TMin = 0.05f;
-        // `maxDist` limits the screen march only: a wall past it must not turn into open sky.
-        rtRay.TMax = GP_GI_RAY_LENGTH;
-
-        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-        q.TraceRayInline(gTLAS[NonUniformResourceIndex(uTraceAndFrame.w)], RAY_FLAG_NONE, 0xFFu, rtRay);
-        q.Proceed();
-        if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+        uint rng = (atlasCoord.x * 73856093u) ^ (atlasCoord.y * 19349663u) ^ (uTraceAndFrame.x * 83492791u);
+        const float3 ground = float3(0.08f, 0.07f, 0.06f) * getRelativeSkyBrightness(uSkyAndRayParams.xyz);
+        if (!traceGiPath(rayStart, rayDir, 2.0f, uSkyAndRayParams.xyz, ground, rng, radiance, hitT))
         {
-            const uint instIdx = q.CommittedInstanceID() + q.CommittedGeometryIndex();
-            if (instIdx < uSceneCountsAndRc.x)
-            {
-                const SceneInstanceData inst = gInstanceData[instIdx];
-                const PackedTransform3x4 xform = gWorldFromLocal[instIdx];
-                const RayHitSurface hitSurf = reconstructRayHitSurfaceBda(
-                    uGeometryPool, inst, xform, getCommittedRayHitPrimitiveIndex(q), q.CommittedTriangleBarycentrics(), false
-                );
-                const uint matIdx = (hitSurf.materialIndex < uSceneCountsAndRc.y) ? hitSurf.materialIndex : 0u;
-                const GpuMaterial mat = gMaterialTable[matIdx];
-                float3 hitN = normalize(hitSurf.worldNormal);
-                if (dot(hitN, -rayDir) < 0.0f)
-                {
-                    hitN = -hitN;
-                }
-                float3 baseCol = mat.baseColorFactor.rgb;
-                if (mat.textures0.x != 0xFFFFFFFFu)
-                {
-                    const float3 texRgb = gBindlessTextures[NonUniformResourceIndex(mat.textures0.x)]
-                                              .SampleLevel(gLinearWrapSampler, hitSurf.uv, 2.0f)
-                                              .rgb;
-                    baseCol *= pow(max(texRgb, 0.0f), 2.2f);
-                }
-                const float metallic = saturate(mat.materialParams.x);
-                const float3 diffuseAlbedo = baseCol * (1.0f - metallic);
-                float3 emissive = mat.emissiveOcclusion.xyz;
-                if (mat.textures1.x != 0xFFFFFFFFu)
-                {
-                    const float3 emissiveRgb = gBindlessTextures[NonUniformResourceIndex(mat.textures1.x)]
-                                                   .SampleLevel(gLinearWrapSampler, hitSurf.uv, 2.0f)
-                                                   .rgb;
-                    emissive *= pow(max(emissiveRgb, 0.0f), 2.2f);
-                }
-                const float3 sunDir = normalize(uSunDirection.xyz);
-                const float ndl = saturate(dot(hitN, sunDir));
-                const float hemi = saturate(hitN.y * 0.5f + 0.5f);
-                float3 directSun = uSunIrradiance.rgb * (ndl / 3.14159265f);
-                if (ndl > 0.0f && any(uSunIrradiance.rgb > 0.0f))
-                {
-                    directSun *= traceGiHitSunVisibility(
-                        gTLAS[NonUniformResourceIndex(uTraceAndFrame.w)], hitSurf.worldPosition, hitN, sunDir
-                    );
-                }
-                const float3 groundAmbient = float3(0.08f, 0.07f, 0.06f) * getRelativeSkyBrightness(uSkyAndRayParams.xyz);
-                const float3 skyAmbient = lerp(groundAmbient, uSkyAndRayParams.xyz, hemi) * 0.65f;
-                float3 multiBounce = float3(0.0f, 0.0f, 0.0f);
-                if (uSdfAndScParams.y > 0u)
-                {
-                    multiBounce = evaluateSurfaceCacheRadianceAtWorldPos(
-                                      hitSurf.worldPosition,
-                                      hitN,
-                                      gSurfaceCacheCards,
-                                      uSdfAndScParams.y,
-                                      gSurfaceCacheFinalLighting,
-                                      gLinearClampSampler
-                                  ) *
-                                  0.35f;
-                }
-                radiance = min(diffuseAlbedo * (directSun + skyAmbient + multiBounce) + emissive, uSunIrradiance.w);
-                // A visible hit already has its full light on screen, local lights included.
-                readVisibleHitRadiance(hitSurf.worldPosition, radiance);
-                hitT = q.CommittedRayT();
-                hit = true;
-            }
+            radiance = sampleGiSky(rayDir, uSkyAndRayParams.xyz, ground);
         }
+        hit = true;   // The ray settled it, sky included: the radiance cache only stands in without rays.
     }
 #else
     // P5.3/P5.6 software ray-tracing fallback: Global SDF sphere trace -> Surface Cache radiance evaluation.
@@ -303,7 +238,7 @@ void traceProbesCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
                     sdfTrace.hitNormal,
                     gSurfaceCacheCards,
                     uSdfAndScParams.y,
-                    gSurfaceCacheFinalLighting,
+                    gSurfaceCacheLighting,
                     gLinearClampSampler
                 );
             }
@@ -345,9 +280,9 @@ void traceProbesCS(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
         }
         if (prev.w >= 0.0f)
         {
-            const float3 clampLo = radiance * 0.25f;
-            const float3 clampHi = max(radiance * 2.5f + 0.05f, radiance + 0.05f);
-            radiance = lerp(clamp(prev.rgb, clampLo, clampHi), radiance, 0.25f);
+            // Not clamped to the new ray: one ray often finds no light, and would cut the history of a lit cell to black.
+            // Old light is gone after about eight frames anyway.
+            radiance = lerp(prev.rgb, radiance, 0.25f);
         }
     }
 

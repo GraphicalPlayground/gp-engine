@@ -62,6 +62,14 @@ float screenProbeHash(uint3 p)
     return float(h & 0x00FFFFFFu) / 16777216.0f;
 }
 
+/// Share of a surface's light that comes from around `direction`, per area of the octahedral map. Equal areas of the map
+/// do not cover equal solid angles: a point of the octahedron at distance r covers 1 / r^3.
+float getScreenProbeCosineWeight(float3 direction, float3 surfaceNormal)
+{
+    const float l1 = abs(direction.x) + abs(direction.y) + abs(direction.z);
+    return saturate(dot(surfaceNormal, direction)) * l1 * l1 * l1;
+}
+
 /// @brief Computes bilateral plane-distance and normal similarity weight between two surface samples.
 float computeProbeBilateralWeight(
     float3 posA, float3 normalA, float3 posB, float3 normalB, float planeTolerance, float normalMinDot
