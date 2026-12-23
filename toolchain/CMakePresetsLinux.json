@@ -36,6 +36,11 @@
       "description": "Profile configuration for Linux"
     },
     {
+      "name": "linux-benchmark",
+      "inherits": ["linux-base", "benchmark-base"],
+      "description": "Benchmark configuration for Linux"
+    },
+    {
       "name": "linux-development",
       "inherits": ["linux-base", "development-base"],
       "description": "Development configuration for Linux"
@@ -92,6 +97,13 @@
       "configurePreset": "linux-profile",
       "displayName": "Linux Profile",
       "description": "Profile build configuration for Linux"
+    },
+    {
+      "name": "linux-benchmark",
+      "inherits": "linux-base-build",
+      "configurePreset": "linux-benchmark",
+      "displayName": "Linux Benchmark",
+      "description": "Benchmark build configuration for Linux"
     },
     {
       "name": "linux-development",

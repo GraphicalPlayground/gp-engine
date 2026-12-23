@@ -30,6 +30,11 @@
       "description": "Profile configuration for macOS"
     },
     {
+      "name": "macos-benchmark",
+      "inherits": ["macos-base", "benchmark-base"],
+      "description": "Benchmark configuration for macOS"
+    },
+    {
       "name": "macos-development",
       "inherits": ["macos-base", "development-base"],
       "description": "Development configuration for macOS"
@@ -81,6 +86,13 @@
       "configurePreset": "macos-profile",
       "displayName": "macOS Profile",
       "description": "Profile build configuration for macOS"
+    },
+    {
+      "name": "macos-benchmark",
+      "inherits": "macos-base-build",
+      "configurePreset": "macos-benchmark",
+      "displayName": "macOS Benchmark",
+      "description": "Benchmark build configuration for macOS"
     },
     {
       "name": "macos-development",

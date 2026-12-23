@@ -54,6 +54,19 @@
       }
     },
     {
+      "name": "benchmark-base",
+      "inherits": "base",
+      "hidden": true,
+      "description": "Shipping code generation with benchmark executables, isolated from the other build directories",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Shipping",
+        "GPBT_BENCHMARK_FRAMEWORK": "GOOGLEBENCHMARK",
+        "GPBT_PER_CONFIG_OUTPUT_DIRECTORIES": "ON",
+        "FETCHCONTENT_BASE_DIR": "${sourceDir}/.cache/fetchcontent-benchmark"
+      },
+      "binaryDir": "${sourceDir}/build/benchmark"
+    },
+    {
       "name": "asan-base",
       "inherits": "base",
       "hidden": true,
