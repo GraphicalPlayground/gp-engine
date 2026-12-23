@@ -327,14 +327,6 @@ bool evaluateIrFunction(
             {
                 result.value[i] = inputs.textureSample[i];
             }
-            if (instruction.aux == static_cast<UInt8>(MaterialTextureSampleMode::Color))
-            {
-                for (UInt32 i = 0u; i < 3u; ++i)
-                {
-                    const Float32 c = inputs.textureSample[i];
-                    result.value[i] = (c <= 0.04045f) ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-                }
-            }
             break;
         default:
         {

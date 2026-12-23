@@ -307,7 +307,6 @@ private:
             }
             instruction.op = IrOp::TextureSample;
             instruction.width = 4u;
-            instruction.aux = static_cast<UInt8>(node.sampleMode);
             instruction.immediate = m_parameterIndices[texture];
             instruction.operands[0] = uv;
             break;

@@ -28,7 +28,7 @@ struct IrEvaluationInputs
     const Float32* parameterVectors{ nullptr };    ///< `4 * parameterVectorCount` floats.
     UInt32 parameterVectorCount{ 0u };             ///< Parameter vectors available.
     const Float32* collectionVectors{ nullptr };   ///< `4 * kMaterialCollectionVectorCount` floats, or null (zeros).
-    Float32 textureSample[4]{ 0.0f, 0.0f, 0.0f, 0.0f };   ///< Texel every `TextureSample` returns (before decoding).
+    Float32 textureSample[4]{ 0.0f, 0.0f, 0.0f, 0.0f };   ///< Linear texel every `TextureSample` returns.
 };
 
 /// @brief Evaluates one arithmetic instruction with forward-mode derivatives.
