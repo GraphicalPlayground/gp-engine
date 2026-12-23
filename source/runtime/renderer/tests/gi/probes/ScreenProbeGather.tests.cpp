@@ -224,6 +224,17 @@ TEST(ScreenProbeGatherGpuTest, PlaceTraceFilterInterpolateAndBentNormalAoRunClea
             )
                 .setFlags(kFlags)
         );
+        const rdg::RDGTextureHandle materialTex = builder.createTexture(
+            "TestMetallicRoughness",
+            rhi::resource::TextureCreateDesc::create2D(
+                "TestMetallicRoughness",
+                static_cast<Int32>(kW),
+                static_cast<Int32>(kH),
+                rhi::PixelFormat::R8G8B8A8_UNorm
+            )
+                .setFlags(kFlags)
+        );
+        static_cast<void>(rdg::addClearUavPass(builder, materialTex, math::Vector4<Float32>(1.0f, 0.6f, 1.0f, 0.0f)));
         const rdg::RDGTextureHandle colorPrevTex = builder.createTexture(
             "TestColorPrev",
             rhi::resource::TextureCreateDesc::create2D(
@@ -263,6 +274,7 @@ TEST(ScreenProbeGatherGpuTest, PlaceTraceFilterInterpolateAndBentNormalAoRunClea
         ScreenProbeGatherInputs gatherInputs{};
         gatherInputs.sceneDepth = depthTex;
         gatherInputs.worldNormal = normalTex;
+        gatherInputs.metallicRoughness = materialTex;
         gatherInputs.sceneColorPrev = colorPrevTex;
         gatherInputs.velocity = velTex;
         gatherInputs.prevSceneDepth = prevDepthTex;
@@ -306,6 +318,7 @@ TEST(ScreenProbeGatherGpuTest, PlaceTraceFilterInterpolateAndBentNormalAoRunClea
             [&probeData, aoTex](rdg::RDGPassBuilder& pb, int&) noexcept
         {
             pb.readTexture(probeData.indirectDiffuse, rhi::sync::ResourceAccess::SRVCompute);
+            pb.readTexture(probeData.roughSpecular, rhi::sync::ResourceAccess::SRVCompute);
             pb.readTexture(aoTex, rhi::sync::ResourceAccess::SRVCompute);
         },
             [](const rdg::RDGPassExecutionContext&, const int&) noexcept
@@ -325,6 +338,7 @@ TEST(ScreenProbeGatherGpuTest, PlaceTraceFilterInterpolateAndBentNormalAoRunClea
     const Float32 lights[4] = { kBright, kDim, kBright, kDim };
     const Float32 prevDepths[4] = { kSameDepth, kSameDepth, kCoverDepth, kCoverDepth };
     Float32 results[4]{};
+    Float32 specularResults[4]{};
     for (UInt32 f = 0u; f < 4u; ++f)
     {
         frameCounter = f;
@@ -334,6 +348,7 @@ TEST(ScreenProbeGatherGpuTest, PlaceTraceFilterInterpolateAndBentNormalAoRunClea
         ASSERT_TRUE(host.endFrame(nullptr, false));
         rhi::command::getImmediateCommandList().blockUntilGPUIdle(true);
         results[f] = readRed(history.getCurrentDiffuseGi(), 32u, 32u);
+        specularResults[f] = readRed(history.getCurrentRoughSpecular(), 32u, 32u);
         history.advanceFrame();
     }
 
@@ -341,6 +356,11 @@ TEST(ScreenProbeGatherGpuTest, PlaceTraceFilterInterpolateAndBentNormalAoRunClea
     EXPECT_GT(results[1], kDim * 1.3f) << "A surface visible in both frames must keep its history.";
     EXPECT_NEAR(results[2], kBright, 0.05f) << "An uncovered surface must drop its history.";
     EXPECT_NEAR(results[3], kDim, 0.05f) << "An uncovered surface must drop its history.";
+    // The reflection lobe only chooses directions, so under constant light it returns that light.
+    for (UInt32 f = 0u; f < 4u; ++f)
+    {
+        EXPECT_NEAR(specularResults[f], results[f], 0.05f) << "frame " << f;
+    }
     EXPECT_TRUE(sawValidHistory);
     history.release();
     host.getPassRegistry().unregisterFeature(featureId);
