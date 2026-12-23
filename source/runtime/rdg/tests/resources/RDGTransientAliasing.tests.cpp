@@ -352,6 +352,35 @@ TEST(RDGTransientAliasingPackerTest, DisjointLifetimesShareBytesAndOverlappingOn
     EXPECT_EQ(span, 2u * 1024u + 1000u);
 }
 
+TEST(RDGTransientAliasingPackerTest, PlacesLargestFirstAndTiesInDeclarationOrder)
+{
+    alignas(64) gp::Byte storage[8 * 1024]{};
+    gp::memory::LinearAllocator arena(storage, sizeof(storage), "RDGTransientPacker");
+
+    // All alive together: offsets follow the visit order. 48 entries exceed the small-sort leaves.
+    constexpr gp::UInt32 kCount = 48u;
+    RDGTransientInterval intervals[kCount]{};
+    for (gp::UInt32 i = 0u; i < kCount; ++i)
+    {
+        const gp::UInt64 size = 100u * (1u + i % 3u);
+        intervals[i] = RDGTransientInterval{ .firstOrder = 0u, .lastOrder = 1u, .size = size, .alignment = 1u };
+    }
+    RDGTransientPlacement placements[kCount]{};
+    ASSERT_TRUE(packTransientIntervals(
+        gp::ConstVectorView<RDGTransientInterval>(intervals, kCount), 1u << 20u, arena, placements
+    ));
+
+    gp::UInt64 expectedOffset = 0u;
+    for (gp::UInt32 sizeClass = 3u; sizeClass > 0u; --sizeClass)
+    {
+        for (gp::UInt32 i = sizeClass - 1u; i < kCount; i += 3u)
+        {
+            EXPECT_EQ(placements[i].offset, expectedOffset) << i;
+            expectedOffset += intervals[i].size;
+        }
+    }
+}
+
 TEST(RDGTransientAliasingPackerTest, SpillsToTheNextHeapAndRejectsOversizedResources)
 {
     alignas(64) gp::Byte storage[4 * 1024]{};

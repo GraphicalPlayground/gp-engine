@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "resources/RDGTransientAllocator.hpp"
+#include "algorithms/Sort.hpp"
 #include "compiler/RDGCompiler.hpp"
 #include "console/AutoConsoleVariable.hpp"
 #include "device/DynamicRHI.hpp"
@@ -69,18 +70,23 @@ bool packTransientIntervals(
         return false;
     }
 
-    // Largest first (stable insertion sort): big resources claim low offsets, small ones fill the gaps.
     for (gp::UInt32 i = 0u; i < count; ++i)
     {
-        gp::UInt32 slot = i;
-        while (slot > 0u && intervals[visitOrder[slot - 1u]].size < intervals[i].size)
-        {
-            visitOrder[slot] = visitOrder[slot - 1u];
-            --slot;
-        }
-        visitOrder[slot] = i;
+        visitOrder[i] = i;
         outPlacements[i] = RDGTransientPlacement{};
     }
+
+    // Largest first, ties in declaration order: big resources claim low offsets, small ones fill the gaps.
+    gp::algorithm::sort(
+        visitOrder,
+        count,
+        [&intervals](const gp::UInt32 lhs, const gp::UInt32 rhs) -> bool
+    {
+        const gp::UInt64 lhsSize = intervals[lhs].size;
+        const gp::UInt64 rhsSize = intervals[rhs].size;
+        return (lhsSize != rhsSize) ? (lhsSize > rhsSize) : (lhs < rhs);
+    }
+    );
 
     gp::UInt32 heapCount = 0u;
     for (gp::UInt32 visit = 0u; visit < count; ++visit)
