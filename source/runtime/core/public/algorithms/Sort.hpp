@@ -6,8 +6,8 @@
 
 #include "algorithms/AlgorithmConcepts.hpp"
 #include "algorithms/HeapSort.hpp"
-#include "algorithms/Reverse.hpp"
 #include "algorithms/SmallSort.hpp"
+#include "algorithms/SortIfMonotonic.hpp"
 #include "CoreMinimal.hpp"
 #include <bit>
 #include <concepts>
@@ -108,32 +108,6 @@ constexpr gp::USize sortPartitionFewSwaps(InT* const data, const gp::USize count
     return right;
 }
 
-/// @brief Handles ranges that are already sorted, or sorted in strictly descending order.
-/// @note Gives up at the first element breaking the order, which is after two or three elements on random input.
-/// @tparam InT Element type.
-/// @tparam InCompare Strict weak ordering.
-/// @param[in,out] data Range to sort.
-/// @param[in] count Number of elements in the range (at least two).
-/// @param[in] compare Comparator functor.
-/// @return True if the range is now sorted, false if it was left untouched.
-template <typename InT, typename InCompare>
-constexpr bool sortMonotonic(InT* const data, const gp::USize count, InCompare& compare) noexcept
-{
-    const bool isDescending = compare(data[1u], data[0u]);
-    for (gp::USize i = 2u; i < count; ++i)
-    {
-        if (static_cast<bool>(compare(data[i], data[i - 1u])) != isDescending)
-        {
-            return false;
-        }
-    }
-    if (isDescending)
-    {
-        algorithm::reverse(data, count);
-    }
-    return true;
-}
-
 /// @brief Recursive step of `sort`.
 /// @tparam InT Element type.
 /// @tparam InCompare Strict weak ordering.
@@ -216,7 +190,7 @@ constexpr void
 template <typename InT, typename InCompare>
 constexpr void sort(InT* const data, const gp::USize count, InCompare&& compare) noexcept
 {
-    if (count > kSmallSortMaxCount<InT> && detail::sortMonotonic(data, count, compare))
+    if (count > kSmallSortMaxCount<InT> && algorithm::sortIfMonotonic(data, count, compare))
     {
         return;
     }
