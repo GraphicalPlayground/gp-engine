@@ -4,6 +4,7 @@
 
 #include "containers/arrays/Array.hpp"
 #include "containers/strings/String.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
 
 namespace gp::tests
@@ -626,6 +627,33 @@ TEST(ArrayTest, NonTrivialTypeSwap)
     EXPECT_EQ(a[1], "qux");
     EXPECT_EQ(b[0], "foo");
     EXPECT_EQ(b[1], "bar");
+}
+
+static_assert(Array<gp::Int32, 3>{ 1, 2, 3 } == Array<gp::Int32, 3>{ 1, 2, 3 }, "Array equality must be constexpr.");
+static_assert(Array<gp::Int32, 3>{ 1, 2, 3 } != Array<gp::Int32, 3>{ 1, 2, 4 }, "Array inequality must be constexpr.");
+
+TEST(ArrayTest, EqualityDetectsADifferenceAtEveryIndex)
+{
+    Array<gp::UInt8, 100> lhs{};
+    Array<gp::UInt8, 100> rhs{};
+    EXPECT_TRUE(lhs == rhs);
+    for (gp::USize i = 0u; i < rhs.size(); ++i)
+    {
+        rhs[i] = 1u;
+        EXPECT_TRUE(lhs != rhs) << i;
+        rhs[i] = 0u;
+    }
+}
+
+TEST(ArrayTest, EqualityOfFloatsComparesValuesNotBytes)
+{
+    Array<gp::Float32, 20> lhs{};
+    Array<gp::Float32, 20> rhs{};
+    rhs[3] = -0.0f;
+    EXPECT_TRUE(lhs == rhs);
+
+    lhs[7] = gp::NumericLimits<gp::Float32>::quietNaN();
+    EXPECT_FALSE(lhs == lhs);
 }
 
 }   // namespace gp::tests

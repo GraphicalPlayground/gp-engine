@@ -943,6 +943,113 @@ TEST(VectorTests, EmplaceBackArgumentsMayPointIntoTheBufferIndirectly)
     }
 }
 
+/// @brief Trivially copyable element too large to be staged at the call site of `emplaceBack`.
+struct LargeTrivialElement
+{
+    gp::Int32 id{ 0 };
+    gp::Int32 payload[31]{};
+
+    [[nodiscard]] bool operator==(const LargeTrivialElement&) const noexcept = default;
+};
+
+/// @brief Appends elements of a vector to itself, one by one and in bulk, through many reallocations.
+/// @tparam InT Element type.
+/// @param[in] makeElement Callable creating a distinct element from a `gp::Int32`.
+template <typename InT, typename InMakeElement>
+void testSelfAppendAcrossGrowth(const InMakeElement& makeElement)
+{
+    constexpr gp::USize kElementCount = 2000u;
+
+    gp::Vector<InT> values;
+    values.pushBack(makeElement(0));
+    values.pushBack(makeElement(1));
+    while (values.size() < kElementCount)
+    {
+        const gp::USize previousSize = values.size();
+        values.pushBack(values[previousSize - 2u]);
+        ASSERT_EQ(values.size(), previousSize + 1u);
+        ASSERT_LE(values.size(), values.capacity());
+    }
+    for (gp::USize i = 0u; i < values.size(); ++i)
+    {
+        ASSERT_EQ(values[i], makeElement(static_cast<gp::Int32>(i % 2u))) << i;
+    }
+
+    // Both when the buffer moves and when the spare capacity is enough.
+    for (const gp::USize spareCapacity: { gp::USize{ 0u }, gp::USize{ 8u } })
+    {
+        gp::Vector<InT> source;
+        for (gp::Int32 i = 0; i < 5; ++i)
+        {
+            source.pushBack(makeElement(i));
+        }
+        source.shrinkToFit();
+        source.reserve(source.size() + spareCapacity);
+        source.append(source.data() + 1, 4u);
+        ASSERT_EQ(source.size(), 9u);
+        for (gp::Int32 i = 0; i < 9; ++i)
+        {
+            EXPECT_EQ(source[static_cast<gp::USize>(i)], makeElement(i < 5 ? i : i - 4));
+        }
+    }
+}
+
+TEST(VectorTests, SelfAppendSurvivesEveryGrowthPath)
+{
+    testSelfAppendAcrossGrowth<gp::Int32>(
+        [](const gp::Int32 id) -> gp::Int32
+    {
+        return id;
+    }
+    );
+    testSelfAppendAcrossGrowth<LargeTrivialElement>(
+        [](const gp::Int32 id) -> LargeTrivialElement
+    {
+        LargeTrivialElement element;
+        element.id = id;
+        element.payload[30] = -id;
+        return element;
+    }
+    );
+
+    LifecycleTracker::resetCounts();
+    testSelfAppendAcrossGrowth<LifecycleTracker>(
+        [](const gp::Int32 id) -> LifecycleTracker
+    {
+        return LifecycleTracker(id);
+    }
+    );
+    EXPECT_EQ(LifecycleTracker::s_constructCount, LifecycleTracker::s_destructCount);
+}
+
+/// @brief Trivially copyable element that can only be moved.
+struct MoveOnlyTrivialElement
+{
+    gp::Int32 id;
+
+    explicit MoveOnlyTrivialElement(const gp::Int32 inId) noexcept
+        : id(inId)
+    {}
+
+    MoveOnlyTrivialElement(MoveOnlyTrivialElement&&) noexcept = default;
+    MoveOnlyTrivialElement& operator=(MoveOnlyTrivialElement&&) noexcept = default;
+};
+
+TEST(VectorTests, MoveOnlyTrivialElementsGrow)
+{
+    static_assert(concepts::IsBitwiseCopyable<MoveOnlyTrivialElement>);
+
+    gp::Vector<MoveOnlyTrivialElement> values;
+    for (gp::Int32 i = 0; i < 500; ++i)
+    {
+        EXPECT_EQ(values.emplaceBack(i).id, i);
+    }
+    for (gp::Int32 i = 0; i < 500; ++i)
+    {
+        ASSERT_EQ(values[static_cast<gp::USize>(i)].id, i);
+    }
+}
+
 TEST(VectorTests, IncrementalResizeAndReserveAdditionalGrowGeometrically)
 {
     constexpr gp::USize kElementCount = 10000u;
