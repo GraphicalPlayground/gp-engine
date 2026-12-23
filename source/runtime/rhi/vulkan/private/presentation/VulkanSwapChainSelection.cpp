@@ -87,11 +87,30 @@ VkColorSpaceKHR selectVulkanSwapChainColorSpace(const VulkanDisplayOutputFormat 
     case VulkanDisplayOutputFormat::HdrAces1000NitSt2084:
     case VulkanDisplayOutputFormat::HdrAces2000NitSt2084:
         return VK_COLOR_SPACE_HDR10_ST2084_EXT;
+    case VulkanDisplayOutputFormat::HdrAces1000NitScRgb:
+    case VulkanDisplayOutputFormat::HdrAces2000NitScRgb:
+        return VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
     case VulkanDisplayOutputFormat::SdrSrgb:
     default:
         break;
     }
     return VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+}
+
+PixelFormat selectVulkanBackBufferFormat(
+    const VulkanDisplayOutputFormat outputFormat, const PixelFormat preferredFormat
+) noexcept
+{
+    switch (selectVulkanSwapChainColorSpace(outputFormat))
+    {
+    case VK_COLOR_SPACE_HDR10_ST2084_EXT:
+        return PixelFormat::R10G10B10A2_UNorm;
+    case VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT:
+        return PixelFormat::R16G16B16A16_Float;
+    default:
+        break;
+    }
+    return (preferredFormat != PixelFormat::Unknown) ? preferredFormat : kVulkanDefaultBackBufferFormat;
 }
 
 bool selectVulkanSurfaceFormat(

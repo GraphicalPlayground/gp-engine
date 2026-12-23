@@ -23,14 +23,21 @@ namespace gp::rhi::vulkan
 inline constexpr PixelFormat kVulkanDefaultBackBufferFormat = PixelFormat::B8G8R8A8_UNorm;
 
 /// @brief Picks the swapchain color space matching the renderer's display output.
-/// @details SDR sRGB maps to `SRGB_NONLINEAR`, SDR Rec.709 to `BT709_NONLINEAR` and the PQ outputs to
-///          `HDR10_ST2084`. Every other output (scRGB, linear) has no swapchain equivalent here and falls back to
+/// @details SDR sRGB maps to `SRGB_NONLINEAR`, SDR Rec.709 to `BT709_NONLINEAR`, the PQ outputs to `HDR10_ST2084`
+///          and the scRGB outputs to `EXTENDED_SRGB_LINEAR`. Every other output has no swapchain equivalent: it takes
 ///          `SRGB_NONLINEAR`. Non-sRGB color spaces only show up in the surface formats when
 ///          `VK_EXT_swapchain_colorspace` is enabled, so `selectVulkanSurfaceFormat()` falls back on its own otherwise.
 /// @param[in] outputFormat Display output requested by the renderer.
 /// @return Requested color space.
 [[nodiscard]] GP_RHI_VULKAN_API VkColorSpaceKHR
     selectVulkanSwapChainColorSpace(VulkanDisplayOutputFormat outputFormat) noexcept;
+
+/// @brief Picks the back buffer format of a display output.
+/// @param[in] outputFormat Display output requested by the renderer.
+/// @param[in] preferredFormat Format the host asked for, or `Unknown`; only standard range outputs follow it.
+/// @return `R10G10B10A2_UNorm` for PQ, `R16G16B16A16_Float` for scRGB, else `preferredFormat` or the default.
+[[nodiscard]] GP_RHI_VULKAN_API PixelFormat
+    selectVulkanBackBufferFormat(VulkanDisplayOutputFormat outputFormat, PixelFormat preferredFormat) noexcept;
 
 /// @brief Picks the surface format the swapchain is created with.
 /// @details In order of preference:
