@@ -4,6 +4,9 @@
 
 #pragma once
 
+#include "algorithms/Find.hpp"
+#include "algorithms/FindLast.hpp"
+#include "algorithms/Search.hpp"
 #include "concepts/Concepts.hpp"
 #include "containers/strings/StringEnums.hpp"
 #include "CoreMinimal.hpp"
@@ -583,13 +586,8 @@ public:
 
         if (searchCase == SearchCase::CaseSensitive)
         {
-            for (SizeType i = 0u; i < count; ++i)
-            {
-                if (eq(ptr[i], ch))
-                {
-                    return ptr + i;
-                }
-            }
+            const SizeType index = gp::algorithm::find(ptr, count, ch);
+            return index < count ? ptr + index : nullptr;
         }
         else
         {
@@ -625,13 +623,8 @@ public:
 
         if (searchCase == SearchCase::CaseSensitive)
         {
-            for (SizeType i = count; i > 0u; --i)
-            {
-                if (eq(ptr[i - 1u], ch))
-                {
-                    return ptr + (i - 1u);
-                }
-            }
+            const SizeType index = gp::algorithm::findLast(ptr, count, ch);
+            return index < count ? ptr + index : nullptr;
         }
         else
         {
@@ -669,6 +662,12 @@ public:
         if (haystack == nullptr || needle == nullptr || needleLen > haystackLen)
         {
             return kNpos;
+        }
+
+        if (searchCase == SearchCase::CaseSensitive)
+        {
+            const SizeType index = gp::algorithm::search(haystack, haystackLen, needle, needleLen);
+            return index < haystackLen ? index : kNpos;
         }
 
         const SizeType lastStart = haystackLen - needleLen;
