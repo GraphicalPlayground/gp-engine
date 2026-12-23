@@ -4,9 +4,17 @@
 
 #pragma once
 
+#include "algorithms/BinarySearch.hpp"
+#include "algorithms/Count.hpp"
+#include "algorithms/Equal.hpp"
+#include "algorithms/Fill.hpp"
+#include "algorithms/Find.hpp"
+#include "algorithms/FindLast.hpp"
+#include "algorithms/Sort.hpp"
 #include "concepts/Concepts.hpp"
 #include "containers/arrays/Array.hpp"
 #include "containers/ContainerForward.hpp"
+#include "containers/details/Less.hpp"
 #include "CoreMinimal.hpp"
 #include "platforms/base/Platform.hpp"
 #include <algorithm>
@@ -394,14 +402,7 @@ public:
     /// @return Iterator to the first matching element, or `end()` if not found.
     [[nodiscard]] constexpr Iterator find(const ValueType& value) const noexcept
     {
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (m_data[i] == value)
-            {
-                return m_data + i;
-            }
-        }
-        return end();
+        return m_data + gp::algorithm::find(m_data, m_size, value);
     }
 
     /// @brief Finds the first element satisfying `predicate`.
@@ -411,14 +412,7 @@ public:
     template <typename InPredicate>
     [[nodiscard]] constexpr Iterator findIf(InPredicate predicate) const noexcept
     {
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (predicate(m_data[i]))
-            {
-                return m_data + i;
-            }
-        }
-        return end();
+        return m_data + gp::algorithm::findIf(m_data, m_size, predicate);
     }
 
     /// @brief Finds the last occurrence of `value` in the view.
@@ -426,14 +420,7 @@ public:
     /// @return Iterator to the last matching element, or `end()` if not found.
     [[nodiscard]] constexpr Iterator findLast(const ValueType& value) const noexcept
     {
-        for (SizeType i = m_size; i > 0u; --i)
-        {
-            if (m_data[i - 1u] == value)
-            {
-                return m_data + (i - 1u);
-            }
-        }
-        return end();
+        return m_data + gp::algorithm::findLast(m_data, m_size, value);
     }
 
     /// @brief Finds the last element satisfying `predicate`.
@@ -443,14 +430,7 @@ public:
     template <typename InPredicate>
     [[nodiscard]] constexpr Iterator findLastIf(InPredicate predicate) const noexcept
     {
-        for (SizeType i = m_size; i > 0u; --i)
-        {
-            if (predicate(m_data[i - 1u]))
-            {
-                return m_data + (i - 1u);
-            }
-        }
-        return end();
+        return m_data + gp::algorithm::findLastIf(m_data, m_size, predicate);
     }
 
     /// @brief Finds the first index of `value` in the view.
@@ -458,14 +438,8 @@ public:
     /// @return Zero-based index of the first match, or `npos` if not found.
     [[nodiscard]] constexpr SizeType indexOf(const ValueType& value) const noexcept
     {
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (m_data[i] == value)
-            {
-                return i;
-            }
-        }
-        return npos;
+        const SizeType index = gp::algorithm::find(m_data, m_size, value);
+        return index < m_size ? index : npos;
     }
 
     /// @brief Finds the first index of an element satisfying `predicate`.
@@ -475,14 +449,8 @@ public:
     template <typename InPredicate>
     [[nodiscard]] constexpr SizeType indexOfIf(InPredicate predicate) const noexcept
     {
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (predicate(m_data[i]))
-            {
-                return i;
-            }
-        }
-        return npos;
+        const SizeType index = gp::algorithm::findIf(static_cast<ConstPointer>(m_data), m_size, predicate);
+        return index < m_size ? index : npos;
     }
 
     /// @brief Finds the first index of an element satisfying `predicate` (alias for `indexOfIf` matching ADR-0056).
@@ -500,14 +468,8 @@ public:
     /// @return Zero-based index of the last match, or `npos` if not found.
     [[nodiscard]] constexpr SizeType lastIndexOf(const ValueType& value) const noexcept
     {
-        for (SizeType i = m_size; i > 0u; --i)
-        {
-            if (m_data[i - 1u] == value)
-            {
-                return i - 1u;
-            }
-        }
-        return npos;
+        const SizeType index = gp::algorithm::findLast(m_data, m_size, value);
+        return index < m_size ? index : npos;
     }
 
     /// @brief Finds the last index of an element satisfying `predicate`.
@@ -517,14 +479,8 @@ public:
     template <typename InPredicate>
     [[nodiscard]] constexpr SizeType lastIndexOfIf(InPredicate predicate) const noexcept
     {
-        for (SizeType i = m_size; i > 0u; --i)
-        {
-            if (predicate(m_data[i - 1u]))
-            {
-                return i - 1u;
-            }
-        }
-        return npos;
+        const SizeType index = gp::algorithm::findLastIf(static_cast<ConstPointer>(m_data), m_size, predicate);
+        return index < m_size ? index : npos;
     }
 
     /// @brief Finds the last index of an element satisfying `predicate` (alias for `lastIndexOfIf`).
@@ -560,15 +516,7 @@ public:
     /// @return Number of matching elements.
     [[nodiscard]] constexpr SizeType count(const ValueType& value) const noexcept
     {
-        SizeType matches = 0u;
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (m_data[i] == value)
-            {
-                ++matches;
-            }
-        }
-        return matches;
+        return gp::algorithm::count(m_data, m_size, value);
     }
 
     /// @brief Counts the number of elements satisfying `predicate`.
@@ -578,15 +526,7 @@ public:
     template <typename InPredicate>
     [[nodiscard]] constexpr SizeType countIf(InPredicate predicate) const noexcept
     {
-        SizeType matches = 0u;
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (predicate(m_data[i]))
-            {
-                ++matches;
-            }
-        }
-        return matches;
+        return gp::algorithm::countIf(static_cast<ConstPointer>(m_data), m_size, predicate);
     }
 
     /// @brief Checks whether this view begins with all elements of `prefix`.
@@ -640,8 +580,7 @@ public:
     /// @return Lower-bound insertion index in `[0, size()]`.
     [[nodiscard]] constexpr SizeType lowerBound(const ValueType& value) const noexcept
     {
-        const ConstIterator it = std::ranges::lower_bound(cbegin(), cend(), value);
-        return static_cast<SizeType>(it - cbegin());
+        return gp::algorithm::lowerBound(m_data, m_size, value, container::Less<ValueType>{});
     }
 
     /// @brief Returns the index of the first element in a sorted view for which `comp(elem, value)` is false.
@@ -652,8 +591,7 @@ public:
     template <typename InCompare>
     [[nodiscard]] constexpr SizeType lowerBound(const ValueType& value, InCompare comp) const noexcept
     {
-        const ConstIterator it = std::ranges::lower_bound(cbegin(), cend(), value, comp);
-        return static_cast<SizeType>(it - cbegin());
+        return gp::algorithm::lowerBound(m_data, m_size, value, comp);
     }
 
     /// @brief Returns the index of the first element `> value` in a sorted view, or `size()` if none are greater.
@@ -661,8 +599,7 @@ public:
     /// @return Upper-bound insertion index in `[0, size()]`.
     [[nodiscard]] constexpr SizeType upperBound(const ValueType& value) const noexcept
     {
-        const ConstIterator it = std::ranges::upper_bound(cbegin(), cend(), value);
-        return static_cast<SizeType>(it - cbegin());
+        return gp::algorithm::upperBound(m_data, m_size, value, container::Less<ValueType>{});
     }
 
     /// @brief Returns the index of the first element in a sorted view for which `comp(value, elem)` is true.
@@ -673,8 +610,7 @@ public:
     template <typename InCompare>
     [[nodiscard]] constexpr SizeType upperBound(const ValueType& value, InCompare comp) const noexcept
     {
-        const ConstIterator it = std::ranges::upper_bound(cbegin(), cend(), value, comp);
-        return static_cast<SizeType>(it - cbegin());
+        return gp::algorithm::upperBound(m_data, m_size, value, comp);
     }
 
     /// @brief Performs O(log N) binary search for `value` in a sorted view.
@@ -698,12 +634,8 @@ public:
     template <typename InCompare>
     [[nodiscard]] constexpr SizeType binarySearch(const ValueType& value, InCompare comp) const noexcept
     {
-        const SizeType idx = lowerBound(value, comp);
-        if (idx < m_size && !comp(value, m_data[idx]))
-        {
-            return idx;
-        }
-        return npos;
+        const SizeType index = gp::algorithm::binarySearch(m_data, m_size, value, comp);
+        return index < m_size ? index : npos;
     }
 
     /// @brief Sorts the viewed elements in place according to comparator `comp` (not stable).
@@ -712,20 +644,14 @@ public:
     template <typename InCompare>
     constexpr void sort(InCompare comp) const noexcept requires(!concepts::IsConst<InT>)
     {
-        if (m_size > 1u)
-        {
-            std::ranges::sort(m_data, m_data + m_size, comp);
-        }
+        gp::algorithm::sort(m_data, m_size, comp);
     }
 
     /// @brief Fills all elements in a mutable view with `value`.
     /// @param[in] value Value to assign to each element.
     constexpr void fill(const ValueType& value) const noexcept requires(!concepts::IsConst<InT>)
     {
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            m_data[i] = value;
-        }
+        gp::algorithm::fill(m_data, m_size, value);
     }
 
 public:
@@ -737,19 +663,7 @@ public:
     requires(concepts::IsSameAs<std::remove_cv_t<InOtherT>, ValueType>)
     [[nodiscard]] constexpr bool operator==(const VectorView<InOtherT>& rhs) const noexcept
     {
-        if (m_size != rhs.size())
-        {
-            return false;
-        }
-
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (!(m_data[i] == rhs[i]))
-            {
-                return false;
-            }
-        }
-        return true;
+        return m_size == rhs.size() && gp::algorithm::equal<ValueType>(m_data, rhs.data(), m_size);
     }
 
     /// @brief Lexicographical three-way comparison between two compatible `VectorView` instances.
