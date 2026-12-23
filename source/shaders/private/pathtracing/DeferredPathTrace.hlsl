@@ -44,7 +44,7 @@ static const uint kLivePtTermDirectUnshadowed = 4u;
 static const uint kLivePtReferenceMaxBounces = 64u;
 
 float4x4 uInvViewProj;
-float4 uCameraPosition;       // xyz: camera position, w: unused
+float4 uCameraPosition;       // xyz: camera position, w: pre-exposure of the scene color
 float4 uSunDirection;         // Procedural sky. xyz: unit sun direction, w: sun illuminance
 uint4 uViewportAndFrame;      // xy: width/height, z: frameIndex, w: accumFrameCount
 uint4 uPathParams;            // x: maxBounces, y: spp, z: tlasIndex, w: flags
@@ -418,7 +418,7 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
         const float3 farPoint = reconstructWorldPosition(tid.xy, targetSize, 0.0f, uInvViewProj);
         const float3 sky =
             keepsDirect ? livePtSampleBackground(farPoint - uCameraPosition.xyz) : float3(0.0f, 0.0f, 0.0f);
-        gOutSceneColorHDR[tid.xy] = float4(sky, 1.0f);
+        gOutSceneColorHDR[tid.xy] = float4(applyPreExposure(sky, uCameraPosition.w), 1.0f);
         gOutHistory[tid.xy]       = float4(sky, 1.0f);
         return;
     }
@@ -584,13 +584,13 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
     if ((flags & kLivePtFlagDebugIndirect) != 0u)
     {
         const float3 rawIndirect = accumIndirect / float(spp);
-        gOutSceneColorHDR[tid.xy] = float4(rawIndirect, 1.0f);
+        gOutSceneColorHDR[tid.xy] = float4(applyPreExposure(rawIndirect, uCameraPosition.w), 1.0f);
         gOutHistory[tid.xy]       = float4(rawIndirect, 1.0f);
         return;
     }
     if ((flags & kLivePtFlagDebugBounce) != 0u)
     {
-        gOutSceneColorHDR[tid.xy] = float4(debugBounce, 1.0f);
+        gOutSceneColorHDR[tid.xy] = float4(applyPreExposure(debugBounce, uCameraPosition.w), 1.0f);
         gOutHistory[tid.xy]       = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
     }
@@ -635,5 +635,5 @@ void mainCS(uint3 tid : SV_DispatchThreadID)
     }
 
     gOutHistory[tid.xy]       = float4(finalHdr, newHistLen);
-    gOutSceneColorHDR[tid.xy] = float4(finalHdr, 1.0f);
+    gOutSceneColorHDR[tid.xy] = float4(applyPreExposure(finalHdr, uCameraPosition.w), 1.0f);
 }
