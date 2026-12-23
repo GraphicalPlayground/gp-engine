@@ -23,6 +23,7 @@ gpStartThirdparty("tracy" VERSION "0.14.1")
     NO_CCACHE=ON
     CCACHE=OFF
     TRACY_ENABLE=ON
+    TRACY_ON_DEMAND=ON   # Otherwise events queue up in memory until a profiler connects, and the client crashes.
     TRACY_STATIC=${_gpTracyStatic}
   )
 gpEndThirdparty()
