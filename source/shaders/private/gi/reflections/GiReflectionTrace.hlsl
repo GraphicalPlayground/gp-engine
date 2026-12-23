@@ -3,14 +3,13 @@
 // mailto:support AT graphical-playground DOT com
 
 // P6.3 Rough & Glossy Reflection Tracing.
-// Uses VNDF GGX sampling (exact mirror reflection below roughness 0.03), marches screen-space
-// Reverse-Z depth against previous-frame HDR scene color, and falls back to sky radiance on miss.
+// Samples the visible normals of the pixel's top lobe (exact mirror reflection below roughness 0.03) and follows the
+// ray through the scene. Without hardware rays it marches the depth buffer, then the distance field.
 
 #include "/Engine/RenderCore/lighting/SkyLighting.hlsli"
 #include "/Engine/Shaders/private/gi/reflections/GiReflectionCommon.hlsli"
 #include "/Engine/Shaders/private/gi/sdf/GlobalSdfCommon.hlsli"
 #include "/Engine/Shaders/private/gi/surfacecache/SurfaceCacheCommon.hlsli"
-#include "/Engine/Shaders/private/lighting/stochastic/StochasticLightingCommon.hlsli"
 #if defined(GP_GI_ENABLE_HWRT)
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
 #include "/Engine/Shaders/private/gi/tracing/GiRayLocalLights.hlsli"
@@ -29,7 +28,7 @@ float4 uSkyAndRoughness;    // xyz = sky radiance, w = maxRoughness
 float4 uSunDirection;       // xyz = unit sun direction, w = 1 / pre-exposure of the previous scene color
 float4 uSunIrradiance;      // rgb = sun illuminance at the camera, w = brightest radiance a ray may return
 float4 uGroundRadiance;     // rgb = radiance of the far ground, w = unused
-uint4 uSceneCounts;         // x = instanceCount, y = materialCount, z = stochasticTileCountX (0=off), w = stochasticTileCountY
+uint4 uSceneCounts;         // x = instanceCount, y = materialCount, zw = reserved
 GeometryPoolBda uGeometryPool;
 uint4 uSdfAndScParams;      // x = sdfLevelCount, y = surfaceCacheCardCount, z = sdfMaxSteps, w = reserved
 Clipmap3DLevelParams uSdfLevels[GP_CLIPMAP_3D_MAX_LEVELS];
@@ -40,16 +39,16 @@ uint4 uRayLightParams;      // x = first local light, y = local light count, z =
 [[vk::binding(2)]] Texture2D<float4> gWorldNormal;
 [[vk::binding(3)]] Texture2D<float4> gMetallicRoughness;
 [[vk::binding(4)]] Texture2D<float4> gSceneColorPrev;
-[[vk::binding(5)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gRawReflections;
+[[vk::binding(5)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gRawReflections;   // a = roughness of the traced lobe.
 #if defined(GP_GI_ENABLE_HWRT)
 [[vk::binding(6)]] StructuredBuffer<SceneInstanceData> gInstanceData;
 [[vk::binding(7)]] StructuredBuffer<PackedTransform3x4> gWorldFromLocal;
-[[vk::binding(8)]] StructuredBuffer<GpuMaterial> gMaterialTable;
 [[vk::binding(1, 5)]] Texture2D gBindlessTextures[];
 [[vk::binding(6, 5)]] RaytracingAccelerationStructure gTLAS[] : register(t6, space5);
 #endif
+[[vk::binding(8)]] StructuredBuffer<GpuMaterial> gMaterialTable;
 [[vk::binding(9)]] SamplerState gLinearClampSampler;
-[[vk::binding(10)]] StructuredBuffer<uint> gStochasticTileBitmask;
+[[vk::binding(10)]] Texture2D<uint2> gAovMaterial;   // Material index and tangent (`MaterialClosures.hlsli`).
 [[vk::binding(11)]] Texture3D<float> gGlobalSdfVolume;
 [[vk::binding(12)]] StructuredBuffer<SurfaceCacheCardGpu> gSurfaceCacheCards;
 [[vk::binding(13)]] Texture2D<float4> gSurfaceCacheLighting;
@@ -59,6 +58,7 @@ uint4 uRayLightParams;      // x = first local light, y = local light count, z =
 [[vk::binding(16)]] StructuredBuffer<GpuLight> gLights;
 [[vk::binding(17)]] StructuredBuffer<GiEmissiveDraw> gEmissiveDraws;
 [[vk::binding(18)]] Texture2D<float4> gSkyIBL;
+[[vk::binding(19)]] Texture2DArray<float2> gEnergyLut;   // Layered BSDF energy tables.
 #endif
 
 #if defined(GP_GI_ENABLE_HWRT)
@@ -66,6 +66,9 @@ uint4 uRayLightParams;      // x = first local light, y = local light count, z =
 #define kGiSceneCounts uSceneCounts
 #include "/Engine/Shaders/private/gi/tracing/GiRayBounce.hlsli"
 #endif
+
+// Directions drawn before a pixel gives up on one above its surface.
+static const uint kLobeAttempts = 4u;
 
 [numthreads(8, 8, 1)]
 void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
@@ -76,18 +79,6 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
         return;
     }
 
-    // P5.8: Skip entire 8x8 tile when shared stochastic classification marked no reflective surfaces.
-    if (uSceneCounts.z > 0u && uSceneCounts.w > 0u)
-    {
-        const uint tx = min(pixel.x >> 3u, uSceneCounts.z - 1u);
-        const uint ty = min(pixel.y >> 3u, uSceneCounts.w - 1u);
-        if ((gStochasticTileBitmask[ty * uSceneCounts.z + tx] & GP_STOCHASTIC_TILE_NEEDS_REFLECTIONS) == 0u)
-        {
-            gRawReflections[pixel] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-            return;
-        }
-    }
-
     const float depth = gSceneDepth.Load(int3(pixel, 0));
     if (depth <= 1e-6f)
     {
@@ -95,7 +86,12 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
         return;
     }
 
-    const float roughness = gMetallicRoughness.Load(int3(pixel, 0)).y;
+    float3 tangent;
+    const MaterialSlab slab = makeMaterialSlabFromAov(
+        gMaterialTable, gAovMaterial.Load(int3(pixel, 0)), float3(0.0f, 0.0f, 0.0f), 0.0f,
+        gMetallicRoughness.Load(int3(pixel, 0)).y, tangent
+    );
+    const float roughness = getReflectionLobeRoughness(slab);
     if (roughness > uSkyAndRoughness.w)
     {
         gRawReflections[pixel] = float4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -111,19 +107,38 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
         reflHash(uint3(pixel, uDimsAndFrame.z * 2u)),
         reflHash(uint3(pixel, uDimsAndFrame.z * 2u + 1u))
     );
-    const float3 R = sampleGgxReflectionDir(N, V, roughness, randU);
+    float3 R = sampleReflectionLobe(slab, N, tangent, V, randU);
+    // The energy table already took out the light of directions that point into the surface: draw another one instead of
+    // counting the dark inside of the object.
+    for (uint attempt = 1u; attempt < kLobeAttempts && dot(R, N) <= 0.0f; ++attempt)
+    {
+        R = sampleReflectionLobe(slab, N, tangent, V, frac(randU + float(attempt) * float2(0.7548777f, 0.5698403f)));
+    }
 
     const uint maxSteps = 32u;
     const float maxDist = max(uCameraPosAndMaxT.w, 1.0f);
+#if defined(GP_GI_ENABLE_HWRT)
+    // The drawn and the traced mesh differ by about a pixel: start just that far away, or close objects reflect too small.
+    const float3 neighbor = reconstructWorldPosition(pixel + uint2(1u, 0u), screenSize, depth, uInvViewProj);
+    const float3 rayStart = worldPos + N * (kGiRaySurfaceOffset + length(neighbor - worldPos));
+#else
     const float3 rayStart = worldPos + N * 0.06f;
+#endif
     // Exact mirrors/glass use deterministic march steps so thin window frames do not strobe between SSR and HWRT.
     const float stepJitter = (roughness <= 0.03f) ? 0.0f : (0.5f * randU.x);
 
     float3 radiance = (R.y >= 0.0f) ? uSkyAndRoughness.xyz : uGroundRadiance.rgb;
-    float hitT = maxDist;
+    float hitT = maxDist;   // Only the shared ray path writes it.
     bool hit = false;
 
-    for (uint step = 1u; step <= maxSteps; ++step)
+    // The march takes whatever lies just behind the depth buffer for a hit, so curved mirrors showed light from surfaces
+    // their rays only pass in front of. It is left to devices without hardware rays.
+#if defined(GP_GI_ENABLE_HWRT)
+    const bool useHardwareRay = uDimsAndFrame.w != 0xFFFFFFFFu && uSceneCounts.x > 0u;
+#else
+    const bool useHardwareRay = false;
+#endif
+    for (uint step = 1u; step <= maxSteps && !useHardwareRay; ++step)
     {
         const float fracT = (float(step) - 0.5f + stepJitter) / float(maxSteps);
         const float t = maxDist * (fracT * fracT);
@@ -153,7 +168,7 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
         const float thickness = sceneDepth * 0.06f;
         if (depthDelta > 0.0f && depthDelta < thickness)
         {
-            // Reproject hit point into previous frame's screen space; fall through to HWRT if it was not visible.
+            // Reproject hit point into previous frame's screen space; fall through if it was not visible.
             const float4 prevClip = mul(uPrevViewProj, float4(samplePos, 1.0f));
             if (prevClip.w > 1e-5f)
             {
@@ -166,7 +181,6 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
                     if (abs(gPrevSceneDepth.Load(int3(prevPx, 0)) - prevDepth) < prevDepth * 0.06f)
                     {
                         radiance = min(gSceneColorPrev.Load(int3(prevPx, 0)).rgb * uSunDirection.w, uSunIrradiance.w);
-                        hitT = t;
                         hit = true;
                     }
                 }
@@ -176,8 +190,7 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
     }
 
 #if defined(GP_GI_ENABLE_HWRT)
-    // Off-screen world-space reflection fallback via hardware inline RayQuery + RayHitFetch.
-    if (!hit && uDimsAndFrame.w != 0xFFFFFFFFu && uSceneCounts.x > 0u)
+    if (useHardwareRay)
     {
         uint rng = (pixel.x * 73856093u) ^ (pixel.y * 19349663u) ^ (uDimsAndFrame.z * 83492791u);
         if (!traceGiPath(
@@ -220,10 +233,9 @@ void traceReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
             const float3 groundAmbient = float3(0.08f, 0.07f, 0.06f) * getRelativeSkyBrightness(uSkyAndRoughness.xyz);
             const float3 fallbackAmb = lerp(groundAmbient, uSkyAndRoughness.xyz, hemi) * 0.55f;
             radiance = min(max(scRad, fallbackAmb), uSunIrradiance.w);
-            hitT = sdfTrace.hitT;
         }
     }
 #endif
 
-    gRawReflections[pixel] = float4(max(radiance, 0.0f), hitT);
+    gRawReflections[pixel] = float4(clamp(radiance * kGiStorageScale, 0.0f, kMaxHalfFloat), roughness);
 }

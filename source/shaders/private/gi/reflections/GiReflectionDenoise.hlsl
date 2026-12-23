@@ -18,11 +18,10 @@ float4x4 uInvPrevViewProj;
 
 [[vk::binding(1)]] Texture2D<float> gSceneDepth;
 [[vk::binding(2)]] Texture2D<float4> gWorldNormal;
-[[vk::binding(3)]] Texture2D<float4> gMetallicRoughness;
 [[vk::binding(4)]] Texture2D<float2> gVelocity;
-[[vk::binding(5)]] Texture2D<float4> gRawReflections;
+[[vk::binding(5)]] Texture2D<float4> gRawReflections;   // a = roughness of the traced lobe.
 [[vk::binding(6)]] Texture2D<float4> gPrevReflections;
-[[vk::binding(7)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutReflections;
+[[vk::binding(7)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutReflections;   // At `kGiStorageScale`, like the raw light.
 [[vk::binding(8)]] Texture2D<float> gPrevSceneDepth;
 
 // Frames of light a still pixel averages.
@@ -45,7 +44,7 @@ void denoiseReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
         return;
     }
 
-    const float roughness = gMetallicRoughness.Load(int3(pixel, 0)).y;
+    const float roughness = centerRaw.a;
     const float3 centerN = normalize(gWorldNormal.Load(int3(pixel, 0)).xyz * 2.0f - 1.0f);
 
     float3 mean = centerRaw.rgb;
@@ -83,10 +82,10 @@ void denoiseReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
                 {
                     continue;
                 }
-                const float tapRough = gMetallicRoughness.Load(int3(tap, 0)).y;
-                const float roughW = exp(-abs(tapRough - roughness) * 8.0f);
+                const float4 tapRaw = gRawReflections.Load(int3(tap, 0));
+                const float roughW = exp(-abs(tapRaw.a - roughness) * 8.0f);
                 const float w = pow(saturate(ndot), 8.0f) * roughW;
-                const float3 tapRad = gRawReflections.Load(int3(tap, 0)).rgb;
+                const float3 tapRad = tapRaw.rgb;
                 mean += tapRad * w;
                 m2 += (tapRad * tapRad) * w;
                 weightSum += w;
@@ -120,7 +119,7 @@ void denoiseReflectionsCS(uint3 dispatchId : SV_DispatchThreadID)
             const float4 prevRadAndCount = gPrevReflections.Load(int3(prevPx, 0));
             const float3 prevRad = prevRadAndCount.rgb;
             const float3 clampLo = max(mean - stddev * uClampParams.x, 0.0f);
-            const float3 clampHi = mean + stddev * uClampParams.x + 0.02f;
+            const float3 clampHi = mean + stddev * uClampParams.x + 0.02f * kGiStorageScale;
             const float3 clampedPrev = clamp(prevRad, clampLo, clampHi);
             const float motionBoost = saturate(speed * 20.0f);
             if (!isMirror && speed < 1e-4f)
