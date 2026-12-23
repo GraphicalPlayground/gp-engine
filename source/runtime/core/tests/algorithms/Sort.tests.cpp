@@ -7,6 +7,7 @@
 #include "algorithms/InsertionSort.hpp"   // IWYU pragma: keep
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
+#include "templates/NumericLimits.hpp"
 #include <gtest/gtest.h>
 #include <utility>   // IWYU pragma: keep
 
@@ -68,10 +69,10 @@ gp::UInt32 makeKey(const Pattern pattern, const gp::UInt32 index, const gp::UInt
 template <typename InItem, typename InSortFunction>
 void checkAllPatterns(const InSortFunction& sortFunction)
 {
-    const gp::UInt32 counts[]{ 0u, 1u, 2u, 3u, 24u, 25u, 26u, 100u, 5000u };
     for (gp::UInt8 pattern = 0u; pattern < static_cast<gp::UInt8>(Pattern::Count); ++pattern)
     {
-        for (const gp::UInt32 count: counts)
+        // Every size around the small-sort limits (each one takes a different merge tree), then a large one.
+        for (gp::UInt32 count = 0u; count <= 5000u; count += (count == 70u) ? 4930u : 1u)
         {
             SCOPED_TRACE(::testing::Message() << "pattern " << static_cast<int>(pattern) << ", count " << count);
             gp::UInt32 state = 1u;
@@ -149,19 +150,148 @@ TEST(HeapSortTest, SortsEveryPatternForCheapAndMoveOnlyTypes)
     checkAllPatterns<MoveOnlyItem>(run);
 }
 
-/// @brief Counts comparisons, so quadratic behavior fails deterministically instead of only being slow.
-TEST(SortTest, NeverDegeneratesToQuadratic)
+/// @brief Plays the worst possible input against `sort`, and counts comparisons to detect quadratic behavior.
+/// @details The comparator decides the values while the sort runs (McIlroy, "A Killer Adversary for Quicksort"): every
+///          element starts undecided and is fixed, as small as possible, only when it has to be. Every pivot is then
+///          among the smallest elements, which only the heap sort fallback survives.
+TEST(SortTest, StaysLinearithmicAgainstAnAdversary)
+{
+    constexpr gp::UInt32 kCount = 4096u;
+    constexpr gp::UInt32 kUndecided = kCount;
+    gp::Vector<gp::UInt32> values;
+    gp::Vector<gp::UInt32> items;
+    for (gp::UInt32 i = 0u; i < kCount; ++i)
+    {
+        values.pushBack(kUndecided);
+        items.pushBack(i);
+    }
+
+    // Neither ascending nor descending: `sort` must not take its shortcut for monotonic input.
+    values[0] = 1u;
+    values[1] = 0u;
+    values[2] = 2u;
+
+    gp::UInt32 decidedCount = 3u;
+    gp::UInt32 candidate = 0u;
+    gp::UInt64 compareCount = 0u;
+    sort(
+        items.data(),
+        items.size(),
+        [&values, &decidedCount, &candidate, &compareCount](const gp::UInt32& lhs, const gp::UInt32& rhs) -> bool
+    {
+        ++compareCount;
+        if (values[lhs] == kUndecided && values[rhs] == kUndecided)
+        {
+            values[lhs == candidate ? lhs : rhs] = decidedCount++;
+        }
+        if (values[lhs] == kUndecided)
+        {
+            candidate = lhs;
+        }
+        else if (values[rhs] == kUndecided)
+        {
+            candidate = rhs;
+        }
+        return values[lhs] < values[rhs];
+    }
+    );
+
+    // n * log2(n) is 49152; without the fallback this input costs more than a million comparisons.
+    EXPECT_LT(compareCount, 49152u * 6u);
+    for (gp::USize i = 1u; i < items.size(); ++i)
+    {
+        ASSERT_LE(values[items[i - 1u]], values[items[i]]);
+    }
+}
+
+/// @brief Element with a floating-point key, too large for the branchless paths.
+struct WideFloat
+{
+    gp::Float32 key;
+    gp::Float32 payload[7];
+};
+
+/// @brief Sorts keys mixed with `NaN`, between two guard elements that must never be touched.
+template <typename InItem>
+void checkBrokenOrder()
+{
+    constexpr gp::USize kMaxCount = 500u;
+    constexpr gp::Float32 kGuard = -1.0f;
+    for (gp::USize count = 0u; count <= kMaxCount; count += (count < 40u) ? 1u : 23u)
+    {
+        SCOPED_TRACE(::testing::Message() << "count " << count);
+        InItem items[kMaxCount + 2u]{};
+        gp::UInt32 state = 1u;
+        gp::USize expectedNaNs = 0u;
+        gp::Float64 expectedSum = 0.0;
+        items[0] = InItem{ kGuard };
+        for (gp::USize i = 1u; i <= count; ++i)
+        {
+            state = state * 1664525u + 1013904223u;
+            const bool isNaN = (state >> 16u) % 4u == 0u;
+            const gp::Float32 key = static_cast<gp::Float32>(state >> 20u);
+            items[i] = InItem{ isNaN ? gp::NumericLimits<gp::Float32>::quietNaN() : key };
+            expectedNaNs += isNaN ? 1u : 0u;
+            expectedSum += isNaN ? 0.0 : static_cast<gp::Float64>(key);
+        }
+        items[count + 1u] = InItem{ kGuard };
+
+        const auto keyOf = [](const InItem& item) -> gp::Float32
+        {
+            if constexpr (requires { item.key; })
+            {
+                return item.key;
+            }
+            else
+            {
+                return item;
+            }
+        };
+        bool hasReadOutside = false;
+        sort(
+            items + 1,
+            count,
+            [&hasReadOutside, &keyOf](const InItem& lhs, const InItem& rhs) -> bool
+        {
+            hasReadOutside |= (keyOf(lhs) == kGuard) || (keyOf(rhs) == kGuard);
+            // The negation makes `NaN` both before and after everything: scans must rely on their bounds to stop.
+            return !(keyOf(lhs) >= keyOf(rhs));
+        }
+        );
+
+        gp::USize foundNaNs = 0u;
+        gp::Float64 sum = 0.0;
+        for (gp::USize i = 1u; i <= count; ++i)
+        {
+            const gp::Float32 key = keyOf(items[i]);
+            foundNaNs += (key != key) ? 1u : 0u;
+            sum += (key != key) ? 0.0 : static_cast<gp::Float64>(key);
+        }
+        EXPECT_FALSE(hasReadOutside);
+        EXPECT_EQ(foundNaNs, expectedNaNs);
+        EXPECT_DOUBLE_EQ(sum, expectedSum);
+    }
+}
+
+/// @brief `NaN` breaks strict weak ordering: the order is then unspecified, but no element may be lost or read outside.
+TEST(SortTest, KeepsEveryElementWhenTheOrderIsBroken)
+{
+    checkBrokenOrder<gp::Float32>();
+    checkBrokenOrder<WideFloat>();
+}
+
+/// @brief Checks the shortcuts by counting comparisons: one pass when monotonic, O(n log k) with k distinct keys.
+TEST(SortTest, IsLinearOnMonotonicAndLowCardinalityInput)
 {
     constexpr gp::UInt32 kCount = 20000u;
-    for (gp::UInt8 pattern = 0u; pattern < static_cast<gp::UInt8>(Pattern::Count); ++pattern)
+    const auto countComparisons = [](const Pattern pattern) -> gp::UInt64
     {
         gp::UInt32 state = 1u;
         gp::Vector<gp::UInt32> items;
         for (gp::UInt32 i = 0u; i < kCount; ++i)
         {
-            items.pushBack(makeKey(static_cast<Pattern>(pattern), i, kCount, state));
+            items.pushBack(makeKey(pattern, i, kCount, state));
         }
-
         gp::UInt64 compareCount = 0u;
         sort(
             items.data(),
@@ -172,9 +302,12 @@ TEST(SortTest, NeverDegeneratesToQuadratic)
             return lhs < rhs;
         }
         );
-        // n * log2(n) is about 286000 here, and n^2 is 400 million.
-        EXPECT_LT(compareCount, 2000000u) << "pattern " << static_cast<int>(pattern);
-    }
+        return compareCount;
+    };
+
+    EXPECT_LE(countComparisons(Pattern::Ascending), kCount);
+    EXPECT_LE(countComparisons(Pattern::Descending), kCount);
+    EXPECT_LE(countComparisons(Pattern::FewKeys), kCount * 8u);
 }
 
 consteval bool testConstexprSort()

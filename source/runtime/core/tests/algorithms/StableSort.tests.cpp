@@ -54,7 +54,8 @@ struct PlainItem
 template <typename InItem>
 void checkStability()
 {
-    for (const gp::UInt32 count: { 0u, 1u, 16u, 17u, 33u, 1000u })
+    // Every size around the small-sort limits (each one takes a different merge tree), then a large one.
+    for (gp::UInt32 count = 0u; count <= 1000u; count += (count == 70u) ? 930u : 1u)
     {
         gp::Vector<InItem> items;
         gp::UInt32 state = 1u;
@@ -96,5 +97,32 @@ TEST(StableSortTest, DestroysEveryScratchElement)
     checkStability<TrackedItem>();
     EXPECT_EQ(TrackedItem::s_liveCount, 0);
 }
+
+consteval bool testConstexprStableSort()
+{
+    gp::Vector<PlainItem> items;
+    for (gp::UInt32 i = 0u; i < 80u; ++i)
+    {
+        items.pushBack(PlainItem{ (i * 7u) % 5u, i });
+    }
+    items.stableSort(
+        [](const PlainItem& lhs, const PlainItem& rhs) -> bool
+    {
+        return lhs.key < rhs.key;
+    }
+    );
+    for (gp::USize i = 1u; i < items.size(); ++i)
+    {
+        const bool isOrdered = items[i - 1u].key < items[i].key ||
+                               (items[i - 1u].key == items[i].key && items[i - 1u].order < items[i].order);
+        if (!isOrdered)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+static_assert(testConstexprStableSort(), "stableSort must be usable at compile time.");
 
 }   // namespace gp::algorithm::tests

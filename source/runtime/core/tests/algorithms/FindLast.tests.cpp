@@ -27,6 +27,13 @@ TYPED_TEST(FindLastTest, ReturnsLastMatchAtEveryPosition)
     {
         items[i] = value;
         EXPECT_EQ(findLast(items, kCount, value), i);
+        items[i] = static_cast<TypeParam>(0);
+    }
+    for (gp::USize i = 0u; i < kCount; ++i)
+    {
+        // Earlier matches are kept: the last one must win.
+        items[i] = value;
+        EXPECT_EQ(findLast(items, kCount, value), i);
     }
 }
 

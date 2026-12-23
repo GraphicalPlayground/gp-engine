@@ -45,4 +45,16 @@ TEST(BinarySearchTest, MatchesLinearScanForEverySizeAndValue)
     }
 }
 
+consteval bool testConstexprLowerBound()
+{
+    const gp::Int32 items[]{ 1, 3, 3, 7 };
+    const auto isLess = [](const gp::Int32& lhs, const gp::Int32& rhs) -> bool
+    {
+        return lhs < rhs;
+    };
+    return lowerBound(items, 4u, 3, isLess) == 1u && upperBound(items, 4u, 3, isLess) == 3u;
+}
+
+static_assert(testConstexprLowerBound(), "Binary searches must be usable at compile time.");
+
 }   // namespace gp::algorithm::tests

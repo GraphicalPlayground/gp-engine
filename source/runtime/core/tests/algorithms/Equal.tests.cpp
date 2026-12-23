@@ -10,23 +10,42 @@
 namespace gp::algorithm::tests
 {
 
-TEST(EqualTest, ComparesIntegersAndEmptyRanges)
+template <typename T>
+class EqualTypedTest : public ::testing::Test
+{};
+
+using EqualTypes = ::testing::Types<gp::UInt8, gp::UInt32, gp::Float32, gp::Float64>;
+TYPED_TEST_SUITE(EqualTypedTest, EqualTypes);
+
+/// @brief Places a single difference at every position, so blocks and tail are both covered.
+TYPED_TEST(EqualTypedTest, DetectsADifferenceAtEveryPosition)
 {
-    const gp::UInt32 lhs[]{ 1u, 2u, 3u };
-    const gp::UInt32 rhs[]{ 1u, 2u, 4u };
-    EXPECT_TRUE(equal(lhs, rhs, 2u));
-    EXPECT_FALSE(equal(lhs, rhs, 3u));
-    EXPECT_TRUE(equal(static_cast<const gp::UInt32*>(nullptr), rhs, 0u));
+    constexpr gp::USize kCount = 70u;
+    const TypeParam lhs[kCount]{};
+    TypeParam rhs[kCount]{};
+    EXPECT_TRUE(equal(lhs, rhs, kCount));
+    EXPECT_TRUE(equal(static_cast<const TypeParam*>(nullptr), rhs, 0u));
+    for (gp::USize i = 0u; i < kCount; ++i)
+    {
+        rhs[i] = static_cast<TypeParam>(1);
+        EXPECT_FALSE(equal(lhs, rhs, kCount)) << i;
+        EXPECT_TRUE(equal(lhs, rhs, i)) << i;
+        rhs[i] = static_cast<TypeParam>(0);
+    }
 }
 
 /// @brief Floating-point equality is not bitwise: `-0 == +0` and `NaN != NaN`.
 TEST(EqualTest, KeepsFloatingPointSemantics)
 {
-    const gp::Float32 positiveZero[]{ 0.0f };
-    const gp::Float32 negativeZero[]{ -0.0f };
-    const gp::Float32 notANumber[]{ gp::NumericLimits<gp::Float32>::quietNaN() };
-    EXPECT_TRUE(equal(positiveZero, negativeZero, 1u));
-    EXPECT_FALSE(equal(notANumber, notANumber, 1u));
+    // 20 elements: one block of 16, then a tail.
+    gp::Float32 lhs[20]{};
+    gp::Float32 rhs[20]{};
+    rhs[3] = -0.0f;
+    rhs[18] = -0.0f;
+    EXPECT_TRUE(equal(lhs, rhs, 20u));
+
+    lhs[3] = gp::NumericLimits<gp::Float32>::quietNaN();
+    EXPECT_FALSE(equal(lhs, lhs, 20u));
 }
 
 }   // namespace gp::algorithm::tests

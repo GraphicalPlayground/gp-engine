@@ -67,4 +67,21 @@ TEST(RadixSortTest, SortsStablyForAnyNumberOfPasses)
     checkRadixSort(0ull);
 }
 
+/// @brief A one-byte key takes a single pass, and an empty range has no first key to read.
+TEST(RadixSortTest, AcceptsNarrowKeysAndEmptyRanges)
+{
+    const auto identity = [](const gp::UInt8& item) -> gp::UInt8
+    {
+        return item;
+    };
+    gp::UInt8 items[]{ 200u, 3u, 255u, 0u };
+    gp::UInt8 scratch[4];
+    radixSort(items, 4u, scratch, identity);
+    EXPECT_EQ(items[0], 0u);
+    EXPECT_EQ(items[1], 3u);
+    EXPECT_EQ(items[2], 200u);
+    EXPECT_EQ(items[3], 255u);
+    radixSort(static_cast<gp::UInt8*>(nullptr), 0u, static_cast<gp::UInt8*>(nullptr), identity);
+}
+
 }   // namespace gp::algorithm::tests

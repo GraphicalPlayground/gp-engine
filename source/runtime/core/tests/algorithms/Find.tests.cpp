@@ -24,6 +24,12 @@ TYPED_TEST(FindTest, ReturnsFirstMatchAtEveryPosition)
     const TypeParam value = static_cast<TypeParam>(7);
 
     EXPECT_EQ(find(items, kCount, value), kCount);
+    for (gp::USize i = 0u; i < kCount; ++i)
+    {
+        items[i] = value;
+        EXPECT_EQ(find(items, kCount, value), i);
+        items[i] = static_cast<TypeParam>(0);
+    }
     for (gp::USize i = kCount; i > 0u; --i)
     {
         // Later matches are kept: the first one must win.
