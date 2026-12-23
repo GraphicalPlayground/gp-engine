@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "ClusterDagCooker.hpp"
+#include "../private/TriangleDistance.hpp"
 #include "AssetBlobWriter.hpp"
 #include "containers/maps/Map.hpp"
 #include "format/AssetBlobValidation.hpp"
@@ -355,6 +356,129 @@ TEST(ClusterDagCookerTest, SerializesAndRoundTripsThroughAssetBlobClusterDagChun
         ),
         0
     );
+}
+
+/// @brief A flat surface with varying normals loses no shape when simplified, so only normals can report its error.
+TEST(ClusterDagCookerTest, NormalChangesCountTowardsClusterError)
+{
+    constexpr UInt32 kSide = 33u;
+    gp::Vector<rendercore::VertexPosition> positions{};
+    gp::Vector<math::Vector3F> normals{};
+    gp::Vector<UInt32> indices{};
+    for (UInt32 y = 0u; y < kSide; ++y)
+    {
+        for (UInt32 x = 0u; x < kSide; ++x)
+        {
+            positions.pushBack(
+                rendercore::VertexPosition{ static_cast<Float32>(x) * 0.1f, 0.0f, static_cast<Float32>(y) * 0.1f }
+            );
+            const Float32 tiltX = 0.6f * std::sin(static_cast<Float32>(x) * 0.8f);
+            const Float32 tiltZ = 0.6f * std::sin(static_cast<Float32>(y) * 0.8f);
+            normals.pushBack(math::Vector3F{ tiltX, 1.0f, tiltZ }.getSafeNormal());
+        }
+    }
+    for (UInt32 y = 0u; y + 1u < kSide; ++y)
+    {
+        for (UInt32 x = 0u; x + 1u < kSide; ++x)
+        {
+            const UInt32 v = y * kSide + x;
+            const UInt32 quad[6]{ v, v + kSide, v + 1u, v + 1u, v + kSide, v + kSide + 1u };
+            indices.append(quad, 6u);
+        }
+    }
+
+    ClusterDagData shapeOnly{};
+    ClusterDagData withNormals{};
+    ASSERT_TRUE(buildClusterDag(positions, indices, {}, ClusterDagCookSettings{}, shapeOnly));
+    ASSERT_TRUE(buildClusterDag(positions, indices, {}, ClusterDagCookSettings{}, withNormals, normals));
+    ASSERT_LT(shapeOnly.header.rootGroupIndex, shapeOnly.groups.size());
+    ASSERT_LT(withNormals.header.rootGroupIndex, withNormals.groups.size());
+    EXPECT_GT(
+        withNormals.groups[withNormals.header.rootGroupIndex].clusterError,
+        shapeOnly.groups[shapeOnly.header.rootGroupIndex].clusterError + 0.01f
+    );
+    for (const rendercore::ClusterGroup& group: withNormals.groups)
+    {
+        EXPECT_TRUE(rendercore::isClusterErrorMonotonic(group));
+    }
+
+    normals.popBack();
+    EXPECT_FALSE(buildClusterDag(positions, indices, {}, ClusterDagCookSettings{}, withNormals, normals));
+}
+
+/// @brief Cutting pieces off a flat wall keeps its plane, but every lost corner must lie within the reported error.
+TEST(ClusterDagCookerTest, FlatWallPanelsStayWithinReportedClusterError)
+{
+    // Separate 1.4 x 1.9 panels with a slightly arched top: a shape found on Bistro facades.
+    constexpr UInt32 kPanelCount = 16u;
+    constexpr UInt32 kColumns = 6u;
+    constexpr Float32 kColumnX[kColumns]{ 0.0f, 0.282f, 0.564f, 0.846f, 1.128f, 1.41f };
+    constexpr Float32 kColumnTop[kColumns]{ 1.74f, 1.8424f, 1.8936f, 1.8936f, 1.8424f, 1.74f };
+    gp::Vector<rendercore::VertexPosition> positions{};
+    gp::Vector<math::Vector3F> normals{};
+    gp::Vector<UInt32> indices{};
+    for (UInt32 panel = 0u; panel < kPanelCount; ++panel)
+    {
+        const Float32 x = static_cast<Float32>(panel % 3u) * 2.51f;
+        const Float32 y = static_cast<Float32>(panel / 3u) * 3.0f;
+        for (UInt32 column = 0u; column < kColumns; ++column)
+        {
+            const UInt32 v = static_cast<UInt32>(positions.size());
+            positions.pushBack(rendercore::VertexPosition{ x + kColumnX[column], y, 0.0f });
+            positions.pushBack(rendercore::VertexPosition{ x + kColumnX[column], y + kColumnTop[column], 0.0f });
+            normals.pushBack(math::Vector3F{ 0.0f, 0.0f, 1.0f });
+            normals.pushBack(math::Vector3F{ 0.0f, 0.0f, 1.0f });
+            if (column + 1u < kColumns)
+            {
+                const UInt32 quad[6]{ v, v + 2u, v + 1u, v + 1u, v + 2u, v + 3u };
+                indices.append(quad, 6u);
+            }
+        }
+    }
+
+    ClusterDagData dag{};
+    ASSERT_TRUE(buildClusterDag(positions, indices, {}, ClusterDagCookSettings{}, dag, normals));
+
+    // Losing a whole panel counts as its width (area over diagonal), not as the distance to the next panel.
+    constexpr Float32 kPanelWidth = 1.0f;
+    const auto getCorner = [&dag, &positions](const rendercore::Meshlet& cluster, const UInt32 corner) -> math::Vector3F
+    {
+        const UInt32 local = dag.clusterTriangles[cluster.triangleOffset + corner];
+        const rendercore::VertexPosition& p = positions[dag.clusterVertices[cluster.vertexOffset + local]];
+        return math::Vector3F{ p.x, p.y, p.z };
+    };
+    for (USize g = 0u; g < dag.groups.size(); ++g)
+    {
+        const rendercore::ClusterGroup& group = dag.groups[g];
+        Float32 largestDistance = 0.0f;
+        for (UInt32 c = 0u; c < group.clusterCount; ++c)
+        {
+            const rendercore::Meshlet& source = dag.clusters[group.firstCluster + c];
+            for (UInt32 k = 0u; k < source.triangleCount * 3u; ++k)
+            {
+                const math::Vector3F point = getCorner(source, k);
+                Float32 closest = kPanelWidth;
+                for (USize p = 0u; p < dag.clusters.size(); ++p)
+                {
+                    const rendercore::Meshlet& parent = dag.clusters[p];
+                    for (UInt32 t = 0u; t < parent.triangleCount && dag.clusterSourceGroups[p] == g; ++t)
+                    {
+                        ClosestFeature feature = ClosestFeature::Face;
+                        const math::Vector3F onParent = closestPointOnTriangle(
+                            point,
+                            getCorner(parent, t * 3u),
+                            getCorner(parent, t * 3u + 1u),
+                            getCorner(parent, t * 3u + 2u),
+                            feature
+                        );
+                        closest = gp::math::min(closest, (point - onParent).length());
+                    }
+                }
+                largestDistance = gp::math::max(largestDistance, closest);
+            }
+        }
+        EXPECT_GE(group.parentError + 0.01f, largestDistance) << "group " << g << ", LOD " << group.lodLevel;
+    }
 }
 
 }   // namespace gp::cooker::tests
