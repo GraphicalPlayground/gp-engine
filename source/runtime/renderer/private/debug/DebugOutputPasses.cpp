@@ -19,8 +19,11 @@
 #include "debug/virtualgeometry/VirtualGeometryInspectPasses.hpp"
 #include "deferred/DeferredRendererInternal.hpp"
 #include "deferred/FullscreenDraw.hpp"
+#include "device/RHIGlobals.hpp"
 #include "execution/RDGHost.hpp"
 #include "memory/Memory.hpp"
+#include "postprocess/CombineLuts.hpp"
+#include "postprocess/LocalExposure.hpp"
 #include "resources/GeometryPool.hpp"
 #include "resources/RDGResourcePool.hpp"
 #include "resources/RDGResourceResolver.hpp"   // IWYU pragma: keep
@@ -43,6 +46,7 @@ struct TonemapGlobals
 {
     gp::Float32 params[4];
     gp::Float32 postParams[4];
+    gp::Float32 localExposure[4];
 };
 
 /// @brief `$Globals` of `BufferVisualization.hlsl`.
@@ -102,6 +106,8 @@ GP_TEXTURE(gSceneColorHDR)
 GP_TEXTURE(gBloom)
 GP_SAMPLER(gLinearClampSampler)
 GP_SRV_BUFFER(gExposure)
+GP_TEXTURE(gLocalExposureGrid)
+GP_TEXTURE(gColorLut)
 GP_END_SHADER_PARAMS()
 
 /// @brief `$Globals` of `SelectionOutline.hlsl`.
@@ -208,7 +214,7 @@ void DeferredRenderer::addOutputPasses(
 
     const PostProcessData& post = builder.getBlackboard().get<PostProcessData>();
     const RDGTextureHandle sceneColorTAA = post.sceneColorTAA;
-    const RDGTextureHandle bloomHalf = post.bloomHalf;
+    const RDGTextureHandle bloom = post.bloom;
     const RDGBufferHandle exposureBuffer = post.exposureBuffer;
 
     // Wave 9: Tonemap (or BufferVisualization / DebugTextureInspect) -> Output
@@ -229,6 +235,7 @@ void DeferredRenderer::addOutputPasses(
     FullscreenDraw outputDraw{};
     outputDraw.resources = passResources;
     TonemapGlobals tonemapGlobals{};
+    DisplayEncoding encoding = DisplayEncoding::Srgb;
 
     RDGTextureHandle debugInspectTarget{};
     gp::Float32 debugInspectMode = 0.0f;
@@ -267,13 +274,35 @@ void DeferredRenderer::addOutputPasses(
             static_cast<gp::Float32>((outputDraw.outputHeight > 0u) ? outputDraw.outputHeight : 1u);
         tonemapGlobals.params[0] = static_cast<gp::Float32>(width) / outW;
         tonemapGlobals.params[1] = static_cast<gp::Float32>(height) / outH;
-        tonemapGlobals.params[2] = settings.exposure;
-        tonemapGlobals.params[3] =
-            ((outputDesc.flags & TextureCreateFlags::SRGB) != TextureCreateFlags::None) ? 0.0f : 1.0f;
+        if (viewOutput != nullptr && viewOutput->colorTarget.isValid())
+        {
+            encoding = viewOutput->encoding;
+        }
+        else if (!isHeadless && gp::rhi::getRHIGlobals().isHDREnabled)
+        {
+            // The swapchain got the high dynamic range color space it asked for; its format tells which.
+            encoding = (outputDesc.format == gp::rhi::PixelFormat::R16G16B16A16_Float) ? DisplayEncoding::ScRgb
+                                                                                       : DisplayEncoding::Pq;
+        }
+        if ((outputDesc.flags & TextureCreateFlags::SRGB) != TextureCreateFlags::None)
+        {
+            encoding = DisplayEncoding::Linear;
+        }
+        tonemapGlobals.params[2] = gp::math::max(settings.displayPaperWhiteNits, 1.0f);
+        tonemapGlobals.params[3] = static_cast<gp::Float32>(encoding);
         tonemapGlobals.postParams[0] = settings.enableBloom ? settings.bloomIntensity : 0.0f;
-        tonemapGlobals.postParams[1] = settings.enableAutoExposure ? 1.0f : 0.0f;
+        tonemapGlobals.postParams[1] = viewData.lastExposureScale / viewData.preExposure;
         tonemapGlobals.postParams[2] = 1.0f / outW;
         tonemapGlobals.postParams[3] = 1.0f / outH;
+        const gp::Float32 tileSize = static_cast<gp::Float32>(kLocalExposureTileSize);
+        tonemapGlobals.localExposure[0] = settings.enableLocalExposure ? settings.localExposureHighlights : 1.0f;
+        tonemapGlobals.localExposure[1] = settings.enableLocalExposure ? settings.localExposureShadows : 1.0f;
+        tonemapGlobals.localExposure[2] =
+            static_cast<gp::Float32>(width) /
+            (tileSize * static_cast<gp::Float32>(gp::math::divideAndRoundUp(width, kLocalExposureTileSize)));
+        tonemapGlobals.localExposure[3] =
+            static_cast<gp::Float32>(height) /
+            (tileSize * static_cast<gp::Float32>(gp::math::divideAndRoundUp(height, kLocalExposureTileSize)));
     }
 
     const bool writesEveryPixel = outputDraw.pipeline.isValid();
@@ -283,7 +312,7 @@ void DeferredRenderer::addOutputPasses(
         inspect.globals.params[0] = tonemapGlobals.postParams[2];
         inspect.globals.params[1] = tonemapGlobals.postParams[3];
         inspect.globals.params[2] = debugInspectMode;
-        inspect.globals.params[3] = tonemapGlobals.params[3];
+        inspect.globals.params[3] = (encoding == DisplayEncoding::Linear) ? 0.0f : 1.0f;
         inspect.gInspectTexture = debugInspectTarget;
         inspect.gPointClampSampler = renderer.m_clampPointSampler.get();
         FullscreenDraw inspectDraw = outputDraw;
@@ -372,13 +401,13 @@ void DeferredRenderer::addOutputPasses(
         globals.shadowParams[0] = settings.enableShadows ? (1.0f / static_cast<gp::Float32>(shadowMapSize)) : 0.0f;
         globals.shadowParams[1] = 0.015f;
         globals.shadowParams[2] = 0.0005f;
-        globals.shadowParams[3] = 0.0f;
+        globals.shadowParams[3] = viewData.preExposure;
         gp::memory::copyMemory(globals.cameraPosition, view->cameraPosition, sizeof(globals.cameraPosition));
         globals.cameraPosition[3] = view->visualizationDepthRange;
         globals.params[0] = static_cast<gp::Float32>(outputDraw.outputWidth);
         globals.params[1] = static_cast<gp::Float32>(outputDraw.outputHeight);
-        globals.params[2] = settings.exposure;
-        globals.params[3] = tonemapGlobals.params[3];
+        globals.params[2] = viewData.lastExposureScale / viewData.preExposure;
+        globals.params[3] = (encoding == DisplayEncoding::Linear) ? 0.0f : 1.0f;
         globals.mode[0] =
             static_cast<gp::UInt32>(view->visualization) - static_cast<gp::UInt32>(BufferVisualization::Overview);
         globals.lightGrid = lightGrid.params;
@@ -394,7 +423,7 @@ void DeferredRenderer::addOutputPasses(
         );
         visualization.gSSAO = ssaoBlurred;
         visualization.gVelocity = velocityBuffer;
-        visualization.gBloom = bloomHalf;
+        visualization.gBloom = bloom;
         visualization.gShadowCascade0 = shadowCascades[0];
         visualization.gShadowCascade1 = shadowCascades[1];
         visualization.gShadowCascade2 = shadowCascades[2];
@@ -481,11 +510,33 @@ void DeferredRenderer::addOutputPasses(
         TonemapParams tonemap{};
         tonemap.globals = tonemapGlobals;
         tonemap.gSceneColorHDR = sceneColorTAA;
-        tonemap.gBloom = bloomHalf;
+        tonemap.gBloom = bloom;
+        tonemap.gLocalExposureGrid = post.localExposureGrid;
         tonemap.gLinearClampSampler = renderer.m_clampLinearSampler.get();
         tonemap.gExposure = builder.createSRV(
-            exposureBuffer, makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::Float32)), 2u)
+            exposureBuffer, makeStructuredBufferSRVDesc(static_cast<gp::UInt32>(sizeof(gp::Float32)), 4u)
         );
+        if (writesEveryPixel)
+        {
+            ColorGrading grading{};
+            grading.temperature = settings.colorTemperature;
+            grading.tint = settings.colorTint;
+            grading.saturation = settings.colorSaturation;
+            grading.contrast = settings.colorContrast;
+            grading.gain = settings.colorGain;
+            grading.gamma = settings.colorGamma;
+            grading.peakWhites =
+                isHighDynamicRange(encoding) ? settings.displayPeakNits / tonemapGlobals.params[2] : 1.0f;
+            tonemap.gColorLut = addCombineLutsPass(
+                builder,
+                renderer.m_colorLut,
+                grading,
+                gp::rdg::RDGComputeShader{ passResources.shaders,
+                                           passResources.pipelines,
+                                           settings.shaders.combineLutsCS,
+                                           renderer.m_combineLutsPipeline }
+            );
+        }
         FullscreenDraw tonemapDraw = outputDraw;
         tonemapDraw.pixelShader = settings.shaders.tonemapPS;
         static_cast<void>(addFullscreenPass(
