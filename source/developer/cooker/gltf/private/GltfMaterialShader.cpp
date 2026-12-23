@@ -23,13 +23,11 @@ void buildGltfMaterialGraph(const asset::MaterialBlobData& material, materialc::
     using materialc::MaterialNodeId;
     using materialc::MaterialNodeKind;
     using materialc::MaterialOutput;
-    using materialc::MaterialTextureSampleMode;
     materialc::MaterialGraph& g = outGraph;
 
     const MaterialNodeId uv = g.addInput(MaterialNodeKind::TexCoord);
     const MaterialNodeId baseColorFactor = g.addVectorParameter("BaseColorFactor", material.baseColorFactor);
-    const MaterialNodeId baseColor =
-        g.addTextureSample(g.addTextureParameter("BaseColor"), uv, MaterialTextureSampleMode::Color);
+    const MaterialNodeId baseColor = g.addTextureSample(g.addTextureParameter("BaseColor"), uv);
     g.setOutput(
         MaterialOutput::BaseColor,
         g.addBinary(MaterialNodeKind::Multiply, g.addSwizzle(baseColor, "xyz"), g.addSwizzle(baseColorFactor, "xyz"))
@@ -39,8 +37,7 @@ void buildGltfMaterialGraph(const asset::MaterialBlobData& material, materialc::
         g.addBinary(MaterialNodeKind::Multiply, g.addSwizzle(baseColor, "w"), g.addSwizzle(baseColorFactor, "w"))
     );
 
-    const MaterialNodeId orm =
-        g.addTextureSample(g.addTextureParameter("OcclusionRoughnessMetallic"), uv, MaterialTextureSampleMode::Linear);
+    const MaterialNodeId orm = g.addTextureSample(g.addTextureParameter("OcclusionRoughnessMetallic"), uv);
     const auto scaleChannel = [&g, orm](const gp::StringView channel, const MaterialNodeId factor) -> MaterialNodeId
     {
         return g.addUnary(
@@ -59,8 +56,7 @@ void buildGltfMaterialGraph(const asset::MaterialBlobData& material, materialc::
         MaterialOutput::AmbientOcclusion, g.addLerp(g.addConstant(1.0f), g.addSwizzle(orm, "x"), occlusionStrength)
     );
 
-    const MaterialNodeId normalSample =
-        g.addTextureSample(g.addTextureParameter("Normal"), uv, MaterialTextureSampleMode::Linear);
+    const MaterialNodeId normalSample = g.addTextureSample(g.addTextureParameter("Normal"), uv);
     const MaterialNodeId normal = g.addUnary(MaterialNodeKind::NormalMapUnpack, g.addSwizzle(normalSample, "xy"));
     const MaterialNodeId scaledXy = g.addBinary(
         MaterialNodeKind::Multiply,
@@ -77,8 +73,7 @@ void buildGltfMaterialGraph(const asset::MaterialBlobData& material, materialc::
         const Float32 emissiveFactor[4] = {
             material.emissiveFactor[0], material.emissiveFactor[1], material.emissiveFactor[2], 0.0f
         };
-        const MaterialNodeId emissive =
-            g.addTextureSample(g.addTextureParameter("Emissive"), uv, MaterialTextureSampleMode::Color);
+        const MaterialNodeId emissive = g.addTextureSample(g.addTextureParameter("Emissive"), uv);
         g.setOutput(
             MaterialOutput::Emissive,
             g.addBinary(
