@@ -256,8 +256,47 @@ TEST_F(ExposedFrameTest, StillViewDoesNotShake)
     EXPECT_LE(maxDifference, 16);   // 31 with a history shorter than the jitter cycle, 10 with this one.
 }
 
+/// @brief The neutral curve shows a lit gray at the sRGB code of its exposed light; the filmic curve does not.
+TEST_F(ExposedFrameTest, NeutralToneCurveShowsMidtonesAsLit)
+{
+    DeferredRendererSettings& settings = m_harness->getSettings();
+    settings.enableAutoExposure = false;
+    settings.enableBloom = false;
+    settings.enableLocalExposure = false;
+    m_harness->buildReferenceScene();
+    const auto measureError = [this](const bool isNeutral) -> gp::Float64
+    {
+        m_harness->getSettings().useNeutralToneCurve = isNeutral;
+        gp::Vector<gp::UInt8> color{};
+        renderColor(color);
+        gp::Vector<gp::Float32> hdr{};
+        EXPECT_TRUE(m_harness->readbackSceneColorHdr(hdr));
+        const gp::USize pixelCount = color.size() / 4u;
+        const gp::USize stride = hdr.size() / pixelCount;
+        gp::Float64 error = 0.0;
+        gp::UInt32 count = 0u;
+        for (gp::USize i = 0u; i < pixelCount; ++i)
+        {
+            const gp::Float32* const light = &hdr[i * stride];
+            const gp::Float32 brightest = gp::math::max(light[0], light[1], light[2]);
+            if (brightest > 0.02f && brightest < 0.7f)
+            {
+                error += static_cast<gp::Float64>(gp::math::abs(decodeSrgb(color[i * 4u + 1u]) - light[1]) / brightest);
+                ++count;
+            }
+        }
+        EXPECT_GT(count, 1000u);
+        return error / static_cast<gp::Float64>(gp::math::max(count, 1u));
+    };
+    const gp::Float64 neutral = measureError(true);
+    const gp::Float64 filmic = measureError(false);
+    GTEST_LOG_(INFO) << "measured midtone error: neutral " << neutral << ", filmic " << filmic;
+    EXPECT_LT(neutral, 0.03);
+    EXPECT_GT(filmic, 2.0 * neutral);
+}
+
 /// @brief From night to beyond a real noon, 10^7 : 1: scene color stays finite and in range, and the eye adapts to both
-/// ends.
+/// ends while the picture keeps getting darker below daylight.
 TEST_F(ExposedFrameTest, NoonToNightSweepStaysFinite)
 {
     m_harness->getSettings().autoExposureSpeed = 1000.0f;
@@ -306,6 +345,8 @@ TEST_F(ExposedFrameTest, NoonToNightSweepStaysFinite)
         return count;
     };
     gp::Float64 firstMean = 0.0;
+    gp::Float64 previousMean = 0.0;
+    gp::Float64 lastMean = 0.0;
     gp::Float32 firstEV100 = 0.0f;
     for (gp::Int32 decade = 5; decade >= -2; --decade)
     {
@@ -328,9 +369,23 @@ TEST_F(ExposedFrameTest, NoonToNightSweepStaysFinite)
         GTEST_LOG_(INFO) << "measured scale 10^" << decade << ": EV100 " << ev100 << ", mean green " << mean;
         firstMean = (decade == 5) ? mean : firstMean;
         firstEV100 = (decade == 5) ? ev100 : firstEV100;
-        EXPECT_NEAR(firstEV100 - ev100, static_cast<gp::Float32>(5 - decade) * 3.3219f, 0.3f);
-        EXPECT_NEAR(mean, firstMean, 0.05 * firstMean);
+        // Noon is far above EV100 12, where the metered level is used as is; below, 0.15 stops per stop, at most 2.5.
+        const gp::Float32 metered = firstEV100 - static_cast<gp::Float32>(5 - decade) * 3.3219f;
+        const gp::Float32 darkening = gp::math::clamp((12.0f - metered) * 0.15f, 0.0f, 2.5f);
+        EXPECT_NEAR(ev100, metered + darkening, 0.3f);
+        if (darkening == 0.0f)
+        {
+            EXPECT_NEAR(mean, firstMean, 0.05 * firstMean);
+        }
+        else
+        {
+            EXPECT_LT(mean, previousMean + 0.5);
+        }
+        previousMean = mean;
+        lastMean = mean;
     }
+
+    EXPECT_LT(lastMean, 0.7 * firstMean) << "night must not look as bright as noon";
 
     // Night to noon in one frame: scene color still carries the exposure of the night, and is limited, not infinite.
     setSun(3e5f);
