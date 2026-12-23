@@ -8,6 +8,7 @@
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
 
 float4 uParams;   // x: target width, y: target height, z: minLog2Lum, w: invLog2LumRange.
+float4 uPreExposure;   // x: 1 / pre-exposure of the scene color, yzw: unused.
 
 [[vk::binding(1)]] Texture2D<float4> gSceneColor;
 [[vk::binding(2)]] RWStructuredBuffer<uint> gHistogram;
@@ -25,9 +26,9 @@ void mainCS(uint3 dispatchId : SV_DispatchThreadID, uint groupIndex : SV_GroupIn
     if (all(pixel < targetSize))
     {
         const float3 color = gSceneColor.Load(int3(pixel, 0)).rgb;
-        const float lum = computeLuminance(color);
+        const float lum = computeLuminance(color) * uPreExposure.x;
         uint bin = 0u;
-        if (lum >= 0.0005f)
+        if (lum >= exp2(uParams.z))
         {
             const float logLum = saturate((log2(lum) - uParams.z) * uParams.w);
             bin = clamp(uint(logLum * float(GP_HISTOGRAM_BIN_COUNT - 2u) + 1.0f), 1u, GP_HISTOGRAM_BIN_COUNT - 1u);
