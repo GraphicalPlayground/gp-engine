@@ -400,9 +400,79 @@ TEST(MeshCookerTest, MalformedDescriptionsAreRejected)
     EXPECT_FALSE(cookMesh(mismatchedUVs, MeshCookSettings{}, writer));
 }
 
+// The cull shaders skip the normal-cone test for this flag: without it, double-sided cloth loses its back faces.
+TEST(MeshCookerTest, DoubleSidedSlotsFlagTheirMeshlets)
+{
+    MeshDescription source = makeCube(true);
+    source.doubleSidedSlots.pushBack(7u);
+    CookedMesh cooked{};
+    cookAndValidate(source, MeshCookSettings{}, cooked);
+    asset::AssetBlobView view{};
+    ASSERT_EQ(asset::validateAssetBlob(cooked.blob, asset::AssetType::Mesh, view), asset::AssetBlobError::None);
+    ClusterDagData dag{};
+    ASSERT_TRUE(deserializeClusterDag(view.getRawChunkBytes(asset::ChunkType::ClusterDag), dag));
+
+    const auto check = [](const rendercore::Meshlet& meshlet) -> void
+    {
+        const bool isFlagged =
+            (meshlet.flags & rendercore::MeshletFlags::DoubleSided) != rendercore::MeshletFlags::None;
+        EXPECT_EQ(isFlagged, meshlet.materialSlot == 7u);
+    };
+    ASSERT_FALSE(cooked.meshlets.isEmpty());
+    ASSERT_FALSE(dag.clusters.isEmpty());
+    for (const rendercore::Meshlet& meshlet: cooked.meshlets)
+    {
+        check(meshlet);
+    }
+    for (const rendercore::Meshlet& cluster: dag.clusters)
+    {
+        check(cluster);
+    }
+}
+
+TEST(MeshCookerTest, ZeroNormalsAndTangentsAreGeneratedPerVertex)
+{
+    MeshDescription source = makeCube(false);
+    for (USize i = 0u; i < source.positions.size(); ++i)
+    {
+        // Only the -z face has a frame of its own, with a tangent its UVs would not give.
+        const Float32 isAuthored = i < 6u ? 1.0f : 0.0f;
+        source.normals.pushBack(Vec3(0.0f, 0.0f, -isAuthored));
+        source.tangents.pushBack(math::Vector4<Float32>(isAuthored * 0.6f, isAuthored * 0.8f, 0.0f, isAuthored));
+    }
+    CookedMesh cooked{};
+    cookAndValidate(source, MeshCookSettings{}, cooked);
+    asset::AssetBlobView view{};
+    ASSERT_EQ(asset::validateAssetBlob(cooked.blob, asset::AssetType::Mesh, view), asset::AssetBlobError::None);
+    gp::ConstVectorView<rendercore::VertexTangentFrame> frames{};
+    const UInt32 stream = static_cast<UInt32>(rendercore::VertexStream::TangentFrame);
+    ASSERT_TRUE(asset::viewChunkAs(view.getRawChunkBytes(asset::makeVertexStreamChunk(stream)), frames));
+
+    UInt32 verticesPerSide[6]{};
+    UInt32 authoredTangents = 0u;
+    for (UInt32 v = 0u; v < cooked.lods[0].vertexCount; ++v)
+    {
+        const Vec3 normal = rendercore::unpackNormal(frames[v]);
+        const Vec3 tangent = rendercore::unpackTangent(frames[v]);
+        for (UInt32 side = 0u; side < 6u; ++side)
+        {
+            const Float32 facing = normal[static_cast<Int32>(side / 2u)] * (side % 2u == 0u ? 1.0f : -1.0f);
+            verticesPerSide[side] += facing > 0.99f ? 1u : 0u;
+        }
+        const bool isAuthored = tangent.dot(Vec3(0.6f, 0.8f, 0.0f)) > 0.999f;
+        authoredTangents += isAuthored ? 1u : 0u;
+        EXPECT_NEAR(normal.dot(tangent), 0.0f, 1e-3f);
+    }
+    for (const UInt32 count: verticesPerSide)
+    {
+        EXPECT_EQ(count, 4u);
+    }
+    EXPECT_EQ(authoredTangents, 4u);
+}
+
 TEST(MeshCookerTest, CookMeshEmitsValidClusterDagChunkWithMonotonicErrors)
 {
-    EXPECT_EQ(kMeshCookerVersion, 10u);
+    EXPECT_EQ(kMeshCookerVersion, 12u);
 
     const MeshDescription meshes[2]{ makeCube(true), makeIcosphere(3u) };
     for (const MeshDescription& source: meshes)
