@@ -7,6 +7,7 @@
 #include "CoreMinimal.hpp"
 #include "dispatch/RDGComputePass.hpp"
 #include "gi/probes/ScreenProbeTypes.hpp"
+#include "gi/tracing/GiRayLights.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
 #include "pipeline/SamplerState.hpp"           // IWYU pragma: keep
@@ -66,6 +67,12 @@ public:
     /// @brief Returns the previous-frame full-res indirect diffuse GI texture for temporal filtering.
     [[nodiscard]] rhi::resource::Texture* getPreviousDiffuseGi() const noexcept;
 
+    /// @brief Returns the current-frame full-res rough specular texture to write.
+    [[nodiscard]] rhi::resource::Texture* getCurrentRoughSpecular() const noexcept;
+
+    /// @brief Returns the previous-frame full-res rough specular texture for temporal filtering.
+    [[nodiscard]] rhi::resource::Texture* getPreviousRoughSpecular() const noexcept;
+
     /// @brief Reports whether the previous-frame history textures contain valid data.
     [[nodiscard]] bool hasValidHistory() const noexcept;
 
@@ -78,6 +85,7 @@ public:
 private:
     rhi::resource::TextureRef m_probeAtlas[2]{};
     rhi::resource::TextureRef m_diffuseGi[2]{};
+    rhi::resource::TextureRef m_roughSpecular[2]{};
     rhi::pipeline::SamplerStateRef m_fallbackClampSampler{};
     rhi::pipeline::SamplerStateRef m_fallbackWrapSampler{};
     UInt32 m_width{ 0u };
@@ -89,16 +97,17 @@ private:
 /// @brief Inputs for the P6.1 screen-probe gather pass sequence (`Place -> Trace -> Filter & Interpolate`).
 struct ScreenProbeGatherInputs
 {
-    rdg::RDGTextureHandle sceneDepth{};       ///< Full-res Reverse-Z scene depth.
-    rdg::RDGTextureHandle worldNormal{};      ///< Full-res world normal (`GBufferB`, `[0,1]` encoded).
-    rdg::RDGTextureHandle sceneColorPrev{};   ///< Previous-frame HDR scene color (for HZB screen-space trace hits).
-    rdg::RDGTextureHandle velocity{};         ///< Full-res screen-space motion vectors (`prevUv - currUv`).
-    rdg::RDGTextureHandle prevSceneDepth{};   ///< Previous-frame depth; without it no history is reused.
-    rdg::RDGTextureHandle globalSdfAtlas{};   ///< Optional Global SDF 3D clipmap for software trace fallback.
+    rdg::RDGTextureHandle sceneDepth{};          ///< Full-res Reverse-Z scene depth.
+    rdg::RDGTextureHandle worldNormal{};         ///< Full-res world normal (`GBufferB`, `[0,1]` encoded).
+    rdg::RDGTextureHandle metallicRoughness{};   ///< Full-res material parameters (`GBufferC`, `y` = roughness).
+    rdg::RDGTextureHandle sceneColorPrev{};      ///< Previous-frame HDR scene color (for HZB screen-space trace hits).
+    rdg::RDGTextureHandle velocity{};            ///< Full-res screen-space motion vectors (`prevUv - currUv`).
+    rdg::RDGTextureHandle prevSceneDepth{};      ///< Previous-frame depth; without it no history is reused.
+    rdg::RDGTextureHandle globalSdfAtlas{};      ///< Optional Global SDF 3D clipmap for software trace fallback.
     Clipmap3DLevelGpuData sdfLevels[kClipmap3DMaxLevels]{};   ///< Global SDF clipmap level descriptors.
     UInt32 sdfLevelCount{ 0u };                  ///< Active Global SDF clipmap level count (`0` disables SDF trace).
     rdg::RDGBufferHandle surfaceCacheCards{};    ///< Optional `StructuredBuffer<SurfaceCacheCardGpu>` table.
-    rdg::RDGTextureHandle surfaceCacheAtlas{};   ///< Optional lit surface cache radiance atlas (`FinalLighting`).
+    rdg::RDGTextureHandle surfaceCacheAtlas{};   ///< Optional card atlas (`FinalLighting`), read without hardware rays.
     UInt32 surfaceCacheCardCount{ 0u };          ///< Active card count in `surfaceCacheCards` (`0` disables lookup).
     rhi::pipeline::SamplerState* linearWrapSampler{ nullptr };   ///< Bilinear wrap sampler for toroidal Global SDF.
     rdg::RDGBufferHandle stochasticTileBitmask{};   ///< Optional P5.8 per-8x8-tile bitmask (`StructuredBuffer<uint>`).
@@ -113,6 +122,7 @@ struct ScreenProbeGatherInputs
     rhi::pipeline::SamplerState* linearClampSampler{
         nullptr
     };   ///< Bilinear clamp sampler for bindless HWRT textures.
+    GiRayLights rayLights{};                         ///< Lights sampled at ray hits (needed with HWRT).
     GeometryPoolAddresses geometryPool{};            ///< 64-bit BDA vertex/index streams for HWRT hit fetch.
     UInt32 instanceCapacity{ 1u };                   ///< Capacity of `instanceData`.
     UInt32 materialCapacity{ 1u };                   ///< Capacity of `materialTable`.

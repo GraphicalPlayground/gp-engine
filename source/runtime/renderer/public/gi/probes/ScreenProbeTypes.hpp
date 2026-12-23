@@ -73,7 +73,7 @@ struct alignas(16) ScreenProbePlaceParamsGpu
 static_assert(sizeof(ScreenProbePlaceParamsGpu) == 112u, "ScreenProbePlaceParamsGpu must be 112 bytes.");
 static_assert(std::is_trivially_copyable_v<ScreenProbePlaceParamsGpu>, "ScreenProbePlaceParamsGpu is uploaded raw.");
 
-/// @brief GPU-visible constant buffer for `ScreenProbeTrace.hlsl` (1280 bytes).
+/// @brief GPU-visible constant buffer for `ScreenProbeTrace.hlsl` (1296 bytes).
 struct alignas(16) ScreenProbeTraceParamsGpu
 {
     Float32 viewProj[16]{};          ///< Column-major view-projection matrix (for HZB screen trace).
@@ -90,9 +90,11 @@ struct alignas(16) ScreenProbeTraceParamsGpu
     UInt32 sdfAndScParams[4]{};               ///< `x` = sdfLevelCount, `y` = surfaceCacheCardCount, `z` = sdfMaxSteps.
     Clipmap3DLevelGpuData sdfLevels[kClipmap3DMaxLevels]{};   ///< P5.3 Global SDF toroidal clipmap levels.
     Float32 invPrevViewProj[16]{};   ///< Column-major inverse of the previous view-projection (history validation).
+    UInt32 rayLightParams[4]{};      ///< `x` = first local light, `y` = local light count, `z` = emissive draw count,
+                                     ///< `w` = texels per sky capture quadrant (0: none).
 };
 
-static_assert(sizeof(ScreenProbeTraceParamsGpu) == 1280u, "ScreenProbeTraceParamsGpu must be 1280 bytes.");
+static_assert(sizeof(ScreenProbeTraceParamsGpu) == 1296u, "ScreenProbeTraceParamsGpu must be 1296 bytes.");
 static_assert(std::is_trivially_copyable_v<ScreenProbeTraceParamsGpu>, "ScreenProbeTraceParamsGpu is uploaded raw.");
 
 /// @brief GPU-visible constant buffer for `ScreenProbeFilter.hlsl` (176 bytes).
@@ -132,6 +134,7 @@ struct ScreenProbeFrameData
     rdg::RDGTextureHandle probeRadianceAtlas{};   ///< Octahedral `(probesX*8) x (probesY*8)` `R16G16B16A16_Float`.
     rdg::RDGTextureHandle filteredProbeAtlas{};   ///< Spatially filtered octahedral probe atlas.
     rdg::RDGTextureHandle indirectDiffuse{};      ///< Full-res `R16G16B16A16_Float` indirect diffuse GI radiance.
+    rdg::RDGTextureHandle roughSpecular{};        ///< Full-res probe light seen through each pixel's reflection lobe.
     rdg::RDGTextureHandle bentNormalAo{};         ///< Full-res `R16G16B16A16_Float` (`xyz`=bent normal, `w`=AO).
 
     UInt32 probeGridX{ 0u };

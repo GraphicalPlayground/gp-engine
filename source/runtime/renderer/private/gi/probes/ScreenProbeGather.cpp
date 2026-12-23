@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "gi/probes/ScreenProbeGather.hpp"
+#include "atmosphere/AtmospherePasses.hpp"
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
@@ -12,6 +13,7 @@
 #include "resources/BufferDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "RHIPixelFormat.hpp"
+#include "scene/GpuLight.hpp"
 #include "scene/GpuMatrixPacking.hpp"
 #include "scene/GpuScene.hpp"
 #include "shaders/RDGShaderParameterMacros.hpp"
@@ -105,9 +107,12 @@ GP_SRV_BUFFER(gMaterialTable)
 GP_SAMPLER(gLinearClampSampler)
 GP_TEXTURE(gGlobalSdfVolume)
 GP_SRV_BUFFER(gSurfaceCacheCards)
-GP_TEXTURE(gSurfaceCacheFinalLighting)
+GP_TEXTURE(gSurfaceCacheLighting)
 GP_SAMPLER(gLinearWrapSampler)
 GP_TEXTURE(gPrevSceneDepth)
+GP_SRV_BUFFER(gLights)
+GP_SRV_BUFFER(gEmissiveDraws)
+GP_TEXTURE(gSkyIBL)
 GP_END_SHADER_PARAMS()
 
 GP_BEGIN_SHADER_PARAMS(ScreenProbeSpatialFilterParams)
@@ -127,6 +132,9 @@ GP_TEXTURE(gFilteredProbeAtlas)
 GP_TEXTURE(gPrevDiffuseGi)
 GP_UAV_TEXTURE(gOutDiffuseGi)
 GP_TEXTURE(gPrevSceneDepth)
+GP_TEXTURE(gMetallicRoughness)
+GP_TEXTURE(gPrevRoughSpecular)
+GP_UAV_TEXTURE(gOutRoughSpecular)
 GP_END_SHADER_PARAMS()
 
 GP_BEGIN_SHADER_PARAMS(BentNormalAoParams)
@@ -150,7 +158,8 @@ bool ScreenProbeHistory::ensureAllocated(const UInt32 width, const UInt32 height
     }
 
     if (m_width == width && m_height == height && m_probeAtlas[0].isValid() && m_probeAtlas[1].isValid() &&
-        m_diffuseGi[0].isValid() && m_diffuseGi[1].isValid())
+        m_diffuseGi[0].isValid() && m_diffuseGi[1].isValid() && m_roughSpecular[0].isValid() &&
+        m_roughSpecular[1].isValid())
     {
         return true;
     }
@@ -173,6 +182,8 @@ bool ScreenProbeHistory::ensureAllocated(const UInt32 width, const UInt32 height
     m_probeAtlas[1] = cmdList.createTexture(makeStorage2DDesc("ScreenProbeAtlas1", atlasW, atlasH));
     m_diffuseGi[0] = cmdList.createTexture(makeStorage2DDesc("ScreenProbeDiffuseGi0", width, height));
     m_diffuseGi[1] = cmdList.createTexture(makeStorage2DDesc("ScreenProbeDiffuseGi1", width, height));
+    m_roughSpecular[0] = cmdList.createTexture(makeStorage2DDesc("ScreenProbeRoughSpecular0", width, height));
+    m_roughSpecular[1] = cmdList.createTexture(makeStorage2DDesc("ScreenProbeRoughSpecular1", width, height));
     rhi::DynamicRHI* const rhi = rhi::getDynamicRHI();
     if (rhi != nullptr)
     {
@@ -195,7 +206,7 @@ bool ScreenProbeHistory::ensureAllocated(const UInt32 width, const UInt32 height
     }
 
     if (!m_probeAtlas[0].isValid() || !m_probeAtlas[1].isValid() || !m_diffuseGi[0].isValid() ||
-        !m_diffuseGi[1].isValid())
+        !m_diffuseGi[1].isValid() || !m_roughSpecular[0].isValid() || !m_roughSpecular[1].isValid())
     {
         release();
         return false;
@@ -223,6 +234,8 @@ void ScreenProbeHistory::release() noexcept
     m_probeAtlas[1].reset();
     m_diffuseGi[0].reset();
     m_diffuseGi[1].reset();
+    m_roughSpecular[0].reset();
+    m_roughSpecular[1].reset();
     m_fallbackClampSampler.reset();
     m_fallbackWrapSampler.reset();
     m_width = 0u;
@@ -251,6 +264,16 @@ rhi::resource::Texture* ScreenProbeHistory::getPreviousDiffuseGi() const noexcep
     return m_diffuseGi[1u - m_writeSlot].get();
 }
 
+rhi::resource::Texture* ScreenProbeHistory::getCurrentRoughSpecular() const noexcept
+{
+    return m_roughSpecular[m_writeSlot].get();
+}
+
+rhi::resource::Texture* ScreenProbeHistory::getPreviousRoughSpecular() const noexcept
+{
+    return m_roughSpecular[1u - m_writeSlot].get();
+}
+
 bool ScreenProbeHistory::hasValidHistory() const noexcept
 {
     return m_hasValidHistory;
@@ -271,7 +294,8 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
 ) noexcept
 {
     ScreenProbeFrameData frameData{};
-    if (!inputs.sceneDepth.isValid() || !inputs.worldNormal.isValid() || inputs.width == 0u || inputs.height == 0u)
+    if (!inputs.sceneDepth.isValid() || !inputs.worldNormal.isValid() || !inputs.metallicRoughness.isValid() ||
+        inputs.width == 0u || inputs.height == 0u)
     {
         return frameData;
     }
@@ -303,6 +327,8 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
     rdg::RDGTextureHandle prevProbeAtlas{};
     rdg::RDGTextureHandle diffuseGi{};
     rdg::RDGTextureHandle prevDiffuseGi{};
+    rdg::RDGTextureHandle roughSpecular{};
+    rdg::RDGTextureHandle prevRoughSpecular{};
 
     if (hasPersistent)
     {
@@ -330,6 +356,18 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
             rhi::sync::ResourceAccess::SRVCompute,
             rhi::sync::ResourceAccess::SRVCompute
         );
+        roughSpecular = builder.importExternalTexture(
+            "ScreenProbeRoughSpecular",
+            history.getCurrentRoughSpecular(),
+            rhi::sync::ResourceAccess::SRVCompute,
+            rhi::sync::ResourceAccess::SRVCompute
+        );
+        prevRoughSpecular = builder.importExternalTexture(
+            "PrevScreenProbeRoughSpecular",
+            history.getPreviousRoughSpecular(),
+            rhi::sync::ResourceAccess::SRVCompute,
+            rhi::sync::ResourceAccess::SRVCompute
+        );
     }
     else
     {
@@ -341,6 +379,13 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
         );
         prevDiffuseGi = builder.createTexture(
             "PrevScreenProbeDiffuseGI", makeStorage2DDesc("PrevScreenProbeDiffuseGI", inputs.width, inputs.height)
+        );
+        roughSpecular = builder.createTexture(
+            "ScreenProbeRoughSpecular", makeStorage2DDesc("ScreenProbeRoughSpecular", inputs.width, inputs.height)
+        );
+        prevRoughSpecular = builder.createTexture(
+            "PrevScreenProbeRoughSpecular",
+            makeStorage2DDesc("PrevScreenProbeRoughSpecular", inputs.width, inputs.height)
         );
     }
 
@@ -471,6 +516,27 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
             makeStructuredSrvDesc(static_cast<UInt32>(sizeof(GpuMaterial)), inputs.materialCapacity)
         );
     }
+    traceParams.globals.rayLightParams[0] = inputs.rayLights.firstLocalLight;
+    traceParams.globals.rayLightParams[1] = inputs.rayLights.localLightCount;
+    traceParams.globals.rayLightParams[2] = inputs.rayLights.emissiveDrawCount;
+    traceParams.globals.rayLightParams[3] = inputs.rayLights.sky.isValid() ? kSkyCaptureQuadrantSize : 0u;
+    traceParams.gSkyIBL = inputs.rayLights.sky.isValid() ? inputs.rayLights.sky : inputs.sceneDepth;
+    if (inputs.rayLights.isValid())
+    {
+        traceParams.gLights = builder.createSRV(
+            inputs.rayLights.lights,
+            makeStructuredSrvDesc(
+                static_cast<UInt32>(sizeof(GpuLight)),
+                math::max(inputs.rayLights.firstLocalLight + inputs.rayLights.localLightCount, 1u)
+            )
+        );
+        traceParams.gEmissiveDraws = builder.createSRV(
+            inputs.rayLights.emissiveDraws,
+            makeStructuredSrvDesc(
+                static_cast<UInt32>(sizeof(GiEmissiveDraw)), math::max(inputs.rayLights.emissiveDrawCount, 1u)
+            )
+        );
+    }
     traceParams.gLinearClampSampler =
         (inputs.linearClampSampler != nullptr) ? inputs.linearClampSampler : history.getFallbackClampSampler();
     traceParams.gLinearWrapSampler =
@@ -478,7 +544,7 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
             ? inputs.linearWrapSampler
             : ((history.getFallbackWrapSampler() != nullptr) ? history.getFallbackWrapSampler()
                                                              : traceParams.gLinearClampSampler);
-    traceParams.gSurfaceCacheFinalLighting = hasSurfaceCache ? inputs.surfaceCacheAtlas : prevProbeAtlas;
+    traceParams.gSurfaceCacheLighting = hasSurfaceCache ? inputs.surfaceCacheAtlas : prevProbeAtlas;
     if (hasSurfaceCache)
     {
         traceParams.gSurfaceCacheCards = builder.createSRV(
@@ -552,6 +618,9 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
     interpParams.gPrevDiffuseGi = prevDiffuseGi;
     interpParams.gPrevSceneDepth = prevSceneDepth;
     interpParams.gOutDiffuseGi = builder.createUAV(diffuseGi, tex2dUavDesc);
+    interpParams.gMetallicRoughness = inputs.metallicRoughness;
+    interpParams.gPrevRoughSpecular = prevRoughSpecular;
+    interpParams.gOutRoughSpecular = builder.createUAV(roughSpecular, tex2dUavDesc);
 
     static_cast<void>(rdg::addComputePass(
         builder,
@@ -568,6 +637,7 @@ ScreenProbeFrameData addScreenProbeGatherPasses(
     frameData.probeRadianceAtlas = probeAtlas;
     frameData.filteredProbeAtlas = filteredAtlas;
     frameData.indirectDiffuse = diffuseGi;
+    frameData.roughSpecular = roughSpecular;
     frameData.probeGridX = probesX;
     frameData.probeGridY = probesY;
     frameData.hasValidHistory = history.hasValidHistory();
