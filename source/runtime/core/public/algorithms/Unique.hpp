@@ -4,7 +4,11 @@
 
 #pragma once
 
+#include "algorithms/AlgorithmConcepts.hpp"
 #include "CoreMinimal.hpp"
+#include "maths/simd/avx2/WordKernels.hpp"
+#include "maths/simd/SimdDispatch.hpp"
+#include <type_traits>
 #include <utility>
 
 namespace gp::algorithm
@@ -24,7 +28,29 @@ template <typename InT>
         return 0u;
     }
 
+    if constexpr (IsWordComparable<InT>)
+    {
+        if (!std::is_constant_evaluated() && simd::g_isAvx2Available &&
+            count * sizeof(InT) >= simd::avx2::kMinSizeInBytes)
+        {
+            return simd::avx2::unique<WordOf<InT>>(data, count);
+        }
+    }
+
     gp::USize keptCount = 1u;
+    if constexpr (IsBlockComparable<InT>)
+    {
+        // Always write and only advance on a new value: duplicates come at random, a branch would be mispredicted.
+        for (gp::USize i = 1u; i < count; ++i)
+        {
+            const InT element = data[i];
+            const bool isKept = !(element == data[keptCount - 1u]);
+            data[keptCount] = element;
+            keptCount += static_cast<gp::USize>(isKept);
+        }
+        return keptCount;
+    }
+
     for (gp::USize i = 1u; i < count; ++i)
     {
         if (!(data[i] == data[keptCount - 1u]))
