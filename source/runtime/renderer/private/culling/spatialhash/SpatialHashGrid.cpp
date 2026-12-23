@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "culling/spatialhash/SpatialHashGrid.hpp"
+#include "algorithms/Fill.hpp"
 #include "maths/base/Arithmetic.hpp"
 #include "maths/base/Bitwise.hpp"
 #include "memory/Memory.hpp"
@@ -829,10 +830,7 @@ UInt32 SpatialHashGrid::findOrCreateBlock(const SpatialHashBlockLoc& blockLoc) n
     block.loc = blockLoc;
     block.coarseCellMask = 0ull;
     gp::memory::setMemory(block.coarseSubBlockCounts, 0, sizeof(block.coarseSubBlockCounts));
-    for (UInt32 i = 0u; i < kCellsPerBlock; ++i)
-    {
-        block.cellIndices[i] = kInvalidIndex;
-    }
+    gp::algorithm::fill(block.cellIndices, kCellsPerBlock, kInvalidIndex);
     block.activeCellCount = 0u;
     block.totalChunkCount = 0u;
     block.isActive = true;

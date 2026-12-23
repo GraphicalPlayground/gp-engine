@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "debug/ShaderPrintFont.hpp"
+#include "algorithms/Fill.hpp"
 
 namespace gp::renderer
 {
@@ -101,10 +102,7 @@ gp::UInt8 getShaderPrintGlyphColumn(const gp::UInt32 character, const gp::UInt32
 
 void packShaderPrintFont(gp::UInt32 (&outWords)[kShaderPrintFontWords]) noexcept
 {
-    for (gp::UInt32 word = 0u; word < kShaderPrintFontWords; ++word)
-    {
-        outWords[word] = 0u;
-    }
+    gp::algorithm::fill(outWords, kShaderPrintFontWords, 0u);
     for (gp::UInt32 glyph = 0u; glyph < kShaderPrintCharacterCount; ++glyph)
     {
         for (gp::UInt32 column = 0u; column < kShaderPrintGlyphColumns; ++column)

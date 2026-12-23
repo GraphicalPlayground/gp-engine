@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "virtualgeometry/streaming/PageDependencyTracker.hpp"
+#include "algorithms/Fill.hpp"
 #include "containers/arrays/Vector.hpp"   // IWYU pragma: keep
 #include "maths/base/Arithmetic.hpp"
 
@@ -94,10 +95,7 @@ bool PageDependencyTracker::registerMesh(const VirtualPageRange& range, const Pa
         mesh.pageGroupOffsets[p + 1u] += mesh.pageGroupOffsets[p];
     }
 
-    for (UInt32 p = 0u; p < pageCount; ++p)
-    {
-        m_pageMeshBase[range.baseVirtualPageId + p] = range.baseVirtualPageId;
-    }
+    gp::algorithm::fill(m_pageMeshBase.data() + range.baseVirtualPageId, pageCount, range.baseVirtualPageId);
     m_meshes.insert(range.baseVirtualPageId, std::move(mesh));
     return true;
 }
@@ -108,10 +106,9 @@ void PageDependencyTracker::unregisterMesh(const VirtualPageRange& range) noexce
     {
         return;
     }
-    for (UInt32 p = 0u; p < range.pageCount; ++p)
-    {
-        m_pageMeshBase[range.baseVirtualPageId + p] = rendercore::kInvalidVirtualPageId;
-    }
+    gp::algorithm::fill(
+        m_pageMeshBase.data() + range.baseVirtualPageId, range.pageCount, rendercore::kInvalidVirtualPageId
+    );
 }
 
 gp::ConstVectorView<UInt32> PageDependencyTracker::getParentDependencies(const UInt32 virtualPageId) const noexcept

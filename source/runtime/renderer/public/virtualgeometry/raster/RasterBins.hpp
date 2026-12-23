@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "algorithms/Find.hpp"
 #include "CoreMinimal.hpp"
 #include "geometry/Meshlet.hpp"
 #include "resources/MaterialDesc.hpp"
@@ -94,12 +95,10 @@ static_assert(std::is_trivially_copyable_v<RasterBinBuildParams>);
     const UInt32 (&compiledShaders)[kMaxCompiledRasterShaders]
 ) noexcept
 {
-    for (UInt32 i = 0u; i < kMaxCompiledRasterShaders && materialShaderId != 0u; ++i)
+    if (materialShaderId != 0u &&
+        gp::algorithm::find(compiledShaders, kMaxCompiledRasterShaders, materialShaderId) != kMaxCompiledRasterShaders)
     {
-        if (compiledShaders[i] == materialShaderId)
-        {
-            return RasterBinKind::Compiled;
-        }
+        return RasterBinKind::Compiled;
     }
     return classifyClusterRasterBin(visibleClusterFlags, materialFlags);
 }

@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "resources/GpuResourceManager.hpp"
+#include "algorithms/Fill.hpp"
 #include "commands/CommandEnums.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
@@ -1032,10 +1033,7 @@ UInt32 GpuResourceManager::copyGpuMaterials(GpuMaterial* const outMaterials, con
 
     const UInt32 count = (m_nextMaterialSlot < maxCount) ? m_nextMaterialSlot : maxCount;
     const GpuMaterial defaultGpu = packMaterial(m_materials.get(m_defaultMaterial)->desc);
-    for (UInt32 i = 0u; i < count; ++i)
-    {
-        outMaterials[i] = defaultGpu;
-    }
+    gp::algorithm::fill(outMaterials, count, defaultGpu);
 
     for (const MaterialRecord& record: m_materials)
     {

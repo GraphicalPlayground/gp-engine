@@ -20,34 +20,6 @@ gp::console::AutoConsoleVariable<gp::console::ConsoleString> g_cvarGiMethod(
     "r.Gi.Method", "Dynamic", "Global illumination method: None (SSAO + sky IBL), SSGI, Dynamic, or PathTraced."
 );
 
-/// @brief Converts an ASCII character to lowercase without locale dependency.
-/// @param[in] ch Input character.
-/// @return Lowercase ASCII character.
-[[nodiscard]] constexpr char toAsciiLower(const char ch) noexcept
-{
-    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : ch;
-}
-
-/// @brief Performs a case-insensitive ASCII equality check between two string views.
-/// @param[in] lhs First string view.
-/// @param[in] rhs Second string view.
-/// @return True when lengths match and every ASCII character matches ignoring case.
-[[nodiscard]] bool equalsAsciiIgnoreCase(const gp::StringView lhs, const gp::StringView rhs) noexcept
-{
-    if (lhs.size() != rhs.size())
-    {
-        return false;
-    }
-    for (USize i = 0u; i < lhs.size(); ++i)
-    {
-        if (toAsciiLower(lhs[i]) != toAsciiLower(rhs[i]))
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
 /// @brief Strips leading and trailing ASCII whitespace from `text`.
 /// @param[in] text Input string view.
 /// @return Trimmed view.
@@ -95,22 +67,22 @@ bool tryParseGiMethod(const gp::StringView text, GiMethod& outMethod) noexcept
         return false;
     }
 
-    if (equalsAsciiIgnoreCase(trimmed, "None") || equalsAsciiIgnoreCase(trimmed, "Off") || trimmed == "0")
+    if (trimmed.equalsIgnoreCase("None") || trimmed.equalsIgnoreCase("Off") || trimmed == "0")
     {
         outMethod = GiMethod::None;
         return true;
     }
-    if (equalsAsciiIgnoreCase(trimmed, "SSGI") || trimmed == "1")
+    if (trimmed.equalsIgnoreCase("SSGI") || trimmed == "1")
     {
         outMethod = GiMethod::SSGI;
         return true;
     }
-    if (equalsAsciiIgnoreCase(trimmed, "Dynamic") || trimmed == "2")
+    if (trimmed.equalsIgnoreCase("Dynamic") || trimmed == "2")
     {
         outMethod = GiMethod::Dynamic;
         return true;
     }
-    if (equalsAsciiIgnoreCase(trimmed, "PathTraced") || trimmed == "3")
+    if (trimmed.equalsIgnoreCase("PathTraced") || trimmed == "3")
     {
         outMethod = GiMethod::PathTraced;
         return true;

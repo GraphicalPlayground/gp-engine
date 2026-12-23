@@ -182,11 +182,7 @@ bool VsmPhysicalPagePool::scrollVirtualMapPages(
 
     const Int32 dim = static_cast<Int32>(kVsmPageTableDim);
     const UInt32 unmappedEntry = packVsmPageEntry(kVsmUnmappedPhysicalPage, VsmPageFlags::None);
-    m_scrollScratch.resize(kVsmPagesPerMap);
-    for (UInt32 i = 0u; i < kVsmPagesPerMap; ++i)
-    {
-        m_scrollScratch[i] = unmappedEntry;
-    }
+    m_scrollScratch.assign(kVsmPagesPerMap, unmappedEntry);
 
     for (Int32 oldY = 0; oldY < dim; ++oldY)
     {
