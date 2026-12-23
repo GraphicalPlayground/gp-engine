@@ -462,6 +462,48 @@ TEST_P(RDGAsyncComputeTest, ConsecutiveAsyncPassesStayOnTheComputeQueue)
     }
 }
 
+// A graphics read after an async one must not leak its stages into the compute queue's barrier.
+TEST_P(RDGAsyncComputeTest, ReadsDoNotCoalesceAcrossQueues)
+{
+    const RDGTextureHandle shared = m_builder.createTexture("Shared", makeTextureDesc({}));
+    const RDGTextureHandle asyncOutput = m_builder.createTexture("AsyncOutput", makeTextureDesc({}));
+    const RDGTextureHandle target = m_builder.createTexture("Target", makeTextureDesc({}));
+    static_cast<void>(
+        addComputePass("AsyncProducer", RDGPassFlags::AsyncCompute, shared, createUAV(shared), RDGTextureHandle{})
+    );
+    const RDGPassHandle asyncReader =
+        addComputePass("AsyncReader", RDGPassFlags::AsyncCompute, asyncOutput, createUAV(asyncOutput), shared);
+    static_cast<void>(m_builder.addPass<EmptyPassData>(
+        "GraphicsReader",
+        RDGPassFlags::Raster | RDGPassFlags::NeverCull,
+        [target, shared](RDGPassBuilder& pass, EmptyPassData&) -> void
+    {
+        EXPECT_TRUE(pass.writeRenderTarget(0u, target, RenderTargetLoadAction::Clear, RenderTargetStoreAction::Store));
+        static_cast<void>(pass.readTexture(shared, ResourceAccess::SRVGraphics));
+    },
+        [](const RDGPassExecutionContext&, const EmptyPassData&) -> void
+    {
+    }
+    ));
+
+    ASSERT_EQ(m_builder.compile(m_pool, rhi::command::getImmediateCommandList()).status, RDGCompileStatus::Success);
+    gp::UInt32 sharedReadCount = 0u;
+    for (const rhi::sync::TransitionInfo& info: node(asyncReader).prologueTransitionInfos)
+    {
+        // Only the shared texture was written before.
+        if (info.accessBefore == ResourceAccess::UAVCompute)
+        {
+            ++sharedReadCount;
+            EXPECT_EQ(
+                info.accessAfter,
+                isAsyncRequested() ? ResourceAccess::SRVCompute
+                                   : (ResourceAccess::SRVCompute | ResourceAccess::SRVGraphics)
+            );
+        }
+    }
+    EXPECT_EQ(sharedReadCount, 1u);
+}
+
 TEST_P(RDGAsyncComputeTest, SingleQueueRHIRunsFlaggedPassesOnGraphics)
 {
     // The null RHI's real capability: no async queue, so the CVar value must not change the schedule.
