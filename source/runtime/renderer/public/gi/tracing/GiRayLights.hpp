@@ -37,6 +37,7 @@ struct GiRayLights
     rdg::RDGBufferHandle emissiveDraws{};   ///< `StructuredBuffer<GiEmissiveDraw>`.
     UInt32 emissiveDrawCount{ 0u };         ///< Entries of `emissiveDraws` in use.
     rdg::RDGTextureHandle sky{};            ///< Sky capture without a sun disk; invalid: rays see the mean sky color.
+    rdg::RDGTextureHandle energyLut{};      ///< Energy tables of the layered BSDF the hits are shaded with.
 
     /// @brief Reports whether both buffers can be bound.
     /// @return True when the hit shaders can read them.
