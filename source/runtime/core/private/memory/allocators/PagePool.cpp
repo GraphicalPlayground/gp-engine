@@ -271,7 +271,8 @@ void PagePool::releasePageChain(void* firstPagePtr, void* lastPagePtr, const gp:
         previousLeased >= chainPageCount,
         "PagePool::releasePageChain released more pages than were actively leased from this pool."
     );
-    const gp::UInt32 newLeased = (previousLeased >= chainPageCount) ? (previousLeased - chainPageCount) : 0u;
+    [[maybe_unused]] const gp::UInt32 newLeased =
+        (previousLeased >= chainPageCount) ? (previousLeased - chainPageCount) : 0u;
     GP_PLOT(m_poolName, static_cast<gp::Int64>(static_cast<gp::USize>(newLeased) * m_pageSize));
 }
 

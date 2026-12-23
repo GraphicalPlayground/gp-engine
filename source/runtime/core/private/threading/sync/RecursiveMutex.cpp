@@ -92,7 +92,7 @@ bool RecursiveMutex::tryLock() noexcept
 
 void RecursiveMutex::unlock() noexcept
 {
-    const gp::UInt64 callerToken = currentExecutionOwnerToken();
+    [[maybe_unused]] const gp::UInt64 callerToken = currentExecutionOwnerToken();
     GP_ASSERT(
         m_ownerToken.load(gp::MemoryOrder::Relaxed) == callerToken,
         "RecursiveMutex::unlock() called by an execution context that does not own the lock."

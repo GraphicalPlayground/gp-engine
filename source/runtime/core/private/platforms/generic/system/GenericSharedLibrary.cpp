@@ -9,7 +9,7 @@
 namespace gp::platform::generic
 {
 
-void* SharedLibrary::getHandle(const gp::StringView filename) noexcept
+void* SharedLibrary::getHandle([[maybe_unused]] const gp::StringView filename) noexcept
 {
     GP_LOG_ERROR(
         gp::log::LogCore, "SharedLibrary::getHandle('{}') is not implemented for the generic platform.", filename
@@ -17,7 +17,9 @@ void* SharedLibrary::getHandle(const gp::StringView filename) noexcept
     return nullptr;
 }
 
-void* SharedLibrary::getExport([[maybe_unused]] void* const handle, const gp::StringView procName) noexcept
+void* SharedLibrary::getExport(
+    [[maybe_unused]] void* const handle, [[maybe_unused]] const gp::StringView procName
+) noexcept
 {
     GP_LOG_ERROR(
         gp::log::LogCore, "SharedLibrary::getExport('{}') is not implemented for the generic platform.", procName
