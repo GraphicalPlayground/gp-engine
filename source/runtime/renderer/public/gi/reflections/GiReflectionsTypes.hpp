@@ -30,9 +30,11 @@ struct alignas(16) GiReflectionTraceParamsGpu
     GeometryPoolAddresses geometryPool{};   ///< 64-bit BDA vertex/index streams for HWRT hit fetch.
     UInt32 sdfAndScParams[4]{};             ///< `x` = sdfLevelCount, `y` = surfaceCacheCardCount, `z` = sdfMaxSteps.
     Clipmap3DLevelGpuData sdfLevels[kClipmap3DMaxLevels]{};   ///< P5.3 Global SDF toroidal clipmap levels.
+    UInt32 rayLightParams[4]{};   ///< `x` = first local light, `y` = local light count, `z` = emissive draw count,
+                                  ///< `w` = texels per sky capture quadrant (0: none).
 };
 
-static_assert(sizeof(GiReflectionTraceParamsGpu) == 928u, "GiReflectionTraceParamsGpu must be 928 bytes.");
+static_assert(sizeof(GiReflectionTraceParamsGpu) == 944u, "GiReflectionTraceParamsGpu must be 944 bytes.");
 static_assert(std::is_trivially_copyable_v<GiReflectionTraceParamsGpu>, "GiReflectionTraceParamsGpu is uploaded raw.");
 
 /// @brief GPU-visible constant buffer for `GiReflectionDenoise.hlsl` (176 bytes).
@@ -57,7 +59,7 @@ struct GiReflectionsFrameData
 {
     GP_RDG_BLACKBOARD_STRUCT(GiReflectionsFrameData);
 
-    rdg::RDGTextureHandle rawReflections{};   ///< Raw traced specular radiance + hitT (`R16G16B16A16_Float`).
+    rdg::RDGTextureHandle rawReflections{};   ///< Raw specular radiance, `w` = hit distance.
     rdg::RDGTextureHandle
         denoisedReflections{};                ///< Spatiotemporally denoised specular radiance (`R16G16B16A16_Float`).
     bool hasValidHistory{ false };

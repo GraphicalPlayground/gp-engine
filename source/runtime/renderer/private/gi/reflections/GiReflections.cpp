@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "gi/reflections/GiReflections.hpp"
+#include "atmosphere/AtmospherePasses.hpp"
 #include "builder/RDGBuilder.hpp"
 #include "commands/CommandListExecutor.hpp"
 #include "commands/CommandListImmediate.hpp"
@@ -13,6 +14,7 @@
 #include "resources/BufferDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "RHIPixelFormat.hpp"
+#include "scene/GpuLight.hpp"
 #include "scene/GpuMatrixPacking.hpp"
 #include "scene/GpuScene.hpp"
 #include "shaders/RDGShaderParameterMacros.hpp"
@@ -50,6 +52,15 @@ constexpr rhi::resource::TextureCreateFlags kReflTexFlags =
         .asViewDesc();
 }
 
+[[nodiscard]] rhi::view::ViewDesc makeReflStructuredSrvDesc(const UInt32 stride, const UInt32 count) noexcept
+{
+    return rhi::view::ViewDesc::createBufferSRV()
+        .setType(rhi::view::BufferViewType::Structured)
+        .setStride(stride)
+        .setNumElements(count)
+        .asViewDesc();
+}
+
 GP_BEGIN_SHADER_PARAMS(GiReflectionTraceParams)
 GP_CONSTANTS(GiReflectionTraceParamsGpu, globals)
 GP_TEXTURE(gSceneDepth)
@@ -64,9 +75,12 @@ GP_SAMPLER(gLinearClampSampler)
 GP_SRV_BUFFER(gStochasticTileBitmask)
 GP_TEXTURE(gGlobalSdfVolume)
 GP_SRV_BUFFER(gSurfaceCacheCards)
-GP_TEXTURE(gSurfaceCacheFinalLighting)
+GP_TEXTURE(gSurfaceCacheLighting)
 GP_SAMPLER(gLinearWrapSampler)
 GP_TEXTURE(gPrevSceneDepth)
+GP_SRV_BUFFER(gLights)
+GP_SRV_BUFFER(gEmissiveDraws)
+GP_TEXTURE(gSkyIBL)
 GP_END_SHADER_PARAMS()
 
 GP_BEGIN_SHADER_PARAMS(GiReflectionDenoiseParams)
@@ -313,6 +327,27 @@ GiReflectionsFrameData addGiReflectionsPasses(
                 .asViewDesc()
         );
     }
+    traceParams.globals.rayLightParams[0] = inputs.rayLights.firstLocalLight;
+    traceParams.globals.rayLightParams[1] = inputs.rayLights.localLightCount;
+    traceParams.globals.rayLightParams[2] = inputs.rayLights.emissiveDrawCount;
+    traceParams.globals.rayLightParams[3] = inputs.rayLights.sky.isValid() ? kSkyCaptureQuadrantSize : 0u;
+    traceParams.gSkyIBL = inputs.rayLights.sky.isValid() ? inputs.rayLights.sky : inputs.sceneDepth;
+    if (inputs.rayLights.isValid())
+    {
+        traceParams.gLights = builder.createSRV(
+            inputs.rayLights.lights,
+            makeReflStructuredSrvDesc(
+                static_cast<UInt32>(sizeof(GpuLight)),
+                math::max(inputs.rayLights.firstLocalLight + inputs.rayLights.localLightCount, 1u)
+            )
+        );
+        traceParams.gEmissiveDraws = builder.createSRV(
+            inputs.rayLights.emissiveDraws,
+            makeReflStructuredSrvDesc(
+                static_cast<UInt32>(sizeof(GiEmissiveDraw)), math::max(inputs.rayLights.emissiveDrawCount, 1u)
+            )
+        );
+    }
     traceParams.gLinearClampSampler =
         (inputs.linearClampSampler != nullptr) ? inputs.linearClampSampler : history.getFallbackClampSampler();
     traceParams.gLinearWrapSampler =
@@ -343,7 +378,7 @@ GiReflectionsFrameData addGiReflectionsPasses(
             .setNumElements(tileBitmaskCount)
             .asViewDesc()
     );
-    traceParams.gSurfaceCacheFinalLighting = hasSurfaceCache ? inputs.surfaceCacheAtlas : prevReflections;
+    traceParams.gSurfaceCacheLighting = hasSurfaceCache ? inputs.surfaceCacheAtlas : prevReflections;
     if (hasSurfaceCache)
     {
         traceParams.gSurfaceCacheCards = builder.createSRV(

@@ -7,6 +7,7 @@
 #include "CoreMinimal.hpp"
 #include "dispatch/RDGComputePass.hpp"
 #include "gi/reflections/GiReflectionsTypes.hpp"
+#include "gi/tracing/GiRayLights.hpp"
 #include "maths/matrix/Matrix4x4.hpp"
 #include "maths/vector/Vector3.hpp"
 #include "memory/pointers/RefCountedPtr.hpp"   // IWYU pragma: keep
@@ -103,8 +104,9 @@ struct GiReflectionsInputs
     Clipmap3DLevelGpuData sdfLevels[kClipmap3DMaxLevels]{};   ///< Global SDF clipmap level descriptors.
     UInt32 sdfLevelCount{ 0u };                  ///< Active Global SDF clipmap level count (`0` disables SDF trace).
     rdg::RDGBufferHandle surfaceCacheCards{};    ///< Optional `StructuredBuffer<SurfaceCacheCardGpu>` table.
-    rdg::RDGTextureHandle surfaceCacheAtlas{};   ///< Optional lit surface cache radiance atlas (`FinalLighting`).
+    rdg::RDGTextureHandle surfaceCacheAtlas{};   ///< Optional card atlas (`FinalLighting`), read without hardware rays.
     UInt32 surfaceCacheCardCount{ 0u };          ///< Active card count in `surfaceCacheCards` (`0` disables lookup).
+    GiRayLights rayLights{};                     ///< Lights sampled at ray hits (needed with HWRT).
     GeometryPoolAddresses geometryPool{};        ///< 64-bit BDA vertex/index streams for HWRT hit fetch.
     UInt32 instanceCapacity{ 1u };               ///< Capacity of `instanceData`.
     UInt32 materialCapacity{ 1u };               ///< Capacity of `materialTable`.
