@@ -55,6 +55,38 @@ float3 reconstructWorldPosition(uint2 pixelCoord, float depth, uint2 targetSize)
     return worldH.xyz / max(abs(worldH.w), 1.0e-6f);
 }
 
+#if defined(GP_GI_ENABLE_HWRT)
+// Surfaces within about 20 degrees of edge-on to the sun check it with a ray.
+static const float kGrazingSunCosine = 0.35f;
+// Length of that ray in shadow texels.
+static const float kGrazingSunTexels = 48.0f;
+
+/// Normal of the surface at a pixel, toward the camera, from the depth of its neighbors. `outPixelSize` is the width of
+/// the pixel on that surface, in meters.
+float3 reconstructSurfaceSide(uint2 pixel, float3 worldPos, uint2 targetSize, out float outPixelSize)
+{
+    // Of each two neighbors the closer one lies on the same surface.
+    float3 steps[2];
+    [unroll]
+    for (uint axis = 0u; axis < 2u; ++axis)
+    {
+        const int2 offset = (axis == 0u) ? int2(1, 0) : int2(0, 1);
+        const int2 next = min(int2(pixel) + offset, int2(targetSize) - 1);
+        const int2 previous = max(int2(pixel) - offset, int2(0, 0));
+        const float3 toNext = reconstructWorldPosition(uint2(next), gSceneDepth.Load(int3(next, 0)), targetSize) - worldPos;
+        const float3 toPrevious =
+            worldPos - reconstructWorldPosition(uint2(previous), gSceneDepth.Load(int3(previous, 0)), targetSize);
+        const float nextLength = dot(toNext, toNext);
+        const float previousLength = dot(toPrevious, toPrevious);
+        const bool usesNext = nextLength > 0.0f && (nextLength < previousLength || previousLength <= 0.0f);
+        steps[axis] = usesNext ? toNext : toPrevious;
+    }
+    outPixelSize = min(length(steps[0]), length(steps[1]));
+    // Screen y points down, so this order faces the camera.
+    return normalize(cross(steps[1], steps[0]));
+}
+#endif
+
 bool isPageReadable(VsmProjectionData proj, float2 page)
 {
     if (any(page < 0.0f) || any(page >= float(GP_VSM_PAGE_TABLE_DIM)))
@@ -217,5 +249,30 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
         }
     }
 
-    gOutShadowMask[dtid.xy] = 1.0f - (float(occludedRays) / float(rayCount));
+    float visibility = 1.0f - (float(occludedRays) / float(rayCount));
+#if defined(GP_GI_ENABLE_HWRT)
+    // Nearly edge-on to the sun, one shadow texel spans more depth than the gap to the next surface, so light leaks into
+    // hollows whatever the bias. A ray decides there.
+    if (uRayParams.x != 0xFFFFFFFFu && visibility > 0.0f)
+    {
+        const float3 toLight = uLightDirAndPenumbra.xyz;
+        float pixelSize;
+        const float3 side = reconstructSurfaceSide(dtid.xy, worldPos, uint2(width, height), pixelSize);
+        if (abs(dot(side, toLight)) < kGrazingSunCosine)
+        {
+            RayDesc ray;
+            ray.Origin = worldPos + side * (2.0f * pixelSize);
+            ray.Direction = toLight;
+            ray.TMin = 0.0f;
+            // The map is right about anything farther than this.
+            ray.TMax = kGrazingSunTexels * 2.0f * proj.worldCenterExtent.w / float(GP_VSM_VIRTUAL_RES);
+            // Leaves and other masked triangles stay with the map, which knows their holes.
+            RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+            query.TraceRayInline(gTLAS[NonUniformResourceIndex(uRayParams.x)], RAY_FLAG_NONE, 0xFFu, ray);
+            query.Proceed();
+            visibility = (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.0f : visibility;
+        }
+    }
+#endif
+    gOutShadowMask[dtid.xy] = visibility;
 }
