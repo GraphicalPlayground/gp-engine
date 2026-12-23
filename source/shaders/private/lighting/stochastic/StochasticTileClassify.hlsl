@@ -9,7 +9,7 @@ uint4 gDownsampledDimsAndCount;  ///< xy = half-res width/height, z = total tile
 float4 gThresholds;              ///< x = reflection roughness threshold, y = sky Reverse-Z epsilon, zw = reserved.
 
 [[vk::binding(1, 0)]] Texture2D<float> gSceneDepth;
-[[vk::binding(2, 0)]] Texture2D<float4> gNormalRoughness;
+[[vk::binding(2, 0)]] Texture2D<float4> gWorldNormal;
 [[vk::binding(3, 0)]] RWTexture2D<float> gOutDownsampledDepth;
 [[vk::binding(4, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gOutDownsampledNormal;
 [[vk::binding(5, 0)]] RWStructuredBuffer<uint> gOutTileBitmask;
@@ -17,6 +17,7 @@ float4 gThresholds;              ///< x = reflection roughness threshold, y = sk
 [[vk::binding(7, 0)]] RWStructuredBuffer<uint> gOutReflectionTileList;
 [[vk::binding(8, 0)]] RWStructuredBuffer<uint> gOutManyLightsTileList;
 [[vk::binding(9, 0)]] RWStructuredBuffer<uint> gOutTileCounters;
+[[vk::binding(10, 0)]] Texture2D<float4> gMetallicRoughness;   // `GBufferC`: y = roughness.
 
 groupshared uint gs_tileFlags;
 groupshared float gs_depth[8][8];
@@ -45,7 +46,7 @@ void classifyAndDownsampleCS(
     if (inBounds)
     {
         depth = gSceneDepth.Load(int3(pixel, 0));
-        normRough = gNormalRoughness.Load(int3(pixel, 0));
+        normRough = float4(gWorldNormal.Load(int3(pixel, 0)).xyz, gMetallicRoughness.Load(int3(pixel, 0)).y);
 
         if (depth > gThresholds.y)
         {
