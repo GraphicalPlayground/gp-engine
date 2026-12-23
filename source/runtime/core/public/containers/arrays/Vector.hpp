@@ -4,9 +4,20 @@
 
 #pragma once
 
+#include "algorithms/BinarySearch.hpp"
+#include "algorithms/Count.hpp"
+#include "algorithms/Equal.hpp"
+#include "algorithms/Fill.hpp"
+#include "algorithms/Find.hpp"
+#include "algorithms/FindLast.hpp"
+#include "algorithms/Reverse.hpp"
+#include "algorithms/Sort.hpp"
+#include "algorithms/StableSort.hpp"
+#include "algorithms/Unique.hpp"
 #include "concepts/Concepts.hpp"
 #include "containers/arrays/Array.hpp"
 #include "containers/ContainerForward.hpp"
+#include "containers/details/Less.hpp"
 #include "containers/views/StridedView.hpp"
 #include "containers/views/VectorView.hpp"
 #include "CoreMinimal.hpp"
@@ -2104,7 +2115,7 @@ public:
     /// @return Iterator to the first matching element, or `end()` if not found.
     [[nodiscard]] constexpr Iterator find(const InT& value) noexcept
     {
-        return m_data + gp::memory::findItem(m_data, m_size, value);
+        return m_data + gp::algorithm::find(m_data, m_size, value);
     }
 
     /// @brief Finds the first occurrence of `value` in the vector (const overload).
@@ -2112,7 +2123,7 @@ public:
     /// @return Const iterator to the first matching element, or `end()` if not found.
     [[nodiscard]] constexpr ConstIterator find(const InT& value) const noexcept
     {
-        return m_data + gp::memory::findItem(m_data, m_size, value);
+        return m_data + gp::algorithm::find(m_data, m_size, value);
     }
 
     /// @brief Finds the first element satisfying `predicate`.
@@ -2122,14 +2133,7 @@ public:
     template <typename InPredicate>
     [[nodiscard]] constexpr Iterator findIf(InPredicate predicate) noexcept
     {
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (predicate(m_data[i]))
-            {
-                return m_data + i;
-            }
-        }
-        return end();
+        return m_data + gp::algorithm::findIf(m_data, m_size, predicate);
     }
 
     /// @brief Finds the first element satisfying `predicate` (const overload).
@@ -2139,14 +2143,7 @@ public:
     template <typename InPredicate>
     [[nodiscard]] constexpr ConstIterator findIf(InPredicate predicate) const noexcept
     {
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (predicate(m_data[i]))
-            {
-                return m_data + i;
-            }
-        }
-        return end();
+        return m_data + gp::algorithm::findIf(m_data, m_size, predicate);
     }
 
     /// @brief Finds the last occurrence of `value` in the vector.
@@ -2154,14 +2151,7 @@ public:
     /// @return Iterator to the last matching element, or `end()` if not found.
     [[nodiscard]] constexpr Iterator findLast(const InT& value) noexcept
     {
-        for (SizeType i = m_size; i > 0u; --i)
-        {
-            if (m_data[i - 1u] == value)
-            {
-                return m_data + (i - 1u);
-            }
-        }
-        return end();
+        return m_data + gp::algorithm::findLast(m_data, m_size, value);
     }
 
     /// @brief Finds the last occurrence of `value` in the vector (const overload).
@@ -2169,14 +2159,7 @@ public:
     /// @return Const iterator to the last matching element, or `end()` if not found.
     [[nodiscard]] constexpr ConstIterator findLast(const InT& value) const noexcept
     {
-        for (SizeType i = m_size; i > 0u; --i)
-        {
-            if (m_data[i - 1u] == value)
-            {
-                return m_data + (i - 1u);
-            }
-        }
-        return end();
+        return m_data + gp::algorithm::findLast(m_data, m_size, value);
     }
 
     /// @brief Finds the last element satisfying `predicate`.
@@ -2186,14 +2169,7 @@ public:
     template <typename InPredicate>
     [[nodiscard]] constexpr Iterator findLastIf(InPredicate predicate) noexcept
     {
-        for (SizeType i = m_size; i > 0u; --i)
-        {
-            if (predicate(m_data[i - 1u]))
-            {
-                return m_data + (i - 1u);
-            }
-        }
-        return end();
+        return m_data + gp::algorithm::findLastIf(m_data, m_size, predicate);
     }
 
     /// @brief Finds the last element satisfying `predicate` (const overload).
@@ -2203,14 +2179,7 @@ public:
     template <typename InPredicate>
     [[nodiscard]] constexpr ConstIterator findLastIf(InPredicate predicate) const noexcept
     {
-        for (SizeType i = m_size; i > 0u; --i)
-        {
-            if (predicate(m_data[i - 1u]))
-            {
-                return m_data + (i - 1u);
-            }
-        }
-        return end();
+        return m_data + gp::algorithm::findLastIf(m_data, m_size, predicate);
     }
 
     /// @brief Finds the first index of `value` in the vector.
@@ -2218,8 +2187,8 @@ public:
     /// @return Zero-based index of the first match, or `npos` if not found.
     [[nodiscard]] constexpr SizeType indexOf(const InT& value) const noexcept
     {
-        const SizeType idx = gp::memory::findItem(m_data, m_size, value);
-        return idx < m_size ? idx : npos;
+        const SizeType index = gp::algorithm::find(m_data, m_size, value);
+        return index < m_size ? index : npos;
     }
 
     /// @brief Finds the first index of an element satisfying `predicate`.
@@ -2229,14 +2198,8 @@ public:
     template <typename InPredicate>
     [[nodiscard]] constexpr SizeType indexOfIf(InPredicate predicate) const noexcept
     {
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (predicate(m_data[i]))
-            {
-                return i;
-            }
-        }
-        return npos;
+        const SizeType index = gp::algorithm::findIf(static_cast<ConstPointer>(m_data), m_size, predicate);
+        return index < m_size ? index : npos;
     }
 
     /// @brief Finds the first index of an element satisfying `predicate` (alias for `indexOfIf`).
@@ -2254,14 +2217,8 @@ public:
     /// @return Zero-based index of the last match, or `npos` if not found.
     [[nodiscard]] constexpr SizeType lastIndexOf(const InT& value) const noexcept
     {
-        for (SizeType i = m_size; i > 0u; --i)
-        {
-            if (m_data[i - 1u] == value)
-            {
-                return i - 1u;
-            }
-        }
-        return npos;
+        const SizeType index = gp::algorithm::findLast(m_data, m_size, value);
+        return index < m_size ? index : npos;
     }
 
     /// @brief Finds the last index of an element satisfying `predicate`.
@@ -2271,14 +2228,8 @@ public:
     template <typename InPredicate>
     [[nodiscard]] constexpr SizeType lastIndexOfIf(InPredicate predicate) const noexcept
     {
-        for (SizeType i = m_size; i > 0u; --i)
-        {
-            if (predicate(m_data[i - 1u]))
-            {
-                return i - 1u;
-            }
-        }
-        return npos;
+        const SizeType index = gp::algorithm::findLastIf(static_cast<ConstPointer>(m_data), m_size, predicate);
+        return index < m_size ? index : npos;
     }
 
     /// @brief Finds the last index of an element satisfying `predicate` (alias for `lastIndexOfIf`).
@@ -2314,15 +2265,7 @@ public:
     /// @return Number of matching elements.
     [[nodiscard]] constexpr SizeType count(const InT& value) const noexcept
     {
-        SizeType matches = 0u;
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (m_data[i] == value)
-            {
-                ++matches;
-            }
-        }
-        return matches;
+        return gp::algorithm::count(m_data, m_size, value);
     }
 
     /// @brief Counts the number of elements satisfying `predicate`.
@@ -2332,15 +2275,7 @@ public:
     template <typename InPredicate>
     [[nodiscard]] constexpr SizeType countIf(InPredicate predicate) const noexcept
     {
-        SizeType matches = 0u;
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (predicate(m_data[i]))
-            {
-                ++matches;
-            }
-        }
-        return matches;
+        return gp::algorithm::countIf(static_cast<ConstPointer>(m_data), m_size, predicate);
     }
 
 public:
@@ -2348,35 +2283,19 @@ public:
     /// @param[in] value Value to fill with.
     constexpr void fill(const InT& value) noexcept
     {
-        if constexpr (concepts::IsBitwiseCopyable<InT>)
-        {
-            gp::memory::fillConstructItems(m_data, m_size, value);
-        }
-        else
-        {
-            for (SizeType i = 0u; i < m_size; ++i)
-            {
-                m_data[i] = value;
-            }
-        }
+        gp::algorithm::fill(m_data, m_size, value);
     }
 
     /// @brief Reverses the order of elements in the vector in place.
     constexpr void reverse() noexcept
     {
-        if (m_size > 1u)
-        {
-            std::ranges::reverse(m_data, m_data + m_size);
-        }
+        gp::algorithm::reverse(m_data, m_size);
     }
 
     /// @brief Sorts the elements in ascending order using `operator<`.
     constexpr void sort() noexcept
     {
-        if (m_size > 1u)
-        {
-            std::ranges::sort(m_data, m_data + m_size);
-        }
+        gp::algorithm::sort(m_data, m_size, container::Less<InT>{});
     }
 
     /// @brief Sorts the elements according to comparator `comp`.
@@ -2385,16 +2304,12 @@ public:
     template <typename InCompare>
     constexpr void sort(InCompare comp) noexcept
     {
-        if (m_size > 1u)
-        {
-            std::ranges::sort(m_data, m_data + m_size, comp);
-        }
+        gp::algorithm::sort(m_data, m_size, comp);
     }
 
     /// @brief Sorts the elements according to `comp`, keeping equal elements in their original order.
-    /// @details Bottom-up merge sort: insertion-sorts runs of `kStableSortRun` elements in place, then merges runs of
-    ///          doubling width through one scratch buffer. The scratch is allocated from this vector's allocator, so
-    ///          the only allocation is explicit and visible to the engine's memory tracking (the standard
+    /// @details See `gp::algorithm::stableSort`. The scratch buffer (half the elements) is allocated from this vector's
+    ///          allocator, so the only allocation is explicit and visible to the engine's memory tracking (the standard
     ///          `std::stable_sort` allocates its buffer through the global heap).
     /// @tparam InCompare Strict weak ordering comparator `(const InT&, const InT&) -> bool`.
     /// @param[in] comp Comparator functor.
@@ -2402,33 +2317,12 @@ public:
     template <typename InCompare>
     constexpr void stableSort(InCompare comp) noexcept
     {
-        constexpr SizeType kStableSortRun = 16u;
-        if (m_size < 2u)
-        {
-            return;
-        }
-
-        for (SizeType runStart = 0u; runStart < m_size; runStart += kStableSortRun)
-        {
-            const SizeType runEnd = (runStart + kStableSortRun < m_size) ? runStart + kStableSortRun : m_size;
-            for (SizeType i = runStart + 1u; i < runEnd; ++i)
-            {
-                InT value = std::move(m_data[i]);
-                SizeType j = i;
-                for (; j > runStart && comp(value, m_data[j - 1u]); --j)
-                {
-                    m_data[j] = std::move(m_data[j - 1u]);
-                }
-                m_data[j] = std::move(value);
-            }
-        }
-
-        if (m_size <= kStableSortRun)
-        {
-            return;
-        }
         Vector scratch = makeEmptySibling();
-        stableMergeRuns(scratch, kStableSortRun, comp);
+        if (m_size > gp::algorithm::kStableSortLeafCount)
+        {
+            scratch.reserve(m_size / 2u);
+        }
+        gp::algorithm::stableSort(m_data, m_size, scratch.m_data, comp);
     }
 
     /// @brief Returns the index of the first element `>= value` in a sorted vector, or `size()` if all are smaller.
@@ -2436,8 +2330,7 @@ public:
     /// @return Lower-bound insertion index in `[0, size()]`.
     [[nodiscard]] constexpr SizeType lowerBound(const InT& value) const noexcept
     {
-        const ConstIterator it = std::ranges::lower_bound(cbegin(), cend(), value);
-        return static_cast<SizeType>(it - cbegin());
+        return gp::algorithm::lowerBound(m_data, m_size, value, container::Less<InT>{});
     }
 
     /// @brief Returns the index of the first element in a sorted vector for which `comp(elem, value)` is false.
@@ -2448,8 +2341,7 @@ public:
     template <typename InCompare>
     [[nodiscard]] constexpr SizeType lowerBound(const InT& value, InCompare comp) const noexcept
     {
-        const ConstIterator it = std::ranges::lower_bound(cbegin(), cend(), value, comp);
-        return static_cast<SizeType>(it - cbegin());
+        return gp::algorithm::lowerBound(m_data, m_size, value, comp);
     }
 
     /// @brief Returns the index of the first element `> value` in a sorted vector, or `size()` if none are greater.
@@ -2457,8 +2349,7 @@ public:
     /// @return Upper-bound insertion index in `[0, size()]`.
     [[nodiscard]] constexpr SizeType upperBound(const InT& value) const noexcept
     {
-        const ConstIterator it = std::ranges::upper_bound(cbegin(), cend(), value);
-        return static_cast<SizeType>(it - cbegin());
+        return gp::algorithm::upperBound(m_data, m_size, value, container::Less<InT>{});
     }
 
     /// @brief Returns the index of the first element in a sorted vector for which `comp(value, elem)` is true.
@@ -2469,8 +2360,7 @@ public:
     template <typename InCompare>
     [[nodiscard]] constexpr SizeType upperBound(const InT& value, InCompare comp) const noexcept
     {
-        const ConstIterator it = std::ranges::upper_bound(cbegin(), cend(), value, comp);
-        return static_cast<SizeType>(it - cbegin());
+        return gp::algorithm::upperBound(m_data, m_size, value, comp);
     }
 
     /// @brief Performs O(log N) binary search for `value` in a sorted vector.
@@ -2494,42 +2384,18 @@ public:
     template <typename InCompare>
     [[nodiscard]] constexpr SizeType binarySearch(const InT& value, InCompare comp) const noexcept
     {
-        const SizeType idx = lowerBound(value, comp);
-        if (idx < m_size && !comp(value, m_data[idx]))
-        {
-            return idx;
-        }
-        return npos;
+        const SizeType index = gp::algorithm::binarySearch(m_data, m_size, value, comp);
+        return index < m_size ? index : npos;
     }
 
     /// @brief Removes consecutive duplicate elements in O(N) time (similar to `std::unique` + `erase`).
     /// @return Number of duplicate elements removed.
     constexpr SizeType deduplicate() noexcept
     {
-        if (m_size <= 1u)
-        {
-            return 0u;
-        }
-
-        SizeType writeIdx = 1u;
-        for (SizeType readIdx = 1u; readIdx < m_size; ++readIdx)
-        {
-            if (!(m_data[readIdx] == m_data[writeIdx - 1u]))
-            {
-                if (writeIdx != readIdx)
-                {
-                    m_data[writeIdx] = std::move(m_data[readIdx]);
-                }
-                ++writeIdx;
-            }
-        }
-
-        const SizeType removed = m_size - writeIdx;
-        if (removed > 0u)
-        {
-            destructRange(m_data + writeIdx, removed);
-            m_size = writeIdx;
-        }
+        const SizeType keptCount = gp::algorithm::unique(m_data, m_size);
+        const SizeType removed = m_size - keptCount;
+        destructRange(m_data + keptCount, removed);
+        m_size = keptCount;
         return removed;
     }
 
@@ -2730,7 +2596,7 @@ public:
     template <concepts::IsAllocator InOtherAllocator>
     [[nodiscard]] constexpr bool operator==(const Vector<InT, InOtherAllocator>& rhs) const noexcept
     {
-        return m_size == rhs.m_size && gp::memory::equalItems(m_data, rhs.m_data, m_size);
+        return m_size == rhs.m_size && gp::algorithm::equal(m_data, rhs.m_data, m_size);
     }
 
     /// @brief Lexicographical three-way comparison across vectors with any allocator type.
@@ -2756,46 +2622,6 @@ private:
         else
         {
             return Vector();
-        }
-    }
-
-    /// @brief Merge phase of `stableSort`: merges sorted runs of `firstWidth` elements, doubling the width each pass.
-    /// @tparam InCompare Strict weak ordering comparator.
-    /// @param[in,out] scratch Empty buffer that receives a moved copy of the elements on every pass.
-    /// @param[in] firstWidth Length of the runs sorted by the insertion phase.
-    /// @param[in] comp Comparator functor.
-    template <typename InCompare>
-    constexpr void stableMergeRuns(Vector& scratch, const SizeType firstWidth, InCompare& comp) noexcept
-    {
-        scratch.reserve(m_size);
-        for (SizeType width = firstWidth; width < m_size; width *= 2u)
-        {
-            scratch.clear();
-            for (SizeType i = 0u; i < m_size; ++i)
-            {
-                scratch.emplaceBack(std::move(m_data[i]));
-            }
-            for (SizeType left = 0u; left < m_size; left += 2u * width)
-            {
-                const SizeType mid = (left + width < m_size) ? left + width : m_size;
-                const SizeType right = (left + 2u * width < m_size) ? left + 2u * width : m_size;
-                SizeType a = left;
-                SizeType b = mid;
-                SizeType out = left;
-                while (a < mid && b < right)
-                {
-                    // Take from the right run only when strictly smaller: ties keep the left (earlier) element first.
-                    m_data[out++] = comp(scratch[b], scratch[a]) ? std::move(scratch[b++]) : std::move(scratch[a++]);
-                }
-                while (a < mid)
-                {
-                    m_data[out++] = std::move(scratch[a++]);
-                }
-                while (b < right)
-                {
-                    m_data[out++] = std::move(scratch[b++]);
-                }
-            }
         }
     }
 

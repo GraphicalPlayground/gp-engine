@@ -4,13 +4,16 @@
 
 #pragma once
 
+#include "algorithms/Count.hpp"
+#include "algorithms/Fill.hpp"
+#include "algorithms/Find.hpp"
+#include "algorithms/FindLast.hpp"
 #include "concepts/Concepts.hpp"
 #include "containers/ContainerForward.hpp"
 #include "CoreMinimal.hpp"
 #include <algorithm>
 #include <initializer_list>
 #include <iterator>
-#include <ranges>
 
 namespace gp
 {
@@ -209,13 +212,13 @@ public:
     /// @param[in] value The value to fill the array with.
     constexpr void fill(const T& value) noexcept
     {
-        std::ranges::fill(m_data, value);
+        gp::algorithm::fill(data(), N, value);
     }
 
     /// @brief Clears the array by setting all elements to their default value.
     constexpr void clear() noexcept
     {
-        std::ranges::fill(m_data, T{});
+        gp::algorithm::fill(data(), N, T{});
     }
 
     /// @brief Returns an iterator to the beginning of the array.
@@ -308,7 +311,7 @@ public:
     ///         found.
     [[nodiscard]] constexpr Iterator find(const T& value) noexcept
     {
-        return std::ranges::find(m_data, value);
+        return begin() + gp::algorithm::find(data(), N, value);
     }
 
     /// @brief Finds the first occurrence of the specified value in the array (const version).
@@ -317,7 +320,7 @@ public:
     ///         found.
     [[nodiscard]] constexpr ConstIterator find(const T& value) const noexcept
     {
-        return std::ranges::find(m_data, value);
+        return begin() + gp::algorithm::find(data(), N, value);
     }
 
     /// @brief Checks if the array contains the specified value.
@@ -333,7 +336,7 @@ public:
     /// @return The number of occurrences of the specified value in the array.
     [[nodiscard]] constexpr SizeType count(const T& value) const noexcept
     {
-        return static_cast<SizeType>(std::ranges::count(m_data, value));
+        return gp::algorithm::count(data(), N, value);
     }
 
     /// @brief Finds the first index of the specified value in the array.
@@ -341,8 +344,8 @@ public:
     /// @return The first index of the specified value in the array, or `npos` if the value is not found.
     [[nodiscard]] constexpr SizeType indexOf(const T& value) const noexcept
     {
-        auto it = std::ranges::find(m_data, value);
-        return it != end() ? static_cast<SizeType>(it - begin()) : npos;
+        const SizeType index = gp::algorithm::find(data(), N, value);
+        return index < N ? index : npos;
     }
 
     /// @brief Finds the last index of the specified value in the array.
@@ -350,8 +353,8 @@ public:
     /// @return The last index of the specified value in the array, or `npos` if the value is not found.
     [[nodiscard]] constexpr SizeType lastIndexOf(const T& value) const noexcept
     {
-        auto it = std::ranges::find(std::views::reverse(m_data), value);
-        return it != std::views::reverse(m_data).end() ? static_cast<SizeType>(it.base() - begin() - 1) : npos;
+        const SizeType index = gp::algorithm::findLast(data(), N, value);
+        return index < N ? index : npos;
     }
 
     /// @brief Finds the first index of an element that does not match the specified value.
@@ -360,14 +363,15 @@ public:
     ///         found.
     [[nodiscard]] constexpr SizeType indexNotOf(const T& value) const noexcept
     {
-        auto it = std::ranges::find_if_not(
-            m_data,
-            [&value](const T& elem)
+        const SizeType index = gp::algorithm::findIf(
+            data(),
+            N,
+            [&value](const T& elem) -> bool
         {
-            return elem == value;
+            return !(elem == value);
         }
         );
-        return it != end() ? static_cast<SizeType>(it - begin()) : npos;
+        return index < N ? index : npos;
     }
 
     /// @brief Finds the last index of an element that does not match the specified value.
@@ -376,14 +380,15 @@ public:
     ///         found.
     [[nodiscard]] constexpr SizeType lastIndexNotOf(const T& value) const noexcept
     {
-        auto it = std::ranges::find_if_not(
-            std::views::reverse(m_data),
-            [&value](const T& elem)
+        const SizeType index = gp::algorithm::findLastIf(
+            data(),
+            N,
+            [&value](const T& elem) -> bool
         {
-            return elem == value;
+            return !(elem == value);
         }
         );
-        return it != std::views::reverse(m_data).end() ? static_cast<SizeType>(it.base() - begin() - 1) : npos;
+        return index < N ? index : npos;
     }
 
     /// @brief Swaps the contents of this array with another array.
