@@ -5,6 +5,7 @@
 #pragma once
 
 #include "algorithms/Count.hpp"
+#include "algorithms/Equal.hpp"
 #include "algorithms/Fill.hpp"
 #include "algorithms/Find.hpp"
 #include "algorithms/FindLast.hpp"
@@ -104,8 +105,18 @@ public:
         return m_data[index];
     }
 
+    /// @brief Checks whether both arrays hold equal elements.
+    /// @param[in] lhs First array.
+    /// @param[in] rhs Second array.
+    /// @return True if every pair of elements compares equal.
+    [[nodiscard]] friend constexpr bool operator==(const Array& lhs, const Array& rhs) noexcept
+        requires(concepts::IsEqualityComparable<T>)
+    {
+        return gp::algorithm::equal(lhs.data(), rhs.data(), N);
+    }
+
     /// @brief Three-way comparison result between this array and another array.
-    ///        Generates ==, !=, <, >, <=, >=.
+    ///        Generates <, >, <=, >=.
     /// @param[in] other The array to compare with.
     /// @return A three-way comparison result indicating the relative order of the two arrays.
     friend constexpr auto operator<=>(const Array&, const Array&) = default;
