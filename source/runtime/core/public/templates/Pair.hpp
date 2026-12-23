@@ -8,6 +8,7 @@
 #include "concepts/Construction.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
 #include <compare>
+#include <type_traits>
 
 namespace gp
 {
@@ -137,6 +138,16 @@ public:
 /// @tparam B Type of the second value, deduced from the constructor arguments.
 template <typename A, typename B>
 Pair(A, B) -> Pair<A, B>;
+
+namespace concepts
+{
+
+/// @brief Marks `Pair<T1, T2>` as bitwise relocatable when both elements are.
+template <typename T1, typename T2>
+struct IsRelocatableTrait<gp::Pair<T1, T2>> : std::bool_constant<IsRelocatable<T1> && IsRelocatable<T2>>
+{};
+
+}   // namespace concepts
 
 /// @brief Factory function to create a Pair from two values, with template argument deduction and perfect forwarding.
 /// @tparam T1 Type of the first value, deduced from the function arguments.
