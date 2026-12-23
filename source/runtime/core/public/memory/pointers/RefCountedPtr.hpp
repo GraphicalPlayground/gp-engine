@@ -5,6 +5,7 @@
 #pragma once
 
 #include "concepts/Fundamental.hpp"
+#include "concepts/Memory.hpp"
 #include "concepts/Relationship.hpp"
 #include "CoreMinimal.hpp"
 #include "hashing/HashMix.hpp"
@@ -707,5 +708,15 @@ template <typename InTargetType, typename InSourceType, typename InSourcePolicy>
 {
     return RefCountedPtr<InTargetType>(reinterpret_cast<InTargetType*>(src.detach()), kAdoptRef);
 }
+
+namespace concepts
+{
+
+/// @brief Marks `RefCountedPtr<T, Policy>` as bitwise relocatable: moving the raw pointer never touches the count.
+template <typename InElementType, typename InPolicy>
+struct IsRelocatableTrait<gp::RefCountedPtr<InElementType, InPolicy>> : std::true_type
+{};
+
+}   // namespace concepts
 
 }   // namespace gp
