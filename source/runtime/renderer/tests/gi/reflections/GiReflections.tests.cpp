@@ -15,6 +15,7 @@
 #include "maths/vector/Vector3.hpp"
 #include "maths/vector/Vector4.hpp"
 #include "reflection/ShaderReflectionBridge.hpp"
+#include "resources/MaterialDesc.hpp"
 #include "resources/TextureCreateDesc.hpp"
 #include "RHIPixelFormat.hpp"
 #include "shaders/RDGShaderBindingTable.hpp"
@@ -149,6 +150,21 @@ TEST(GiReflectionsGpuTest, MirrorAndGlossyTraceWithSpatiotemporalDenoiseRunsOnVu
                 .setFlags(kFlags)
         );
 
+        const rdg::RDGTextureHandle aovTex = builder.createTexture(
+            "ReflAov",
+            rhi::resource::TextureCreateDesc::create2D("ReflAov", 64, 64, rhi::PixelFormat::R32G32_UInt)
+                .setFlags(kFlags)
+        );
+        rhi::resource::BufferDesc tableDesc{};
+        tableDesc.size = static_cast<UInt32>(sizeof(GpuMaterial));
+        tableDesc.stride = static_cast<UInt32>(sizeof(GpuMaterial));
+        tableDesc.usage = rhi::resource::BufferUsageFlags::StructuredBuffer |
+                          rhi::resource::BufferUsageFlags::ShaderResource |
+                          rhi::resource::BufferUsageFlags::UnorderedAccess;
+        const rdg::RDGBufferHandle materialTable = builder.createBuffer("ReflMaterials", tableDesc);
+
+        // No material anywhere: every pixel keeps its plain base slab.
+        static_cast<void>(rdg::addClearUavPass(builder, aovTex, rhi::resource::UIntVector4{}));
         static_cast<void>(rdg::addClearUavPass(builder, depthTex, math::Vector4<Float32>(0.5f, 0.0f, 0.0f, 0.0f)));
         static_cast<void>(rdg::addClearUavPass(builder, normalTex, math::Vector4<Float32>(0.5f, 1.0f, 0.5f, 1.0f)));
         static_cast<void>(rdg::addClearUavPass(builder, mrTex, math::Vector4<Float32>(1.0f, 0.02f, 1.0f, 1.0f)));
@@ -159,6 +175,8 @@ TEST(GiReflectionsGpuTest, MirrorAndGlossyTraceWithSpatiotemporalDenoiseRunsOnVu
         inputs.sceneDepth = depthTex;
         inputs.worldNormal = normalTex;
         inputs.metallicRoughness = mrTex;
+        inputs.materialAov = aovTex;
+        inputs.materialTable = materialTable;
         inputs.sceneColorPrev = colorPrev;
         inputs.velocity = velTex;
         inputs.prevSceneDepth = depthTex;
