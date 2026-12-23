@@ -3,6 +3,8 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "console/ConsoleManager.hpp"
+#include "algorithms/Fill.hpp"
+#include "algorithms/Find.hpp"
 #include "console/AutoConsoleVariable.hpp"
 #include "console/ConsoleTypes.hpp"
 #include "console/IConsoleManager.hpp"
@@ -2313,14 +2315,8 @@ ConsoleResult ConsoleManagerBase::initialize(const ConsoleManagerDesc& desc) noe
     }
 
     acquireLock();
-    for (gp::USize i = 0u; i < m_storage.hashSlotCapacity; ++i)
-    {
-        m_storage.hashSlots[i] = internal::ConsoleHashSlot{};
-    }
-    for (gp::USize i = 0u; i < m_storage.sinkCapacity; ++i)
-    {
-        m_storage.sinkSlots[i] = internal::ConsoleSinkSlot{};
-    }
+    gp::algorithm::fill(m_storage.hashSlots, m_storage.hashSlotCapacity, internal::ConsoleHashSlot{});
+    gp::algorithm::fill(m_storage.sinkSlots, m_storage.sinkCapacity, internal::ConsoleSinkSlot{});
     m_objectCount = 0u;
     m_dirtyRenderCount = 0u;
     m_dirtyLatchedCount = 0u;
@@ -4117,15 +4113,12 @@ void ConsoleManagerBase::removeFromQueueLocked(
     IConsoleVariable** const queue, gp::USize& count, IConsoleVariable* const target
 ) noexcept
 {
-    for (gp::USize i = 0u; i < count; ++i)
+    const gp::USize index = gp::algorithm::find(queue, count, target);
+    if (index != count)
     {
-        if (queue[i] == target)
-        {
-            queue[i] = queue[count - 1u];
-            queue[count - 1u] = nullptr;
-            --count;
-            return;
-        }
+        queue[index] = queue[count - 1u];
+        queue[count - 1u] = nullptr;
+        --count;
     }
 }
 
