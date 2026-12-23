@@ -13,6 +13,7 @@
 #include "contexts/VulkanCommandListContext.hpp"
 #include "contexts/VulkanContextEnums.hpp"
 #include "CoreMinimal.hpp"
+#include "device/RHIGlobals.hpp"
 #include "device/VulkanDevice.hpp"
 #include "loader/VulkanCommandWrappers.hpp"
 #include "logging/LogMacros.hpp"
@@ -21,6 +22,7 @@
 #include "presentation/CustomPresent.hpp"
 #include "presentation/PresentArgs.hpp"
 #include "presentation/VulkanBackBuffer.hpp"
+#include "presentation/VulkanPresentationEnums.hpp"
 #include "presentation/VulkanPresentationSettings.hpp"
 #include "presentation/VulkanSwapChain.hpp"
 #include "presentation/VulkanSwapChainSelection.hpp"
@@ -89,9 +91,7 @@ VulkanViewport::VulkanViewport(
     , m_config(resolveVulkanPresentationConfig())
     , m_sizeX(sizeX)
     , m_sizeY(sizeY)
-    , m_pixelFormat(
-          (preferredPixelFormat != PixelFormat::Unknown) ? preferredPixelFormat : kVulkanDefaultBackBufferFormat
-      )
+    , m_pixelFormat(selectVulkanBackBufferFormat(m_config.displayOutputFormat, preferredPixelFormat))
     , m_isFullscreen(isFullscreen)
     , m_lockToVsync(m_config.lockToVsync)
 {
@@ -167,6 +167,28 @@ bool VulkanViewport::initialize(command::CommandListBase& cmdList) noexcept
         width = m_swapChain->getExtent().width;
         height = m_swapChain->getExtent().height;
         m_pixelFormat = m_swapChain->getPixelFormat();
+
+        // The renderer encodes for the color space the surface accepted, not for the one it was asked for.
+        const VkColorSpaceKHR colorSpace = m_swapChain->getSurfaceFormat().colorSpace;
+        RHIGlobals& globals = getRHIGlobals();
+        globals.isHDREnabled =
+            (colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT) || (colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT);
+        if (globals.isHDREnabled)
+        {
+            globals.supportsHDROutput = true;
+            globals.hdrDisplayOutputFormat = m_pixelFormat;
+            GP_LOG_INFO(
+                LogVulkanRHI,
+                "High dynamic range output: pixel format {}, color space {}.",
+                static_cast<gp::Int32>(m_pixelFormat),
+                static_cast<gp::Int32>(colorSpace)
+            );
+        }
+        else
+        {
+            // Refused: later swapchains of this window must not turn to a range the renderer does not encode for.
+            m_config.displayOutputFormat = VulkanDisplayOutputFormat::SdrSrgb;
+        }
     }
 
     VulkanBackBufferRef backBuffer{};
@@ -189,7 +211,11 @@ void VulkanViewport::resize(
     const PixelFormat preferredPixelFormat
 ) noexcept
 {
-    const PixelFormat newFormat = (preferredPixelFormat != PixelFormat::Unknown) ? preferredPixelFormat : m_pixelFormat;
+    // A high dynamic range display output fixes the format, whatever the host prefers.
+    const bool isFormatFixed = selectVulkanBackBufferFormat(m_config.displayOutputFormat, PixelFormat::Unknown) !=
+                               kVulkanDefaultBackBufferFormat;
+    const PixelFormat newFormat =
+        (preferredPixelFormat != PixelFormat::Unknown && !isFormatFixed) ? preferredPixelFormat : m_pixelFormat;
     if ((sizeX == m_sizeX) && (sizeY == m_sizeY) && (isFullscreen == m_isFullscreen) && (newFormat == m_pixelFormat))
     {
         return;
