@@ -38,9 +38,9 @@
 #include "/Engine/RenderCore/RenderCoreLayouts.hlsli"
 
 float4x4 uInvViewProj;
-CascadeShadowParams uCascadeShadow;   // `params.w`: unused.
+CascadeShadowParams uCascadeShadow;   // `params.w`: pre-exposure of the scene color.
 float4 uCameraPosition;   // xyz: eye, w: distance (m) shown as black in the depth view.
-float4 uParams;           // xy: output size (pixels), z: exposure, w: 1 to sRGB-encode (UNorm target), 0 if not.
+float4 uParams;           // xy: output size (pixels), z: exposure of pre-exposed color, w: 1 to sRGB-encode (UNorm target), 0 if not.
 uint4 uMode;              // x: 0 overview, 1 + tile for one buffer fullscreen; y: unused; zw: render size.
 LightGridParams uLightGrid;
 
@@ -387,7 +387,7 @@ float3 shadeTile(uint tile, uint2 pixel, float2 uv)
                 return encodeSRGB(gAtmosphereTransmittance.SampleLevel(gLinearClampSampler, cell, 0.0f).rgb);
             }
             const float3 sky = gAtmosphereSkyView.SampleLevel(gLinearClampSampler, cell, 0.0f).rgb;
-            return encodeSRGB(tonemapACES(sky * uParams.z));
+            return encodeSRGB(tonemapACES(sky * uCascadeShadow.params.w * uParams.z));
         }
         if (uv.y < 0.5f)
         {
@@ -399,7 +399,7 @@ float3 shadeTile(uint tile, uint2 pixel, float2 uv)
         const float3 air = gAtmosphereAerialPerspective
                                .SampleLevel(gLinearClampSampler, float3(frac(grid), (slice + 0.5f) / 16.0f), 0.0f)
                                .rgb;
-        return encodeSRGB(tonemapACES(air * uParams.z));
+        return encodeSRGB(tonemapACES(air * uCascadeShadow.params.w * uParams.z));
     }
     default:
         return encodeSRGB(tonemapACES(gSceneColorHDR.Load(location).rgb * uParams.z));

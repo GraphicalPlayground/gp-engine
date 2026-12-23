@@ -19,7 +19,7 @@ uint4 uOutputSize;     // x: width, y: height, z: 1 when the output target is sR
 uint4 uFont[20];       // Packed 5x7 font, ASCII 32..95 (`ShaderPrintFont.hpp`).
 
 [[vk::binding(1)]] StructuredBuffer<uint> gShaderPrint;
-[[vk::binding(2)]] RWTexture2D<float4> gShaderPrintOverlay;
+[[vk::binding(2)]] [[vk::image_format("rgba8")]] RWTexture2D<float4> gShaderPrintOverlay;
 [[vk::binding(3)]] Texture2D<float4> gShaderPrintOverlayTexture;
 
 static const uint kFirstCharacter = 32u;
