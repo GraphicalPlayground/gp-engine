@@ -61,6 +61,14 @@ MaterialSlab makeMaterialSlabFromTable(GpuMaterial material, float3 baseColor, f
     return slab;
 }
 
+/// Perceptual roughness of the one lobe a pixel's reflection rays follow, along its sharpest axis: the coat when there is
+/// one. The probe light is round, so a stretched lobe counts as sharp as its narrow side.
+/// shortcut: the base below a coat reads the blurrier probe light, trace it too when a coated smooth metal needs it.
+float getReflectionLobeRoughness(MaterialSlab slab)
+{
+    return (slab.clearCoat > 0.0f) ? slab.clearCoatRoughness : slab.roughness * sqrt(1.0f - abs(slab.anisotropy));
+}
+
 /// Rotates the mesh tangent by the material's anisotropy rotation (toward the bitangent); the result is the tangent
 /// `prepareMaterialLayers` stretches the primary lobe along.
 float3 getMaterialAnisotropyTangent(GpuMaterial material, float3 T, float3 B)

@@ -14,6 +14,7 @@
 #pragma once
 
 #include "/Engine/Shaders/private/deferred/DeferredCommon.hlsli"
+#include "/Engine/Shaders/private/materials/ShadingNormal.hlsli"
 #include "/Engine/Shaders/private/scene/GpuScene.hlsli"
 #if GP_COMPILED_MATERIAL
     #include GP_COMPILED_MATERIAL_HEADER
@@ -53,7 +54,7 @@ SurfaceMaterial evaluateUberSurfaceMaterial(GpuMaterial material, SurfaceMateria
 {
     SurfaceMaterial surface;
     const float4 baseColor = sampleSurfaceTexture(material.textures0.x, inputs);
-    surface.baseColor = decodeSRGB(baseColor.rgb) * material.baseColorFactor.rgb;
+    surface.baseColor = baseColor.rgb * material.baseColorFactor.rgb;
     surface.opacity = baseColor.a * material.baseColorFactor.a;
 
     const float4 metallicRoughness = sampleSurfaceTexture(material.textures0.y, inputs);
@@ -66,8 +67,7 @@ SurfaceMaterial evaluateUberSurfaceMaterial(GpuMaterial material, SurfaceMateria
     tangentNormal.xy *= material.materialParams.w;
     surface.tangentNormal = tangentNormal * rsqrt(max(dot(tangentNormal, tangentNormal), 1e-8f));
 
-    surface.emissive =
-        decodeSRGB(sampleSurfaceTexture(material.textures1.x, inputs).rgb) * material.emissiveOcclusion.rgb;
+    surface.emissive = sampleSurfaceTexture(material.textures1.x, inputs).rgb * material.emissiveOcclusion.rgb;
     return surface;
 }
 
@@ -136,25 +136,19 @@ SurfaceMaterial evaluateSurfaceMaterial(GpuMaterial material, SurfaceMaterialInp
     return evaluateUberSurfaceMaterial(material, inputs);
 }
 
-/// World-space shading normal of a surface seen from `viewDirection` (unit, away from the surface). A back face is
-/// flipped, and a mapped normal that turns away from the viewer falls back to the vertex normal.
+/// World-space shading normal of a surface seen from `viewDirection` (unit, away from the surface).
 float3 getSurfaceShadingNormal(
-    float3 worldNormal, float4 worldTangent, float3 tangentNormal, float3 viewDirection
+    float3 worldNormal, float4 worldTangent, float3 geometricNormal, float3 tangentNormal, float3 viewDirection
 )
 {
-    const float side = (dot(worldNormal, viewDirection) < 0.0f) ? -1.0f : 1.0f;
+    float3 mapped = worldNormal;
     const float3 tangent = worldTangent.xyz - worldNormal * dot(worldTangent.xyz, worldNormal);
     const float tangentLength = length(tangent);
     if (tangentLength > 1e-4f)
     {
         const float3 T = tangent / tangentLength;
         const float3 B = cross(worldNormal, T) * ((worldTangent.w < 0.0f) ? -1.0f : 1.0f);
-        const float3 mapped =
-            normalize(T * tangentNormal.x + B * tangentNormal.y + worldNormal * tangentNormal.z) * side;
-        if (dot(mapped, viewDirection) > 0.0f)
-        {
-            return mapped;
-        }
+        mapped = normalize(T * tangentNormal.x + B * tangentNormal.y + worldNormal * tangentNormal.z);
     }
-    return worldNormal * side;
+    return turnNormalToViewer(mapped, getFacingSide(geometricNormal, worldNormal, viewDirection), viewDirection);
 }
