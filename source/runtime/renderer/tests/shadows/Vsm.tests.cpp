@@ -2,6 +2,7 @@
 // For more information, see https://graphical-playground/legal
 // mailto:support AT graphical-playground DOT com
 
+#include "../support/DeferredFrameHarness.hpp"
 #include "../support/RendererTestRHI.hpp"
 #include "../support/TestShaderCompiler.hpp"
 #include "commands/CommandListImmediate.hpp"
@@ -38,6 +39,8 @@
 #include "shadows/vsm/VsmPageRaster.hpp"
 #include "shadows/vsm/VsmProjection.hpp"
 #include "sync/Transition.hpp"             // IWYU pragma: keep
+#include "threading/jobs/JobSystem.hpp"
+#include "validation/ValidationRHI.hpp"    // IWYU pragma: keep
 #include "views/ShaderResourceView.hpp"    // IWYU pragma: keep
 #include "views/UnorderedAccessView.hpp"   // IWYU pragma: keep
 #include "views/ViewDesc.hpp"
@@ -2580,6 +2583,80 @@ TEST(VSMTest, GpuSmrtProjectionWidensPenumbraWithOccluderDistanceOnVulkan)
 
     EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
         << rhi::validation::getLastValidationFailureMessage().data();
+}
+
+/// @brief Missing pages are taken coarsest level first, in at most `maxNewBlocks` blocks, and never past the pool size.
+TEST(VSMTest, PageSelectionTakesCoarseLevelsFirstWithinBlockAndPoolLimits)
+{
+    VsmPoolDesc poolDesc{};
+    poolDesc.maxVirtualMaps = 4u;
+    poolDesc.maxPhysicalPages = 4u;
+    poolDesc.allocateGpuBuffers = false;
+    const VsmPhysicalPagePool pool(poolDesc);
+    ASSERT_TRUE(pool.isValid());
+
+    // Level 0 asks first, in two blocks; level 2 asks last, for two pages of one block.
+    const UInt32 marked[5]{ packVsmMarkedPageVis(0u, 0u, 0u, 0u),
+                            packVsmMarkedPageVis(0u, 0u, 1u, 0u),
+                            packVsmMarkedPageVis(0u, 0u, kVsmPageBlockDim, 0u),
+                            packVsmMarkedPageVis(2u, 2u, 5u, 5u),
+                            packVsmMarkedPageVis(2u, 2u, 6u, 5u) };
+    const gp::ConstVectorView<UInt32> markedView(marked, 5u);
+
+    gp::Vector<VsmPageCoord> pages{};
+    selectVsmPagesForFrame(pool, markedView, 3u, 1u, pages);
+    ASSERT_EQ(pages.size(), 2u);
+    EXPECT_EQ(pages[0u].vsmId, 2u);
+    EXPECT_EQ(pages[1u].vsmId, 2u);
+
+    selectVsmPagesForFrame(pool, markedView, 3u, 2u, pages);
+    ASSERT_EQ(pages.size(), 4u);
+    EXPECT_EQ(pages[2u].vsmId, 0u);
+    EXPECT_EQ(pages[3u].pageX, 1u);
+
+    selectVsmPagesForFrame(pool, markedView, 3u, 8u, pages);
+    EXPECT_EQ(pages.size(), 4u);
+}
+
+/// @brief The bias rises when pages overflow the pool and only drops once a finer level is sure to fit.
+TEST(VSMTest, LevelBiasFollowsPagePressureWithoutOscillating)
+{
+    EXPECT_EQ(updateVsmLevelBias(0u, 2049u, 2048u), 1u);
+    EXPECT_EQ(updateVsmLevelBias(1u, 1024u, 2048u), 1u);
+    EXPECT_EQ(updateVsmLevelBias(1u, 512u, 2048u), 0u);
+    EXPECT_EQ(updateVsmLevelBias(0u, 10u, 2048u), 0u);
+    EXPECT_EQ(updateVsmLevelBias(kVsmMaxClipmapLevels - 1u, 4096u, 2048u), kVsmMaxClipmapLevels - 1u);
+}
+
+TEST(VSMTest, PageMarkingSurvivesProjectionsSharingHeapMemoryOnVulkan)
+{
+    ValidationRHIScope rhi{};
+    if (!rhi.initialize(kVulkanRHIModuleName))
+    {
+        GTEST_SKIP() << "Vulkan RHI unavailable on this host.";
+    }
+    {
+        gp::thread::JobSystem jobSystem{};
+        gp::thread::JobSystemDesc jobDesc{};
+        jobDesc.workerThreadCount = 3u;
+        ASSERT_EQ(jobSystem.initialize(jobDesc), gp::thread::JobSystemResult::Success);
+        DeferredFrameHarness harness{};
+        ASSERT_TRUE(harness.initialize(rhi.getModuleManager()));
+        harness.buildReferenceScene();
+        // Size of one Vulkan transient heap: the projections always land on memory the frame has already cleared.
+        harness.setTransientHeapClear(128u * 1024u * 1024u);
+        // The marked page count comes back a few frames late.
+        ASSERT_TRUE(harness.renderFrames(8u, &jobSystem));
+
+        const VsmPoolStats& stats = harness.getRenderer()->getVsmPoolStats();
+        ASSERT_TRUE(stats.isEnabled);
+        EXPECT_GT(stats.markedPagesThisFrame, 0u) << "The projections were overwritten before the pages were marked.";
+        EXPECT_EQ(rhi::validation::getValidationFailureCount(), 0u)
+            << rhi::validation::getLastValidationFailureMessage().data();
+        harness.shutdown();
+        jobSystem.shutdown();
+    }
+    rhi.shutdown();
 }
 
 }   // namespace gp::renderer::tests
