@@ -24,7 +24,7 @@ float4x4 uCurrUnjitteredViewProj;
 float4x4 uPrevUnjitteredViewProj;
 CascadeShadowParams uCascadeShadow;   // `params.w`: SkyIBL quadrant texels.
 float4 uCameraPosition;     // xyz: eye, w: ambient intensity.
-uint4 uTargetSize;          // xy: target width and height in pixels.
+uint4 uTargetSize;          // xy: target width and height in pixels, z: bit 0 VSM shadow mask on, bit 1 GI replaces the sky.
 uint4 uShadeParams;         // x: active VisShadingModel bin, y: maxTilesPerBin, z: GPU Scene frame,
                             // w: asfloat pre-exposure.
 GeometryPoolBda uGeometryPool;
@@ -218,7 +218,7 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         float shadow = 1.0f;
         if (lightIndex == 0u)
         {
-            if (uTargetSize.z != 0u)
+            if ((uTargetSize.z & 1u) != 0u)
             {
                 const float vsmShadow = gVsmShadowMask.Load(int3(pixel, 0));
                 shadow = (vsmShadow >= 0.0f)
@@ -280,8 +280,12 @@ void mainCS(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     }
     const float specAO = computeSpecularAO(NoV, ao, roughness);
 
+    // Global illumination brings the light of the base lobes itself. Adding the sky here to subtract it there would leave
+    // the rounding error of a noon sky in every dark room.
+    const float skyWeight = ((uTargetSize.z & 2u) != 0u) ? 0.0f : 1.0f;
     const float3 ambient =
-        (environment.diffuse * diffuseIrradiance * ao + (environment.specular * specularRadiance + coatRadiance) * specAO) *
+        ((environment.diffuse * diffuseIrradiance * ao + environment.specular * specularRadiance * specAO) * skyWeight +
+         coatRadiance * specAO) *
         uCameraPosition.w;
     color += ambient + emissive;
 
