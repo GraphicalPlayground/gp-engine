@@ -490,33 +490,9 @@ public:
         const bool allowCompound = gp::enums::hasAllFlags(flags, PathFlags::AllowCompoundExtension);
         const bool includeDot = gp::enums::hasAllFlags(flags, PathFlags::IncludeDot);
 
-        gp::USize dotPos = gp::StringView::npos;
-        if (allowCompound)
-        {
-            // Search forward from index 1 so a leading dot on a hidden file (".config.json") is skipped
-            for (gp::USize i = 1u; i < cleanName.size(); ++i)
-            {
-                if (cleanName[i] == '.')
-                {
-                    dotPos = i;
-                    break;
-                }
-            }
-        }
-        else
-        {
-            // Search backward down to index 1 so ".gitignore" (dot at index 0) is treated as a stem
-            for (gp::USize i = cleanName.size() - 1u; i >= 1u; --i)
-            {
-                if (cleanName[i] == '.')
-                {
-                    dotPos = i;
-                    break;
-                }
-            }
-        }
-
-        if (dotPos == gp::StringView::npos)
+        // The dot at index 0 belongs to the stem of a hidden file (".gitignore", ".config.json")
+        const gp::USize dotPos = allowCompound ? cleanName.find('.', 1u) : cleanName.rfind('.');
+        if (dotPos == gp::StringView::npos || dotPos == 0u)
         {
             return {};
         }

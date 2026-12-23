@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "algorithms/Fill.hpp"
 #include "CoreMinimal.hpp"
 #include "hashing/HashingEnums.hpp"
 #include "hashing/HashingForward.hpp"   // IWYU pragma: keep
@@ -175,10 +176,7 @@ private:
         if (m_bufferLength >= 56u)
         {
             compressBlock(finalState, padBlock);
-            for (gp::USize i = 0u; i < 56u; ++i)
-            {
-                padBlock[i] = 0u;
-            }
+            gp::algorithm::fill<gp::UInt8>(padBlock, 56u, 0u);
         }
 
         const gp::UInt64 totalBits = m_totalBytes * 8ULL;
