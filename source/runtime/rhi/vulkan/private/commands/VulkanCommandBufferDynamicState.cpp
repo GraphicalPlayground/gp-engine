@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "commands/VulkanCommandBufferDynamicState.hpp"
+#include "algorithms/Equal.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
 #include "pipeline/VulkanGraphicsPipelineDesc.hpp"
 
@@ -49,14 +50,7 @@ bool VulkanDynamicPipelineStateSnapshot::hasSameColorAttachments(const VulkanGra
     {
         return false;
     }
-    for (gp::UInt32 index = 0u; index < numColorAttachments; ++index)
-    {
-        if (!(colorAttachmentStates[index] == desc.colorAttachmentStates[index]))
-        {
-            return false;
-        }
-    }
-    return true;
+    return gp::algorithm::equal(colorAttachmentStates.data(), desc.colorAttachmentStates.data(), numColorAttachments);
 }
 
 void VulkanDynamicPipelineStateSnapshot::captureColorAttachments(const VulkanGraphicsPipelineDesc& desc) noexcept
@@ -75,21 +69,8 @@ bool VulkanDynamicPipelineStateSnapshot::hasSameVertexInput(const VulkanGraphics
     {
         return false;
     }
-    for (gp::UInt32 index = 0u; index < numVertexBindings; ++index)
-    {
-        if (!(vertexBindings[index] == desc.vertexBindings[index]))
-        {
-            return false;
-        }
-    }
-    for (gp::UInt32 index = 0u; index < numVertexAttributes; ++index)
-    {
-        if (!(vertexAttributes[index] == desc.vertexAttributes[index]))
-        {
-            return false;
-        }
-    }
-    return true;
+    return gp::algorithm::equal(vertexBindings.data(), desc.vertexBindings.data(), numVertexBindings) &&
+           gp::algorithm::equal(vertexAttributes.data(), desc.vertexAttributes.data(), numVertexAttributes);
 }
 
 void VulkanDynamicPipelineStateSnapshot::captureVertexInput(const VulkanGraphicsPipelineDesc& desc) noexcept

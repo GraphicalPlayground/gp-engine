@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "algorithms/Fill.hpp"
 #include "containers/arrays/Array.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
 #include "diagnostics/AssertionMacros.hpp"
@@ -421,10 +422,7 @@ public:
             else
             {
                 GP_CHECKF(m_caps.hasKHRMultiview, "Multiview layout without VK_KHR_multiview.");
-                for (gp::UInt32 index = 0u; index < m_numSubpasses; ++index)
-                {
-                    m_viewMasks[index] = viewMask;
-                }
+                gp::algorithm::fill(m_viewMasks.data(), m_numSubpasses, viewMask);
                 m_multiviewInfo.subpassCount = m_numSubpasses;
                 m_multiviewInfo.pViewMasks = m_viewMasks.data();
                 m_multiviewInfo.dependencyCount = 0u;

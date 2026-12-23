@@ -6,10 +6,10 @@
 #include "console/AutoConsoleVariable.hpp"
 #include "console/ConsoleEnums.hpp"
 #include "containers/arrays/Array.hpp"
-#include "containers/arrays/Vector.hpp"    // IWYU pragma: keep
+#include "containers/arrays/Vector.hpp"      // IWYU pragma: keep
 #include "containers/strings/CharTraits.hpp"
-#include "containers/strings/String.hpp"   // IWYU pragma: keep
-#include "containers/views/StringView.hpp"
+#include "containers/strings/String.hpp"     // IWYU pragma: keep
+#include "containers/views/StringView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "hashing/Crc32.hpp"
 #include "loader/VulkanCommandWrappers.hpp"
@@ -321,14 +321,7 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugUtilsCallback(
     {
         const gp::thread::UniqueLock<gp::thread::Mutex> lock(g_seenCodesMutex);
         gp::Vector<gp::UInt32>& bucketCodes = g_seenMessageCrcs[static_cast<gp::USize>(bucket)];
-        for (const gp::UInt32 seen: bucketCodes)
-        {
-            if (seen == messageCrc)
-            {
-                shouldPrint = false;
-                break;
-            }
-        }
+        shouldPrint = !bucketCodes.contains(messageCrc);
         if (shouldPrint)
         {
             bucketCodes.pushBack(messageCrc);

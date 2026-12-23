@@ -36,22 +36,6 @@ constexpr gp::UInt32 kDimSubpassData = 6u;
 /// @brief `Sample` image operand mask bit.
 constexpr gp::UInt32 kImageOperandSample = 0x40u;
 
-/// @brief Reports whether `id` is in `ids`.
-/// @param[in] ids Tracked result IDs.
-/// @param[in] id ID to look up.
-/// @return True when present.
-[[nodiscard]] bool containsId(const gp::Vector<gp::UInt32>& ids, const gp::UInt32 id) noexcept
-{
-    for (const gp::UInt32 candidate: ids)
-    {
-        if (candidate == id)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
 }   // namespace
 
 bool patchSpirvInputAttachments(
@@ -110,12 +94,12 @@ bool patchSpirvInputAttachments(
             subpassImageIds.pushBack(instruction[1]);
             isRewritten = true;
         }
-        else if ((opcode == kOpLoad) && (instructionLength >= 4u) && containsId(subpassImageIds, instruction[1]))
+        else if ((opcode == kOpLoad) && (instructionLength >= 4u) && subpassImageIds.contains(instruction[1]))
         {
             // OpLoad <result type> <result> <pointer>: the loaded value is also a subpass image.
             subpassImageIds.pushBack(instruction[2]);
         }
-        else if ((opcode == kOpImageRead) && (instructionLength == 5u) && containsId(subpassImageIds, instruction[3]))
+        else if ((opcode == kOpImageRead) && (instructionLength == 5u) && subpassImageIds.contains(instruction[3]))
         {
             // OpImageRead <result type> <result> <image> <coordinate> -> append `Sample <int 0>`.
             if (constantZero == 0u)

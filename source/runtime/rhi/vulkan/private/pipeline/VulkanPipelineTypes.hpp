@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "algorithms/Find.hpp"
 #include "containers/arrays/Array.hpp"
 #include "CoreMinimal.hpp"                      // IWYU pragma: keep
 #include "pipeline/VulkanPipelineForward.hpp"   // IWYU pragma: keep
@@ -107,14 +108,7 @@ struct VulkanDynamicStateList
     /// @return True when the state is enabled.
     [[nodiscard]] bool contains(const VkDynamicState state) const noexcept
     {
-        for (gp::UInt32 index = 0u; index < count; ++index)
-        {
-            if (states[index] == state)
-            {
-                return true;
-            }
-        }
-        return false;
+        return gp::algorithm::find(states.data(), count, state) != count;
     }
 };
 

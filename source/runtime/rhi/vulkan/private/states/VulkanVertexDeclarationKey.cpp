@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "states/VulkanVertexDeclarationKey.hpp"
+#include "algorithms/InsertionSort.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
 #include "hashing/Crc32.hpp"
 #include "memory/Memory.hpp"
@@ -69,19 +70,8 @@ bool VulkanVertexDeclarationKey::operator==(const VulkanVertexDeclarationKey& rh
 
 void VulkanVertexDeclarationKey::sortElements(pipeline::VertexDeclarationElementList& inOutElements) noexcept
 {
-    // Insertion sort: at most `kMaxVertexElementCount` elements, stable, and no allocation.
-    const gp::USize count = inOutElements.size();
-    for (gp::USize index = 1u; index < count; ++index)
-    {
-        const pipeline::VertexElement current = inOutElements[index];
-        gp::USize position = index;
-        while ((position > 0u) && isElementLess(current, inOutElements[position - 1u]))
-        {
-            inOutElements[position] = inOutElements[position - 1u];
-            --position;
-        }
-        inOutElements[position] = current;
-    }
+    // At most `kMaxVertexElementCount` elements, usually declared in order already.
+    gp::algorithm::insertionSort(inOutElements.data(), inOutElements.size(), isElementLess);
 }
 
 }   // namespace gp::rhi::vulkan

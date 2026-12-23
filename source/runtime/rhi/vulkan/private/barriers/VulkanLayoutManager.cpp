@@ -135,14 +135,7 @@ void VulkanLayoutManager::transferTo(VulkanLayoutManager& destination) noexcept
 
 gp::USize VulkanLayoutManager::findIndex(const VkImage image) const noexcept
 {
-    for (gp::USize index = 0u; index < m_images.size(); ++index)
-    {
-        if (m_images[index] == image)
-        {
-            return index;
-        }
-    }
-    return kInvalidIndex;
+    return m_images.indexOf(image);
 }
 
 VulkanImageLayout* VulkanLayoutManager::findLayout(const VkImage image) noexcept

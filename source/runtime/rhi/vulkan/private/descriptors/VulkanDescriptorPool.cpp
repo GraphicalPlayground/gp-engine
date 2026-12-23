@@ -156,15 +156,7 @@ bool VulkanDescriptorPool::allocateDescriptorSets(
 
 bool VulkanDescriptorPool::hasSameShape(const VulkanDescriptorSetsLayout& layout) const noexcept
 {
-    const VulkanDescriptorTypeCounts& layoutTypes = layout.getLayoutTypes();
-    for (gp::USize slot = 0u; slot < kVulkanNumDescriptorTypeSlots; ++slot)
-    {
-        if (layoutTypes[slot] != m_typeCounts[slot])
-        {
-            return false;
-        }
-    }
-    return true;
+    return layout.getLayoutTypes() == m_typeCounts;
 }
 
 }   // namespace gp::rhi::vulkan

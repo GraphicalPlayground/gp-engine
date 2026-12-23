@@ -223,11 +223,7 @@ struct VulkanMemoryRange final
             return ranges.size();
         }
 
-        gp::USize insertIndex = 0u;
-        while (insertIndex < ranges.size() && ranges[insertIndex].offset < item.offset)
-        {
-            ++insertIndex;
-        }
+        const gp::USize insertIndex = ranges.lowerBound(item);
 
         const bool mergePrev =
             (insertIndex > 0u) && (ranges[insertIndex - 1u].offset + ranges[insertIndex - 1u].size == item.offset);

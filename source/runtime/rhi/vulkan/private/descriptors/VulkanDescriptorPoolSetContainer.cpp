@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "descriptors/VulkanDescriptorPoolSetContainer.hpp"
+#include "algorithms/BinarySearch.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
 #include "descriptors/VulkanDescriptorSetsLayout.hpp"
 #include "VulkanConfiguration.hpp"
@@ -31,22 +32,14 @@ VulkanTypedDescriptorPoolSet&
 {
     const gp::UInt32 key = computePoolKey(layout);
 
-    gp::USize first = 0u;
-    gp::USize count = static_cast<gp::USize>(m_typedPoolSets.size());
-    while (count > 0u)
+    const gp::USize first = gp::algorithm::partitionPoint(
+        m_typedPoolSets.data(),
+        m_typedPoolSets.size(),
+        [key](const Entry& entry) -> bool
     {
-        const gp::USize half = count / 2u;
-        const gp::USize middle = first + half;
-        if (m_typedPoolSets[middle].key < key)
-        {
-            first = middle + 1u;
-            count -= half + 1u;
-        }
-        else
-        {
-            count = half;
-        }
+        return entry.key < key;
     }
+    );
     if ((first < static_cast<gp::USize>(m_typedPoolSets.size())) && (m_typedPoolSets[first].key == key))
     {
         return *m_typedPoolSets[first].poolSet;

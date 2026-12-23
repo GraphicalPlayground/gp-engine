@@ -68,10 +68,7 @@ VulkanDevice::VulkanDevice(
     , m_apiVersion(apiVersion)
     , m_supportsDebugUtilsExt(supportsDebugUtilsExt)
 {
-    for (gp::USize i = 0u; i < m_queueHandles.size(); ++i)
-    {
-        m_queueHandles[i] = VK_NULL_HANDLE;
-    }
+    m_queueHandles.fill(VK_NULL_HANDLE);
     gp::memory::zeroMemory(m_cachedFormatProperties.data(), sizeof(m_cachedFormatProperties));
 
     if (m_physicalDevice != VK_NULL_HANDLE)
@@ -348,10 +345,7 @@ void VulkanDevice::destroy() noexcept
     }
 
     m_debugMarkers.reset();
-    for (gp::USize i = 0u; i < m_queueHandles.size(); ++i)
-    {
-        m_queueHandles[i] = VK_NULL_HANDLE;
-    }
+    m_queueHandles.fill(VK_NULL_HANDLE);
     m_enabledExtensions.clear();
     m_enabledLayers.clear();
     m_queueFamilyProps.clear();

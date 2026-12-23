@@ -36,46 +36,34 @@ gp::console::AutoConsoleVariable<bool> g_cvarVulkanSupportsTimestampQueries(
     gp::console::ConsoleVarFlags::RenderThreadSafe
 );
 
-void stableSortCandidateIndices(
+/// @brief Ranks device types for automatic selection: discrete GPUs first, CPU implementations last.
+/// @param[in] type Physical device type.
+/// @return Selection rank; lower is preferred.
+[[nodiscard]] constexpr gp::UInt32 getDeviceTypeRank(const VkPhysicalDeviceType type) noexcept
+{
+    if (type == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+    {
+        return 0u;
+    }
+    return (type == VK_PHYSICAL_DEVICE_TYPE_CPU) ? 2u : 1u;
+}
+
+/// @brief Orders candidates by device type rank, then by enumeration order.
+/// @param[in,out] indices Indices into `candidates` to sort.
+/// @param[in] candidates Enumerated physical devices.
+void sortCandidateIndices(
     gp::Vector<gp::USize>& indices, const gp::ConstVectorView<VulkanPhysicalDeviceInfo> candidates
 ) noexcept
 {
-    // Insertion sort preserves relative order for equal device types (small N: typically 1..4 GPUs).
-    for (gp::USize i = 1u; i < indices.size(); ++i)
+    indices.sort(
+        [&candidates](const gp::USize lhs, const gp::USize rhs) -> bool
     {
-        const gp::USize key = indices[i];
-        const VkPhysicalDeviceType keyType = candidates[key].properties2.properties.deviceType;
-        const gp::UInt32 keyOrig = candidates[key].originalIndex;
-
-        gp::USize j = i;
-        while (j > 0u)
-        {
-            const gp::USize prev = indices[j - 1u];
-            const VkPhysicalDeviceType prevType = candidates[prev].properties2.properties.deviceType;
-            const gp::UInt32 prevOrig = candidates[prev].originalIndex;
-
-            bool keyBeforePrev = false;
-            if (keyType == prevType)
-            {
-                keyBeforePrev = (keyOrig < prevOrig);
-            }
-            else
-            {
-                // Prefer discrete GPUs first, then integrated/virtual/other, then CPU last.
-                keyBeforePrev =
-                    (keyType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) || (prevType == VK_PHYSICAL_DEVICE_TYPE_CPU);
-            }
-
-            if (!keyBeforePrev)
-            {
-                break;
-            }
-
-            indices[j] = prev;
-            --j;
-        }
-        indices[j] = key;
+        const gp::UInt32 lhsRank = getDeviceTypeRank(candidates[lhs].properties2.properties.deviceType);
+        const gp::UInt32 rhsRank = getDeviceTypeRank(candidates[rhs].properties2.properties.deviceType);
+        return (lhsRank != rhsRank) ? (lhsRank < rhsRank)
+                                    : (candidates[lhs].originalIndex < candidates[rhs].originalIndex);
     }
+    );
 }
 
 }   // namespace
@@ -397,7 +385,7 @@ gp::Int32 selectPhysicalDeviceIndex(
         return 0;
     }
 
-    // 4. Build index ordering (discrete-first stable sort when explicitAdapterIndex == -1).
+    // 4. Build index ordering (discrete-first sort when explicitAdapterIndex == -1).
     gp::Vector<gp::USize> orderedIndices;
     orderedIndices.reserve(candidates.size());
     for (gp::USize index = 0u; index < candidates.size(); ++index)
@@ -407,7 +395,7 @@ gp::Int32 selectPhysicalDeviceIndex(
 
     if (desc.explicitAdapterIndex == -1)
     {
-        stableSortCandidateIndices(orderedIndices, candidates);
+        sortCandidateIndices(orderedIndices, candidates);
     }
 
     // 5. Preferred vendor filter.

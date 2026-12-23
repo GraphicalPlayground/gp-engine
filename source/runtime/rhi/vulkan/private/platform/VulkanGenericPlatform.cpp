@@ -46,29 +46,6 @@ void appendLowerHex(gp::String& outStr, const gp::UInt32 value) noexcept
     }
 }
 
-char toLowerAscii(const char ch) noexcept
-{
-    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : ch;
-}
-
-bool endsWithIgnoreCase(const gp::StringView text, const gp::StringView suffix) noexcept
-{
-    if (suffix.length() > text.length())
-    {
-        return false;
-    }
-
-    const gp::USize offset = text.length() - suffix.length();
-    for (gp::USize i = 0u; i < suffix.length(); ++i)
-    {
-        if (toLowerAscii(text[offset + i]) != toLowerAscii(suffix[i]))
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
 gp::StringView featureLevelToProfileSuffix(const FeatureLevel featureLevel) noexcept
 {
     switch (featureLevel)
@@ -245,7 +222,7 @@ gp::String VulkanGenericPlatform::createPSOBinaryCacheFilename(
     appendLowerHex(appendage, deviceProperties.deviceID);
 
     gp::String result(cacheFilename);
-    if (!endsWithIgnoreCase(result.view(), appendage.view()))
+    if (!result.view().endsWith(appendage.view(), gp::SearchCase::IgnoreCase))
     {
         result.append(appendage.view());
     }

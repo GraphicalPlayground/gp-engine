@@ -15,29 +15,6 @@
 namespace gp::rhi::vulkan
 {
 
-/// @brief Element-wise equality of two description arrays.
-/// @tparam InElementType Element type providing `operator==`.
-/// @param[in] lhs First array.
-/// @param[in] rhs Second array.
-/// @return True when both arrays have the same length and equal elements.
-template <typename InElementType>
-[[nodiscard]] bool
-    areVulkanDescArraysEqual(const gp::Vector<InElementType>& lhs, const gp::Vector<InElementType>& rhs) noexcept
-{
-    if (lhs.size() != rhs.size())
-    {
-        return false;
-    }
-    for (gp::USize index = 0u; index < static_cast<gp::USize>(lhs.size()); ++index)
-    {
-        if (!(lhs[index] == rhs[index]))
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
 /// @brief Compact copy of one `VkPipelineColorBlendAttachmentState`.
 /// @details Enumerations are narrowed to 8 bits: every blend op, factor and write mask value used by the RHI fits.
 struct GP_RHI_VULKAN_API VulkanBlendAttachmentDesc

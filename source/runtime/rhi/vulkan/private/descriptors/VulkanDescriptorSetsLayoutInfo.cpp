@@ -351,26 +351,8 @@ gp::UInt32 VulkanDescriptorSetsLayoutInfo::getTypesUsed(const VkDescriptorType t
 
 bool VulkanDescriptorSetsLayoutInfo::operator==(const VulkanDescriptorSetsLayoutInfo& rhs) const noexcept
 {
-    if ((m_hash != rhs.m_hash) || (m_bindPoint != rhs.m_bindPoint) ||
-        (m_setLayouts.size() != rhs.m_setLayouts.size()) || (m_typesUsageID != rhs.m_typesUsageID))
-    {
-        return false;
-    }
-    for (gp::USize index = 0u; index < static_cast<gp::USize>(m_setLayouts.size()); ++index)
-    {
-        if (!(m_setLayouts[index] == rhs.m_setLayouts[index]))
-        {
-            return false;
-        }
-    }
-    for (gp::USize stage = 0u; stage < kVulkanMaxNumDescriptorStages; ++stage)
-    {
-        if (!(m_stageInfos[stage] == rhs.m_stageInfos[stage]))
-        {
-            return false;
-        }
-    }
-    return true;
+    return (m_hash == rhs.m_hash) && (m_bindPoint == rhs.m_bindPoint) && (m_typesUsageID == rhs.m_typesUsageID) &&
+           (m_setLayouts == rhs.m_setLayouts) && (m_stageInfos == rhs.m_stageInfos);
 }
 
 void VulkanDescriptorSetsLayoutInfo::compileTypesUsageID() noexcept

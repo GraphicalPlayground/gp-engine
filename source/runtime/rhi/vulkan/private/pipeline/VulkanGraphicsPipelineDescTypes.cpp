@@ -373,10 +373,9 @@ void VulkanRenderTargetsDesc::writeKey(VulkanPipelineKeyWriter& writer) const no
 
 bool VulkanRenderTargetsDesc::operator==(const VulkanRenderTargetsDesc& rhs) const noexcept
 {
-    return areVulkanDescArraysEqual(colorAttachments, rhs.colorAttachments) &&
-           areVulkanDescArraysEqual(resolveAttachments, rhs.resolveAttachments) && (depth == rhs.depth) &&
-           (stencil == rhs.stencil) && (fragmentDensity == rhs.fragmentDensity) &&
-           areVulkanDescArraysEqual(descriptions, rhs.descriptions) && (stencilDescription == rhs.stencilDescription) &&
+    return (colorAttachments == rhs.colorAttachments) && (resolveAttachments == rhs.resolveAttachments) &&
+           (depth == rhs.depth) && (stencil == rhs.stencil) && (fragmentDensity == rhs.fragmentDensity) &&
+           (descriptions == rhs.descriptions) && (stencilDescription == rhs.stencilDescription) &&
            (numAttachments == rhs.numAttachments) && (numColorAttachments == rhs.numColorAttachments) &&
            (hasDepthStencil == rhs.hasDepthStencil) && (hasResolveAttachments == rhs.hasResolveAttachments) &&
            (hasDepthStencilResolve == rhs.hasDepthStencilResolve) &&

@@ -27,23 +27,6 @@ constexpr gp::UInt32 kVulkanUndefinedSurfaceExtent = 0xFFFFFFFFu;
     return (lowered < minValue) ? minValue : lowered;
 }
 
-/// @brief Reports whether `modes` contains `mode`.
-/// @param[in] modes Available present modes.
-/// @param[in] mode Mode to look for.
-/// @return True when found.
-[[nodiscard]] bool
-    containsPresentMode(const gp::ConstVectorView<VkPresentModeKHR> modes, const VkPresentModeKHR mode) noexcept
-{
-    for (const VkPresentModeKHR available: modes)
-    {
-        if (available == mode)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
 /// @brief Finds the first reported format the engine has a pixel format for.
 /// @param[in] availableFormats Reported surface formats.
 /// @param[in] requiredColorSpace Color space the entry must use; ignored when `anyColorSpace` is true.
@@ -172,21 +155,21 @@ VkPresentModeKHR selectVulkanPresentMode(
     if (overrideMode >= 0)
     {
         const VkPresentModeKHR forcedMode = static_cast<VkPresentModeKHR>(overrideMode);
-        if (containsPresentMode(availableModes, forcedMode))
+        if (availableModes.contains(forcedMode))
         {
             return forcedMode;
         }
     }
 
-    if (!lockToVsync && containsPresentMode(availableModes, VK_PRESENT_MODE_IMMEDIATE_KHR))
+    if (!lockToVsync && availableModes.contains(VK_PRESENT_MODE_IMMEDIATE_KHR))
     {
         return VK_PRESENT_MODE_IMMEDIATE_KHR;
     }
-    if (containsPresentMode(availableModes, VK_PRESENT_MODE_MAILBOX_KHR))
+    if (availableModes.contains(VK_PRESENT_MODE_MAILBOX_KHR))
     {
         return VK_PRESENT_MODE_MAILBOX_KHR;
     }
-    if (containsPresentMode(availableModes, VK_PRESENT_MODE_FIFO_KHR))
+    if (availableModes.contains(VK_PRESENT_MODE_FIFO_KHR))
     {
         return VK_PRESENT_MODE_FIFO_KHR;
     }

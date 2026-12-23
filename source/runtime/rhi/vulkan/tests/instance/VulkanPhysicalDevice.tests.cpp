@@ -285,6 +285,19 @@ TEST(VulkanPhysicalDeviceTest, SelectPhysicalDeviceIndexEnforcesPriorityRules)
         1
     );
 
+    // Integrated and virtual devices share a rank, so enumeration order decides between them.
+    gp::Vector<VulkanPhysicalDeviceInfo> sameRank;
+    sameRank.pushBack(makeCandidate(0u, "Virtual", VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU, 0x1AF4u, 0x0001u, 2ull << 30u));
+    sameRank.pushBack(
+        makeCandidate(1u, "Intel Integrated", VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, 0x8086u, 0x9A49u, 2ull << 30u)
+    );
+    EXPECT_EQ(
+        selectPhysicalDeviceIndex(
+            gp::ConstVectorView<VulkanPhysicalDeviceInfo>(sameRank.data(), sameRank.size()), defaultDesc
+        ),
+        0
+    );
+
     // CPU-only candidate list rejected unless allowCpuDevices == true.
     gp::Vector<VulkanPhysicalDeviceInfo> cpuOnly;
     cpuOnly.pushBack(makeCandidate(

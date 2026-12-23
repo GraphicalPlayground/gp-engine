@@ -133,7 +133,7 @@ private:
     void addOrReplaceLayout(VkImage image, const VulkanImageLayout& layout) noexcept;
 
 private:
-    static constexpr gp::USize kInvalidIndex = ~static_cast<gp::USize>(0u);
+    static constexpr gp::USize kInvalidIndex = gp::Vector<VkImage>::npos;
 
     gp::Vector<VkImage> m_images{};
     gp::Vector<VulkanImageLayout> m_layouts{};

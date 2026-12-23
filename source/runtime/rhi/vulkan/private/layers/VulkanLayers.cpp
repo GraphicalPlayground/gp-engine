@@ -6,7 +6,7 @@
 #include "console/AutoConsoleVariable.hpp"
 #include "console/ConsoleEnums.hpp"
 #include "containers/arrays/Vector.hpp"
-#include "containers/views/StringView.hpp"
+#include "containers/views/StringView.hpp"   // IWYU pragma: keep
 #include "containers/views/VectorView.hpp"   // IWYU pragma: keep
 #include "CoreMinimal.hpp"
 #include "loader/VulkanCommandWrappers.hpp"
@@ -68,18 +68,12 @@ gp::Vector<const char*>& getExternalDeviceLayersStorage() noexcept
 
 void sortLayersByName(gp::Vector<VulkanLayerWithExtensions>& layers) noexcept
 {
-    for (gp::USize i = 1u; i < layers.size(); ++i)
+    layers.stableSort(
+        [](const VulkanLayerWithExtensions& lhs, const VulkanLayerWithExtensions& rhs) -> bool
     {
-        VulkanLayerWithExtensions key = std::move(layers[i]);
-        gp::USize j = i;
-        while (j > 0u && gp::StringView(key.layerProperties.layerName)
-                                 .compare(gp::StringView(layers[j - 1u].layerProperties.layerName)) < 0)
-        {
-            layers[j] = std::move(layers[j - 1u]);
-            --j;
-        }
-        layers[j] = std::move(key);
+        return gp::StringView(lhs.layerProperties.layerName) < gp::StringView(rhs.layerProperties.layerName);
     }
+    );
 }
 
 void deduplicateAndSortNames(gp::Vector<const char*>& names) noexcept
@@ -112,18 +106,12 @@ void deduplicateAndSortNames(gp::Vector<const char*>& names) noexcept
     }
     names.resize(writeIndex);
 
-    // Lexicographical insertion sort.
-    for (gp::USize i = 1u; i < names.size(); ++i)
+    names.sort(
+        [](const char* const lhs, const char* const rhs) -> bool
     {
-        const char* const key = names[i];
-        gp::USize j = i;
-        while (j > 0u && gp::StringView(key).compare(gp::StringView(names[j - 1u])) < 0)
-        {
-            names[j] = names[j - 1u];
-            --j;
-        }
-        names[j] = key;
+        return gp::StringView(lhs) < gp::StringView(rhs);
     }
+    );
 }
 
 }   // namespace

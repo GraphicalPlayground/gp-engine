@@ -119,39 +119,10 @@ bool VulkanGraphicsPipelineDesc::operator==(const VulkanGraphicsPipelineDesc& rh
         return false;
     }
 
-    for (gp::USize index = 0u; index < kNumGraphicsPipelineStages; ++index)
-    {
-        if (shaderKeys[index] != rhs.shaderKeys[index])
-        {
-            return false;
-        }
-    }
-
-    if (!(rasterizer == rhs.rasterizer) || !(depthStencil == rhs.depthStencil))
-    {
-        return false;
-    }
-
-    if (!areVulkanDescArraysEqual(colorAttachmentStates, rhs.colorAttachmentStates) ||
-        !areVulkanDescArraysEqual(vertexBindings, rhs.vertexBindings) ||
-        !areVulkanDescArraysEqual(vertexAttributes, rhs.vertexAttributes))
-    {
-        return false;
-    }
-
-    if (descriptorSetLayoutBindings.size() != rhs.descriptorSetLayoutBindings.size())
-    {
-        return false;
-    }
-    for (gp::USize index = 0u; index < descriptorSetLayoutBindings.size(); ++index)
-    {
-        if (!areVulkanDescArraysEqual(descriptorSetLayoutBindings[index], rhs.descriptorSetLayoutBindings[index]))
-        {
-            return false;
-        }
-    }
-
-    return renderTargets == rhs.renderTargets;
+    return shaderKeys == rhs.shaderKeys && rasterizer == rhs.rasterizer && depthStencil == rhs.depthStencil &&
+           colorAttachmentStates == rhs.colorAttachmentStates && vertexBindings == rhs.vertexBindings &&
+           vertexAttributes == rhs.vertexAttributes && descriptorSetLayoutBindings == rhs.descriptorSetLayoutBindings &&
+           renderTargets == rhs.renderTargets;
 }
 
 gp::UInt64 combineVulkanShaderKeys(const gp::Array<gp::UInt64, kNumGraphicsPipelineStages>& shaderKeys) noexcept

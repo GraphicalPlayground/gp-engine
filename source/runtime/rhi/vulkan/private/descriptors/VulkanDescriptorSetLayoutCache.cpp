@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "descriptors/VulkanDescriptorSetLayoutCache.hpp"
+#include "algorithms/BinarySearch.hpp"
 #include "CoreMinimal.hpp"   // IWYU pragma: keep
 #include "device/VulkanDevice.hpp"
 #include "loader/VulkanCommandWrappers.hpp"
@@ -56,22 +57,14 @@ bool VulkanDescriptorSetLayoutCache::findOrCreate(
     gp::thread::UniqueLock<gp::thread::Mutex> lock(m_mutex);
 
     // Lower bound on the hash, then a linear walk over the (rare) entries sharing it.
-    gp::USize first = 0u;
-    gp::USize count = static_cast<gp::USize>(m_entries.size());
-    while (count > 0u)
+    const gp::USize first = gp::algorithm::partitionPoint(
+        m_entries.data(),
+        m_entries.size(),
+        [&setLayout](const Entry& entry) -> bool
     {
-        const gp::USize half = count / 2u;
-        const gp::USize middle = first + half;
-        if (m_entries[middle].setLayout.hash < setLayout.hash)
-        {
-            first = middle + 1u;
-            count -= half + 1u;
-        }
-        else
-        {
-            count = half;
-        }
+        return entry.setLayout.hash < setLayout.hash;
     }
+    );
     for (gp::USize index = first;
          (index < static_cast<gp::USize>(m_entries.size())) && (m_entries[index].setLayout.hash == setLayout.hash);
          ++index)
