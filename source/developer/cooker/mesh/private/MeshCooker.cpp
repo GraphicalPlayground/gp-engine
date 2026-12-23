@@ -15,7 +15,6 @@
 #include "memory/Memory.hpp"
 #include "meshoptimizer.h"
 #include "mikktspace.h"
-#include <algorithm>
 #include <cmath>
 
 namespace gp::cooker
@@ -733,8 +732,7 @@ bool cookMesh(
     }
     for (CookVertex& corner: corners)
     {
-        corner.section =
-            static_cast<UInt32>(std::lower_bound(slots.begin(), slots.end(), corner.section) - slots.begin());
+        corner.section = static_cast<UInt32>(slots.lowerBound(corner.section));
         SectionRun& run = runs[corner.section];
         run.minUV0 = Vec2(gp::math::min(run.minUV0.x, corner.uv0.x), gp::math::min(run.minUV0.y, corner.uv0.y));
         run.maxUV0 = Vec2(gp::math::max(run.maxUV0.x, corner.uv0.x), gp::math::max(run.maxUV0.y, corner.uv0.y));
