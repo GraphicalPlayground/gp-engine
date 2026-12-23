@@ -13,7 +13,7 @@
 
 AtmosphereViewParams uAtmosphere;
 float4x4 uInvViewProj;
-float4 uCameraPosition;   // xyz: eye, w: unused.
+float4 uCameraPosition;   // xyz: eye, w: pre-exposure of the scene color (apply).
 uint4 uTargetSize;        // xy: target size in pixels, z: 1 to write the sky, w: unused.
 
 [[vk::binding(1)]] Texture2D<float4> gTransmittance;
@@ -59,15 +59,16 @@ void applyCS(uint3 dispatchId : SV_DispatchThreadID)
                 gTransmittance, gLinearClampSampler, uAtmosphere, dir, length(neighborDir - dir)
             );
             const float3 color = (disk.a > 0.0f) ? blendDisk(sky, disk.rgb, disk.a) : sky;
-            gSceneColor[pixel] = float4(min(color, kAtmosphereMaxRadiance), 1.0f);
+            gSceneColor[pixel] = float4(applyPreExposure(color, uCameraPosition.w), 1.0f);
         }
         return;
     }
     const float2 screenUV = (float2(pixel) + 0.5f) / targetSize;
     const float3 color = applyAerialPerspective(
-        gAerialPerspective, gLinearClampSampler, screenUV, length(toPixel) * kAtmosphereWorldToKm, gSceneColor[pixel].rgb
+        gAerialPerspective, gLinearClampSampler, screenUV, length(toPixel) * kAtmosphereWorldToKm,
+        gSceneColor[pixel].rgb / uCameraPosition.w
     );
-    gSceneColor[pixel] = float4(color, 1.0f);
+    gSceneColor[pixel] = float4(applyPreExposure(color, uCameraPosition.w), 1.0f);
 }
 
 #else
