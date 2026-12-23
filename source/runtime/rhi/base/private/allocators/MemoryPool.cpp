@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "allocators/MemoryPool.hpp"
+#include "algorithms/BinarySearch.hpp"
 #include "allocators/PoolAllocator.hpp"
 #include "diagnostics/AssertionMacros.hpp"
 #include "memory/MemoryBase.hpp"
@@ -271,24 +272,17 @@ gp::Int32 MemoryPool::findFreeBlock(const gp::UInt32 sizeInBytes, const gp::UInt
             return 0;
         }
 
-        gp::USize low = 0u;
-        gp::USize high = m_freeBlocks.size();
-        while (low < high)
+        const gp::USize bestFitIndex = gp::algorithm::partitionPoint(
+            m_freeBlocks.data(),
+            m_freeBlocks.size(),
+            [alignedSize](const PoolAllocationData* const block) -> bool
         {
-            const gp::USize mid = low + ((high - low) / 2u);
-            if (m_freeBlocks[mid]->getSize() < alignedSize)
-            {
-                low = mid + 1u;
-            }
-            else
-            {
-                high = mid;
-            }
+            return block->getSize() < alignedSize;
         }
-
-        if (low < m_freeBlocks.size())
+        );
+        if (bestFitIndex < m_freeBlocks.size())
         {
-            return static_cast<gp::Int32>(low);
+            return static_cast<gp::Int32>(bestFitIndex);
         }
     }
     else

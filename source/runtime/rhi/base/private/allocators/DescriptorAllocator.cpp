@@ -3,6 +3,7 @@
 // mailto:support AT graphical-playground DOT com
 
 #include "allocators/DescriptorAllocator.hpp"
+#include "algorithms/BinarySearch.hpp"
 #include "console/AutoConsoleVariable.hpp"
 #include "diagnostics/AssertionMacros.hpp"
 #include "logging/LogMacros.hpp"
@@ -253,94 +254,47 @@ void DescriptorAllocator::freeInternal(const DescriptorAllocation allocation) no
     }
 #endif
 
-    if (m_ranges.isEmpty())
+    const gp::UInt32 end = offset + numDescriptors;
+
+    // Free ranges are sorted and disjoint: find the first one that does not end before the freed block.
+    const gp::USize nextIndex = gp::algorithm::partitionPoint(
+        m_ranges.data(),
+        m_ranges.size(),
+        [offset](const DescriptorAllocatorRange& range) -> bool
     {
-        m_ranges.emplaceBack(offset, offset + numDescriptors - 1u);
-        recordFree(numDescriptors);
+        return range.last < offset;
+    }
+    );
+    const bool hasNext = nextIndex < m_ranges.size();
+    if (hasNext && m_ranges[nextIndex].first <= offset)
+    {
+        // Offset falls inside an already-free range.
+        GP_CHECK_NO_ENTRY();
         return;
     }
 
-    const gp::UInt32 end = offset + numDescriptors;
+    const bool mergesNext = hasNext && end >= m_ranges[nextIndex].first;
+    const bool mergesPrevious = nextIndex > 0u && m_ranges[nextIndex - 1u].last == offset - 1u;
+    GP_CHECK(!mergesNext || end == m_ranges[nextIndex].first);
 
-    // Binary search over sorted disjoint free ranges.
-    gp::USize index0 = 0u;
-    gp::USize index1 = m_ranges.size() - 1u;
-    for (;;)
+    if (mergesPrevious && mergesNext)
     {
-        const gp::USize index = (index0 + index1) / 2u;
-        if (offset < m_ranges[index].first)
-        {
-            if (end >= m_ranges[index].first)
-            {
-                GP_CHECK(end == m_ranges[index].first);
-
-                if (index > index0 && (offset - 1u) == m_ranges[index - 1u].last)
-                {
-                    // Merge with the previous range as well.
-                    m_ranges[index - 1u].last = m_ranges[index].last;
-                    m_ranges.removeAt(index);
-                }
-                else
-                {
-                    m_ranges[index].first = offset;
-                }
-
-                recordFree(numDescriptors);
-                return;
-            }
-            else
-            {
-                if (index != index0)
-                {
-                    index1 = index - 1u;
-                }
-                else
-                {
-                    m_ranges.emplaceAt(index, offset, end - 1u);
-                    recordFree(numDescriptors);
-                    return;
-                }
-            }
-        }
-        else if (offset > m_ranges[index].last)
-        {
-            if ((offset - 1u) == m_ranges[index].last)
-            {
-                if (index < index1 && end == m_ranges[index + 1u].first)
-                {
-                    // Merge with the next range as well.
-                    m_ranges[index].last = m_ranges[index + 1u].last;
-                    m_ranges.removeAt(index + 1u);
-                }
-                else
-                {
-                    m_ranges[index].last += numDescriptors;
-                }
-
-                recordFree(numDescriptors);
-                return;
-            }
-            else
-            {
-                if (index != index1)
-                {
-                    index0 = index + 1u;
-                }
-                else
-                {
-                    m_ranges.emplaceAt(index + 1u, offset, end - 1u);
-                    recordFree(numDescriptors);
-                    return;
-                }
-            }
-        }
-        else
-        {
-            // Offset falls inside an already-free range.
-            GP_CHECK_NO_ENTRY();
-            return;
-        }
+        m_ranges[nextIndex - 1u].last = m_ranges[nextIndex].last;
+        m_ranges.removeAt(nextIndex);
     }
+    else if (mergesPrevious)
+    {
+        m_ranges[nextIndex - 1u].last = end - 1u;
+    }
+    else if (mergesNext)
+    {
+        m_ranges[nextIndex].first = offset;
+    }
+    else
+    {
+        m_ranges.emplaceAt(nextIndex, offset, end - 1u);
+    }
+    recordFree(numDescriptors);
 }
 
 void DescriptorAllocator::free(const DescriptorAllocation allocation) noexcept

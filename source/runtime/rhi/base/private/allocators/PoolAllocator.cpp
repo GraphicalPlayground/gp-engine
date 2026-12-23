@@ -259,15 +259,10 @@ bool PoolAllocator::tryAllocateInternal(
         // No existing pool could satisfy the request; promote an overflow pool or create one inline.
         if (!resourceAllocated)
         {
-            gp::Int16 newPoolIndex = MemoryPool::kInvalidPoolIndex;
-            for (gp::USize poolIndex = 0u; poolIndex < m_pools.size(); ++poolIndex)
-            {
-                if (m_pools[poolIndex] == nullptr)
-                {
-                    newPoolIndex = static_cast<gp::Int16>(poolIndex);
-                    break;
-                }
-            }
+            const gp::USize freeSlotIndex = m_pools.indexOf(nullptr);
+            gp::Int16 newPoolIndex = (freeSlotIndex != gp::Vector<MemoryPool*>::npos)
+                                         ? static_cast<gp::Int16>(freeSlotIndex)
+                                         : MemoryPool::kInvalidPoolIndex;
 
             const gp::Int16 poolIndexForInit =
                 (newPoolIndex >= 0) ? newPoolIndex : static_cast<gp::Int16>(m_pools.size());
@@ -362,15 +357,10 @@ bool PoolAllocator::tryAllocateInternal(
             }
         }
 
-        gp::Int16 newPoolIndex = MemoryPool::kInvalidPoolIndex;
-        for (gp::USize poolIndex = 0u; poolIndex < m_pools.size(); ++poolIndex)
-        {
-            if (m_pools[poolIndex] == nullptr)
-            {
-                newPoolIndex = static_cast<gp::Int16>(poolIndex);
-                break;
-            }
-        }
+        const gp::USize freeSlotIndex = m_pools.indexOf(nullptr);
+        gp::Int16 newPoolIndex = (freeSlotIndex != gp::Vector<MemoryPool*>::npos)
+                                     ? static_cast<gp::Int16>(freeSlotIndex)
+                                     : MemoryPool::kInvalidPoolIndex;
 
         const gp::UInt32 alignedSize = MemoryPool::getAlignedSize(sizeInBytes, m_poolAlignment, allocationAlignment);
         if (newPoolIndex >= 0)
