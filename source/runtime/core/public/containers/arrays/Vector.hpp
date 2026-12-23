@@ -18,6 +18,7 @@
 #include "memory/allocators/InlineAllocator.hpp"          // IWYU pragma: keep
 #include "memory/allocators/PolymorphicAllocator.hpp"     // IWYU pragma: keep
 #include "memory/allocators/ThreadScratchAllocator.hpp"   // IWYU pragma: keep
+#include "memory/GlobalMemory.hpp"
 #include "memory/Memory.hpp"
 #include "memory/MemoryBase.hpp"
 #include "memory/utils/AllocatorUtilities.hpp"
@@ -112,7 +113,8 @@ public:
 public:
     /// @brief Default constructor. Initializes an empty vector (`nullptr`, size `0`, capacity `0`) with zero
     /// allocations.
-    [[nodiscard]] constexpr Vector() noexcept = default;
+    [[nodiscard]] constexpr Vector() noexcept
+    {}
 
     /// @brief Constructs an empty vector bound to a copy of `allocator`.
     /// @param[in] allocator Allocator instance to copy.
@@ -593,11 +595,27 @@ public:
             return *this;
         }
 
+        if constexpr (!concepts::IsBitwiseCopyable<InT> && std::is_copy_assignable_v<InT>)
+        {
+            // Copy-assign over live elements so nested containers and strings reuse the buffers they already own.
+            if (count <= m_capacity)
+            {
+                const SizeType liveCount = count < m_size ? count : m_size;
+                for (SizeType i = 0u; i < liveCount; ++i)
+                {
+                    m_data[i] = source[i];
+                }
+                copyConstructRange(m_data + liveCount, source + liveCount, count - liveCount);
+                destructRange(m_data + count, m_size - liveCount);
+                m_size = count;
+                return *this;
+            }
+        }
+
         clear();
         if (count > m_capacity)
         {
-            const SizeType targetCap = computeReserveCapacity(count);
-            reallocateBuffer(targetCap);
+            growTo(count, computeReserveCapacity(count));
         }
 
         copyConstructRange(m_data, source, count);
@@ -683,7 +701,7 @@ public:
             isPointerInCurrentBuffer(strided.data()) || isPointerInCurrentBuffer(&strided[strided.size() - 1u]);
         if (overlapsSelf) [[unlikely]]
         {
-            Vector staged(m_allocator);
+            Vector staged = makeEmptySibling();
             staged.reserve(strided.size());
             for (SizeType i = 0u; i < strided.size(); ++i)
             {
@@ -696,7 +714,7 @@ public:
         clear();
         if (strided.size() > m_capacity)
         {
-            reallocateBuffer(computeReserveCapacity(strided.size()));
+            growTo(strided.size(), computeReserveCapacity(strided.size()));
         }
 
         for (SizeType i = 0u; i < strided.size(); ++i)
@@ -975,8 +993,7 @@ public:
             return;
         }
 
-        const SizeType targetCap = computeReserveCapacity(minCapacity);
-        reallocateBuffer(targetCap);
+        growTo(minCapacity, computeReserveCapacity(minCapacity));
     }
 
     /// @brief Attempts to reserve storage for at least `minCapacity` elements without asserting on fixed-arena
@@ -990,8 +1007,19 @@ public:
             return true;
         }
 
-        const SizeType targetCap = computeReserveCapacity(minCapacity);
-        return tryReallocateBuffer(targetCap);
+        return tryGrowTo(minCapacity, computeReserveCapacity(minCapacity));
+    }
+
+    /// @brief Reserves storage for `additionalCount` more elements, growing geometrically.
+    /// @note Use this instead of `reserve(size() + n)` when accumulating batches: `reserve()` allocates exactly what it
+    ///       is asked for, so calling it before every batch reallocates and copies the whole vector every time.
+    /// @param[in] additionalCount Number of elements about to be appended.
+    constexpr void reserveAdditional(const SizeType additionalCount) noexcept
+    {
+        if (additionalCount > slack())
+        {
+            growForAdditional(additionalCount);
+        }
     }
 
     /// @brief Shrinks the allocated buffer to match `size()` (or frees the buffer if empty).
@@ -1013,7 +1041,8 @@ public:
         const SizeType targetCap = clampToInlineCapacity(m_size);
         if (targetCap < m_capacity)
         {
-            reallocateBuffer(targetCap);
+            // Failing to shrink is harmless: the current buffer stays valid.
+            (void)tryReallocateBuffer(targetCap);
         }
     }
 
@@ -1041,7 +1070,7 @@ public:
         );
         if (shrunkCap < m_capacity)
         {
-            reallocateBuffer(shrunkCap);
+            (void)tryReallocateBuffer(shrunkCap);
         }
     }
 
@@ -1071,7 +1100,7 @@ public:
         }
         else if (newCapacity > m_capacity)
         {
-            reallocateBuffer(computeReserveCapacity(newCapacity));
+            growTo(newCapacity, computeReserveCapacity(newCapacity));
         }
     }
 
@@ -1090,7 +1119,7 @@ public:
         {
             if (newSize > m_capacity)
             {
-                reallocateBuffer(computeReserveCapacity(newSize));
+                growTo(newSize, computeResizeCapacity(newSize));
             }
             valueConstructRange(m_data + m_size, newSize - m_size);
             m_size = newSize;
@@ -1114,7 +1143,7 @@ public:
                 const InT valueCopy(value);
                 if (newSize > m_capacity)
                 {
-                    reallocateBuffer(computeReserveCapacity(newSize));
+                    growTo(newSize, computeResizeCapacity(newSize));
                 }
                 fillConstructRange(m_data + m_size, newSize - m_size, valueCopy);
                 m_size = newSize;
@@ -1123,7 +1152,7 @@ public:
 
             if (newSize > m_capacity)
             {
-                reallocateBuffer(computeReserveCapacity(newSize));
+                growTo(newSize, computeResizeCapacity(newSize));
             }
             fillConstructRange(m_data + m_size, newSize - m_size, value);
             m_size = newSize;
@@ -1145,7 +1174,7 @@ public:
         {
             if (newSize > m_capacity)
             {
-                reallocateBuffer(computeReserveCapacity(newSize));
+                growTo(newSize, computeResizeCapacity(newSize));
             }
             defaultConstructRange(m_data + m_size, newSize - m_size);
             m_size = newSize;
@@ -1167,7 +1196,7 @@ public:
         {
             if (newSize > m_capacity)
             {
-                reallocateBuffer(computeReserveCapacity(newSize));
+                growTo(newSize, computeResizeCapacity(newSize));
             }
             if (std::is_constant_evaluated())
             {
@@ -1190,7 +1219,7 @@ public:
         {
             if (newSize > m_capacity)
             {
-                reallocateBuffer(computeReserveCapacity(newSize));
+                growTo(newSize, computeResizeCapacity(newSize));
             }
             zeroAndDefaultConstructRange(m_data + m_size, newSize - m_size);
             m_size = newSize;
@@ -1213,7 +1242,7 @@ public:
         {
             if (newSize > m_capacity)
             {
-                if (!tryReallocateBuffer(computeReserveCapacity(newSize)))
+                if (!tryGrowTo(newSize, computeResizeCapacity(newSize)))
                 {
                     return false;
                 }
@@ -1230,22 +1259,7 @@ public:
     /// @return Reference to the newly appended element.
     constexpr Reference pushBack(const InT& value) noexcept
     {
-        if (m_size == m_capacity) [[unlikely]]
-        {
-            if (isPointerInCurrentBuffer(&value)) [[unlikely]]
-            {
-                const SizeType aliasIndex = static_cast<SizeType>(&value - m_data);
-                growForAdditional(1u);
-                constructAtSlot(m_data + m_size, m_data[aliasIndex]);
-                ++m_size;
-                return m_data[m_size - 1u];
-            }
-            growForAdditional(1u);
-        }
-
-        constructAtSlot(m_data + m_size, value);
-        ++m_size;
-        return m_data[m_size - 1u];
+        return emplaceBack(value);
     }
 
     /// @brief Appends `value` to the end of the vector by moving (self-aliasing safe).
@@ -1253,22 +1267,7 @@ public:
     /// @return Reference to the newly appended element.
     constexpr Reference pushBack(InT&& value) noexcept
     {
-        if (m_size == m_capacity) [[unlikely]]
-        {
-            if (isPointerInCurrentBuffer(&value)) [[unlikely]]
-            {
-                const SizeType aliasIndex = static_cast<SizeType>(&value - m_data);
-                growForAdditional(1u);
-                constructAtSlot(m_data + m_size, std::move(m_data[aliasIndex]));
-                ++m_size;
-                return m_data[m_size - 1u];
-            }
-            growForAdditional(1u);
-        }
-
-        constructAtSlot(m_data + m_size, std::move(value));
-        ++m_size;
-        return m_data[m_size - 1u];
+        return emplaceBack(std::move(value));
     }
 
     /// @brief Constructs an element in-place at the end of the vector.
@@ -1280,23 +1279,25 @@ public:
     {
         if (m_size == m_capacity) [[unlikely]]
         {
-            if constexpr (sizeof...(InArgs) > 0u)
-            {
-                if (m_data != nullptr && (isAddressInCurrentBuffer(args) || ...)) [[unlikely]]
-                {
-                    InT stagedValue(std::forward<InArgs>(args)...);
-                    growForAdditional(1u);
-                    constructAtSlot(m_data + m_size, std::move(stagedValue));
-                    ++m_size;
-                    return m_data[m_size - 1u];
-                }
-            }
-            growForAdditional(1u);
+            return emplaceBackGrow(std::forward<InArgs>(args)...);
         }
+        return emplaceBackUnchecked(std::forward<InArgs>(args)...);
+    }
 
-        constructAtSlot(m_data + m_size, std::forward<InArgs>(args)...);
+    /// @brief Constructs an element in-place at the end of the vector without checking capacity.
+    /// @details Removes the growth branch from loops that already called `reserve()` or `reserveAdditional()`.
+    /// @warning Writes out of bounds if `slack() == 0`; checked by `GP_ASSERT` only.
+    /// @tparam InArgs Constructor argument types.
+    /// @param[in] args Arguments forwarded to `InT`'s constructor.
+    /// @return Reference to the newly constructed element.
+    template <typename... InArgs>
+    GP_FORCEINLINE_HINT constexpr Reference emplaceBackUnchecked(InArgs&&... args) noexcept
+    {
+        GP_ASSERT(m_size < m_capacity, "Vector::emplaceBackUnchecked called without spare capacity.");
+        const Pointer slot = m_data + m_size;
+        constructAtSlot(slot, std::forward<InArgs>(args)...);
         ++m_size;
-        return m_data[m_size - 1u];
+        return *slot;
     }
 
     /// @brief Attempts to append a copy of `value` without asserting if a bounded arena is exhausted.
@@ -1316,6 +1317,8 @@ public:
     }
 
     /// @brief Attempts to construct an element in-place at the end of the vector without asserting on arena exhaustion.
+    /// @note On failure `args` are left untouched. Unlike `emplaceBack`, an argument that points into this vector
+    ///       indirectly (a view or raw pointer passed by value) must not be used when the call may reallocate.
     /// @tparam InArgs Constructor argument types.
     /// @param[in] args Arguments forwarded to `InT`'s constructor.
     /// @return Pointer to the newly constructed element, or `nullptr` if allocation failed.
@@ -1329,7 +1332,7 @@ public:
                 if (m_data != nullptr && (isAddressInCurrentBuffer(args) || ...)) [[unlikely]]
                 {
                     InT stagedValue(std::forward<InArgs>(args)...);
-                    if (!tryReallocateBuffer(computeGrowCapacity(m_size + 1u)))
+                    if (!tryGrowTo(m_size + 1u, computeGrowCapacity(m_size + 1u)))
                     {
                         return nullptr;
                     }
@@ -1339,7 +1342,7 @@ public:
                 }
             }
 
-            if (!tryReallocateBuffer(computeGrowCapacity(m_size + 1u)))
+            if (!tryGrowTo(m_size + 1u, computeGrowCapacity(m_size + 1u)))
             {
                 return nullptr;
             }
@@ -1358,7 +1361,7 @@ public:
         const SizeType firstIndex = m_size;
         if (count > 0u)
         {
-            if ((m_size + count) > m_capacity)
+            if (count > slack())
             {
                 growForAdditional(count);
             }
@@ -1376,7 +1379,7 @@ public:
         const SizeType firstIndex = m_size;
         if (count > 0u)
         {
-            if ((m_size + count) > m_capacity)
+            if (count > slack())
             {
                 growForAdditional(count);
             }
@@ -1397,7 +1400,7 @@ public:
         const SizeType firstIndex = m_size;
         if (count > 0u)
         {
-            if ((m_size + count) > m_capacity)
+            if (count > slack())
             {
                 growForAdditional(count);
             }
@@ -1480,7 +1483,7 @@ public:
         if (isRangeOverlappingCurrentBuffer(source, count)) [[unlikely]]
         {
             const SizeType offset = static_cast<SizeType>(source - m_data);
-            if ((m_size + count) > m_capacity)
+            if (count > slack())
             {
                 growForAdditional(count);
             }
@@ -1489,7 +1492,7 @@ public:
             return *this;
         }
 
-        if ((m_size + count) > m_capacity)
+        if (count > slack())
         {
             growForAdditional(count);
         }
@@ -1506,6 +1509,31 @@ public:
     constexpr Vector& append(const Vector<InT, InOtherAllocator>& other) noexcept
     {
         return append(other.data(), other.size());
+    }
+
+    /// @brief Appends all elements of `other` by relocating them, leaving `other` empty.
+    /// @details Relocatable elements move with a single `memmove`. Takes over `other`'s buffer in O(1) when this vector
+    ///          is empty and would otherwise have to grow; in every other case `other` keeps its capacity for reuse.
+    /// @param[in,out] other Source vector to drain. Must not be this vector.
+    /// @return Reference to `*this`.
+    constexpr Vector& append(Vector&& other) noexcept
+    {
+        GP_ASSERT(this != &other, "Vector::append cannot drain a vector into itself.");
+        if (this == &other) [[unlikely]]
+        {
+            return *this;
+        }
+
+        if (m_size == 0u && other.m_size > m_capacity)
+        {
+            return *this = std::move(other);
+        }
+
+        reserveAdditional(other.m_size);
+        relocateRange(m_data + m_size, other.m_data, other.m_size);
+        m_size += other.m_size;
+        other.m_size = 0u;
+        return *this;
     }
 
     /// @brief Appends all elements from a fixed-size `gp::Array`.
@@ -1564,7 +1592,7 @@ public:
                 reinterpret_cast<const gp::UInt8*>(strided.data()) - reinterpret_cast<const gp::UInt8*>(m_data);
             const gp::ISize strideBytes = strided.stride();
             const SizeType count = strided.size();
-            if ((m_size + count) > m_capacity)
+            if (count > slack())
             {
                 growForAdditional(count);
             }
@@ -1580,7 +1608,7 @@ public:
             return *this;
         }
 
-        if ((m_size + strided.size()) > m_capacity)
+        if (strided.size() > slack())
         {
             growForAdditional(strided.size());
         }
@@ -2076,14 +2104,7 @@ public:
     /// @return Iterator to the first matching element, or `end()` if not found.
     [[nodiscard]] constexpr Iterator find(const InT& value) noexcept
     {
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (m_data[i] == value)
-            {
-                return m_data + i;
-            }
-        }
-        return end();
+        return m_data + gp::memory::findItem(m_data, m_size, value);
     }
 
     /// @brief Finds the first occurrence of `value` in the vector (const overload).
@@ -2091,14 +2112,7 @@ public:
     /// @return Const iterator to the first matching element, or `end()` if not found.
     [[nodiscard]] constexpr ConstIterator find(const InT& value) const noexcept
     {
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (m_data[i] == value)
-            {
-                return m_data + i;
-            }
-        }
-        return end();
+        return m_data + gp::memory::findItem(m_data, m_size, value);
     }
 
     /// @brief Finds the first element satisfying `predicate`.
@@ -2204,14 +2218,8 @@ public:
     /// @return Zero-based index of the first match, or `npos` if not found.
     [[nodiscard]] constexpr SizeType indexOf(const InT& value) const noexcept
     {
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (m_data[i] == value)
-            {
-                return i;
-            }
-        }
-        return npos;
+        const SizeType idx = gp::memory::findItem(m_data, m_size, value);
+        return idx < m_size ? idx : npos;
     }
 
     /// @brief Finds the first index of an element satisfying `predicate`.
@@ -2340,9 +2348,16 @@ public:
     /// @param[in] value Value to fill with.
     constexpr void fill(const InT& value) noexcept
     {
-        for (SizeType i = 0u; i < m_size; ++i)
+        if constexpr (concepts::IsBitwiseCopyable<InT>)
         {
-            m_data[i] = value;
+            gp::memory::fillConstructItems(m_data, m_size, value);
+        }
+        else
+        {
+            for (SizeType i = 0u; i < m_size; ++i)
+            {
+                m_data[i] = value;
+            }
         }
     }
 
@@ -2412,16 +2427,8 @@ public:
         {
             return;
         }
-        if constexpr (std::is_copy_constructible_v<InAllocator>)
-        {
-            Vector scratch(getAllocator());
-            stableMergeRuns(scratch, kStableSortRun, comp);
-        }
-        else
-        {
-            Vector scratch{};
-            stableMergeRuns(scratch, kStableSortRun, comp);
-        }
+        Vector scratch = makeEmptySibling();
+        stableMergeRuns(scratch, kStableSortRun, comp);
     }
 
     /// @brief Returns the index of the first element `>= value` in a sorted vector, or `size()` if all are smaller.
@@ -2723,19 +2730,7 @@ public:
     template <concepts::IsAllocator InOtherAllocator>
     [[nodiscard]] constexpr bool operator==(const Vector<InT, InOtherAllocator>& rhs) const noexcept
     {
-        if (m_size != rhs.m_size)
-        {
-            return false;
-        }
-
-        for (SizeType i = 0u; i < m_size; ++i)
-        {
-            if (!(m_data[i] == rhs.m_data[i]))
-            {
-                return false;
-            }
-        }
-        return true;
+        return m_size == rhs.m_size && gp::memory::equalItems(m_data, rhs.m_data, m_size);
     }
 
     /// @brief Lexicographical three-way comparison across vectors with any allocator type.
@@ -2750,6 +2745,20 @@ public:
     }
 
 private:
+    /// @brief Creates an empty vector for temporary storage, sharing this vector's allocator when it can be copied.
+    /// @return Empty vector (allocators with embedded storage get a fresh default instance).
+    [[nodiscard]] constexpr Vector makeEmptySibling() const noexcept
+    {
+        if constexpr (std::is_copy_constructible_v<InAllocator>)
+        {
+            return Vector(m_allocator);
+        }
+        else
+        {
+            return Vector();
+        }
+    }
+
     /// @brief Merge phase of `stableSort`: merges sorted runs of `firstWidth` elements, doubling the width each pass.
     /// @tparam InCompare Strict weak ordering comparator.
     /// @param[in,out] scratch Empty buffer that receives a moved copy of the elements on every pass.
@@ -2945,12 +2954,59 @@ private:
         );
     }
 
+    /// @brief Computes the capacity for a `resize` past the current capacity.
+    /// @details The first allocation is exact. Later ones grow geometrically, so repeated small resizes stay amortized
+    ///          O(1) per element, without adding slack on top of a single large resize.
+    /// @param[in] newSize Requested size in elements (`newSize > m_capacity`).
+    /// @return Target capacity in elements.
+    [[nodiscard]] constexpr SizeType computeResizeCapacity(const SizeType newSize) const noexcept
+    {
+        if (m_capacity > 0u)
+        {
+            const SizeType grownCapacity = computeGrowCapacity(m_capacity + 1u);
+            if (grownCapacity >= newSize)
+            {
+                return grownCapacity;
+            }
+        }
+        return computeReserveCapacity(newSize);
+    }
+
     /// @brief Grows the vector buffer to accommodate at least `m_size + additionalCount` elements.
     /// @param[in] additionalCount Number of new elements to make room for.
-    constexpr void growForAdditional(const SizeType additionalCount) noexcept
+    /// @note Kept out of line so only the capacity check is inlined at call sites.
+    GP_FORCENOINLINE constexpr void growForAdditional(const SizeType additionalCount) noexcept
     {
-        const SizeType newCapacity = computeGrowCapacity(m_size + additionalCount);
-        reallocateBuffer(newCapacity);
+        if (additionalCount > (maxSize() - m_size)) [[unlikely]]
+        {
+            gp::memory::reportOutOfMemory(npos, kAllocAlignment);
+        }
+        const SizeType minCapacity = m_size + additionalCount;
+        growTo(minCapacity, computeGrowCapacity(minCapacity));
+    }
+
+    /// @brief Cold path of `emplaceBack`: builds the element, grows the buffer, then appends the element.
+    /// @details `args` may refer into the current buffer, directly or through a pointer or view (for example a view of
+    ///          an inline string owned by an element), so the element must be built before the buffer moves.
+    /// @tparam InArgs Constructor argument types.
+    /// @param[in] args Arguments forwarded to `InT`'s constructor.
+    /// @return Reference to the newly constructed element.
+    template <typename... InArgs>
+    GP_FORCENOINLINE constexpr Reference emplaceBackGrow(InArgs&&... args) noexcept
+    {
+        if constexpr (sizeof...(InArgs) > 0u)
+        {
+            // A first allocation has no old buffer to refer into, so it can skip the extra move.
+            if (m_data != nullptr)
+            {
+                InT stagedValue(std::forward<InArgs>(args)...);
+                growForAdditional(1u);
+                return emplaceBackUnchecked(std::move(stagedValue));
+            }
+        }
+
+        growForAdditional(1u);
+        return emplaceBackUnchecked(std::forward<InArgs>(args)...);
     }
 
     /// @brief Attempts to allocate or resize the backing buffer to `newCapacity` elements without asserting on failure.
@@ -2962,6 +3018,11 @@ private:
         if (newCapacity == m_capacity)
         {
             return true;
+        }
+
+        if (newCapacity > maxSize()) [[unlikely]]
+        {
+            return false;
         }
 
         if (newCapacity == 0u)
@@ -3029,13 +3090,27 @@ private:
         }
     }
 
-    /// @brief Allocates or resizes the backing buffer to `newCapacity` elements (ADR-0055 two-path reallocation).
-    /// @param[in] newCapacity Target capacity in elements (`newCapacity >= m_size`).
-    constexpr void reallocateBuffer(const SizeType newCapacity) noexcept
+    /// @brief Attempts to grow to `preferredCapacity`, falling back to `minCapacity` if that does not fit.
+    /// @details The fallback lets a bounded arena be used up to its last element despite the growth slack.
+    /// @param[in] minCapacity Capacity required by the caller in elements.
+    /// @param[in] preferredCapacity Capacity including slack in elements (`>= minCapacity`).
+    /// @return True if `capacity() >= minCapacity`, false if neither allocation succeeded (buffer left unchanged).
+    [[nodiscard]] constexpr bool tryGrowTo(const SizeType minCapacity, const SizeType preferredCapacity) noexcept
     {
-        const bool ok = tryReallocateBuffer(newCapacity);
-        GP_ASSERT(ok, "Vector::reallocateBuffer failed to allocate memory.");
-        (void)ok;
+        return tryReallocateBuffer(preferredCapacity) ||
+               (minCapacity < preferredCapacity && tryReallocateBuffer(minCapacity));
+    }
+
+    /// @brief Grows the backing buffer, terminating the process if the allocation fails.
+    /// @param[in] minCapacity Capacity required by the caller in elements (`> m_capacity`).
+    /// @param[in] preferredCapacity Capacity including slack in elements (`>= minCapacity`).
+    GP_FORCENOINLINE constexpr void growTo(const SizeType minCapacity, const SizeType preferredCapacity) noexcept
+    {
+        if (!tryGrowTo(minCapacity, preferredCapacity)) [[unlikely]]
+        {
+            const SizeType requestedBytes = minCapacity > maxSize() ? npos : minCapacity * sizeof(InT);
+            gp::memory::reportOutOfMemory(requestedBytes, kAllocAlignment);
+        }
     }
 
     /// @brief Deallocates `ptr` holding `cap` elements without invoking element destructors.
@@ -3091,7 +3166,7 @@ private:
         {
             if (other.m_size > m_capacity)
             {
-                reallocateBuffer(computeReserveCapacity(other.m_size));
+                growTo(other.m_size, computeReserveCapacity(other.m_size));
             }
             relocateRange(m_data, other.m_data, other.m_size);
             m_size = other.m_size;
@@ -3115,7 +3190,7 @@ private:
         clear();
         if (count > m_capacity)
         {
-            reallocateBuffer(computeReserveCapacity(count));
+            growTo(count, computeReserveCapacity(count));
         }
         fillConstructRange(m_data, count, value);
         m_size = count;
@@ -3152,7 +3227,7 @@ private:
     /// @param[in] count Number of uninitialized slots to open.
     constexpr void openGapForInsert(const SizeType index, const SizeType count) noexcept
     {
-        if ((m_size + count) > m_capacity)
+        if (count > slack())
         {
             growForAdditional(count);
         }
@@ -3308,10 +3383,7 @@ private:
     static GP_FORCEINLINE_HINT constexpr void
         fillConstructRange(Pointer dest, const SizeType count, const InT& value) noexcept
     {
-        for (SizeType i = 0u; i < count; ++i)
-        {
-            std::construct_at(dest + i, value);
-        }
+        gp::memory::fillConstructItems(dest, count, value);
     }
 
     /// @brief Copy-constructs `count` elements at `dest` from `source`.
