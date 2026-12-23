@@ -20,6 +20,7 @@ struct CombineLutsGlobals
 {
     gp::Float32 whiteBalance[4];
     gp::Float32 grade[4];
+    gp::Float32 curve[4];
 };
 
 /// @brief Shader parameters of `CombineLuts.hlsl`.
@@ -84,6 +85,7 @@ gp::rdg::RDGTextureHandle addCombineLutsPass(
     params.globals.grade[1] = gp::math::max(grading.gain, 0.0f);
     params.globals.grade[2] = gp::math::max(grading.gamma, 0.01f);
     params.globals.grade[3] = gp::math::max(grading.peakWhites, 1.0f);
+    params.globals.curve[0] = grading.useNeutralToneCurve ? 1.0f : 0.0f;
 
     constexpr gp::Int32 kSize = static_cast<gp::Int32>(kColorLutSize);
     bool needsBake = false;
