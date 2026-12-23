@@ -18,6 +18,7 @@ namespace gp::cooker
 /// @details Every attribute array is either empty (absent) or holds one element per position. Importers fill it
 ///          as-is; the mesh cooker welds, optimizes and quantizes it. Missing normals become flat face normals;
 ///          missing tangents are generated with MikkTSpace from `uv0` (or an arbitrary basis when there are no UVs).
+///          A zero normal or tangent marks one missing vertex, for a mesh where only some parts have the attribute.
 struct MeshDescription
 {
 public:
@@ -30,6 +31,7 @@ public:
     gp::Vector<rendercore::VertexSkin> skin{};        //<! Packed joint influences (`packVertexSkin`), or empty.
     gp::Vector<UInt32> indices{};                     //<! Triangle list (3 indices per triangle).
     gp::Vector<UInt32> triangleSections{};            //<! Material slot per triangle, or empty for slot 0.
+    gp::Vector<UInt32> doubleSidedSlots{};            //<! Material slots whose back faces are visible.
 };
 
 }   // namespace gp::cooker
