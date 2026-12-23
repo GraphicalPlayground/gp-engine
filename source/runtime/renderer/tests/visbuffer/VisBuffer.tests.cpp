@@ -46,6 +46,7 @@
 #include "views/ViewDesc.hpp"
 #include "virtualgeometry/ClusterCulling.hpp"
 #include "visbuffer/VisibilityBuffer.hpp"
+#include <bit>
 #include <cmath>   // IWYU pragma: keep
 #include <gtest/gtest.h>
 
@@ -223,19 +224,20 @@ TEST(VisBufferTest, PackedIdRoundTripAndBoundaryChecks)
     EXPECT_EQ(hit1.visibleClusterSlot, 1u);
 }
 
-/// @brief Verifies `r.Renderer.UseVisBuffer` CVar is registered, defaults to false, and toggles cleanly.
+/// @brief Verifies `r.Renderer.UseVisBuffer` CVar is registered, defaults to true, and toggles cleanly.
 TEST(VisBufferTest, CVarTogglesUseVisBuffer)
 {
     gp::console::IConsoleVariable* const var =
         gp::console::IConsoleManager::get().findConsoleVariable("r.Renderer.UseVisBuffer");
     ASSERT_NE(var, nullptr);
     const bool original = var->getBool();
-    EXPECT_FALSE(original);
+    EXPECT_TRUE(original);
 
     static_cast<void>(var->set(true));
     EXPECT_TRUE(var->getBool());
     static_cast<void>(var->set(false));
     EXPECT_FALSE(var->getBool());
+    static_cast<void>(var->set(original));
 }
 
 /// @brief Verifies RDG switches between legacy `DepthPrePass` and `VisBufferPass1`/`VisBufferPass2` via
@@ -260,6 +262,7 @@ TEST(VisBufferTest, DeferredGraphSwitchesBetweenLegacyDepthAndVisBuffer)
         static_cast<DeferredRenderer*>(host.addFeatureModule(rhiScope.getModuleManager(), kDeferredFeatureName));
     ASSERT_NE(renderer, nullptr);
     renderer->getRendererSettings() = DeferredRendererSettings{ 64u, 48u };
+    renderer->getRendererSettings().useVisibilityBuffer = false;
 
     // Frame 0: legacy path (`useVisibilityBuffer == false`).
     {
@@ -1398,6 +1401,7 @@ TEST(VisBufferTest, TileBinnedIndirectComputeShadingWritesSkyStandardAndEmissive
     globals.lightGrid = lightGridParams;
     globals.shadeParams[1] = kMaxTilesPerBin;
     globals.shadeParams[2] = kShadeSceneFrame;
+    globals.shadeParams[3] = std::bit_cast<gp::UInt32>(1.0f);   // Pre-exposure.
     globals.geometryPool.arenas[static_cast<gp::UInt32>(GeometryArena::Position)] = posBuf->getDeviceAddress();
     globals.geometryPool.arenas[static_cast<gp::UInt32>(GeometryArena::TangentFrame)] = tanBuf->getDeviceAddress();
     globals.geometryPool.arenas[static_cast<gp::UInt32>(GeometryArena::UV0)] = uvBuf->getDeviceAddress();
