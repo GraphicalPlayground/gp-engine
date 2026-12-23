@@ -7,20 +7,28 @@
 //   map space, testing against the combined (max Reverse-Z) dynamic + static physical page slices. Closer occluders
 //   are intersected only at small ray distances `t` (tight contact shadow), while farther occluders are intersected
 //   out to larger `t` (wide, soft penumbra).
+//   With `GP_GI_ENABLE_HWRT`, pixels that no clipmap level covers trace one ray toward the sun instead.
 
 #include "/Engine/Shaders/private/shadows/vsm/VirtualShadowMaps.hlsli"
+#if defined(GP_GI_ENABLE_HWRT)
+#include "/Engine/Shaders/private/gi/tracing/GiRaySunVisibility.hlsli"
+#endif
 
 float4x4 uInvViewProj;
 float4 uLightDirAndPenumbra;   // xyz: unit light direction, w: maxPenumbraUv.
 float4 uSmrtParams;            // x: rayMaxDepthDelta, y: depthBias, z: rayCount, w: stepsPerRay.
 uint4 uTargetParams;           // x: width, y: height, z: vsmId, w: atlasPagesX.
 uint4 uPoolParams;             // x: sliceCount, y: useNoise (0 or 1), z: frameIndex, w: clipmapCount (0 = single vsmId).
+uint4 uRayParams;              // x: bindless TLAS index, 0xFFFFFFFF without rays, yzw: unused.
 
 [[vk::binding(1)]] Texture2D<float> gSceneDepth;
 [[vk::binding(2)]] StructuredBuffer<VsmProjectionData> gVsmProjections;
 [[vk::binding(3)]] StructuredBuffer<uint> gVsmPageTable;
 [[vk::binding(4)]] Texture2DArray<uint> gPhysicalPagePool;
 [[vk::binding(5)]] [[vk::image_format("r16f")]] RWTexture2D<float> gOutShadowMask;
+#if defined(GP_GI_ENABLE_HWRT)
+[[vk::binding(6, 5)]] RaytracingAccelerationStructure gTLAS[] : register(t6, space5);
+#endif
 
 float vsmInterleavedGradientNoise(float2 pixelCoord, uint frameIndex)
 {
@@ -117,6 +125,24 @@ void mainCS(uint3 dtid : SV_DispatchThreadID)
         }
         if (!foundPage)
         {
+#if defined(GP_GI_ENABLE_HWRT)
+            // Only past the last level: nearer pixels wait a few frames for their page, and cascades cover them.
+            const float3 lastUvd = vsmProjectWorldToVirtualUvDepth(gVsmProjections[clipmapCount - 1u], worldPos);
+            const bool isPastClipmaps = any(lastUvd <= 0.0f) || any(lastUvd >= 1.0f);
+            if (uRayParams.x != 0xFFFFFFFFu && isPastClipmaps)
+            {
+                // The raster and the traced mesh differ by about a pixel of detail: start that far above the surface.
+                const float3 neighbor = reconstructWorldPosition(dtid.xy + uint2(1u, 0u), depth, uint2(width, height));
+                const float3 toLight = uLightDirAndPenumbra.xyz;
+                gOutShadowMask[dtid.xy] = traceGiHitSunVisibility(
+                    gTLAS[NonUniformResourceIndex(uRayParams.x)],
+                    worldPos + toLight * (2.0f * length(neighbor - worldPos)),
+                    toLight,
+                    toLight
+                );
+                return;
+            }
+#endif
             // Sentinel (< 0): pixel falls outside allocated VSM clipmaps; shading falls back seamlessly to CSM.
             gOutShadowMask[dtid.xy] = -1.0f;
             return;
