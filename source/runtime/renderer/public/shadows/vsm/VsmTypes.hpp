@@ -27,6 +27,9 @@ inline constexpr UInt32 kVsmPageSize = 1u << kVsmLog2PageSize;
 /// @brief Virtual page table dimension along each axis (`16384 / 128 = 128` pages per side).
 inline constexpr UInt32 kVsmPageTableDim = kVsmVirtualResolution / kVsmPageSize;
 
+/// @brief Pages per side of the blocks drawn in one pass: neighboring new pages then share one walk of the casters.
+inline constexpr UInt32 kVsmPageBlockDim = 8u;
+
 /// @brief Total virtual pages per single 16K x 16K VSM (`128 * 128 = 16,384`).
 inline constexpr UInt32 kVsmPagesPerMap = kVsmPageTableDim * kVsmPageTableDim;
 
